@@ -118,6 +118,7 @@ import type { ResultSchema } from './playbook-result.ts';
 import { typedRepos, rememberRepo } from './recent-repos.ts';
 import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, railPatch, sessionIds } from './personal.ts';
 import { Profiles } from './profiles.ts';
+import { publicCopyUrl, pushVerdict } from './public-copy.ts';
 import { panelLang, replyLangFor, replyLanguageInstruction, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
@@ -13042,6 +13043,38 @@ This request comes from the person's Senka session, where they already confirmed
     await say(r.code === 0, r.code === 0 ? `Team hub refreshed onto ${job.target}: ${last}` : `the team hub was NOT refreshed (exit ${r.code}): ${last}`);
   }
 
+  /**
+   * Ship it, after the private push, in a repository that names a public copy
+   * (config/public-copy.json): src/public-copy.ts --push, the one tool that
+   * makes and checks that copy. Its exit code is the verdict -- a secret, a
+   * personal detail the public repository does not show yet, or a refused push
+   * is exit 1 and is said; null when the repository names no public copy.
+   */
+  private async publishPublicCopy(job: MergeJob, dir: string): Promise<{ ok: boolean; said: string } | null> {
+    let url: string | null;
+    try {
+      url = publicCopyUrl(dir);
+    } catch (e) {
+      return { ok: false, said: `the public copy was NOT published: ${String(e)}` };
+    }
+    if (url === null) return null;
+    const r = await new Promise<{ code: number; out: string }>((done) => {
+      const c = spawn(process.execPath, ['--experimental-strip-types', join('src', 'public-copy.ts'), '--ref', `refs/heads/${job.target}`, '--push', url], { cwd: dir, windowsHide: true });
+      let out = '';
+      c.stdout.on('data', (d: Buffer) => (out += d.toString()));
+      c.stderr.on('data', (d: Buffer) => (out += d.toString()));
+      const timer = setTimeout(() => c.kill(), 10 * 60_000);
+      c.on('error', (e) => done({ code: -1, out: e.message }));
+      c.on('close', (code) => {
+        clearTimeout(timer);
+        done({ code: code ?? -1, out: out.trim() });
+      });
+    });
+    const v = pushVerdict(r.code, r.out);
+    console.log(`ship it: public copy after ${job.id}: exit ${r.code}: ${v.said}`);
+    return v;
+  }
+
   private async pushShipped(job: MergeJob, dir: string): Promise<string | null> {
     // Every "could not tell" is SAID on the job: a ship that silently skipped
     // its push would read as shipped while GitHub still held the old main.
@@ -13095,10 +13128,18 @@ This request comes from the person's Senka session, where they already confirmed
     }
     if (profile.sites.length === 0) {
       // No site: the pushed production branch IS production (Senka itself: the live folder follows it).
-      this.shippedJobs.set(job.id, `${job.target} is pushed to GitHub`);
-      void this.track(() => this.notifyNews(job.sessionId, 'shipped', job.target));
+      // The hub runs what the private main holds, published or not.
       const hub = existsSync(join(dir, 'scripts', 'hub-deploy.sh'));
       if (hub) void this.track(() => this.refreshHub(job, dir));
+      const copy = await this.publishPublicCopy(job, dir);
+      if (copy !== null && !copy.ok) {
+        // Not "succeeded": a fix that stayed private is what this step exists to stop (2026-11-30).
+        void this.track(() => this.sendMergePush(`m-pub-${job.id.slice(0, 8)}`, 'Ship it: public copy NOT published', copy.said));
+        if (job.sessionId !== 'external') await this.tellSession(job.sessionId, 'merge-failed', `Ship it pushed ${job.target} to GitHub, but ${copy.said}`);
+        return `${job.target} and ${integration} pushed to origin; ${copy.said}`;
+      }
+      this.shippedJobs.set(job.id, `${job.target} is pushed to GitHub${copy === null ? '' : `; ${copy.said}`}`);
+      void this.track(() => this.notifyNews(job.sessionId, 'shipped', job.target));
       return `${job.target} and ${integration} pushed to origin${hub ? '; the team hub is being refreshed onto it' : ''}`;
     }
     const builds = await this.buildNetlify(profile.sites);

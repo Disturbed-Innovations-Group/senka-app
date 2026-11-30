@@ -31,7 +31,8 @@ else: there are no migrations, no edge functions and no Netlify site here.
 2. Each ticked branch is merged into `main` through Senka's merge queue (mq.ps1),
    from a `ship/<branch>-<sha>` ref at the tip `development` integrated.
 3. When the merge lands, `main` and `development` are pushed to `origin`
-   (never forced) -- `src/daemon.ts` `pushShipped`.
+   (never forced) -- `src/daemon.ts` `pushShipped`; then the public copy
+   (senka-app) is published from the same `main` (see "Public copy").
 4. The live folder follows `main` and Senka restarts onto it when nothing runs.
 
 A rejected push is written on the merge job and in the daemon log; it is not retried.
@@ -53,8 +54,12 @@ file of it for secrets, and with `--push <address>` puts it on top of the public
   2026-11-29, empty until the first publication); `Senka-Setup.*` and
   `scripts/install.*` clone it with no GitHub sign-in. A copy cloned earlier
   from this private repository keeps its origin (the histories are unrelated).
-- Not built yet: publication as a step of the `ship it` route -- until then a
-  session runs `public-copy.ts --push` by hand, on the owner's `ship it`.
+- Ship it publishes it (2026-11-30): after `main` is pushed to the private
+  origin, `daemon.ts` `publishPublicCopy` runs `public-copy.ts --push` to the
+  address in `config/public-copy.json` (that file never goes public, so a
+  colleague's ship it does not publish). Never `--accept-listed` by itself: a
+  new personal detail, a secret or a refused push fails the ship, said on the
+  job and sent to the owner, and the ship is not called succeeded.
 - The license is `LICENSE`: source-available, personal use, not open source.
 - The team's servers are for the owner's team. An account on no team works
   locally (`Cloud.isMember`, `src/local-mode.test.ts`), and the cloud refuses it

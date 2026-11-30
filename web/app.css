@@ -1089,7 +1089,26 @@ select.fo-rail-ctl:focus { outline: none; border-color: var(--fo-accent); }
 .fo-row-tag { cursor:pointer; white-space:nowrap; }
 [data-rail-folders][hidden] { display:none; }
 [data-rail-folders] button { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-[data-rail-folders] .fo-folder-drop { outline:2px solid var(--fo-accent); background:var(--fo-raised); }
+/* A session in the air: every folder opens into a large target, and the one under the pointer fills. */
+[data-rail-folders].fo-folder-dragging { display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:8px; max-height:40vh; overflow:hidden auto; padding:6px; }
+.fo-folder-dragging > :not([data-folder-target]) { display:none; }
+[data-rail-folders].fo-folder-dragging > [data-folder-target] { min-height:42px; padding:0 10px; border:2px dashed color-mix(in srgb, var(--fo-accent) 60%, transparent); border-radius:var(--fo-r-control); background:var(--fo-raised); color:var(--fo-ink); font:600 12px/38px var(--fo-sans); transition:transform .12s, background .12s, color .12s; }
+.fo-folder-dragging > [data-folder-target]::before { content:''; display:inline-block; width:16px; height:16px; margin-right:6px; vertical-align:-3px; background:currentColor; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 4.5a1 1 0 0 1 1-1h3l1.5 1.7H13a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z'/%3E%3C/svg%3E") center / contain no-repeat; }
+[data-rail-folders].fo-folder-dragging > [data-folder-target].fo-folder-home { opacity:.5; border-style:dotted; }
+[data-rail-folders].fo-folder-dragging > [data-folder-target].fo-folder-drop:not(.fo-folder-home) { border:2px solid var(--fo-accent); background:var(--fo-accent); color:var(--fo-on-accent); transform:scale(1.05); box-shadow:0 0 0 3px var(--fo-accent-ring); }
+.fo-rail-tag.fo-folder-landed { animation:fo-folder-landed .9s ease-out; }
+@keyframes fo-folder-landed { 0%, 35% { background:var(--fo-accent); color:var(--fo-on-accent); box-shadow:0 0 0 4px var(--fo-accent-ring); transform:scale(1.15); } 100% { box-shadow:0 0 0 0 transparent; transform:scale(1); } }
+/* The card that follows the pointer; moved with `translate`, so its tilt does not bend the path. */
+.fo-drag-card { position:fixed; top:0; left:0; z-index:200; pointer-events:none; display:grid; gap:2px; width:max-content; max-width:min(260px, 80vw); padding:10px 14px; border:2px solid var(--fo-accent); border-radius:var(--fo-r); background:var(--fo-raised); color:var(--fo-ink); box-shadow:0 18px 36px -8px rgb(0 0 0 / .55); font:12px/1.35 var(--fo-sans); rotate:-2deg; animation:fo-drag-lift .16s ease-out; }
+.fo-drag-card strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+.fo-drag-card[data-over="folder"] { background:var(--fo-accent); color:var(--fo-on-accent); rotate:0deg; }
+@keyframes fo-drag-lift { from { opacity:0; scale:.85; } }
+body.fo-grabbing, body.fo-grabbing * { cursor:grabbing !important; }
+@media (prefers-reduced-motion: reduce) {
+  [data-rail-folders].fo-folder-dragging > [data-folder-target] { transition:none; }
+  .fo-drag-card { animation:none; rotate:0deg; }
+  .fo-rail-tag.fo-folder-landed { animation:none; background:var(--fo-accent); color:var(--fo-on-accent); }
+}
 [data-folder-status] { color:var(--fo-bad); font-size:12px; }
 .fo-folder-dialog { width:min(26rem, 90vw); padding:20px; color:var(--fo-ink); background:var(--fo-panel); border:1px solid var(--fo-line-strong); border-radius:var(--fo-r-xl); box-shadow:var(--fo-float); font:13px/1.4 var(--fo-sans); }
 .fo-folder-dialog::backdrop { background:rgb(0 0 0 / .55); }
@@ -1553,9 +1572,11 @@ div.fo-copilot-group::before { content: none; }
 .fo-row:has(> :is(.fo-row-grip, .fo-row-fold)):has(.fo-row-pick:not([hidden])) { grid-template-columns: auto auto auto 1fr; }
 .fo-row:has(> .fo-row-grip):has(> .fo-row-fold):has(.fo-row-pick:not([hidden])) { grid-template-columns: auto auto auto auto 1fr; }
 .fo-row-drop-before::after, .fo-row-drop-after::after {
-  content: ''; position: absolute; inset-inline: 0; height: 2px;
-  background: var(--fo-accent); pointer-events: none;
+  content: ''; position: absolute; inset-inline: 0; height: 4px; z-index: 2; border-radius: 2px;
+  background: var(--fo-accent); box-shadow: 0 0 10px var(--fo-accent-ring); pointer-events: none;
 }
+/* The place the carried row came from. */
+.fo-row.fo-row-lifted { opacity: .4; outline: 2px dashed var(--fo-accent); outline-offset: -2px; }
 .fo-row-drop-before::after { top: 0; }
 .fo-row-drop-after::after { bottom: 0; }
 /* The grip: the only place a drag starts; dim until the row is hovered. */

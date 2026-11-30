@@ -497,3 +497,17 @@ test('daemon: after a restart the tree is known before any rail read -- bare DEL
     await close();
   }
 });
+
+test('rail: a redraw waits while a row is being dragged, and runs once the row is gone', () => {
+  const src = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const start = src.indexOf('  function renderSessions(');
+  const body = src.slice(start, src.indexOf('    // Drawn off-screen', start));
+  let drawn = 0;
+  const state = { dragRow: { isConnected: true }, dragMissed: false };
+  const render = new Function('state', 'draw', `${body} draw(); } return renderSessions;`)(state, () => drawn++) as () => void;
+  render();
+  assert.deepEqual([drawn, state.dragMissed], [0, true]);
+  state.dragRow.isConnected = false;
+  render();
+  assert.equal(drawn, 1);
+});

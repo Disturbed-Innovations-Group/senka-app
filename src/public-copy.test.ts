@@ -11,10 +11,10 @@ import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import { exportTree, isExcluded, newlyListed, PUBLIC_EXCLUDE, publicTip, publish, scanText, scanTree, type Finding } from './public-copy.ts';
+import { exportTree, isExcluded, newlyListed, PUBLIC_COPY_CONFIG, PUBLIC_EXCLUDE, publicCopyUrl, publicTip, publish, pushVerdict, scanText, scanTree, type Finding } from './public-copy.ts';
 import { checkForUpdate } from './self-update.ts';
 
 const roots: string[] = [];
@@ -104,7 +104,7 @@ describe('exportTree + scanTree', () => {
   });
 
   it("the real exclude list keeps working material and the owner's server side out, and lets the code through", () => {
-    const serverSide = ['cloud/supabase/migrations/20260929120000_team_cloud.sql', 'cloud/web/index.html', 'cloud/verify/fly.toml', 'fly.toml', 'Dockerfile', 'Dockerfile.hub', 'scripts/hub-deploy.sh', 'scripts/gateway-secrets.ps1'];
+    const serverSide = ['cloud/supabase/migrations/20260929120000_team_cloud.sql', 'cloud/web/index.html', 'cloud/verify/fly.toml', 'fly.toml', 'Dockerfile', 'Dockerfile.hub', 'scripts/hub-deploy.sh', 'scripts/gateway-secrets.ps1', PUBLIC_COPY_CONFIG];
     for (const p of ['cheese-blocking/reskin_final_1080p.mp4', 'storyboard/a.blend', '.senka-tmp/x.mjs', 'storm_prompt.txt', '.claude/skills/hypergram-animation/SKILL.md', ...serverSide]) {
       assert.ok(isExcluded(p), `${p} stays private`);
     }
@@ -165,5 +165,87 @@ describe('publish', () => {
     assert.deepEqual(newlyListed([...shown, f('a.md', 'email address'), f('c.md', 'home folder of "x"'), f('k.ts', 'GitHub token', 'secret')], shown), ['a.md  email address', 'c.md  home folder of "x"']);
     assert.deepEqual(newlyListed([], shown), [], 'a detail that went away is nobody\'s to accept');
     assert.deepEqual(newlyListed(shown, []), ['a.md  email address', 'b.ts  network address'], 'the first publication: everything listed is new');
+  });
+});
+
+describe('the ship it step (daemon.ts publishPublicCopy runs the command and reads its exit code)', () => {
+  const cli = resolve('src', 'public-copy.ts');
+  const run = (repo: string, url: string) => spawnSync(process.execPath, ['--experimental-strip-types', cli, '--ref', 'HEAD', '--push', url], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+
+  it('publishes a clean copy with exit 0, and refuses with a non-zero exit what the owner has not looked at or cannot reach', () => {
+    const repo = repoWith({ 'src/app.ts': 'export const v = 1;\n' });
+    const base = mkdtempSync(join(tmpdir(), 'senka-public-remote-'));
+    roots.push(base);
+    const pub = join(base, 'public.git');
+    assert.equal(spawnSync('git', ['init', '-q', '--bare', '-b', 'main', pub]).status, 0);
+    const ok = run(repo, pub);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /^published: [0-9a-f]{7} as the first publication/m);
+    const tip = gitIn(pub, 'rev-parse', 'main');
+
+    writeFileSync(join(repo, 'src', 'app.ts'), `export const who = '${['real', 'person'].join('.')}@gmail.com';\n`);
+    gitIn(repo, 'commit', '-qam', 'a personal detail');
+    const held = run(repo, pub);
+    assert.equal(held.status, 1, 'a new personal detail stops the ship, never accepted by itself');
+    assert.match(held.stdout, /^NOT PUBLISHED: 1 place/m);
+    assert.equal(gitIn(pub, 'rev-parse', 'main'), tip, 'nothing was pushed');
+
+    assert.notEqual(run(repo, join(base, 'nowhere.git')).status, 0, 'a public repository that cannot be reached fails the step');
+  });
+
+  it('publicCopyUrl: only a repository that names its public copy publishes one, and a bad entry is an error', () => {
+    assert.equal(publicCopyUrl(repoWith({ 'a.txt': 'x\n' })), null);
+    assert.equal(publicCopyUrl(repoWith({ [PUBLIC_COPY_CONFIG]: '{"url":"https://example.com/p.git"}' })), 'https://example.com/p.git');
+    assert.throws(() => publicCopyUrl(repoWith({ [PUBLIC_COPY_CONFIG]: '{"url":"file:///x"}' })), /https/);
+  });
+});
+
+describe('the ship it step against a local bare repository (never the real senka-app)', () => {
+  const cli = resolve('src', 'public-copy.ts');
+  const run = (repo: string, url: string) => spawnSync(process.execPath, ['--experimental-strip-types', cli, '--ref', 'HEAD', '--push', url], { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  const bare = () => {
+    const base = mkdtempSync(join(tmpdir(), 'senka-public-remote-'));
+    roots.push(base);
+    const pub = join(base, 'public.git');
+    assert.equal(spawnSync('git', ['init', '-q', '--bare', '-b', 'main', pub]).status, 0);
+    return { base, pub };
+  };
+
+  it('(a) a successful publication: the public commit holds exactly the exported tree', () => {
+    const repo = repoWith({ 'src/app.ts': 'export const v = 1;\n', 'config/public-copy.json': '{"url":"https://example.com/p.git"}\n' });
+    const { base, pub } = bare();
+    const r = run(repo, pub);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const exported = exportTree(repo, 'HEAD', join(base, 'check'), PUBLIC_EXCLUDE).tree;
+    assert.equal(gitIn(pub, 'rev-parse', 'main^{tree}'), exported);
+    assert.notEqual(spawnSync('git', ['-C', pub, 'cat-file', '-e', 'main:config/public-copy.json']).status, 0, 'the publishing address never goes public');
+    assert.equal(pushVerdict(r.status ?? -1, r.stdout).ok, true);
+  });
+
+  it('(b) publishing the same state again makes no new commit and forces nothing', () => {
+    const repo = repoWith({ 'src/app.ts': 'export const v = 1;\n' });
+    const { pub } = bare();
+    assert.equal(run(repo, pub).status, 0);
+    const tip = gitIn(pub, 'rev-parse', 'main');
+    const again = run(repo, pub);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(gitIn(pub, 'rev-parse', 'main'), tip, 'no new commit');
+    assert.equal(gitIn(pub, 'rev-list', '--count', 'main'), '1');
+    assert.doesNotMatch(again.stdout + again.stderr, /forced update|\+\S+\.\.\.\S+/, 'no force push');
+  });
+
+  it('(c) a repository that refuses the push: non-zero exit, and ship it says the copy was NOT published', () => {
+    const repo = repoWith({ 'src/app.ts': 'export const v = 1;\n' });
+    const { base, pub } = bare();
+    writeFileSync(join(pub, 'hooks', 'pre-receive'), '#!/bin/sh\necho refused by test >&2\nexit 1\n', { mode: 0o755 });
+    const refused = run(repo, pub);
+    assert.notEqual(refused.status, 0, refused.stdout + refused.stderr);
+    assert.notEqual(spawnSync('git', ['-C', pub, 'rev-parse', '--verify', '-q', 'main']).status, 0, 'nothing landed');
+    const v = pushVerdict(refused.status ?? -1, refused.stdout + refused.stderr);
+    assert.equal(v.ok, false, 'not ok: daemon.ts pushShipped then sends "Ship it: public copy NOT published" and never sets shippedJobs');
+    assert.match(v.said, /NOT published \(exit [1-9]/);
+    const missing = run(repo, join(base, 'nowhere.git'));
+    assert.notEqual(missing.status, 0);
+    assert.equal(pushVerdict(missing.status ?? -1, missing.stdout + missing.stderr).ok, false);
   });
 });

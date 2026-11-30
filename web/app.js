@@ -5340,12 +5340,15 @@ export function mount(root, host) {
     try {
       data = await host.api('/api/computers');
       if (!data?.self || data.ok === false) throw new Error(data?.error || 'No computer data');
-    } catch {
+    } catch (e) {
       sec.hidden = true;
       $('[data-computers-alert]').hidden = true;
       clearInterval(computersTimer);
       computersTimer = null;
       if (sysCard.dataset['tab'] === 'computers') $('[data-side-tab="sys"]').click();
+      // A hidden tab cannot be clicked, so nothing else would read again: one failure (a restart after ship it) hid it for good.
+      // Only "not the owner" (403) stays hidden.
+      if (e?.status !== 403) setTimeout(() => void renderComputers(), 30000);
       return;
     }
     const node = (tag, cls, text = '') => Object.assign(document.createElement(tag), { className: cls, textContent: text });
@@ -6782,7 +6785,62 @@ export function mount(root, host) {
     return order.map((x) => visible.has(x) ? list[next++] : x);
   }
 
+  /**
+   * What a dragged rail row shows: a card at the pointer that says where the
+   * drop would land, the row left behind dimmed, and the folder chips opened
+   * into large targets (owner, 2026-11-30: the drag could not be seen).
+   */
+  function dragCue(row, s) {
+    const bar = $('[data-rail-folders]');
+    const home = folderFor(s);
+    const card = document.createElement('div');
+    card.className = 'fo-drag-card';
+    card.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('strong');
+    name.textContent = s.title || s.id.slice(0, 8);
+    const hint = document.createElement('span');
+    card.append(name, hint);
+    $('.fo-shell').append(card);
+    row.classList.add('fo-row-lifted');
+    document.body.classList.add('fo-grabbing');
+    bar?.classList.add('fo-folder-dragging');
+    for (const chip of bar?.children ?? []) chip.classList.toggle('fo-folder-home', chip.dataset.folderTarget === home);
+    return {
+      move(event, target) {
+        const folder = target?.folder;
+        card.dataset.over = folder ? (folder.dataset.folderTarget === home ? 'home' : 'folder') : target ? 'order' : '';
+        hint.textContent = card.dataset.over === 'folder' ? `→ ${tr('Move to', 'Premesti u')}: ${folder.textContent}`
+          : card.dataset.over === 'home' ? tr('Already here', 'Već je ovde')
+            : card.dataset.over === 'order' ? tr('Change the order', 'Promeni redosled')
+              : tr('Drag onto a folder or between tasks', 'Prevuci na folder ili između sesija');
+        // Above a finger, which would cover it; beside and below a mouse pointer.
+        const y = event.pointerType === 'touch' ? event.clientY - card.offsetHeight - 28 : event.clientY + 22;
+        const x = Math.min(event.clientX + 14, window.innerWidth - card.offsetWidth - 8);
+        card.style.translate = `${Math.max(8, x)}px ${Math.max(8, y)}px`;
+      },
+      end() {
+        card.remove();
+        row.classList.remove('fo-row-lifted');
+        document.body.classList.remove('fo-grabbing');
+        bar?.classList.remove('fo-folder-dragging');
+        for (const chip of bar?.children ?? []) chip.classList.remove('fo-folder-home');
+      },
+    };
+  }
+
+  /** The folder chip that just took a session lights up once. */
+  function flashFolder(id) {
+    const chip = [...($('[data-rail-folders]')?.children ?? [])].find((c) => c.dataset.folderTarget === id);
+    chip?.classList.add('fo-folder-landed');
+    setTimeout(() => chip?.classList.remove('fo-folder-landed'), 900);
+  }
+
   function renderSessions() {
+    // A redraw would swap the held row and drop the drag; it runs when the row is let go.
+    if (state.dragRow?.isConnected) {
+      state.dragMissed = true;
+      return;
+    }
     // Drawn off-screen, then only the rows that changed replace their old node
     // (keepUnchanged below). Rebuilding all of them on every status poll made
     // each new .fo-row replay its entrance animation, so the whole rail blinked
@@ -7148,8 +7206,7 @@ export function mount(root, host) {
         grip.onkeydown = (event) => {
           if (event.key === 'Escape' && pointer !== null) {
             grip.releasePointerCapture(pointer);
-            pointer = null;
-            clearMarker();
+            letGo();
             return;
           }
           if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
@@ -7181,23 +7238,40 @@ export function mount(root, host) {
           const rect = task.getBoundingClientRect();
           return { task, after: hit !== task || event.clientY > rect.top + rect.height / 2 };
         };
+        let from = null;
+        let cue = null;
+        const letGo = () => {
+          pointer = null;
+          clearMarker();
+          cue?.end();
+          cue = null;
+          state.dragRow = null;
+          if (state.dragMissed) {
+            state.dragMissed = false;
+            renderSessions();
+          }
+        };
         grip.onpointerdown = (event) => {
           if (!event.isPrimary || event.button !== 0 || pointer !== null) return;
           pointer = event.pointerId;
+          from = { x: event.clientX, y: event.clientY };
+          state.dragRow = row;
           grip.setPointerCapture(pointer);
         };
         grip.onpointermove = (event) => {
           if (pointer !== event.pointerId) return;
+          // A press that barely moves is a click, not a drag.
+          if (cue === null && Math.hypot(event.clientX - from.x, event.clientY - from.y) < 4) return;
+          cue ??= dragCue(row, s);
           clearMarker();
           const target = targetAt(event);
+          cue.move(event, target);
           if (!target) return;
           marker = target.folder ?? target.task;
           marker.classList.add(target.folder ? 'fo-folder-drop' : target.after ? 'fo-row-drop-after' : 'fo-row-drop-before');
         };
         const endDrag = (event) => {
-          if (pointer !== event.pointerId) return;
-          pointer = null;
-          clearMarker();
+          if (pointer === event.pointerId) letGo();
         };
         grip.onpointercancel = grip.onlostpointercapture = endDrag;
         grip.onpointerup = (event) => {
@@ -7206,7 +7280,7 @@ export function mount(root, host) {
           endDrag(event);
           if (target?.folder) {
             const folder = target.folder.dataset.folderTarget;
-            if (folder !== folderFor(s)) void saveFolder({ action: 'move', session: s.id, folder });
+            if (folder !== folderFor(s)) void saveFolder({ action: 'move', session: s.id, folder }).then((ok) => { if (ok) flashFolder(folder); });
           } else if (target) {
             place(s.id, target.task._s.id, target.after);
             restoreControlFocus('.fo-row-grip');

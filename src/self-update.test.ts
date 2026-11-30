@@ -137,8 +137,9 @@ async function boot(answers: Answers, apply?: (dir: string) => Promise<{ ok: boo
   });
   const { port, close } = await daemon.start();
   const base = `http://127.0.0.1:${port}`;
-  // The first check runs after listen; wait until it has answered.
-  for (let i = 0; i < 50; i++) {
+  // The first check runs after listen; wait until it has answered. A deadline, not 50 x 20 ms:
+  // on a machine full of other checks the first answer took longer than 1 s (2026-11-30).
+  for (const until = Date.now() + 15_000; Date.now() < until; ) {
     const v = (await fetch(`${base}/api/version`).then((r) => r.json())) as { update: { state: string } };
     if (v.update.state !== 'unchecked') break;
     await new Promise((r) => setTimeout(r, 20));

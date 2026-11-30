@@ -62,11 +62,13 @@ test('rail renders safe text, load, waiting and failures; an API refusal hides i
     computers: [{ enabled: true, name: 'Down', kind: 'server', reach: { ok: false, why: '<script>offline</script>', at: new Date().toISOString() } }],
   };
   let refused = false;
-  const host = { api: async () => { if (refused) throw new Error('403'); return data; } };
+  let down = false;
+  const host = { api: async () => { if (refused) throw Object.assign(new Error('only the owner'), { status: 403 }); if (down) throw new Error('fetch failed'); return data; } };
+  const retries: (() => void)[] = [];
   const at = app.indexOf('  async function renderComputers()');
   const end = app.indexOf('  void renderComputers();', at);
   const age = app.match(/function computerAge\(since\) \{[\s\S]*?\n\}/)![0];
-  const render = new Function('$', 'host', 'document', 'sysCard', 'clearInterval', `${source}\n${age}\nlet computersTimer = 1;\n${app.slice(at, end)}; return renderComputers;`)(query, host, { createElement: () => new Node() }, sysCard, () => { cleared = true; });
+  const render = new Function('$', 'host', 'document', 'sysCard', 'clearInterval', 'setTimeout', `${source}\n${age}\nlet computersTimer = 1;\n${app.slice(at, end)}; return renderComputers;`)(query, host, { createElement: () => new Node() }, sysCard, () => { cleared = true; }, (f: () => void) => retries.push(f));
   await render();
   assert.equal(sec.children[0].dataset.tone, 'ok');
   assert.equal(sec.children[1].dataset.tone, 'bad');
@@ -75,10 +77,23 @@ test('rail renders safe text, load, waiting and failures; an API refusal hides i
   assert.equal(sec.children[0].children[3].textContent, '1 waiting');
   assert.equal(sec.children[1].children[1].textContent, 'Server — <script>offline</script>');
   assert.equal(alert.hidden, false);
+
+  // The daemon restarting (after ship it): hidden for now, read again by itself, back when it answers.
+  down = true;
+  await render();
+  assert.equal(sec.hidden, true);
+  assert.equal(retries.length, 1, 'a failed read is tried again -- the hidden tab cannot be clicked');
+  down = false;
+  retries.shift()!();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sec.hidden, false, 'the tab comes back without a window reload');
+  assert.equal(retries.length, 0, 'a good read schedules nothing more');
+
   refused = true;
   await render();
   assert.equal(sec.hidden, true);
   assert.equal(alert.hidden, true);
   assert.equal(sysCard.dataset.tab, 'sys');
   assert.equal(cleared, true);
+  assert.equal(retries.length, 0, 'not the owner: stays hidden, never asked again');
 });

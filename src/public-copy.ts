@@ -20,12 +20,15 @@
  * secret becomes one commit on top of that repository's `main` (publish) --
  * unless it lists a personal detail or an address that repository does not
  * show yet: those wait for `--accept-listed`, the owner's word that he looked.
- * No address is built in and nothing calls this by itself: publishing is the
- * owner's to ask for.
+ * Ship it runs this after it pushed `main` to the private origin (daemon.ts
+ * publishPublicCopy), in a repository that names its public repository in
+ * config/public-copy.json -- the owner's Senka only: that file is left out of
+ * every copy, so a colleague's ship it never tries. It never passes
+ * --accept-listed: a new personal detail stops the ship until the owner looked.
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,7 +69,20 @@ export const PUBLIC_EXCLUDE: readonly string[] = [
   // With these gone a copy has no team hub to refresh at its own ship it (daemon.ts looks for hub-deploy.sh).
   'scripts/hub-deploy.sh',
   'scripts/hub-update.sh',
+  // Where the owner's ship it publishes: a copy that carried it would try to publish too.
+  'config/public-copy.json',
 ];
+
+export const PUBLIC_COPY_CONFIG = 'config/public-copy.json';
+
+/** The public repository ship it publishes this one to, or null when the repository names none. A file that names it badly is an error, never a quiet skip. */
+export function publicCopyUrl(repo: string): string | null {
+  const file = join(repo, PUBLIC_COPY_CONFIG);
+  if (!existsSync(file)) return null;
+  const url = (JSON.parse(readFileSync(file, 'utf8')) as { url?: unknown }).url;
+  if (typeof url !== 'string' || !/^https:\/\/\S+$/.test(url)) throw new Error(`${PUBLIC_COPY_CONFIG}: "url" must be an https address`);
+  return url;
+}
 
 /** Inside an excluded folder, yet run on a person's own computers: the check worker their Linux box installs (scripts/install-linux-box.ps1). */
 const PUBLIC_KEEP: readonly string[] = ['cloud/verify/worker.mjs'];
@@ -228,6 +244,13 @@ const PUBLISHER = { GIT_AUTHOR_NAME: 'Senka', GIT_AUTHOR_EMAIL: 'senka@noreply.i
  * (self-update.ts). Never forced: a `main` that moved since `tip` was read
  * refuses the push. Null when `tip` already holds exactly this copy.
  */
+/** What ship it says of a `--push` run (daemon.ts publishPublicCopy): only exit 0 is published. */
+export function pushVerdict(code: number, out: string): { ok: boolean; said: string } {
+  const lines = out.split(/\r?\n/);
+  const verdict = lines.filter((l) => /^(published|NOT PUBLISHED|VERDICT)/.test(l)).join(' | ') || lines.slice(-3).join(' | ');
+  return code === 0 ? { ok: true, said: `public copy ${lines.find((l) => l.startsWith('published')) ?? 'published'}` } : { ok: false, said: `the public copy was NOT published (exit ${code}): ${verdict.slice(0, 600)}` };
+}
+
 export function publish(repo: string, tree: string, url: string, tip: string | null, message: string): string | null {
   if (tip !== null && git(repo, ['rev-parse', `${tip}^{tree}`]).trim() === tree) return null;
   const commit = git(repo, ['commit-tree', tree, ...(tip !== null ? ['-p', tip] : []), '-m', message], { env: { ...process.env, ...PUBLISHER } }).trim();
