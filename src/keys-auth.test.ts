@@ -196,7 +196,7 @@ describe('a worker on loopback cannot reach the credential routes', () => {
     }
   });
 
-  it('without authentication, the status and key names stay readable and protected changes require owner setup', async () => {
+  it('without a token or people, the person at the machine can set up team sign-in, accounts and models; other protected actions still need setup', async () => {
     const { mkdtemp } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { Daemon } = await import('./daemon.ts');
@@ -208,12 +208,19 @@ describe('a worker on loopback cannot reach the credential routes', () => {
       assert.equal((await fetch(`${base}/api/status`)).status, 200);
       const res = await fetch(`${base}/api/keys`);
       assert.equal(res.status, 200);
-      const blocked = await fetch(`${base}/api/providers`, {
+      const models = await fetch(`${base}/api/providers`, {
         method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ entries: [] }),
       });
-      assert.equal(blocked.status, 401);
-      assert.match(await blocked.text(), /Set up a Senka owner token/);
-      await assert.rejects(readFile(join(stateRoot, 'providers.json'), 'utf8'));
+      assert.doesNotMatch(await models.text(), /Set up a Senka owner token/);
+      assert.notEqual(models.status, 401);
+      for (const [method, path] of [['POST', '/api/cloud/sign-in'], ['POST', '/api/cloud/code'], ['POST', '/api/accounts/claude/sign-in'], ['PUT', '/api/keys']] as const) {
+        const r = await fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: '{}' });
+        assert.doesNotMatch(await r.text(), /Set up a Senka owner token/, `${method} ${path}`);
+      }
+      // Outside the three setup groups nothing changed.
+      const grants = await fetch(`${base}/api/owner-grants`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(grants.status, 401);
+      assert.match(await grants.text(), /Set up a Senka owner token/);
     } finally {
       await close();
       await rm(stateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -312,6 +319,32 @@ describe('no request body is ever logged', () => {
       // A body is read into a local named `b` at every mutating route. If one
       // ever reaches a log call, a pasted API key reaches state/daemon.log.
       assert.doesNotMatch(line, /\bb\b|\bbody\b|JSON\.stringify\(b\)/, `a log call may not carry a request body: ${line}`);
+    }
+  });
+});
+
+describe('the fresh-install setup exemption is narrow', async () => {
+  const { freshSetupOwner } = await import('./local-authority.ts');
+  const none = { token: '', people: [] };
+  it('lets the person at the machine reach team sign-in, accounts and models', () => {
+    for (const p of ['/api/cloud/sign-in', '/api/cloud/code', '/api/accounts/claude/sign-in', '/api/keys', '/api/providers', '/api/providers/claude/verify']) {
+      assert.equal(freshSetupOwner(none, p, '127.0.0.1', '127.0.0.1:7777'), true, p);
+      assert.equal(freshSetupOwner(none, p, '::1', 'localhost:7777'), true, p);
+    }
+  });
+  it('never applies from another address, whatever the headers claim, or for a non-local Host', () => {
+    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', '100.64.0.7', '127.0.0.1:7777'), false);
+    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', '192.168.1.5', 'localhost'), false);
+    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', undefined, 'localhost'), false);
+    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', '127.0.0.1', 'evil.example:7777'), false);
+  });
+  it('never applies once a token or a person exists, even on loopback', () => {
+    assert.equal(freshSetupOwner({ token: TOKEN, people: [] }, '/api/keys', '127.0.0.1', 'localhost'), false);
+    assert.equal(freshSetupOwner({ token: '', people: [{ name: 'ana', hash: 'x' }] as never }, '/api/keys', '127.0.0.1', 'localhost'), false);
+  });
+  it('never covers other protected routes', () => {
+    for (const p of ['/api/owner-grants', '/api/merge-lock/break', '/api/team/mcp', '/api/push/subscribe', '/api/session/x/approve', '/api/keysX', '/api/cloudy']) {
+      assert.equal(freshSetupOwner(none, p, '127.0.0.1', 'localhost'), false, p);
     }
   });
 });

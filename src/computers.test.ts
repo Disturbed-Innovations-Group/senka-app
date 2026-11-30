@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { totalmem } from 'node:os';
-import { budgetNow, checkStats, computersRoute, defaultSsh, parseTailscale, readCheckSettings, serverHosts, setWslMemory, validSsh, wslMemory, wslMemoryBudget, type Run } from './computers.ts';
+import { budgetNow, checkStats, computersRoute, defaultSsh, parseTailscale, reach, readCheckSettings, serverHosts, setWslMemory, TIMED_OUT, validSsh, wslMemory, wslMemoryBudget, type Run } from './computers.ts';
 import { gitBin } from './git-bin.ts';
 
 const here = join(import.meta.dirname, '..');
@@ -315,4 +315,38 @@ test('the server takes session checks only within its places, and the Linux box 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('a silent worker on a Windows PC: a lost connection, a stopped Linux (WSL) and a silent worker are told apart', async () => {
+  // What came back from the owner's second PC on 2026-11-30: ssh worked, curl found nothing on 8080, WSL was Stopped.
+  const pc = (id: string, curl: { code: number; out: string; err: string }, wsl: { code: number; out: string; err: string }) => {
+    const asked: string[] = [];
+    const exec: Run = async (_file, args) => {
+      const command = args[args.length - 1] ?? '';
+      asked.push(command);
+      return command === 'wsl.exe -l -v' ? wsl : curl;
+    };
+    return { asked, go: () => reach({ id, kind: 'pc', ssh: 'aleksandar@100.64.0.20', os: 'windows', port: 8080, ports: [] }, exec) };
+  };
+  const silentCurl = { code: 1, out: '', err: 'Command failed: ssh ...' };
+  const stopped = { code: 0, out: '  NAME STATE VERSION\r\n* Ubuntu-24.04 Stopped 2\r\n'.split('').join('\0'), err: '' };
+  const running = { code: 0, out: '* Ubuntu-24.04 Running 2\r\n', err: '' };
+
+  const off = pc('pc:wsl-off', silentCurl, stopped);
+  const v = await off.go();
+  assert.equal(v.ok, false);
+  assert.equal(v.why, 'aleksandar@100.64.0.20 answers, but its Linux (WSL) is turned off -- the worker on port 8080 runs inside it');
+
+  const crashed = await pc('pc:wsl-on', silentCurl, running).go();
+  assert.match(crashed.why, /^the worker on port 8080 did not answer -- the computer is reachable/);
+
+  const lost = pc('pc:lost', { code: 255, out: '', err: 'ssh: connect to host 100.64.0.20 port 22: Connection timed out' }, stopped);
+  assert.equal((await lost.go()).why, 'cannot reach aleksandar@100.64.0.20 -- the connection failed: ssh: connect to host 100.64.0.20 port 22: Connection timed out');
+  assert.equal(lost.asked.length, 1, 'an unreachable computer is never asked about its Linux');
+
+  const late = await pc('pc:late', { code: TIMED_OUT, out: '', err: 'Command failed: ssh ...' }, stopped).go();
+  assert.match(late.why, /^cannot reach aleksandar@100\.64\.0\.20 -- the connection failed/, 'no answer in time is not a stopped Linux');
+
+  const unmeasured = await pc('pc:no-wsl', silentCurl, { code: 255, out: '', err: 'Connection reset' }).go();
+  assert.match(unmeasured.why, /^the worker on port 8080 did not answer/, 'Linux is called off only when that was measured');
 });

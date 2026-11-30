@@ -69,10 +69,13 @@ export interface Device {
 
 export type Run = (file: string, args: readonly string[], timeoutMs: number) => Promise<{ code: number; out: string; err: string }>;
 
+/** The code `run` gives a command it stopped for taking too long (the `timeout` tool's convention). */
+export const TIMED_OUT = 124;
+
 const run: Run = (file, args, timeoutMs) =>
   new Promise((resolve) => {
     execFile(file, [...args], { timeout: timeoutMs, windowsHide: true, maxBuffer: 4_000_000 }, (error, stdout, stderr) => {
-      const code = error === null ? 0 : typeof (error as { code?: unknown }).code === 'number' ? ((error as { code: number }).code) : 1;
+      const code = error === null ? 0 : (error as { killed?: boolean }).killed === true ? TIMED_OUT : typeof (error as { code?: unknown }).code === 'number' ? ((error as { code: number }).code) : 1;
       resolve({ code, out: String(stdout), err: error !== null && String(stderr).trim() === '' ? error.message : String(stderr) });
     });
   });
@@ -504,6 +507,14 @@ export interface Reach {
 
 const reachCache = new Map<string, { at: number; v: Reach }>();
 
+/** Measured, not guessed: a Windows computer has a WSL distro and none runs. `wsl -l -v` lists without starting one. */
+async function wslStopped(host: string, exec: Run): Promise<boolean> {
+  const r = await exec('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'LogLevel=ERROR', host, 'wsl.exe -l -v'], 15_000);
+  // shortcut: reads WSL's English state words; another Windows language reads as "not measured" and keeps the plain message.
+  const out = r.out.replace(/\0/g, '');
+  return r.code === 0 && /\bStopped\b/.test(out) && !/\bRunning\b/.test(out);
+}
+
 /** Reads each worker's /haves on that computer: one ssh call (none for the Linux box), remembered 25 s. Never asked of a turned-off computer. */
 export async function reach(w: Pick<Worker, 'id' | 'kind' | 'ssh' | 'os' | 'port' | 'ports'>, exec: Run = run, now = Date.now()): Promise<Reach> {
   const hit = reachCache.get(w.id);
@@ -527,7 +538,9 @@ export async function reach(w: Pick<Worker, 'id' | 'kind' | 'ssh' | 'os' | 'port
     // One line per port; a port that does not answer prints an empty line.
     const cmd = ports.map((p) => `${curl} -s -m 4 http://127.0.0.1:${p}/haves?repo=senka`).join(w.os === 'windows' ? ' & echo. & ' : '; echo; ');
     const r = await exec('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'LogLevel=ERROR', w.ssh, cmd], 15_000);
-    if (r.code !== 0 && r.out.trim() === '') why = `ssh to ${w.ssh} failed: ${r.err.trim().slice(0, 200) || `exit ${r.code}`}`;
+    // 255 is ssh's own failure (no route, timeout, key refused) and 124 no answer in time: the computer itself did not answer.
+    // Any other code came from the command over there -- the computer answered, the worker did not.
+    if (r.code === 255 || r.code === TIMED_OUT) why = `cannot reach ${w.ssh} -- the connection failed: ${r.err.trim().slice(0, 200) || `exit ${r.code}`}`;
     const lines = r.out.replace(/\0/g, '').split(/\r?\n/);
     bodies = ports.map((_, i) => lines[i] ?? '');
   }
@@ -540,7 +553,11 @@ export async function reach(w: Pick<Worker, 'id' | 'kind' | 'ssh' | 'os' | 'port
     }
   });
   const silent = ports.filter((_, i) => answers[i]?.machine === '');
-  if (why === '' && silent.length > 0) why = `the worker on port ${silent.join(', ')} did not answer -- the computer is reachable, but nothing there takes checks`;
+  if (why === '' && silent.length > 0) {
+    why = w.kind !== 'linux-box' && w.os === 'windows' && (await wslStopped(w.ssh, exec))
+      ? `${w.ssh} answers, but its Linux (WSL) is turned off -- the worker on port ${silent.join(', ')} runs inside it`
+      : `the worker on port ${silent.join(', ')} did not answer -- the computer is reachable, but nothing there takes checks`;
+  }
   const v: Reach = { ok: silent.length === 0, why: silent.length === 0 ? '' : why, at: new Date(now).toISOString(), busy: answers.filter((a) => a.busy).length, machines: answers.map((a) => a.machine) };
   reachCache.set(w.id, { at: now, v });
   return v;

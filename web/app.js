@@ -7272,9 +7272,12 @@ export function mount(root, host) {
           if (r?.ok !== true || r.done !== next) throw new Error(r?.error || 'the daemon did not confirm the save');
           state.doneWrites.delete(s.id);
           state.doneConfirmed ??= new Map();
-          state.doneConfirmed.set(s.id, { poll: state.railPoll ?? 0, done: next });
-          const current = state.sessions.find((row) => row.id === s.id);
-          if (current) current.done = next;
+          // `also`: the sub-sessions the daemon marked together with this one.
+          for (const id of [s.id, ...(r.also ?? [])]) {
+            state.doneConfirmed.set(id, { poll: state.railPoll ?? 0, done: next });
+            const current = state.sessions.find((row) => row.id === id);
+            if (current) current.done = next;
+          }
         } catch (e) {
           state.doneWrites.set(s.id, String(e?.message || e));
         }

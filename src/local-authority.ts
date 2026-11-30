@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { authorise, hashToken, isOwner, newToken, type AuthConfig, type AuthVerdict } from './auth.ts';
+import { authorise, hashToken, isLocalHost, isLoopback, isOwner, newToken, type AuthConfig, type AuthVerdict } from './auth.ts';
 
 type Headers = Record<string, string | string[] | undefined>;
 
@@ -21,6 +21,21 @@ export function ownerAction(method: string, url: URL, configured: boolean): stri
     || (method === 'GET' && /^\/api\/providers\/[^/]+\/models$/.test(path))
     || (method === 'POST' && (postSettings.has(path) || authorityChange.test(path)));
   return privileged ? `${method} ${path}${url.search}` : null;
+}
+
+// The three groups a fresh install must reach before it can have an owner
+// credential at all: team sign-in, accounts/keys and model settings.
+const setupPath = /^\/api\/(?:cloud\/|accounts\/|keys$|providers(?:$|\/))/;
+
+/**
+ * A machine with no token and no people has exactly one possible owner: the
+ * person at it. Only then, only from the socket's own loopback address (never a
+ * header: a proxy would make every caller look local), and only for setup paths.
+ * The daemon refuses to bind beyond loopback in this state (auth.ts refuseUnsafeBind).
+ */
+export function freshSetupOwner(cfg: AuthConfig, path: string, socketAddress: string | undefined, host: string | string[] | undefined): boolean {
+  return (cfg.token ?? '') === '' && (cfg.people?.length ?? 0) === 0
+    && setupPath.test(path) && isLoopback(socketAddress) && isLocalHost(host);
 }
 
 export function explicitOwner(cfg: AuthConfig, headers: Headers): AuthVerdict {

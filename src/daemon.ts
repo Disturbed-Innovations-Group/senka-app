@@ -43,7 +43,7 @@ import { askBrief, fallbackBrief, type RejectBrief, type RejectInput } from './r
 import { ShortMemo } from './short-memo.ts';
 import { sessionState, reviewPlan, stopKind, isTurnNote, QUIET_MS, pendingPromptOf } from './session-state.ts';
 import { authorise, isOwner, isLoopback, isThisMachine, refuseUnsafeBind, reachableAddresses, type Person } from './auth.ts';
-import { explicitOwner, ownerAction, OWNER_GRANTS_PATH, OwnerGrants } from './local-authority.ts';
+import { explicitOwner, freshSetupOwner, ownerAction, OWNER_GRANTS_PATH, OwnerGrants } from './local-authority.ts';
 import { effectiveRemote, remoteNote } from './peer-process.ts';
 import { boxCredentialFor, boxCredentials, boxDelegateRun, boxEnabled, readCodexLogin, renewCodexLoginIfDue, type BoxDoor, type runBox } from './box-runner.ts';
 import { BoxDoors, boxToolAllowed, doorSummary, readBoxTools } from './box-door.ts';
@@ -14425,7 +14425,8 @@ This request comes from the person's Senka session, where they already confirmed
 
     // An authenticated client has to prove its authority for protected actions.
     // The general loopback identity is still used by ordinary session traffic.
-    if ((action !== null || path === OWNER_GRANTS_PATH) && granted === undefined) {
+    if ((action !== null || path === OWNER_GRANTS_PATH) && granted === undefined
+      && !freshSetupOwner(auth, path, connSocket(req).remoteAddress, req.headers['host'])) {
       const strict = explicitOwner(auth, headers);
       if (!strict.ok) return this.json(res, strict.status, { ok: false, error: strict.reason });
       actor = strict.who;
@@ -17106,14 +17107,26 @@ This request comes from the person's Senka session, where they already confirmed
         }
         const snap = await this.store.load(id).catch(() => null);
         if (snap === null) return this.json(res, 404, { ok: false, error: 'no such session' });
-        await this.store.append(id, {
-          t: 'done',
-          at: new Date().toISOString(),
-          done: b['done'],
-          ...(actor !== 'owner' ? { by: actor } : {}),
-        });
-        this.broadcast(id, { type: 'done', done: b['done'] });
-        return this.json(res, 200, { ok: true, done: b['done'] });
+        // Done takes the whole tree with it (owner, 2026-11-29): no sub-session
+        // stays listed under a finished task. To-do brings back only this one.
+        // The task is written last: a failed write leaves it open, to be clicked again.
+        const also: string[] = [];
+        for (const sid of [...(b['done'] ? descendants(this.parentOf, id) : []), id]) {
+          if (sid !== id) {
+            const kid = await this.store.load(sid);
+            // Gone (an append would make a ghost file), or done already.
+            if (kid === null || kid.done === true) continue;
+            also.push(sid);
+          }
+          await this.store.append(sid, {
+            t: 'done',
+            at: new Date().toISOString(),
+            done: b['done'],
+            ...(actor !== 'owner' ? { by: actor } : {}),
+          });
+          this.broadcast(sid, { type: 'done', done: b['done'] });
+        }
+        return this.json(res, 200, { ok: true, done: b['done'], also });
       }
 
       /** The rail colour label: one of the palette names, or '' to clear it. Stored in the log like `done`. */

@@ -14,6 +14,7 @@ import { ChildQueue, descendants, treeTotals, MAX_RUNNING_CHILDREN } from './sub
 import { wishWithinShare } from './balance.ts';
 import { withParent, type McpRegistry } from './mcp.ts';
 import { Daemon } from './daemon.ts';
+import { Store } from './state.ts';
 import type { Provider, Turn } from './providers.ts';
 
 test('queue: of 10 children at most 8 run, the rest wait and start as slots free', () => {
@@ -215,6 +216,32 @@ async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void
     await new Promise((r) => setTimeout(r, 50));
   }
 }
+
+test('daemon: done on a task marks its whole tree; to-do brings back only the task', async () => {
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-subdone-'));
+  const store = new Store(stateRoot);
+  const open = (title: string, parent?: string) =>
+    store.create(title, stateRoot, [], false, true, true, undefined, undefined, undefined, parent);
+  const task = await open('task');
+  const sub = await open('sub', task);
+  const subSub = await open('sub of sub', sub);
+  const other = await open('other task');
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [holding], system: 'test system' });
+  const { port, close } = await daemon.start();
+  const mark = async (done: boolean) =>
+    (await (await fetch(`http://127.0.0.1:${port}/api/session/${task}/done`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ done }),
+    })).json()) as { also: string[] };
+  const flags = async () => Promise.all([task, sub, subSub, other].map(async (id) => (await store.load(id))?.done === true));
+  try {
+    assert.deepEqual((await mark(true)).also.sort(), [sub, subSub].sort());
+    assert.deepEqual(await flags(), [true, true, true, false]);
+    assert.deepEqual((await mark(false)).also, []);
+    assert.deepEqual(await flags(), [false, true, true, false]);
+  } finally {
+    await close();
+  }
+});
 
 test('daemon: 10 sub-sessions -> 8 run, 2 wait; a freed slot starts the next; Stop ends the tree; delete takes it with the count', async () => {
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-sub-'));
