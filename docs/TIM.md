@@ -1,0 +1,113 @@
+# Senka za tim
+
+Svako ima **svoju Senku na svom računaru**, sa svojim ključevima i pretplatama,
+i vidi samo repoe koje ima kod sebe. Zajednički je samo **Senka Cloud**: nalozi,
+tim, uloge i broj potrošenih tokena po članu.
+
+Iz Senke u Cloud ide samo: ko, koji provajder i model, koliko tokena ulaz/izlaz,
+cena ako je poznata, i kada. **Nikad** prompt, kod, fajl ni naslov sesije — osim
+ako **sam izričito podeliš sesiju**: tada se redigovan transkript ograničene
+veličine čuva za imenovanog kolegu dok ne istekne (7 dana) ili ga ne opozoveš.
+
+## Timske veštine i podeljene sesije
+
+- **Timske veštine** (Settings → Team → *Team skills*): owner ili admin objavi
+  jednu svoju veštinu — **samo `SKILL.md`**, ostali fajlovi iz foldera ne idu
+  (Senka to i kaže). Svaki član je dobija kao veštinu najnižeg prioriteta: ako
+  ima svoju (korisničku, plugin ili repo) istog imena, njegova važi. Sinhronizuje
+  se pri startu, na svakih 15 minuta, na **Sync now** i kad otvoriš Team tab;
+  kopije su u `state/team-skills/<tim>/` i tu se ne piše ručno.
+- **Podeljena sesija** (dugme **share…** u traci grane): izabereš kolegu, napišeš
+  belešku, **Preview** pokaže tačno šta ide (broj zapisa, veličina, koliko tajni
+  je zamenjeno) — tek tada se uključi **Upload**. Pre slanja Senka briše naslov,
+  foldere i putanje (ostaje samo ime fajla), ključeve, i seče izlaz alata na
+  2 KB. Preko 8 MB se odbija („rewind or share a shorter session“) — ništa se ne
+  skraćuje potajno. Vide je samo pošiljalac i primalac, i samo dok su oboje u
+  timu; owner i admini ne. Primalac je otvara read-only (**View**) ili sa
+  **Continue** — nova lokalna sesija u praznom folderu, bez prenetih odobrenja i
+  bez pomeranja u bilo koji repo.
+
+## Uloge
+
+| Uloga | Šta sme |
+|---|---|
+| **Owner** | sve; ne može biti uklonjen ni da ode; jedini pravi admine, menja uloge, predaje tim (**Make owner**) i briše tim (**Delete team**, ukucaj ime) |
+| **Admin** | poziva i uklanja članove (ne admine), vidi potrošnju celog tima; vidi i opoziva samo *member* pozivnice — admin pozivnice su ownerove |
+| **Član** | puna Senka, vidi samo svoju potrošnju i samo svoj mejl; može da ode (**Leave team**) |
+
+U listi članova piše *unverified email* za nalog čiji mejl nije potvrđen — dok je
+„Confirm email“ isključen, adresa je ono što je osoba ukucala.
+
+Pravila su u bazi (`cloud/supabase/migrations/`), ne u Senki: RLS na svakoj
+tabeli, nijedan direktan upis, sve izmene kroz funkcije koje proveravaju ulogu.
+
+## Brojke su samoprijavljene
+
+Svaka Senka prijavljuje tokene poteza koje je sama izmerila. To je dobro za
+pregled ko koliko troši; to nije račun. Alati na pretplati (Claude Code, Codex,
+Gemini CLI) broje tokene po $0 — pretplata se ne plaća po tokenu.
+
+Ako Senka nije prijavljena ili nije u timu, ne šalje ništa i radi kao pre.
+Ako nema interneta, potezi čekaju u `state/cloud-outbox.json` i šalju se kasnije;
+svaki potez ima svoj id, pa se ponovljeno slanje ne broji dvaput.
+
+---
+
+## Za ownera: jednom
+
+1. **Supabase projekat** `senka` (zaseban, ne Stvorio-v) — napravljen 2026-09-29.
+2. **Migracije** — prve dve puštene 2026-09-29/30. **`20261004120000_team_knowledge_share.sql`
+   (timske veštine i podeljene sesije) owner mora da pusti jednom**; dok nije
+   puštena, Team tab piše „Team skills and session sharing need a Senka Cloud
+   update“, a sve ostalo radi kao pre. Ista komanda (lozinka po referenci;
+   direktna adresa baze je samo IPv6, pa ide preko poolera):
+   `supabase db push --db-url "postgresql://postgres.vxzhwyhxwmxewdtzugkp:<lozinka>@aws-1-eu-west-3.pooler.supabase.com:5432/postgres"`
+   **`20261129120000_team_only.sql` (server samo za tim)**: posle nje nalog koji
+   nije ni u jednom timu ne može da osnuje tim niti da koristi red poslova i
+   rasporede; ulaz je samo pozivnica. Pre puštanja proveri da si u Team tabu
+   **owner** svog tima (nalog bez tima bi izgubio i sopstveni red poslova).
+   Prekidač je `public.server_gate.team_only` (migracija ga postavlja na `true`).
+   Lokalni test stack ga otvara u `cloud/supabase/seed.sql`; stack koji se
+   osvežava sa `supabase migration up` umesto `db reset` traži jednom:
+   `update public.server_gate set team_only = false;`. Dokaz na pravoj bazi:
+   `cloud/supabase/tests/team_only.test.sql`.
+3. **Auth podešavanja** (Dashboard → Authentication):
+   - *Sign In / Providers → Email → Confirm email*: **isključiti**. Ugrađeni
+     Supabase mejl šalje samo članovima Supabase organizacije, pa kolega ne bi
+     dobio mejl za potvrdu i ne bi mogao da se prijavi. Pristup timu ionako čuva
+     pozivni kod, ne potvrda mejla.
+   - *Email Templates → Reset Password*: u tekst dodati `Code: {{ .Token }}`.
+     Senka resetuje lozinku **kodom iz mejla**, jer link iz mejla vodi na veb
+     stranu koju Senka nema. Da bi reset stigao kolegama (ne samo članovima
+     organizacije), treba sopstveni SMTP (*Settings → Auth → SMTP*).
+4. **URL i publishable key** su u `DEFAULT_CLOUD` u `src/cloud.ts` (projekat `senka`, `vxzhwyhxwmxewdtzugkp`, eu-west-3). Oba su
+   javna po dizajnu (ključ sme u browser); tako kolegina Senka ne traži nikakvo
+   podešavanje.
+5. U svojoj Senki: Settings → **Team** → Create account → Create team.
+6. **New member code** → pošalji kod kolegi. Kod radi jednom i važi 7 dana.
+
+## Za kolegu
+
+Dupli klik na **`Senka-Setup.cmd`** koji ti owner pošalje — instalira sve
+odjednom. Ceo tok, šta se instalira i šta ostaje tebi: [INSTALL.md](INSTALL.md).
+
+GitHub nalog ti ne treba: Senka se preuzima iz javnog repozitorijuma `Disturbed-Innovations-Group/senka-app`.
+
+Pa, jednom:
+
+1. U novom terminalu: `claude` (prijava na Claude nalog) i `codex login` (ChatGPT nalog).
+2. U Senki, Settings → **Accounts**: tvoji ključevi, ako ih imaš.
+3. Settings → **Team** → Create account (tvoj mejl i lozinka) → **Join** sa kodom.
+
+Zaboravljena lozinka: Team → Forgot password → kod iz mejla → nova lozinka.
+
+## Lokalni test
+
+```
+cd cloud && supabase start        # portovi 556xx, da se ne sudare sa drugim projektima
+SENKA_CLOUD_TEST_URL=http://127.0.0.1:55621 SENKA_CLOUD_TEST_KEY=<anon key> \
+SENKA_CLOUD_TEST_MAIL=http://127.0.0.1:55624 \
+  node --test --experimental-strip-types src/cloud.test.ts src/cloud-daemon.test.ts src/team-share.live.test.ts
+```
+
+Bez tih promenljivih živi testovi se **preskaču i to kažu** — nikad ne prolaze naslepo.

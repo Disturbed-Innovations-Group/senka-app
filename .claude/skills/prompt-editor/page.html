@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="sr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prompt</title>
+<style>
+:root {
+  --bg:#fafaf9; --surface:#fff; --ink:#18181b; --ink-2:#52525b; --ink-3:#8a8a93;
+  --line:#e4e4e7; --accent:#c2410c; --bad:#b91c1c; --warn:#a16207;
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark) {
+  :root:not([data-theme="light"]) {
+    --bg:#0c0c0e; --surface:#151518; --ink:#f4f4f5; --ink-2:#a1a1aa; --ink-3:#71717a;
+    --line:#27272a; --accent:#fb923c; --bad:#f87171; --warn:#facc15;
+  }
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 var(--sans); }
+main { max-width:880px; margin:0 auto; padding:22px 16px 96px; }
+.kicker { color:var(--accent); font-size:12px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+h1 { margin:4px 0 5px; font-size:28px; line-height:1.15; letter-spacing:-.01em; overflow-wrap:anywhere; }
+h2 { margin:26px 0 10px; font-size:13px; letter-spacing:.06em; text-transform:uppercase; color:var(--ink-3); }
+.meta { margin:0 0 18px; color:var(--ink-2); font-size:14px; }
+.summary { margin:0 0 16px; padding:9px 12px; border-left:3px solid var(--accent); color:var(--ink-2); }
+.summary b { display:block; margin-bottom:2px; color:var(--ink-3); font-size:12px; letter-spacing:.04em; text-transform:uppercase; }
+.media-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; margin-bottom:22px; }
+.media-card { min-width:0; overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
+.media-card img,.media-card video { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; background:#09090b; }
+.media-card-body { padding:9px 10px 10px; }
+.media-pills { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:5px; }
+.pill { display:inline-flex; align-items:center; min-height:23px; padding:2px 8px; border:1px solid var(--line); border-radius:999px; background:var(--bg); font:700 12px var(--mono); }
+.type-pill { color:var(--accent); font:700 11px var(--sans); letter-spacing:.04em; text-transform:uppercase; }
+.media-role { color:var(--ink-2); font-size:13px; overflow-wrap:anywhere; }
+.media-source { margin-top:2px; color:var(--ink-3); font-size:12px; }
+.empty { margin:0; color:var(--ink-3); font-size:14px; }
+.warnings { margin:0 0 12px; padding:8px 12px; border-left:3px solid var(--warn); color:var(--ink-2); font-size:14px; }
+.prompt { padding:17px; border:1px solid var(--line); border-radius:10px; background:var(--surface); font-size:17px; line-height:1.72; overflow-wrap:anywhere; white-space:pre-wrap; }
+.prompt .nl { display:block; height:.58em; }
+.prompt .pill { margin:0 2px; vertical-align:baseline; cursor:pointer; }
+.prompt .pill.missing { border-color:var(--bad); color:var(--bad); }
+.prompt .pill img { width:19px; height:19px; margin-right:5px; border-radius:999px; object-fit:cover; vertical-align:-5px; }
+.counter { margin-top:6px; color:var(--ink-3); font-size:13px; text-align:right; font-variant-numeric:tabular-nums; }
+.counter.over { color:var(--bad); font-weight:700; }
+.actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:15px; }
+.actions button { min-width:120px; padding:10px 16px; border:1px solid var(--accent); border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; font:700 15px var(--sans); transition:transform 140ms cubic-bezier(.23,1,.32,1),opacity 140ms ease; }
+.actions button:active { transform:scale(.97); }
+.actions button:disabled { cursor:default; opacity:.55; }
+.actions .state { color:var(--ink-2); font-size:13px; }
+.actions .state.bad { color:var(--bad); }
+.toast { position:fixed; top:12px; left:50%; max-width:90vw; padding:8px 14px; border-radius:7px; background:var(--bad); color:#fff; font-size:14px; transform:translateX(-50%); }
+button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+@media (hover:hover) and (pointer:fine) { .actions button:not(:disabled):hover { opacity:.9; } }
+@media (prefers-reduced-motion:reduce) { .actions button { transition:opacity 120ms ease; } }
+@media print { body { background:#fff; color:#000; } .actions { display:none; } .media-card { break-inside:avoid; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="kicker" id="kicker">Prompt na pregled</div>
+    <h1 id="title">Prompt</h1>
+    <p class="meta" id="meta"></p>
+  </header>
+  <section class="summary" id="summary" hidden></section>
+  <h2>Reference koje idu uz prompt</h2>
+  <section class="media-grid" id="refs"></section>
+  <section class="warnings" id="warnings" hidden></section>
+  <h2>Prompt</h2>
+  <section class="prompt" id="prompt"></section>
+  <div class="counter" id="counter"></div>
+  <div class="actions">
+    <button type="button" id="send">Pošalji</button>
+    <span class="state" id="send-state" aria-live="polite"></span>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var TAG = /@[A-Za-z0-9_]+|#[A-Za-z][A-Za-z0-9_]*|#\d+/g;
+  var FROM = { senka:'Senka', generator:'već u generatoru', copilot:'Stvorio Copilot', person:'iz četa' };
+  var GEN = { image:'slika', video:'video', both:'video' };
+  var data = null;
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) { var node=document.createElement(tag); if(cls)node.className=cls; if(text!==undefined)node.textContent=text; return node; }
+  function toast(message) { var node=el('div','toast',message); document.body.appendChild(node); setTimeout(function(){node.remove();},4000); }
+  function versions() {
+    var list=data&&Array.isArray(data.versions)?data.versions:[];
+    return list.filter(function(v){return v&&typeof v.n==='number'&&typeof v.text==='string';}).sort(function(a,b){return a.n-b.n;});
+  }
+  function currentVersion() {
+    var list=versions(), named=data&&list.find(function(v){return v.n===data.current;});
+    return named||list[list.length-1]||null;
+  }
+  function refs() {
+    return data&&Array.isArray(data.refs)?data.refs.filter(function(r){return r&&typeof r.tag==='string'&&typeof r.url==='string';}):[];
+  }
+  function tagsIn(text) { var out=[],match; TAG.lastIndex=0; while((match=TAG.exec(text)))out.push({tag:match[0],start:match.index,end:match.index+match[0].length}); return out; }
+  function mediaType(ref) {
+    var named=ref&&(ref.type||ref.mediaType||ref.kind);
+    if(named==='video'||named==='image')return named;
+    var url=ref&&typeof ref.url==='string'?ref.url.split(/[?#]/)[0]:'';
+    return /\.(mp4|webm|mov|m4v)$/i.test(url)?'video':'image';
+  }
+  function sourceOf(ref) {
+    if(ref.from==='generator')return 'već izabrano u generatoru';
+    if(ref.from==='stvorio'||ref.from==='element')return 'Stvorio';
+    if(ref.from==='upload')return 'otpremljeno';
+    if(ref.from==='url')return 'link';
+    return ref.from||'referenca';
+  }
+  function when(iso) {
+    var date=new Date(iso); if(isNaN(date.getTime()))return '';
+    try{return date.toLocaleString('sr-Latn-RS',{dateStyle:'short',timeStyle:'short'});}catch(e){return String(iso).slice(0,16).replace('T',' ');}
+  }
+  function sendTarget(d) { return d.generator==='image'||d.generator==='video'?d.generator:'video'; }
+  function sendState() { return data&&data.sendRequest&&typeof data.sendRequest==='object'?data.sendRequest:null; }
+
+  function renderRefs() {
+    var box=$('refs'), list=refs(); box.textContent='';
+    if(!list.length){box.appendChild(el('p','empty','Nema izabranih referenci.'));return;}
+    list.forEach(function(ref){
+      var card=el('article','media-card'); card.id='ref-'+ref.tag.replace(/[^A-Za-z0-9_-]/g,'');
+      var kind=mediaType(ref), media;
+      if(kind==='video'){
+        media=el('video'); media.controls=true; media.muted=true; media.playsInline=true; media.preload='metadata'; if(ref.thumb)media.poster=ref.thumb;
+      }else{
+        media=el('img'); media.alt=ref.role||ref.alt||ref.tag; media.loading='lazy';
+      }
+      media.src=kind==='image'?(ref.thumb||ref.url):ref.url; card.appendChild(media);
+      var body=el('div','media-card-body'), pills=el('div','media-pills');
+      pills.appendChild(el('span','pill',ref.tag));
+      pills.appendChild(el('span','pill type-pill',kind==='video'?'Video':'Slika'));
+      body.appendChild(pills);
+      body.appendChild(el('div','media-role',ref.role||ref.alt||'Referenca za prompt'));
+      body.appendChild(el('div','media-source',sourceOf(ref)));
+      card.appendChild(body); box.appendChild(card);
+    });
+  }
+
+  /* breaks:start */
+  var LONG_LINE=160;
+  function breaksIn(text,tags) {
+    var breaks={},match,BR=/\n|[.!?]([ \t]+)(?=[A-Z#@„"(])/g;
+    while((match=BR.exec(text))){
+      var start=match.index+(match[1]?1:0),end=match.index+match[0].length;
+      if(match[1]){
+        var lineStart=text.lastIndexOf('\n',match.index)+1,lineEnd=text.indexOf('\n',match.index);
+        if((lineEnd<0?text.length:lineEnd)-lineStart<LONG_LINE)continue;
+      }
+      if(!tags.some(function(tag){return start<tag.end&&tag.start<end;}))breaks[start]=end;
+    }
+    return breaks;
+  }
+  /* breaks:end */
+
+  function renderPrompt(text) {
+    var box=$('prompt'), tags=tagsIn(text), byTag={}; box.textContent='';
+    refs().forEach(function(ref){byTag[ref.tag]=ref;});
+    var cuts={0:1}; cuts[text.length]=1;
+    tags.forEach(function(tag){cuts[tag.start]=1;cuts[tag.end]=1;});
+    var breaks=breaksIn(text,tags); Object.keys(breaks).forEach(function(k){cuts[k]=1;cuts[breaks[k]]=1;});
+    var points=Object.keys(cuts).map(Number).sort(function(a,b){return a-b;});
+    for(var i=0;i+1<points.length;i++){
+      var a=points[i],b=points[i+1],tag=tags.find(function(t){return t.start===a&&t.end===b;}),piece;
+      if(breaks[a]===b)piece=el('span','nl');
+      else if(tag){
+        var ref=byTag[tag.tag]; piece=el('span','pill'+(ref?'':' missing')); piece.tabIndex=ref?0:-1;
+        if(ref&&(ref.thumb||ref.url)){var image=el('img');image.src=ref.thumb||ref.url;image.alt='';piece.appendChild(image);}
+        piece.appendChild(document.createTextNode(tag.tag)); piece.title=ref?(ref.role||ref.alt||ref.tag):'nema reference za ovaj tag';
+        if(ref)piece.addEventListener('click',function(r){return function(){var target=$('ref-'+r.tag.replace(/[^A-Za-z0-9_-]/g,''));if(target)target.scrollIntoView({behavior:'smooth',block:'center'});};}(ref));
+      }else piece=el('span','',text.slice(a,b));
+      box.appendChild(piece);
+    }
+    if(!text)box.appendChild(el('span','empty','Još nema prompta za pregled.'));
+  }
+
+  function renderWarnings(text,limit) {
+    var warnings=[],known={},seen={},tags=tagsIn(text),list=refs();
+    list.forEach(function(ref){known[ref.tag]=true;});
+    tags.forEach(function(tag){if(!known[tag.tag]&&!seen[tag.tag]){seen[tag.tag]=true;warnings.push('Tag '+tag.tag+' nema referencu.');}});
+    list.forEach(function(ref){if(!tags.some(function(tag){return tag.tag===ref.tag;}))warnings.push(ref.tag+' nije pomenuta u promptu.');});
+    if(text.length>limit)warnings.push('Prompt ima '+text.length+' znakova, a limit je '+limit+'.');
+    var box=$('warnings'); box.textContent=''; box.hidden=warnings.length===0;
+    warnings.forEach(function(message){box.appendChild(el('div','',message));});
+  }
+
+  function renderAction(d,current) {
+    var button=$('send'), state=$('send-state'), req=sendState();
+    var busy=req&&(req.state==='queued'||req.state==='sending')&&!(Date.now()-Date.parse(req.at)>120000);
+    button.disabled=!current||busy;
+    if(req&&busy)state.textContent='Šaljem v'+req.version+'…';
+    else if(req&&(req.state==='queued'||req.state==='sending')){state.className='state bad';state.textContent='Prethodno slanje nije završeno — pokušaj ponovo.';}
+    else if(req&&req.state==='done'){state.className='state';state.textContent='Poslato v'+req.version+' u '+(GEN[req.generator]||req.generator)+'.';}
+    else if(req&&req.state==='failed'){state.className='state bad';state.textContent='Nije poslato: '+(req.error||'nepoznata greška');}
+    else{state.className='state';state.textContent='Šalje ovaj tekst i upravo prikazane reference.';}
+    button.onclick=function(){
+      if(!current)return;
+      var request={id:'s-'+Math.random().toString(36).slice(2,8),version:current.n,generator:sendTarget(d),at:new Date().toISOString(),state:'queued'};
+      data.sendRequest=request;
+      try{var promise=window.senkaPage.set('sendRequest',request);if(promise&&promise.catch)promise.catch(function(e){toast('Nije poslato: '+e);});}
+      catch(e){toast('Nije poslato: '+e);}
+      renderAction(d,current);
+    };
+  }
+
+  function render() {
+    if(data===null)return;
+    var d=data.draft&&typeof data.draft==='object'?data.draft:{},current=currentVersion(),text=current?current.text:'',limit=typeof d.limit==='number'?d.limit:4000;
+    $('kicker').textContent='Prompt na pregled · '+(GEN[d.generator]||d.generator||'');
+    $('title').textContent=d.folderTitle||'Prompt';
+    document.title=d.folderTitle?'Prompt · '+d.folderTitle:'Prompt';
+    var meta=[]; if(d.eventTitle)meta.push(d.eventTitle); if(d.model)meta.push(d.model); if(current)meta.push('v'+current.n+(current.at?' · '+when(current.at):''));
+    $('meta').textContent=meta.join(' · ');
+    var summary=$('summary'); summary.textContent=''; summary.hidden=!(current&&current.note);
+    if(current&&current.note){summary.appendChild(el('b','','Ukratko'));summary.appendChild(document.createTextNode(current.note));}
+    renderRefs(); renderWarnings(text,limit); renderPrompt(text);
+    $('counter').textContent=text.length+' / '+limit+' znakova'; $('counter').className='counter'+(text.length>limit?' over':'');
+    renderAction(d,current);
+  }
+
+  if(!window.senkaPage){toast('Stranica nema vezu sa Senkom.');return;}
+  window.senkaPage.onChange(function(next){data=next&&typeof next==='object'?next:{};render();});
+})();
+</script>
+</body>
+</html>

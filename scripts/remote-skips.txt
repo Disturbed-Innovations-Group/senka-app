@@ -1,0 +1,46 @@
+# Tests that may SKIP on the Linux heavy worker (`npm run test:remote`), one per
+# line as `<file> :: <test name>`. scripts/run-tests.mjs fails a remote run red
+# (exit 3) when a test skips there and is not named here, because a test that
+# skips itself on Linux inside a file that is not Windows-only runs NOWHERE.
+#
+# Only skips that are not about Windows belong here -- a live test without its
+# key, a tool the worker does not have. A Windows-only test goes to
+# scripts/windows-only-tests.txt instead, so the PC runs it.
+#
+# A real CLI the worker does not have, and the PC proof skipped too (measured
+# 2026-10-09): moving the whole file here took ~148 s off the PC's part and
+# lost nothing that ran anywhere (2026-10-10).
+src/tiers.test.ts :: the REAL codex still reports a rejected native write on stderr the way codexTurnedAway reads it
+#
+# Live tests: they need a real cloud / Supabase / gateway and its keys, which
+# neither the worker nor the PC proof has -- they skip on both, as before.
+src/cloud-daemon.test.ts :: a colleague with their own token cannot touch this Senka’s team account
+src/cloud-daemon.test.ts :: a priced turn reaches the team report
+src/cloud-email-invite.live.test.ts :: joining a team by email, against a real Supabase
+src/cloud-results.live.test.ts :: finished cloud jobs become desktop sessions, against a real Supabase
+src/cloud-results.live.test.ts :: live cloud reachable (cloud results)
+src/cloud-schedules.live.test.ts :: cloud schedules, as the owner, against a real Supabase
+src/cloud-schedules.live.test.ts :: live cloud reachable (cloud schedules)
+src/cloud-schedules.test.ts :: cloud schedule planner (SQL)
+src/cloud-setup.live.test.ts :: live cloud reachable (cloud setup)
+src/cloud-setup.live.test.ts :: set up cloud worker, against a real Supabase
+src/cloud-setup.live.test.ts :: set up cloud worker on a server over ssh, against a real Supabase
+src/cloud-usage-import.live.test.ts :: cloud spend reaches the team report, against a real Supabase
+src/cloud-usage-import.live.test.ts :: live cloud reachable (cloud usage import)
+src/cloud.test.ts :: a team, end to end, against a real Supabase
+src/cloud.test.ts :: the gaps closed on 2026-09-30, against a real Supabase
+src/cloud.test.ts :: email-bound invites, against a real Supabase
+src/desktop-jobs.live.test.ts :: a present desktop gets first pick; the cloud is not starved
+src/desktop-jobs.live.test.ts :: live cloud reachable (desktop jobs)
+src/github-gateway.live.test.ts :: @senka on a PR, through the served gateway and the real board
+src/github-gateway.live.test.ts :: live gateway reachable
+src/hub-access.live.test.ts :: live cloud reachable (hub access)
+src/hub-access.live.test.ts :: server access per member, against a real Supabase
+src/job-board.live.test.ts :: job board, against a real Supabase
+src/job-board.live.test.ts :: live cloud reachable (job board)
+src/pages-online.live.test.ts :: pages online, live
+src/team-share.live.test.ts :: client + sync + routes, against a real Supabase
+src/team-share.live.test.ts :: live cloud reachable
+src/team-share.live.test.ts :: team skills and session shares, against a real Supabase
+src/cloud-sign-in.live.test.ts :: two doors, one account, against a real Supabase
+src/stvorio-team-join.live.test.ts :: a colleague in the owner's Stvorio team joins the Senka team on Stvorio sign-in, end to end

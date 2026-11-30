@@ -1,0 +1,48 @@
+{
+  "name": "senka-app",
+  "version": "0.1.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "description": "Senka in its own window",
+  "main": "main.js",
+  "scripts": {
+    "icon": "node make-icon.mjs",
+    "start": "npm run icon && electron .",
+    "build": "npm run icon && electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.disturbedmedia.senka",
+    "productName": "Senka",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "chat-preload.js",
+      "icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Senka"
+    }
+  }
+}

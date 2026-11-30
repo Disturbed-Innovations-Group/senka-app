@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "product": "Stvorio",
+  "mcpServer": "stvorio",
+  "url": "https://gkaphrfttecamzkjcxjy.supabase.co/functions/v1/copilot-agent-bridge",
+  "key": "${STVORIO_MCP_KEY_PROD}",
+  "label": "Senka (desktop)",
+  "pages": {
+    "image": "https://www.stvorio.com/image-generator/{folder}",
+    "video": "https://www.stvorio.com/video-generator/{folder}",
+    "model": "https://www.stvorio.com/model-generator/{folder}",
+    "audio": "https://www.stvorio.com/audio-generator/{folder}",
+    "storyboard": "https://www.stvorio.com/storyboard/{folder}"
+  }
+}

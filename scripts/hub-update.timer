@@ -1,0 +1,12 @@
+# Installed by scripts/hub-deploy.sh. Once a day, at night; Persistent runs a
+# missed one after the server comes back.
+[Unit]
+Description=Senka hub: daily Claude Code and Codex update
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

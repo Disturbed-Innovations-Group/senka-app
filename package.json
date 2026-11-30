@@ -1,0 +1,27 @@
+{
+  "name": "senka",
+  "version": "0.1.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "description": "Provider-agnostic orchestration daemon: the system is the authority, models are interchangeable workers underneath it.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile .tsbuildinfo",
+    "test": "node --test --test-concurrency=6 --test-timeout=600000 --experimental-strip-types --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/failed-files-reporter.mjs --test-reporter-destination=stdout \"src/**/*.test.ts\"",
+    "test:rerun": "node --test --test-concurrency=1 --test-timeout=600000 --experimental-strip-types --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/failed-files-reporter.mjs --test-reporter-destination=stdout",
+    "test:files": "node scripts/check.mjs",
+    "test:remote": "node scripts/run-tests.mjs remote",
+    "test:windows": "node scripts/run-tests.mjs windows",
+    "test:windows:split": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-windows.ps1",
+    "dev": "node --experimental-strip-types src/daemon.ts"
+  },
+  "dependencies": {
+    "typescript": "^5.8.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}

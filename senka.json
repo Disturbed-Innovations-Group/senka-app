@@ -1,0 +1,6 @@
+{
+  "_comment": "Senka's description of this repository (src/repo-profile.ts). Senka itself has no website: production is main, and 'live' is the running daemon on that commit.",
+  "integration": "development",
+  "production": "main",
+  "sites": []
+}

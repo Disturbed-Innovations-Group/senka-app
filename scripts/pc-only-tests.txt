@@ -1,0 +1,29 @@
+# Windows-only test files that need the OWNER'S PC itself, not just Windows:
+# its interactive desktop (screenshots), its real ~/.claude hooks and tools,
+# the Obsidian vault, ~/.claude/TODO.md, secrets.ps1, ffmpeg.
+# `npm run test:windows:split` (scripts/test-windows.ps1) ALWAYS runs these
+# here, side by side with the rest of the Windows half on the second PC.
+#
+# Measured 2026-10-15: on the second PC these 17 skipped (44 tests) or failed
+# (4 tests: desktop screenshots over ssh, the real hook set); the other 34
+# Windows-only files ran there green. Every line must also be in
+# scripts/windows-only-tests.txt (src/run-tests.test.ts holds that).
+# A file moved OFF this list must first run green and skip-free on the second PC.
+src/adopt-hook-gate.test.ts
+src/auto-merge.test.ts
+src/check-budget.test.ts
+src/commit-gate.test.ts
+src/desktop-auto.test.ts
+src/desktop.test.ts
+src/knowledge.test.ts
+src/launcher-keys.test.ts
+src/live-follow.test.ts
+src/media.test.ts
+src/merge-e2e.test.ts
+src/no-hardcoded-repo.test.ts
+src/proof-flaky-rerun.test.ts
+src/proof-reuse-loop.test.ts
+src/proof-reuse.test.ts
+src/review-gate-merge.test.ts
+src/todo-real-file.test.ts
+src/vault-notes.test.ts

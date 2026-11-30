@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Senka</title>
+<!--
+  The mark, as a file rather than a data: URI, so the tab, the header and the
+  extension all reference ONE drawing. Three inline copies of a logo drift, and
+  the one nobody looks at is the one that stays wrong.
+
+  The supplied artwork, not a redrawing of it. It is white on transparent, so
+  it reads on the dark tab strips these browsers use and on a light one it
+  simply goes faint rather than disappearing -- the tradeoff a single-colour
+  mark makes, and the one the artwork itself already makes.
+
+  The 64px copy for the tab: a browser handed the 512px file resamples it down
+  to 16 and turns it to mud.
+-->
+<link rel="icon" href="/senka-64.png" type="image/png" sizes="64x64">
+<link rel="apple-touch-icon" href="/senka.png">
+<!-- A home-screen APP rather than a bookmark on every iOS setting: iOS
+     delivers Web Push only to that (see web/push.js). -->
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Senka">
+<!-- Bricolage Grotesque for the brand and headings (Atelier, 2026-10-05). The
+     interface and the conversation read in the editor's own faces -- Segoe UI
+     and Consolas, system fonts (owner, 2026-10-15) -- so nothing else is
+     fetched; offline, or blocked, the stylesheet's fallbacks take over. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600&display=swap">
+<link rel="stylesheet" href="/app.css">
+<style>
+  html, body { height: 100%; margin: 0; }
+  /*
+   * 100dvh, not 100vh: on a phone 100vh is measured behind the browser's
+   * address bar, so the layout is taller than the visible window and the
+   * whole page -- header included -- slides up and down as the bar shows
+   * and hides (owner, 2026-10-01: "pomera nam se, nije fiksirano"). The
+   * dynamic unit tracks the bar instead. Overflow hidden for the same
+   * reason: the only scroller on the page is the conversation log, so a
+   * touch drag anywhere else cannot move the chrome. Desktop is untouched:
+   * dvh equals vh where no bar ever appears.
+   */
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  body { background: #0b0a09; }
+  @media (prefers-color-scheme: light) { body { background: #fbfaf8; } }
+  #root { height: 100dvh; }
+  /* Older engines without dvh still get a full-height page. */
+  @supports not (height: 100dvh) { #root { height: 100vh; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module">
+import { mount } from '/app.js';
+import { load, save, applyAppearance } from '/settings.js';
+import { openSettings } from '/settings-ui.js';
+
+/**
+ * The browser host. Everything it supplies is a transport detail: how to reach
+ * the daemon and how to follow its event stream. It decides nothing.
+ */
+/**
+ * The token, when this page is served to another machine.
+ *
+ * Taken from `?token=` on first load and kept in this browser, so the link is
+ * pasted once rather than every time. It is immediately stripped from the
+ * address bar: a URL sits in history, in screenshots, and in whatever the
+ * phone's browser syncs to the cloud.
+ *
+ * On loopback the daemon needs no token, so this stays empty and nothing
+ * changes for the owner working on this machine.
+ */
+let token = (() => {
+  const here = new URL(location.href);
+  const fromUrl = here.searchParams.get('token');
+  if (fromUrl !== null && fromUrl !== '') {
+    try {
+      localStorage.setItem('fo-token', fromUrl);
+    } catch {
+      // A private window keeps it for this page only, which still works.
+    }
+    here.searchParams.delete('token');
+    history.replaceState(null, '', here.toString());
+    return fromUrl;
+  }
+  try {
+    return localStorage.getItem('fo-token') ?? '';
+  } catch {
+    return '';
+  }
+})();
+
+/**
+ * Ask for the token, instead of showing the daemon's 401.
+ *
+ * Measured 2026-09-19: the owner opened the address without a token, got
+ * `{"error":"this daemon needs a token: Authorization: Bearer <token>"}`, and
+ * reported it as "error, something about bearer taken, whatever that is". That
+ * is a correct answer to the wrong audience -- HTTP vocabulary, in English, for
+ * someone who wanted to open a page on their phone.
+ *
+ * Worse, the instruction that produced it ("paste the link with ?token=") led
+ * to the token being sent back in a chat message, in the clear. A screen that
+ * takes the value locally removes the reason to move it around at all.
+ */
+function askForToken(reason) {
+  const root = document.getElementById('root');
+  root.innerHTML = `
+    <div class="fo-gate">
+      <div class="fo-gate-card">
+        <h1>Senka</h1>
+        <p class="fo-gate-why">${reason}</p>
+        <label for="fo-tok">Paste the access token</label>
+        <input id="fo-tok" type="password" autocomplete="off" autocapitalize="off"
+               autocorrect="off" spellcheck="false" placeholder="the value you set as FABLE_TOKEN">
+        <button id="fo-tok-go" type="button">Connect</button>
+        <p class="fo-gate-hint">
+          It is stored in this browser only, and never appears in the address bar.
+          On the machine running the daemon you do not need one.
+        </p>
+      </div>
+    </div>`;
+
+  const input = root.querySelector('#fo-tok');
+  const go = () => {
+    // Trimmed: a value copied from a terminal or a chat almost always carries a
+    // trailing space or newline, and an invisible character is the worst
+    // possible reason for a 403.
+    const v = input.value.trim();
+    if (v === '') return;
+    try {
+      localStorage.setItem('fo-token', v);
+    } catch {
+      // Private window: kept for this page only, which still works.
+    }
+    token = v;
+    location.reload();
+  };
+
+  root.querySelector('#fo-tok-go').onclick = go;
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') go();
+  };
+  input.focus();
+}
+
+/**
+ * Is this token actually accepted, before the app is built around it?
+ *
+ * Checking first turns "the page loaded and then everything failed" into one
+ * clear question. It costs one request.
+ */
+const probe = await fetch('/api/status', {
+  headers: token === '' ? {} : { authorization: `Bearer ${token}` },
+}).catch(() => null);
+
+if (probe === null) {
+  document.getElementById('root').innerHTML =
+    '<div class="fo-gate"><div class="fo-gate-card"><h1>Senka</h1>' +
+    '<p class="fo-gate-why">Cannot reach the daemon at all. Is it running?</p></div></div>';
+} else if (probe.status === 401) {
+  askForToken('This machine needs an access token.');
+} else if (probe.status === 403) {
+  // The stored value is wrong. Clearing it prevents a loop where the same bad
+  // token is retried on every load.
+  try {
+    localStorage.removeItem('fo-token');
+  } catch {
+    /* nothing to clear */
+  }
+  askForToken('That token was not accepted. Check for a stray space, and try again.');
+} else {
+  mount(document.getElementById('root'), {
+    // Injected rather than imported by app.js: the editor panel inlines that
+    // file into a webview where a remote ES import is refused, so an import
+    // there would work in the browser and blank the panel.
+    settings: { load, save, applyAppearance, open: openSettings },
+  async api(path, init) {
+    const opts = { ...init };
+    // A raw body (audio) must not be JSON-encoded or given a JSON content type.
+    if (init?.raw !== true) {
+      opts.headers = { 'content-type': 'application/json', ...(init?.headers ?? {}) };
+    }
+    if (token !== '') {
+      opts.headers = { ...(opts.headers ?? {}), authorization: `Bearer ${token}` };
+    }
+    delete opts.raw;
+    const res = await fetch(path, opts);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      // The status says the daemon ANSWERED: a refused send was not stored (app.js send).
+      // `field` names the form field a refusal is about (a Playbook's form), `alreadyAnswered` a rail reply that lost the race.
+      throw Object.assign(new Error(body.error ?? `${path} -> ${res.status}`), {
+        status: res.status,
+        ...(typeof body.field === 'string' ? { field: body.field } : {}),
+        ...(body.alreadyAnswered === true ? { alreadyAnswered: true } : {}),
+      });
+    }
+    return res.json();
+  },
+
+  // Bytes, with the token: an image tag's own request sends none, so off this machine a
+  // pasted image came back 401 and showed as nothing.
+  async blob(path) {
+    const res = await fetch(path, token === '' ? {} : { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `${path} -> ${res.status}`);
+    }
+    return res.blob();
+  },
+
+  listen(sessionId, onEvent) {
+    // EventSource cannot set a header, so the stream -- and only the stream --
+    // takes the token in the query string. The daemon accepts it there for this
+    // one path for exactly that reason.
+    const q = token === '' ? '' : `?token=${encodeURIComponent(token)}`;
+    const es = new EventSource(`/api/session/${sessionId}/events${q}`);
+    es.onmessage = (e) => {
+      try {
+        onEvent(JSON.parse(e.data));
+      } catch {
+        // A malformed frame is skipped rather than killing the stream.
+      }
+    };
+    return es;
+  },
+  });
+
+  // The detached preview window (app.js livePreview) is the same page showing
+  // only the preview: none of the bars below belong in it.
+  const detachedPreview = new URL(location.href).searchParams.get('preview') === 'detached';
+  if (!detachedPreview) {
+  // Notifications to the phone when Senka stops to ask (web/push.js). After
+  // mount, and never able to break it: a failure here is a missing bar.
+  import('/push.js')
+    .then((m) => m.setupPush(token))
+    .catch((e) => console.warn('push: not set up', e));
+  // Published pages list (web/pages-ui.js), same terms as push.
+  import('/pages-ui.js')
+    .then((m) => m.setupPages(token))
+    .catch((e) => console.warn('pages: not set up', e));
+
+  // Voice out and Conversation mode (web/voice.js) -- read aloud + hands-free
+  // looping. Same reason as push.js: it needs the token this scope holds and
+  // nothing app.js has, so it is its own module loaded beside it rather than
+  // imported by it (app.js stays at zero imports for the editor-panel inline).
+  import('/voice.js')
+    .then((m) => m.mount(document.getElementById('root'), { token }))
+    .catch((e) => console.warn('voice: not set up', e));
+  // Background processes (web/procs.js): owner only, same rule as push.
+  import('/procs.js')
+    .then((m) => m.setupProcs(token))
+    .catch((e) => console.warn('procs: not set up', e));
+  // The guided first entry (web/onboarding.js): three steps, once per browser.
+  import('/onboarding.js')
+    .then((m) => m.setupOnboarding(token))
+    .catch((e) => console.warn('onboarding: not set up', e));
+  }
+}
+</script>
+</body>
+</html>

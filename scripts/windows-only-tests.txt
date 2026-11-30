@@ -1,0 +1,78 @@
+# Test files that need Windows: PowerShell, cmd quoting, Windows paths and 8.3
+# names, taskkill process trees, the owner's hooks. They run on the PC as
+# `npm run test:windows`; every OTHER test file runs on the Linux heavy worker
+# as `npm run test:remote` (scripts/run-tests.mjs).
+#
+# Measured 2026-10-09 on senka-heavy (Node 24.21, Linux, 16 cores): the whole
+# suite in 120 s; exactly these 23 files failed there (49 tests) and nothing
+# else -- plus cli-step-async, whose kill-before-reject timing is the Windows
+# taskkill path and raced on Linux in one run of three. A file listed here that
+# later passes on Linux can leave the list; a file that starts needing Windows
+# must be added -- the remote run fails red until it is, never silently.
+#
+# Second group, same day: files that PASS on Linux only because their Windows
+# tests skip themselves there (DPAPI, the desktop, the launcher, PowerShell
+# hooks, cmd /c, the owner's real folders, real ffmpeg / codex). Found by the
+# skip guard in scripts/run-tests.mjs, not by reading -- discovery.test.ts takes
+# a Linux branch instead of skipping, so it is here by reading.
+src/adopt-hook-gate.test.ts
+src/agy-gate-media.test.ts
+src/agy.test.ts
+src/auto-merge.test.ts
+src/background.test.ts
+src/box-codex-renew.test.ts
+src/branch-truth.test.ts
+src/browser-daemon.test.ts
+src/browser.test.ts
+src/cli-step-async.test.ts
+src/commit-gate.test.ts
+src/composer-branch.test.ts
+src/desktop-auto.test.ts
+src/desktop.test.ts
+src/diagnostics.test.ts
+src/dictation-key.test.ts
+src/discovery.test.ts
+src/jobq.test.ts
+src/keys-e2e.test.ts
+src/keys-keyfile.test.ts
+src/keys.test.ts
+src/kimi-media.test.ts
+src/knowledge.test.ts
+src/launcher-ctrl-c.test.ts
+src/launcher-gate.test.ts
+src/launcher-keys.test.ts
+src/live-follow.test.ts
+src/mcp-roster.test.ts
+src/mcp.test.ts
+src/media.test.ts
+src/merge-e2e.test.ts
+src/merge-progress.test.ts
+src/merge-resolve.test.ts
+src/no-hardcoded-repo.test.ts
+src/peer-process.test.ts
+src/plan-mode.test.ts
+src/policy.test.ts
+src/check-budget.test.ts
+src/proof-affected.test.ts
+src/proof-flaky-rerun.test.ts
+src/proof-remote.test.ts
+src/proof-gate.test.ts
+src/proof-reuse-loop.test.ts
+src/proof-reuse.test.ts
+src/recent-repos.test.ts
+src/seed-knowledge.test.ts
+src/shell.test.ts
+src/ship-push.test.ts
+src/ship-no-remote.test.ts
+src/ship-origin.test.ts
+src/merge-waiting-route.test.ts
+src/strip-meta.test.ts
+src/todo-real-file.test.ts
+src/vault-notes-daemon.test.ts
+src/vault-notes.test.ts
+src/worker-env.test.ts
+src/worker-priority-windows.test.ts
+src/worker-rpc.test.ts
+src/review-gate-merge.test.ts
+src/ship-deletion-approval.test.ts
+src/safe-mode.test.ts

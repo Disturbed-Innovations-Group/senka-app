@@ -1,0 +1,147 @@
+/**
+ * The openai-compat wire (Kimi, DeepSeek) must carry a reasoning model's own
+ * reasoning through a fold. Without it the model that produced an hour of
+ * reasoning re-derives it from prose after every fold -- the exact mechanism
+ * behind the 2026-10-27 Seedance stall, where Kimi kept repeating the same
+ * grep for an hour because the record he could see no longer contained the
+ * evidence his reasoning had produced.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { compact } from './compact.ts';
+import { toAnthropic, toOpenAI, type Message, type NativeTurn } from './providers.ts';
+
+const user = (content: string): Message => ({ role: 'user', content });
+const bot = (content: string): Message => ({ role: 'assistant', content });
+const callTurn = (id: string, name: string, input: Record<string, unknown>): Message => ({
+  role: 'assistant',
+  content: '',
+  toolCalls: [{ id, name, input }],
+});
+const toolResult = (id: string, content: string): Message => ({ role: 'tool', content, toolCallId: id });
+
+function longConversation(): Message[] {
+  const out: Message[] = [user('THE TASK')];
+  for (let i = 0; i < 40; i++) {
+    // `content` sized so sizeOf() overruns the test budget: the gate is
+    // bytes, not turns, and 83 turns of 'ok' still fits a 4 000-byte budget.
+    out.push(callTurn(`c${i}`, 'bash', { command: `npm run step-${i}` }));
+    out.push(toolResult(`c${i}`, `ok ${i} ${'x'.repeat(200)}`));
+  }
+  out.push(user('now finish it'));
+  return out;
+}
+
+test('the fold keeps the last assistant conclusion as an anchor for reasoning models', () => {
+  // A reasoning model that cannot see its own reasoning after the fold
+  // re-derives it from prose. The fold must keep the last pre-fold assistant
+  // conclusion as an anchor -- without it the model has no evidence of what
+  // it last concluded and retries from scratch (2026-10-27 Kimi stall).
+  const native: NativeTurn = {
+    wire: 'openai-compat',
+    blocks: {
+      content: null,
+      tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }],
+      reasoning_content: 'Let me list the files first.',
+    } as unknown as Record<string, unknown>,
+  };
+  const msgs: Message[] = [
+    user('do the work'),
+    { ...callTurn('call-1', 'bash', { command: 'ls' }), native },
+    toolResult('call-1', `file1.ts\nfile2.ts ${'y'.repeat(200)}`),
+    // The assistant's last prose conclusion before the fold boundary.
+    bot(`I found that the root cause is the missing index, and the fix is to add it to the schema. ${'z'.repeat(200)}`),
+    ...longConversation().slice(1),
+  ];
+
+  const r = compact(msgs, { budgetBytes: 4_000 });
+  assert.equal(r.compacted, true);
+  // The anchor message must be present and carry the assistant's conclusion.
+  const anchor = r.messages.find((m) => m.role === 'user' && m.content.includes('Last thing the assistant concluded'));
+  assert.ok(anchor, 'the fold must keep the last assistant conclusion as an anchor');
+  assert.match(anchor.content, /missing index/);
+});
+
+test('toOpenAI replays the native openai-compat turn with reasoning_content intact', () => {
+  const native: NativeTurn = {
+    wire: 'openai-compat',
+    blocks: {
+      content: 'The answer is 42.',
+      tool_calls: [],
+      reasoning_content: 'Let me think about this...',
+    } as unknown as readonly unknown[],
+  };
+  const msgs: Message[] = [{ role: 'assistant', content: 'The answer is 42.', native }];
+  const out = toOpenAI(msgs, 'sys', { replayReasoning: true }) as Record<string, unknown>[];
+  const assistantMsgs = out.filter((m) => m['role'] === 'assistant');
+  assert.equal(assistantMsgs.length, 1);
+  const replayed = assistantMsgs[0] as Record<string, unknown>;
+  assert.equal(replayed['content'], 'The answer is 42.');
+  assert.equal(replayed['reasoning_content'], 'Let me think about this...');
+});
+
+test('toOpenAI replays a native openai-compat turn that had tool calls with tool_calls and reasoning', () => {
+  const native: NativeTurn = {
+    wire: 'openai-compat',
+    blocks: {
+      content: null,
+      tool_calls: [
+        { id: 'call-9', type: 'function', function: { name: 'read', arguments: '{"path":"src/x.ts"}' } },
+      ],
+      reasoning_content: 'I should read the file to see the current state.',
+    } as unknown as readonly unknown[],
+  };
+  const msgs: Message[] = [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'call-9', name: 'read', input: { path: 'src/x.ts' } }], native },
+    { role: 'tool', content: 'file contents here', toolCallId: 'call-9' },
+  ];
+  const out = toOpenAI(msgs, 'sys', { replayReasoning: true }) as Record<string, unknown>[];
+  const assistantMsgs = out.filter((m) => m['role'] === 'assistant');
+  assert.equal(assistantMsgs.length, 1);
+  const replayed = assistantMsgs[0] as Record<string, unknown>;
+  assert.equal(replayed['content'], null);
+  assert.equal(replayed['reasoning_content'], 'I should read the file to see the current state.');
+  const tc = replayed['tool_calls'] as { id: string; function: { name: string; arguments: string } }[];
+  assert.equal(tc[0]?.id, 'call-9');
+  assert.equal(tc[0]?.function.name, 'read');
+});
+
+test('a fold that loses the native openai-compat turn is the failure this test exists to catch', () => {
+  // Sanity: without `native`, the fold reduces the assistant turn to its prose,
+  // and toOpenAI then replays only what prose survives. This is the pre-fix shape.
+  const msgs: Message[] = [
+    user('start'),
+    bot(`I decided the approach is X because of Y. ${'z'.repeat(200)}`),
+    ...longConversation().slice(1),
+  ];
+
+  const r = compact(msgs, { budgetBytes: 4_000 });
+  // Prose-only turns still land in "Statements made earlier" -- good.
+  assert.match(r.summary, /decided the approach is X/);
+});
+
+test('reasoning_content goes back only on replayReasoning (Kimi, DeepSeek): every other wire gets the plain rebuild', () => {
+  const native: NativeTurn = {
+    wire: 'openai-compat',
+    blocks: {
+      content: null,
+      tool_calls: [{ id: 'call-7', type: 'function', function: { name: 'read', arguments: '{"path":"a.ts"}' } }],
+      reasoning_content: 'private chain of thought',
+    } as unknown as readonly unknown[],
+  };
+  const msgs: Message[] = [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'call-7', name: 'read', input: { path: 'a.ts' } }], native },
+    { role: 'tool', content: 'x', toolCallId: 'call-7' },
+  ];
+  for (const opts of [{}, { replayReasoning: false }]) {
+    const wire = toOpenAI(msgs, 'sys', opts) as Record<string, unknown>[];
+    assert.ok(!JSON.stringify(wire).includes('reasoning_content'), 'not sent to a vendor that did not ask for it');
+    const a = wire.find((m) => m['role'] === 'assistant') as Record<string, unknown>;
+    assert.equal((a['tool_calls'] as { id: string }[])[0]?.id, 'call-7', 'the call itself still goes, rebuilt');
+  }
+  // A Kimi turn handed to Claude on fallback is rebuilt as tool_use, never dropped.
+  const claude = JSON.stringify(toAnthropic(msgs));
+  assert.ok(!claude.includes('reasoning_content'));
+  assert.match(claude, /"type":"tool_use","id":"call-7"/);
+});

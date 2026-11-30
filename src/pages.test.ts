@@ -1,0 +1,487 @@
+/**
+ * Published pages: the store, the Markdown converter, the policy, and the
+ * HTTP surface against a real running daemon.
+ *
+ * The header test asserts LITERAL strings, not the exported constant: a test
+ * that compared PAGE_HEADERS with itself would pass the day someone added
+ * `allow-same-origin` -- the one change that hands a model-written page the
+ * owner's token.
+ */
+
+import { strict as assert } from 'node:assert';
+import { mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+
+import { Daemon } from './daemon.ts';
+import { decide, type PolicyContext } from './policy.ts';
+import { invite, markOwner } from './people.ts';
+import { DATA_MAX_BYTES, PAGE_MAX_BYTES, PageStore, answerPageCall, markdownToHtml, pageTools, withClient } from './pages.ts';
+
+const temps: string[] = [];
+const closers: (() => Promise<void>)[] = [];
+
+async function temp(): Promise<string> {
+  const d = await mkdtemp(join(tmpdir(), 'senka-pages-'));
+  temps.push(d);
+  return d;
+}
+
+afterEach(async () => {
+  for (const c of closers.splice(0)) await c();
+  for (const d of temps.splice(0)) await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+async function boot(opts: { bind?: string; token?: string } = {}): Promise<{ base: string; stateRoot: string; store: PageStore }> {
+  const stateRoot = await temp();
+  return bootAt(stateRoot, opts);
+}
+
+async function bootAt(stateRoot: string, opts: { bind?: string; token?: string } = {}): Promise<{ base: string; stateRoot: string; store: PageStore }> {
+  const d = new Daemon({
+    port: 0,
+    stateRoot,
+    system: 't',
+    providers: [],
+    ...(opts.bind !== undefined ? { bind: opts.bind } : {}),
+    ...(opts.token !== undefined ? { token: opts.token } : {}),
+  });
+  const up = await d.start();
+  closers.push(up.close);
+  return { base: `http://${opts.bind ?? '127.0.0.1'}:${String(up.port)}`, stateRoot, store: new PageStore(join(stateRoot, 'pages')) };
+}
+
+function lanAddress(): string | undefined {
+  return Object.values(networkInterfaces())
+    .flat()
+    .find((i) => i !== undefined && i.family === 'IPv4' && !i.internal)?.address;
+}
+
+const owner = { actor: 'owner', session: 's-1' };
+
+// ------------------------------------------------------------------ markdown
+
+describe('markdownToHtml', () => {
+  it('renders headings, emphasis, code, links and escapes HTML', () => {
+    const h = markdownToHtml('# Title\n\nSome **bold** and *it* and `a<b>` and [x](https://e.com/?a=1&b=2).\n\n<script>alert(1)</script>');
+    assert.match(h, /<h1>Title<\/h1>/);
+    assert.match(h, /<strong>bold<\/strong>/);
+    assert.match(h, /<em>it<\/em>/);
+    assert.match(h, /<code>a&lt;b&gt;<\/code>/);
+    assert.match(h, /<a href="https:\/\/e\.com\/\?a=1&amp;b=2">x<\/a>/);
+    assert.doesNotMatch(h, /<script>/);
+    assert.match(h, /&lt;script&gt;/);
+  });
+
+  it('drops javascript: links', () => {
+    const h = markdownToHtml('[click](javascript:alert(1))');
+    assert.doesNotMatch(h, /href="javascript/i);
+  });
+
+  it('renders lists, task lists, nested lists and ordered starts', () => {
+    const h = markdownToHtml('- one\n- [x] done\n- [ ] open\n  - nested\n\n3. c\n4. d');
+    assert.match(h, /<ul>\n<li>one<\/li>/);
+    assert.match(h, /<li class="task"><input type="checkbox" disabled checked> done<\/li>/);
+    assert.match(h, /<li class="task"><input type="checkbox" disabled> open\n<ul>\n<li>nested<\/li>\n<\/ul><\/li>/);
+    assert.match(h, /<ol start="3">\n<li>c<\/li>\n<li>d<\/li>\n<\/ol>/);
+  });
+
+  it('renders fenced code verbatim and escaped', () => {
+    const h = markdownToHtml('```ts\nconst a = 1 < 2 && **x**;\n```');
+    assert.equal(h, '<pre><code class="language-ts">const a = 1 &lt; 2 &amp;&amp; **x**;</code></pre>');
+  });
+
+  it('renders tables with alignment', () => {
+    const h = markdownToHtml('| Task | Who |\n|:-----|---:|\n| a | Ana |\n| b | Marko |');
+    assert.match(h, /<thead><tr><th style="text-align:left">Task<\/th><th style="text-align:right">Who<\/th><\/tr><\/thead>/);
+    assert.match(h, /<tr><td style="text-align:left">b<\/td><td style="text-align:right">Marko<\/td><\/tr>/);
+  });
+
+  it('renders quotes, rules and paragraphs', () => {
+    const h = markdownToHtml('> quoted\n\n---\n\nline one\nline two');
+    assert.match(h, /<blockquote>\n<p>quoted<\/p>\n<\/blockquote>/);
+    assert.match(h, /<hr>/);
+    assert.match(h, /<p>line one\nline two<\/p>/);
+  });
+});
+
+// --------------------------------------------------------------------- store
+
+describe('PageStore', () => {
+  it('publishes, adds versions under the same id, and records who', async () => {
+    const store = new PageStore(join(await temp(), 'pages'));
+    const a = await store.publish({ title: 'Plan', markdown: '# v1' }, owner);
+    assert.equal(a.version.n, 1);
+    assert.match(a.meta.id, /^plan-[0-9a-f]{6}$/);
+    assert.ok(Buffer.from(a.meta.token, 'base64url').length >= 16, 'share token has at least 128 bits');
+    const b = await store.publish({ title: 'Plan 2', html: '<p>v2</p>', id: a.meta.id }, { actor: 'Ana', session: 's-2' });
+    assert.equal(b.version.n, 2);
+    assert.equal(b.meta.token, a.meta.token, 'the share link survives a new version');
+    assert.equal(b.meta.title, 'Plan 2');
+    assert.deepEqual(b.meta.createdBy, { actor: 'owner', session: 's-1' });
+    assert.equal(b.meta.versions[1]?.by, 'Ana');
+    assert.match((await store.html(a.meta.id, 1))?.html ?? '', /<h1>v1<\/h1>/);
+    assert.equal((await store.html(a.meta.id))?.html, '<p>v2</p>');
+    assert.equal(await store.html(a.meta.id, 3), null);
+  });
+
+  it('two concurrent publishes of one id become two versions, not two v2s', async () => {
+    const store = new PageStore(join(await temp(), 'pages'));
+    const a = await store.publish({ title: 'X', html: 'a', id: 'x' }, owner);
+    const [b, c] = await Promise.all([store.publish({ title: 'X', html: 'b', id: a.meta.id }, owner), store.publish({ title: 'X', html: 'c', id: 'x' }, owner)]);
+    assert.deepEqual([b.version.n, c.version.n].sort(), [2, 3]);
+  });
+
+  it('reads page metadata in parallel batches', async () => {
+    const store = new PageStore(join(await temp(), 'pages'));
+    await Promise.all(['a', 'b', 'c'].map((id) => store.publish({ title: id, html: '<p>x</p>', id }, owner)));
+    const meta = store.meta.bind(store);
+    let started = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached!: () => void;
+    const threeReads = new Promise<void>((resolve) => { reached = resolve; });
+    store.meta = async (id) => {
+      started += 1;
+      if (started === 3) reached();
+      await gate;
+      return meta(id);
+    };
+
+    const listed = store.list();
+    try {
+      await Promise.race([
+        threeReads,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('page records were read one at a time')), 1000)),
+      ]);
+    } finally {
+      release();
+    }
+    assert.equal((await listed).pages.length, 3);
+  });
+
+  it('refuses bad input loudly', async () => {
+    const store = new PageStore(join(await temp(), 'pages'));
+    await assert.rejects(store.publish({ title: '', html: 'x' }, owner), /title/);
+    await assert.rejects(store.publish({ title: 't', html: 'x', markdown: 'y' }, owner), /exactly one/);
+    await assert.rejects(store.publish({ title: 't' }, owner), /exactly one/);
+    await assert.rejects(store.publish({ title: 't', html: 'x', id: '../etc' }, owner), /page id/);
+    await assert.rejects(store.publish({ title: 't', html: 'x'.repeat(PAGE_MAX_BYTES + 1) }, owner), /limit/);
+    await assert.rejects(store.publish({ title: 't', html: 'x', data: [1] }, owner), /JSON object/);
+  });
+
+  it('html_file publishes the file as the page (relative to the work folder) and refuses anything else', async () => {
+    const dir = await temp();
+    const store = new PageStore(join(dir, 'pages'));
+    await writeFile(join(dir, 'tpl.html'), '<!doctype html><p>from file</p>', 'utf8');
+    const a = await store.publish({ title: 'T', html_file: 'tpl.html', id: 't' }, owner, dir);
+    assert.equal(a.version.source, 'html');
+    assert.equal((await store.html('t'))?.html, '<!doctype html><p>from file</p>');
+    assert.equal((await store.publish({ title: 'T', html_file: join(dir, 'tpl.html'), id: 't2' }, owner)).version.bytes, a.version.bytes, 'an absolute path needs no work folder');
+    await assert.rejects(store.publish({ title: 'T', html_file: 'tpl.html' }, owner), /work folder/);
+    await assert.rejects(store.publish({ title: 'T', html_file: join(dir, 'nope.html') }, owner), /not found/);
+    await assert.rejects(store.publish({ title: 'T', html_file: join(dir, 'x.txt') }, owner), /\.html/);
+    await assert.rejects(store.publish({ title: 'T', html_file: join(dir, '.env.html') }, owner), /secret/);
+    await assert.rejects(store.publish({ title: 'T', html_file: 'tpl.html', html: 'x' }, owner, dir), /not both/);
+  });
+
+  it('shared data: set, merge, size cap, and no __proto__', async () => {
+    const store = new PageStore(join(await temp(), 'pages'));
+    const { meta } = await store.publish({ title: 'Tracker', html: '<p>t</p>', data: { items: [] } }, owner);
+    assert.deepEqual((await store.data(meta.id)).data, { items: [] });
+    const s = await store.change(meta.id, { action: 'set', key: 'done', value: ['a'] });
+    assert.deepEqual(s.data, { items: [], done: ['a'] });
+    const m = await store.change(meta.id, { action: 'merge', value: { votes: { yes: 1 } } });
+    assert.deepEqual(m.data, { items: [], done: ['a'], votes: { yes: 1 } });
+    assert.ok(m.rev > s.rev);
+    await assert.rejects(store.change(meta.id, { action: 'set', key: 'big', value: 'x'.repeat(DATA_MAX_BYTES) }), /limit/);
+    await assert.rejects(store.change(meta.id, { action: 'merge', value: JSON.parse('{"__proto__":{"polluted":1}}') }), /__proto__/);
+    assert.equal(({} as Record<string, unknown>)['polluted'], undefined);
+    assert.deepEqual((await store.data(meta.id)).data, { items: [], done: ['a'], votes: { yes: 1 } }, 'refused writes changed nothing');
+    await assert.rejects(store.data('no-such-page'), /no page/);
+  });
+
+  it('the served page carries the client, placed inside <head>, with nothing able to close the script', () => {
+    const out = withClient('<html><head><title>t</title></head><body></body></html>', 'p-1', 'tok</script>');
+    assert.match(out, /^<html><head><script>/);
+    assert.match(out, /window\.senkaPage/);
+    assert.equal(out.match(/<\/script>/g)?.length, 2, 'client + image viewer; the token cannot close the client script');
+    assert.match(out, /sk-lbx/, 'the served page carries the image viewer');
+    assert.match(withClient('<p>bare</p>', 'p', 't'), /^<script>[\s\S]*<\/script><p>bare<\/p><style>[\s\S]*$/);
+  });
+
+  it('the image viewer sits at the end of <body>, after the page content', () => {
+    const out = withClient('<html><head><title>t</title></head><body><p>x</p></body></html>', 'p-1', 'tok');
+    assert.ok(out.indexOf('<p>x</p>') < out.indexOf('<style>'), 'viewer after the content');
+    assert.ok(out.indexOf('#sk-lbx') < out.indexOf('</body>'), 'viewer inside the body');
+  });
+});
+
+// -------------------------------------------------------------------- policy
+
+describe('policy for page tools', () => {
+  const ctx: PolicyContext = { workDir: 'C:\\work\\repo', scope: [] };
+  const plan: PolicyContext = { ...ctx, planOnly: true };
+
+  it('plan mode refuses publishing and data writes, and lets listing and reading through', () => {
+    assert.equal(decide({ tool: 'publish_page', input: { title: 't', html: 'x' } }, plan).kind, 'deny');
+    assert.equal(decide({ tool: 'page_data', input: { id: 'x', action: 'set', key: 'k', value: 1 } }, plan).kind, 'deny');
+    assert.equal(decide({ tool: 'page_data', input: { id: 'x', action: 'merge', value: {} } }, plan).kind, 'deny');
+    assert.equal(decide({ tool: 'list_pages', input: {} }, plan).kind, 'allow');
+    assert.equal(decide({ tool: 'page_data', input: { id: 'x', action: 'get' } }, plan).kind, 'allow');
+  });
+
+  it('outside plan mode all three are allowed', () => {
+    for (const call of [
+      { tool: 'publish_page', input: { title: 't', html: 'x' } },
+      { tool: 'page_data', input: { id: 'x', action: 'set', key: 'k', value: 1 } },
+      { tool: 'list_pages', input: {} },
+    ]) {
+      assert.equal(decide(call, ctx).kind, 'allow', call.tool);
+    }
+  });
+
+  it('the loop path goes through the gate: plan mode stops a publish before anything is written', async () => {
+    const root = join(await temp(), 'pages');
+    const store = new PageStore(root);
+    const tools = pageTools(store, owner, () => null);
+    const r = await answerPageCall(tools, 'publish_page', { title: 't', html: 'x' }, plan);
+    assert.equal(r.ok, false);
+    assert.match(r.text, /Refused by policy: plan mode/);
+    assert.deepEqual((await store.list()).pages, []);
+    const ok = await answerPageCall(tools, 'publish_page', { title: 't', html: 'x' }, ctx);
+    assert.equal(ok.ok, true, ok.text);
+    const got = JSON.parse(ok.text) as { id: string; version: number; url: string };
+    assert.equal(got.version, 1);
+    assert.match(got.url, new RegExp(`^/p/${got.id}\\?t=`));
+    const none = await answerPageCall(undefined, 'publish_page', { title: 't', html: 'x' }, ctx);
+    assert.match(none.text, /not available/);
+  });
+});
+
+describe('the agent loop', () => {
+  it('offers the page tools only when supplied, and a publish from the model lands with its author', async () => {
+    const { runAgentLoop } = await import('./agent-loop.ts');
+    const workDir = await temp();
+    const store = new PageStore(join(await temp(), 'pages'));
+    const seen: string[][] = [];
+    let step = 0;
+    const provider = {
+      id: 'fake',
+      capabilities: [] as const,
+      async send(_m: unknown, tools: readonly { name: string }[]) {
+        seen.push(tools.map((t) => t.name));
+        step++;
+        if (step === 1) return { text: '', stop: 'tools' as const, toolCalls: [{ id: 'c1', name: 'publish_page', input: { title: 'Loop page', markdown: '- [ ] one' } }] };
+        return { text: '', stop: 'tools' as const, toolCalls: [{ id: 'c2', name: 'done', input: { report: 'published' } }] };
+      },
+    };
+    const out = await runAgentLoop({
+      system: 't',
+      task: 'publish',
+      ctx: { workDir, scope: [] },
+      provider: provider as never,
+      pages: pageTools(store, { actor: 'Ana', session: 's-9' }, () => 'http://host:1'),
+    });
+    assert.equal(out.status, 'done');
+    assert.ok(seen[0]?.includes('publish_page') && seen[0]?.includes('list_pages') && seen[0]?.includes('page_data'));
+    const { pages } = await store.list();
+    assert.equal(pages[0]?.title, 'Loop page');
+    assert.equal(pages[0]?.versions[0]?.by, 'Ana');
+    assert.equal(pages[0]?.versions[0]?.session, 's-9');
+
+    const bare: string[][] = [];
+    await runAgentLoop({
+      system: 't',
+      task: 'x',
+      ctx: { workDir, scope: [] },
+      provider: {
+        id: 'fake',
+        capabilities: [],
+        async send(_m: unknown, tools: readonly { name: string }[]) {
+          bare.push(tools.map((t) => t.name));
+          return { text: '', stop: 'tools' as const, toolCalls: [{ id: 'd', name: 'done', input: { report: 'ok' } }] };
+        },
+      } as never,
+    });
+    assert.equal(bare[0]?.includes('publish_page'), false, 'not offered without the option');
+  });
+});
+
+// ---------------------------------------------------------------------- http
+
+describe('serving pages', () => {
+  it('serves the latest and a named version with EXACTLY the sandbox headers', async () => {
+    const { base, store } = await boot();
+    const { meta } = await store.publish({ title: 'Report', markdown: '# First' }, owner);
+    await store.publish({ title: 'Report', markdown: '# Second', id: meta.id }, owner);
+
+    for (const [path, marker] of [[`/p/${meta.id}`, 'Second'], [`/p/${meta.id}/v1`, 'First']] as const) {
+      const r = await fetch(`${base}${path}`);
+      assert.equal(r.status, 200, path);
+      assert.equal(r.headers.get('content-security-policy'), "sandbox allow-scripts allow-forms allow-popups allow-downloads; default-src 'self' 'unsafe-inline' data: blob: https:");
+      assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
+      assert.equal(r.headers.get('content-type'), 'text/html; charset=utf-8');
+      const body = await r.text();
+      assert.match(body, new RegExp(`<h1>${marker}</h1>`));
+      assert.match(body, /window\.senkaPage/);
+    }
+    assert.equal((await fetch(`${base}/p/${meta.id}/v9`)).status, 404);
+    assert.equal((await fetch(`${base}/p/no-such`)).status, 404);
+  });
+
+  it('a page carries files from the work folder: downloaded by its token only, never a path out of the folder', async () => {
+    const { base, store } = await boot();
+    const work = await temp();
+    await mkdir(join(work, 'out'));
+    await writeFile(join(work, 'out', 'Kuca Model.blend'), Buffer.from([0, 1, 2, 3, 255]));
+    await writeFile(join(work, 'notes.json'), '{"a":1}');
+    await writeFile(join(work, 'evil.html'), '<script>1</script>');
+    await writeFile(join(work, '.env.json'), '{}');
+    const outside = await temp();
+    await writeFile(join(outside, 'x.png'), 'x');
+
+    const tools = pageTools(store, owner, () => null, { workDir: () => work });
+    const r = await tools.run('publish_page', { title: 'Model', html: '<a href="senka-file:kuca-model.blend">get</a>', files: ['out/Kuca Model.blend', 'notes.json'] });
+    assert.equal(r.ok, true, r.text);
+    const out = JSON.parse(r.text) as { id: string; url: string; files: { name: string; link: string }[] };
+    assert.deepEqual(out.files.map((f) => f.name), ['kuca-model.blend', 'notes.json']);
+    const fileUrl = out.files[0]?.link ?? '';
+
+    const got = await fetch(`${base}${fileUrl}`, { headers: { origin: 'null' } });
+    assert.equal(got.status, 200);
+    assert.equal(got.headers.get('content-disposition'), 'attachment; filename="kuca-model.blend"');
+    assert.equal(got.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(got.headers.get('content-security-policy'), "sandbox; default-src 'none'");
+    assert.deepEqual([...new Uint8Array(await got.arrayBuffer())], [0, 1, 2, 3, 255]);
+
+    const page = await (await fetch(`${base}${out.url}`)).text();
+    assert.ok(page.includes(`href="${fileUrl}"`), 'senka-file: became the working link');
+
+    const noToken = fileUrl.replace(/\?t=.*/, '');
+    assert.equal((await fetch(`${base}${noToken}`, { headers: { origin: 'null' } })).status, 404, 'a foreign request without the token');
+    assert.equal((await fetch(`${base}/p/${out.id}/f/missing.png?t=x`)).status, 404);
+    assert.equal((await fetch(`${base}/p/${out.id}/f/..%2Fmeta.json${fileUrl.slice(fileUrl.indexOf('?'))}`)).status, 404);
+
+    for (const [files, why] of [
+      [['evil.html'], /not offered/],
+      [['.env.json'], /secret/],
+      [[join(outside, 'x.png')], /outside/],
+      [['../' + outside.split(/[\\/]/).pop() + '/x.png'], /outside|not found/],
+      [['nope.png'], /not found/],
+    ] as const) {
+      const bad = await tools.run('publish_page', { title: 'Model', id: out.id, html: '<p>x</p>', files });
+      assert.equal(bad.ok, false, String(files));
+      assert.match(bad.text, why);
+    }
+    const noFolder = await pageTools(store, owner, () => null).run('publish_page', { title: 'M', html: '<p>x</p>', files: ['notes.json'] });
+    assert.match(noFolder.text, /work folder/);
+    // A later version without `files` keeps the earlier ones.
+    await tools.run('publish_page', { title: 'Model', id: out.id, html: '<p>v2</p>' });
+    assert.equal((await fetch(`${base}${fileUrl}`)).status, 200);
+  });
+
+  it('the page list names the session of the CURRENT version, so "Open page" follows a republish', async () => {
+    const { base, store } = await boot();
+    const { meta } = await store.publish({ title: 'Landing', html: '<p>a</p>' }, { actor: 'owner', session: 's-a' });
+    const loose = await store.publish({ title: 'Loose', html: '<p>x</p>' }, { actor: 'owner' });
+    const list = async (): Promise<{ id: string; session?: string }[]> =>
+      ((await (await fetch(`${base}/api/pages`)).json()) as { pages: { id: string; session?: string }[] }).pages;
+    assert.equal((await list()).find((p) => p.id === meta.id)?.session, 's-a');
+    await store.publish({ title: 'Landing', html: '<p>b</p>', id: meta.id }, { actor: 'owner', session: 's-b' });
+    const after = await list();
+    assert.equal(after.find((p) => p.id === meta.id)?.session, 's-b', 'the later session owns the page now, not createdBy');
+    assert.equal('session' in (after.find((p) => p.id === loose.meta.id) ?? {}), false, 'a page no session wrote names none');
+  });
+
+  it('a request from a sandboxed page (Origin: null) is refused on /api even from loopback', async () => {
+    const { base } = await boot();
+    assert.equal((await fetch(`${base}/api/status`)).status, 200);
+    const r = await fetch(`${base}/api/status`, { headers: { origin: 'null' } });
+    assert.equal(r.status, 403);
+  });
+
+  it('data API: get, set, merge, size cap, CORS for the null origin, and a foreign origin needs the token', async () => {
+    const { base, store } = await boot();
+    const { meta } = await store.publish({ title: 'List', html: '<p>x</p>', data: { a: 1 } }, owner);
+    const other = await store.publish({ title: 'Other', html: '<p>y</p>' }, owner);
+    const url = `${base}/p/${meta.id}/data?t=${encodeURIComponent(meta.token)}`;
+    const post = (u: string, body: unknown, origin = 'null') =>
+      fetch(u, { method: 'POST', headers: { 'content-type': 'text/plain', origin }, body: JSON.stringify(body) });
+
+    const g = await fetch(url, { headers: { origin: 'null' } });
+    assert.equal(g.status, 200);
+    assert.equal(g.headers.get('access-control-allow-origin'), 'null');
+    assert.deepEqual(((await g.json()) as { data: unknown }).data, { a: 1 });
+
+    const s = await post(url, { action: 'set', key: 'b', value: [1, 2] });
+    assert.equal(s.status, 200);
+    const m = await post(url, { action: 'merge', value: { c: 'x' } });
+    const mb = (await m.json()) as { data: unknown; rev: number };
+    assert.deepEqual(mb.data, { a: 1, b: [1, 2], c: 'x' });
+    assert.deepEqual(JSON.parse(await readFile(join(store.root, meta.id, 'data.json'), 'utf8')).data, { a: 1, b: [1, 2], c: 'x' });
+
+    const big = await post(url, { action: 'set', key: 'big', value: 'x'.repeat(DATA_MAX_BYTES) });
+    assert.equal(big.status, 413);
+    assert.equal((await post(url, { action: 'drop' })).status, 400);
+
+    // Page A's script, viewed by the owner on loopback, must not reach page B.
+    const cross = await post(`${base}/p/${other.meta.id}/data`, { action: 'set', key: 'k', value: 1 });
+    assert.equal(cross.status, 404);
+    const crossGet = await fetch(`${base}/p/${other.meta.id}`, { headers: { origin: 'null' } });
+    assert.equal(crossGet.status, 404);
+    const evil = await post(`${base}/p/${other.meta.id}/data`, { action: 'set', key: 'k', value: 1 }, 'https://evil.example');
+    assert.equal(evil.status, 404);
+    // A wrong token is refused the same way.
+    assert.equal((await post(`${base}/p/${other.meta.id}/data?t=${encodeURIComponent(meta.token)}`, { action: 'set', key: 'k', value: 1 })).status, 404);
+
+    const pre = await fetch(url, { method: 'OPTIONS', headers: { origin: 'null', 'access-control-request-method': 'POST' } });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get('access-control-allow-origin'), 'null');
+  });
+
+  it('owner deletes from the API; the page and its data are gone', async () => {
+    const { base, store } = await boot();
+    const { meta } = await store.publish({ title: 'Gone', html: '<p>x</p>' }, owner);
+    const list = (await (await fetch(`${base}/api/pages`)).json()) as { pages: { id: string; share: string }[] };
+    assert.equal(list.pages[0]?.id, meta.id);
+    assert.equal(list.pages[0]?.share, `/p/${meta.id}?t=${encodeURIComponent(meta.token)}`);
+    assert.equal((await fetch(`${base}/api/pages/${meta.id}`, { method: 'DELETE' })).status, 200);
+    assert.equal(await store.meta(meta.id), null);
+    assert.equal((await fetch(`${base}/p/${meta.id}`)).status, 404);
+    assert.equal((await fetch(`${base}/api/pages/${meta.id}`, { method: 'DELETE' })).status, 404);
+  });
+
+  it('off this machine: anonymous needs the share token, a team member does not, and only the owner deletes', async (t) => {
+    const lan = lanAddress();
+    if (lan === undefined) {
+      t.skip('no non-loopback IPv4 address on this machine');
+      return;
+    }
+    const stateRoot = await temp();
+    const mine = await invite(stateRoot, 'Korisnik');
+    const colleague = await invite(stateRoot, 'Ana');
+    await markOwner(stateRoot, 'Korisnik');
+    const { base, store } = await bootAt(stateRoot, { bind: lan, token: 'shared-tok' });
+    const { meta } = await store.publish({ title: 'Team', html: '<p>team</p>' }, { actor: 'Ana' });
+
+    assert.equal((await fetch(`${base}/p/${meta.id}`)).status, 404, 'anonymous without the token');
+    assert.equal((await fetch(`${base}/p/${meta.id}?t=wrong`)).status, 404, 'anonymous with a wrong token');
+    assert.equal((await fetch(`${base}/p/${meta.id}?t=${encodeURIComponent(meta.token)}`)).status, 200, 'anonymous with the share link');
+    assert.equal((await fetch(`${base}/p/${meta.id}/data`)).status, 404, 'anonymous data without the token');
+    const asAna = { authorization: `Bearer ${colleague}` };
+    assert.equal((await fetch(`${base}/p/${meta.id}`, { headers: asAna })).status, 200, 'team member without the token');
+    assert.equal((await fetch(`${base}/api/pages`, { headers: asAna })).status, 200, 'team member lists');
+    assert.equal((await fetch(`${base}/api/pages`)).status, 401, 'anonymous cannot list');
+
+    const del = await fetch(`${base}/api/pages/${meta.id}`, { method: 'DELETE', headers: asAna });
+    assert.equal(del.status, 403, 'a non-owner cannot delete');
+    assert.notEqual(await store.meta(meta.id), null);
+    const byOwner = await fetch(`${base}/api/pages/${meta.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${mine}` } });
+    assert.equal(byOwner.status, 200);
+    assert.equal(await store.meta(meta.id), null);
+  });
+});

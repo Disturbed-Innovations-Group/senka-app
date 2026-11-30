@@ -1,0 +1,15 @@
+# Installed by scripts/hub-deploy.sh into /etc/systemd/system; started by hub-update.timer.
+# The newest Claude Code and Codex onto the team hub, through a checked candidate
+# and a rollback (scripts/hub-update.sh). Its log: journalctl -u hub-update and
+# /srv/senka-hub/update.log.
+[Unit]
+Description=Senka hub: daily Claude Code and Codex update
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/srv/senka-hub/hub-update.sh daily
+# Wait for running turns (30 min) + build (20 min) + proof; a run cut off here
+# is undone by the next one (swap-pending).
+TimeoutStartSec=2h

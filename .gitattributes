@@ -1,0 +1,28 @@
+# Batch files are read by cmd.exe, which mis-parses labels and `goto` on
+# LF-only line endings. Stored byte-for-byte (-text) and committed with CRLF,
+# so the file is right however it leaves the repo: a clone with any autocrlf
+# setting, or Senka-Setup.cmd downloaded on its own from GitHub. `eol=crlf`
+# would store LF and fix only checkouts.
+*.cmd -text
+# The notes kit is copied byte for byte into a person's vault and ~/.claude,
+# which are UTF-8 with LF (what the journal and todo writers produce). A
+# checkout with autocrlf would otherwise seed CRLF templates.
+kit/** text eol=lf
+# Shell scripts run by bash on a Mac: CR in a line ending makes bash read
+# `then\r` and fail. LF in the repo and in every checkout, autocrlf or not.
+*.sh text eol=lf
+# systemd unit files copied to the hub server by scripts/hub-deploy.sh.
+*.service text eol=lf
+*.timer text eol=lf
+*.command text eol=lf
+# Source and docs: LF in the repo whatever a tool writes. Without this, one
+# lone CR makes Git call a .ts file binary, so autocrlf stops normalising and a
+# CRLF write lands as a rewrite of every line (2026-11-14: ba8593b rewrote all
+# 14,911 lines of src/daemon.ts for a 9-line change and could not be combined).
+*.ts   text eol=lf
+*.tsx  text eol=lf
+*.mjs  text eol=lf
+*.mts  text eol=lf
+*.js   text eol=lf
+*.json text eol=lf
+*.md   text eol=lf

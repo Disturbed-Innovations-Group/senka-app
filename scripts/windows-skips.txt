@@ -1,0 +1,18 @@
+# Tests that may SKIP on the PC (`npm run test:windows`), one per line as
+# `<file> :: <test name>`. scripts/run-tests.mjs fails a windows run red (exit
+# 3) when a test skips there and is not named here: these files are on the
+# Windows-only list because Linux cannot run them, so a skip here means the
+# test runs NOWHERE. Add a line only for a skip that is acceptable on every
+# machine.
+#
+# Measured 2026-10-09, first windows run under the guard: these skip on the PC
+# in a proof too -- they need an interactive desktop at a known scale. They
+# ran nowhere BEFORE the split as well; the guard named them, it did not cause
+# them. Running them is TODO work. (tiers.test.ts's real-codex test moved to
+# remote-skips.txt with its file, 2026-10-10.)
+src/desktop.test.ts :: coordinate round-trip at the current display scaling
+src/desktop.test.ts :: focus, type and keys reach a real window
+# POSIX permission bits do not exist on Windows: these two assert chmod 0600
+# behaviour, so they skip on the PC and run on the Linux worker.
+src/keys-keyfile.test.ts :: a key file other users can read is refused with the fix
+src/keys-keyfile.test.ts :: creates the key file readable by its owner only

@@ -1,0 +1,159 @@
+/**
+ * The Team tab's layout, asserted against the panel's SOURCE (the approach of
+ * team-ui.test.ts: the web client has no DOM harness, so each test slices the
+ * one function it is about, and a match cannot come from a neighbour).
+ *
+ * Pinned is the order the owner settled on 2026-10-19, and the facts a person
+ * would only notice once they are wrong: the member list is drawn for EVERY
+ * role (a member used to get no list at all), Sign out and Leave team live in
+ * the signed-in person's own row and nowhere else, and Sign out revokes this
+ * computer's session only -- cloud.ts asks the cloud for scope=local, where
+ * the default would sign the person out of every computer at once.
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const read = (...p: string[]) => readFile(join(process.cwd(), ...p), 'utf8');
+
+function slice(src: string, start: string, end: string): string {
+  const a = src.indexOf(start);
+  assert.notEqual(a, -1, `missing: ${start}`);
+  const b = src.indexOf(end, a + start.length);
+  assert.notEqual(b, -1, `missing end: ${end}`);
+  return src.slice(a, b);
+}
+
+/** Every mark is present, and each one comes after the one before it. */
+function inOrder(src: string, marks: string[], what: string): void {
+  let last = -1;
+  for (const m of marks) {
+    const at = src.indexOf(m);
+    assert.notEqual(at, -1, `${what}: missing ${JSON.stringify(m)}`);
+    assert.ok(at > last, `${what}: ${JSON.stringify(m)} comes before the mark it should follow`);
+    last = at;
+  }
+}
+
+const team = async () => slice(await read('web', 'settings-ui.js'), 'function teamSection(', 'function cloudSection(');
+const members = async () => slice(await team(), 'async function drawMembers(', 'async function drawUsage(');
+
+describe('Team tab layout (owner, 2026-10-19; two folds and the passkeys above Delete team, 2026-10-27)', () => {
+  it('signed in: team name, members, invites, passkeys, delete team; usage and knowledge in the usage fold', async () => {
+    const draw = slice(await team(), 'async function draw()', 'void draw();');
+    inOrder(
+      draw,
+      ['drawHeader(team)', 'drawMembers(team)', 'drawInvites(team)', 'drawPasskeys()', 'drawDeleteTeam(team)', 'drawUsage(team, usage)', 'drawTeamKnowledge(team, usage)'],
+      'draw()',
+    );
+    assert.match(draw, /drawEach\(\[\(\) => drawUsage\(team, usage\), \(\) => drawTeamKnowledge\(team, usage\)\], usage\)/, 'usage and knowledge draw into the usage fold');
+  });
+
+  it('two folds, one open at a time; without a team the usage fold hides and the Team fold opens', async () => {
+    const src = await team();
+    assert.match(src, /accordionFold\('fo-set-team', label, open\)/, 'native exclusive <details>, as the Accounts tab');
+    assert.match(src, /fold\('Team', true\)[\s\S]*fold\('Shared tools', false\)[\s\S]*fold\('Team usage', false\)/);
+    // The owner's shared MCP servers draw into their own fold, which only the owner sees.
+    const draw0 = slice(src, 'async function draw()', 'void draw();');
+    assert.match(draw0, /toolsFold\.hidden = team === null \|\| team\.role !== 'owner';/);
+    assert.match(draw0, /if \(team\.role === 'owner'\) await drawEach\(\[\(\) => drawTeamMcp\(\)\], tools\)/);
+    const draw = slice(src, 'async function draw()', 'void draw();');
+    assert.match(draw, /usageFold\.hidden = team === null;\s*if \(team === null\) teamFold\.open = true;/);
+    // The explanations are behind (?) marks, not above the sections; the
+    // members count sits in the team row.
+    for (const head of [/boxHead\(\s*'Invite someone'/, /boxHead\(\s*'Passkeys'/, /boxHead\('Delete team'/]) assert.match(src, head);
+    assert.match(src, /teamFold\.firstChild\.append\(tip\(note\)\)/);
+    assert.match(src, /membersCount\.textContent = `Members \(\$\{members\.length\}\)`/);
+  });
+
+  it('the member list is drawn for every role; invites for the owner and admins; delete team for the owner', async () => {
+    const draw = slice(await team(), 'async function draw()', 'void draw();');
+    // Since 2026-10-22 each section is an entry of `sections`, drawn in its own try.
+    assert.match(draw, /^\s*\(\) => drawMembers\(team\),$/m, 'no role check may guard the member list');
+    assert.match(draw, /team\.role !== 'member' \? \[[^\]]*\(\) => drawInvites\(team\)\]/);
+    assert.match(draw, /team\.role === 'owner' \? \[\(\) => drawDeleteTeam\(team\)\]/);
+  });
+
+  it('the header carries the team and the team picker -- not the role, the email or Sign out', async () => {
+    // The slice ends on drawHeader's last line, before the next function's comment.
+    const head = slice(await team(), 'function drawHeader(', '// schedules is on the Cloud tab (cloudSection), not here.');
+    assert.match(head, /team\.name/);
+    assert.match(head, /'Reporting to'/);
+    assert.doesNotMatch(head, /signOutButton|Leave team|cloud\.email|fo-set-provstate/);
+  });
+
+  it('Sign out and Leave team are in your own row, and Sign out otherwise only on the no-team screen', async () => {
+    const src = await team();
+    const m = await members();
+    const self = slice(m, 'if (isSelf) {', '} else {');
+    assert.match(self, /signOutButton\(\)/);
+    assert.match(self, /if \(team\.role !== 'owner'\) \{[\s\S]*'Leave team'/, 'the owner cannot leave; everyone else can');
+    const others = slice(m, '} else {', 'list.append(r);');
+    assert.doesNotMatch(others, /signOutButton|'Leave team'/);
+    // The one button: its label and its copy live in the helper alone.
+    assert.equal(src.split("'Sign out'").length - 1, 1, "'Sign out' is written once, in signOutButton");
+    assert.match(slice(src, 'const signOutButton = ', 'async function adopt('), /Signed out on this computer; your other computers stay signed in/);
+    // Drawn exactly twice: your row, and the no-team screen.
+    assert.equal(src.split('signOutButton()').length - 1, 2);
+    assert.match(slice(src, 'function drawNoTeam()', 'async function drawPasskeys('), /signOutButton\(\)/);
+    assert.equal(src.split("'Leave team'").length - 1, 1, 'Leave team is in your own row only');
+  });
+
+  it('the owner gets the role buttons; an admin may remove a member; a member gets no buttons in other rows', async () => {
+    const others = slice(await members(), '} else {', 'list.append(r);');
+    assert.match(others, /if \(team\.role === 'owner' && m\.role !== 'owner' && m\.pending !== true\) \{[\s\S]*'Make owner'/);
+    assert.match(others, /mayRemove = m\.role !== 'owner' && m\.pending !== true && \(team\.role === 'owner' \|\| \(team\.role === 'admin' && m\.role === 'member'\)\)/);
+  });
+
+  it('your own row is marked and says (you); the owner comes first because the cloud orders the roster', async () => {
+    const m = await members();
+    assert.match(m, /isSelf \? 'fo-set-keyrow fo-set-me' : 'fo-set-keyrow'/);
+    assert.match(m, /\(you\)/);
+    assert.match(await read('web', 'app.css'), /\.fo-set-keyrow\.fo-set-me \{/);
+    assert.doesNotMatch(m, /\.sort\(/, 'the panel keeps the order the cloud gave');
+    const sql = await read('cloud', 'supabase', 'migrations', '20260930090000_team_gaps.sql');
+    assert.match(sql, /order by case m\.role when 'owner' then 0 when 'admin' then 1 else 2 end, m\.joined_at/);
+    // A member is allowed to read the roster: the function refuses only non-members.
+    assert.match(sql, /if v_mine is null then raise exception 'not a member of that team'/);
+  });
+
+  it('a member row is one line at any width: nothing in it wraps; the name and a flag give way, the marks and buttons do not', async () => {
+    const css = await read('web', 'app.css');
+    assert.match(css, /\.fo-member-row \{ flex-wrap: nowrap;/);
+    assert.match(css, /\.fo-member-left \{[^}]*flex-wrap: nowrap;[^}]*min-width: 0;/);
+    assert.match(css, /\.fo-member-actions \{[^}]*flex-wrap: nowrap;/);
+    assert.match(css, /\.fo-member-left > \.fo-tip \{ flex: none;/);
+    assert.match(css, /\.fo-member-left > \.fo-set-keyname, \.fo-member-left > \.fo-member-meta \{[^}]*text-overflow: ellipsis;/);
+    // What a narrow row cuts short is whole in the envelope's pop-up.
+    assert.match(await members(), /tip\(\[m\.display_name, m\.email, m\.role, flags\]/);
+  });
+
+  it('not signed in: the passkey first, then the email with Stvorio and the code, the password folded away', async () => {
+    const signIn = slice(await team(), 'function drawSignIn()', 'function drawNoTeam()');
+    inOrder(
+      signIn,
+      [
+        "'Sign in with a passkey'",
+        "input('Email', 'email')",
+        '`Sign in with ${a.label}`',
+        "'Email me a code'",
+        "'Use a password instead'",
+        "input('Password', 'password')",
+        "'Create account'",
+        "'Forgot password'",
+      ],
+      'drawSignIn()',
+    );
+    assert.match(signIn, /pwBox\.hidden = true;/, 'the password form starts folded');
+    assert.match(signIn, /pwBox\.append\(reset\)/, 'the reset form folds with it');
+  });
+});
+
+describe('Sign out signs out this computer only', () => {
+  it('cloud.ts asks the cloud for scope=local', async () => {
+    const out = slice(await read('src', 'cloud.ts'), 'async signOut()', 'async resetPassword(');
+    assert.match(out, /'\/auth\/v1\/logout\?scope=local'/);
+  });
+});

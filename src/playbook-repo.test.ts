@@ -1,0 +1,203 @@
+/**
+ * A Playbook about a KIND of work, not one repository, runs where the owner
+ * points it -- and the worker is told where that is.
+ *
+ * Measured 2026-09-29: "To-do: kritičnih 10" had `senka` saved as its folder.
+ * The owner clicked it, chose the Stvorio items, and the worker searched
+ * Documents, Downloads and the home folder for a `stvorio-development` repo it
+ * had no path for -- and could not have changed anything there anyway, since
+ * writes are fenced to the session's own folder. Behind that, the Playbook's
+ * brief never reached the worker at all: `buildContext` was called without it.
+ *
+ * Proven the way playbook-click.test.ts proves the click: the daemon over real
+ * HTTP, the panel against its own source.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+import { Daemon } from './daemon.ts';
+import type { Provider, Turn } from './providers.ts';
+
+const app = (): Promise<string> => readFile(join(process.cwd(), 'web', 'app.js'), 'utf8');
+
+async function repo(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const g = (...a: string[]): unknown => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 't@t');
+  g('config', 'user.name', 't');
+  g('config', 'commit.gpgsign', 'false');
+  await writeFile(join(dir, 'a.txt'), 'one', 'utf8');
+  g('add', 'a.txt');
+  g('commit', '-qm', 'init');
+  return dir;
+}
+
+const lower = (s: unknown): string => String(s).toLowerCase();
+
+async function start(stateRoot: string, provider: Provider, rulesFile?: string) {
+  const daemon = new Daemon({
+    port: 0,
+    stateRoot,
+    providers: [provider],
+    system: 'test system',
+    ...(rulesFile === undefined ? {} : { knowledge: { rulesFile, skillsDir: join(stateRoot, 'no-skills') } }),
+  });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+  const create = async (body: Record<string, unknown>): Promise<{ status: number; json: Record<string, unknown> }> => {
+    const r = await fetch(`${base}/api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ goal: 'Run the selected Playbook', doneWhen: 'The Playbook outcome is complete and checked', ...body }),
+    });
+    return { status: r.status, json: (await r.json()) as Record<string, unknown> };
+  };
+  return { base, close, create };
+}
+
+const quiet: Provider = {
+  id: 'stub',
+  capabilities: [],
+  async send(): Promise<Turn> {
+    return { text: 'on it', toolCalls: [], stop: 'end' };
+  },
+};
+
+test('a Playbook with no folder opens in the folder the picker sent; one with a folder keeps its own', async () => {
+  const stvorio = await repo('senka-pb-stvorio-');
+  const senka = await repo('senka-pb-senka-');
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-pb-repo-state-'));
+  await writeFile(
+    join(stateRoot, 'playbooks.json'),
+    JSON.stringify([
+      { id: 'todo', name: 'To-do: kritičnih 10', parent: null, brief: 'b' },
+      { id: 'fixed', name: 'Senka release', parent: null, workDir: senka },
+    ]),
+    'utf8',
+  );
+  const { close, create } = await start(stateRoot, quiet);
+
+  try {
+    const inStvorio = await create({ playbookId: 'todo', pickedWorkDir: stvorio });
+    assert.equal(inStvorio.status, 200);
+    assert.match(lower(inStvorio.json['workDir']), new RegExp(lower(basename(stvorio))), 'runs where the picker points');
+
+    // The picker moved: the unused row in the OTHER folder is not handed back.
+    const inSenka = await create({ playbookId: 'todo', pickedWorkDir: senka });
+    assert.notEqual(inSenka.json['id'], inStvorio.json['id'], 'a different folder is a different job');
+    assert.match(lower(inSenka.json['workDir']), new RegExp(lower(basename(senka))));
+
+    // Same folder again: that unused row IS reused.
+    const again = await create({ playbookId: 'todo', pickedWorkDir: stvorio });
+    assert.equal(again.json['id'], inStvorio.json['id']);
+    assert.equal(again.json['reused'], true);
+
+    // A folder the owner picked that does not exist is refused, not replaced
+    // by the daemon's own folder.
+    const bad = await create({ playbookId: 'todo', pickedWorkDir: join(stvorio, 'no-such-folder') });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json['ok'], false);
+
+    // A Playbook that names its repository is never moved by the picker.
+    const fixed = await create({ playbookId: 'fixed', pickedWorkDir: stvorio });
+    assert.match(lower(fixed.json['workDir']), new RegExp(lower(basename(senka))));
+  } finally {
+    await close();
+  }
+});
+
+test('the worker receives the brief, its own folder, and the other repositories by path', async () => {
+  const stvorio = await repo('senka-pb-ctx-stvorio-');
+  const other = await repo('senka-pb-ctx-other-');
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-pb-ctx-state-'));
+  const rulesFile = join(stateRoot, 'rules.md');
+  await writeFile(rulesFile, '# rules\n', 'utf8');
+  await writeFile(
+    join(stateRoot, 'playbooks.json'),
+    JSON.stringify([{ id: 'todo', name: 'To-do: kritičnih 10', parent: null, brief: 'Procedura: BRIEF-MARKER-7.' }]),
+    'utf8',
+  );
+
+  const systems: string[] = [];
+  const seen: Provider = {
+    id: 'stub',
+    capabilities: [],
+    async send(_m, _t, system): Promise<Turn> {
+      systems.push(system);
+      return { text: 'on it', toolCalls: [], stop: 'end' };
+    },
+  };
+  const { base, close, create } = await start(stateRoot, seen, rulesFile);
+
+  try {
+    // A session elsewhere, so the daemon knows a second repository.
+    const elsewhere = await create({ workDir: other });
+    assert.equal(elsewhere.status, 200);
+
+    const s = await create({ playbookId: 'todo', pickedWorkDir: stvorio });
+    const id = String(s.json['id']);
+    const sent = await fetch(`${base}/api/session/${id}/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Start the Playbook "To-do: kritičnih 10" now.' }),
+    });
+    assert.equal(sent.status, 200);
+
+    for (let i = 0; i < 100 && systems.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+    const system = systems[0] ?? '';
+    assert.match(system, /# Playbook: To-do: kritičnih 10/, 'the Playbook block is in the prompt');
+    assert.match(system, /BRIEF-MARKER-7/, 'the brief itself reaches the worker -- it never did before');
+    assert.match(lower(system), new RegExp(`runs for the repository in \\*\\*[^*]*${lower(basename(stvorio))}`), 'its own folder is named');
+    assert.match(lower(system), new RegExp(lower(basename(other))), 'another known repository is listed by path');
+  } finally {
+    await close();
+  }
+});
+
+test('a second Playbook click while the first is in flight is ignored, and the click is answered at once', async () => {
+  // Measured 2026-09-29: the daemon answered seconds late, the owner clicked
+  // twice, two sessions were created and neither was sent its first message.
+  const src = await app();
+  const openAt = src.indexOf('\n  function openPlaybookRow(');
+  const open = src.slice(openAt, src.indexOf('\n  function newSession(', openAt));
+  const guard = /if \(playbookOpening === openSeq\) \{[^}]*return;/.exec(open);
+  const bumpAt = open.indexOf('const seq = ++openSeq;');
+  assert.ok(guard !== null, 'a second click in the same view returns');
+  assert.ok(bumpAt > guard.index, 'before it can move openSeq and abandon the first open');
+  assert.match(open, /turn\('trace', '', `opening "/, 'the click says it is opening, before any answer arrives');
+  assert.match(open, /\.finally\(\(\) => \{ if \(playbookOpening === seq\) playbookOpening = null;/, 'a completed request releases only its own guard');
+});
+
+test('the panel sends the folder the picker face showed, read before the view is cleared', async () => {
+  const src = await app();
+
+  const openAt = src.indexOf('\n  function openPlaybookRow(');
+  assert.ok(openAt !== -1);
+  const open = src.slice(openAt, src.indexOf('\n  function newSession(', openAt));
+  const pickedAt = open.indexOf('pickedRepo()');
+  const clearAt = open.indexOf('state.sessionId = null');
+  assert.ok(pickedAt !== -1 && clearAt !== -1);
+  assert.ok(pickedAt < clearAt, 'with the session cleared first, the face falls back to the next-session folder');
+
+  const reqAt = src.indexOf('async function startSessionFromPlaybook(');
+  const request = src.slice(reqAt, src.indexOf('async function startPlaybookTurn(', reqAt));
+  assert.match(request, /pickedWorkDir: picked/, 'the picked folder is sent');
+
+  // A leaf with no folder of its own is clickable -- it used to be a dead row.
+  assert.match(src, /const clickable = ownFolder \|\| kids\.length === 0;/);
+
+  // The two bindings a merge left inside renderRepoFace are bound once.
+  const faceAt = src.indexOf('function renderRepoFace(');
+  // app.js is checked out with CRLF on this machine; the end of the function
+  // is found either way.
+  const end = /\r?\n {2}\}\r?\n/.exec(src.slice(faceAt));
+  assert.ok(faceAt !== -1 && end !== null, 'renderRepoFace and its end are found');
+  const face = src.slice(faceAt, faceAt + end.index);
+  assert.equal(face.includes('playbookFindInput'), false, 'no binding inside the redraw');
+});

@@ -1,0 +1,14 @@
+{
+  "apps": [
+    {
+      "id": "stvorio",
+      "label": "Stvorio",
+      "url": "https://gkaphrfttecamzkjcxjy.supabase.co",
+      "key": "sb_publishable_kONRw75DIrb888iViixgSA_HdFa6gHH",
+      "sendCode": {
+        "path": "/functions/v1/send-magic-link",
+        "body": { "createIfMissing": false, "redirectTo": "https://www.stvorio.com/" }
+      }
+    }
+  ]
+}

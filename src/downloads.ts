@@ -1,0 +1,109 @@
+/**
+ * The ONE place files saved for the owner go (owner, 2026-11-16: "sve da se
+ * čuva na jednom mestu ... po datumima ... da može lako da se nađe"):
+ *
+ *   <senka>/downloads/<YYYY-MM-DD>/<session-title>-<id8>/
+ *
+ * Day first, then session: a day's work is one folder to open, and inside it
+ * each session that saved something has its own. A place the person names
+ * explicitly wins -- that is the worker's rule (agent-loop.ts downloadsRule),
+ * and policy.ts lets writes land here without widening anything else.
+ *
+ * Not for scratch: caches, locks, CLI homes and throwaway scripts stay in
+ * the temp folder, where they are cleaned up.
+ */
+import { realpathSync } from 'node:fs';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { readdir, stat } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { slug } from './copilot-work.ts';
+import { localDay } from './journal.ts';
+
+/**
+ * `<senka>/downloads`, beside the REAL state folder: the live worktree's
+ * `state` is a junction to the main checkout's, so the live Senka and the
+ * owner's checkout name the same downloads folder, while the preview (its own
+ * state) gets its own.
+ */
+export function downloadsRoot(stateRoot: string): string {
+  let real = resolve(stateRoot);
+  try {
+    real = realpathSync.native(real);
+  } catch {
+    // Not created yet (a fresh install): the folder as written.
+  }
+  return join(dirname(real), 'downloads');
+}
+
+/**
+ * This session's folder for `now`'s day. Not created here -- a session that
+ * saves nothing leaves no empty folder; the write tool makes it, bash says
+ * `mkdir -p`. A folder already made today for this session is reused even
+ * after a rename, so one session is one folder a day.
+ */
+export async function downloadsDir(root: string, session: { readonly id: string; readonly title?: string }, now: Date = new Date()): Promise<string> {
+  const day = join(root, localDay(now));
+  const tail = session.id.slice(0, 8);
+  const made = (await readdir(day).catch(() => [] as string[])).find((n) => n === tail || n.endsWith(`-${tail}`));
+  if (made !== undefined) return join(day, made);
+  const name = slug(session.title ?? '');
+  return join(day, name === '' ? tail : `${name}-${tail}`);
+}
+
+/** Where Senka serves a saved file from (daemon.ts), and how an address is signed. */
+export const DL_PREFIX = '/dl/';
+const sign = (secret: string, rel: string): string => createHmac('sha256', secret).update(rel).digest('hex').slice(0, 32);
+
+/** The path (no host) of one saved file: relative to the downloads root, with a signature only Senka can make. */
+export function dlPath(secret: string, root: string, file: string): string {
+  const rel = relative(root, file).split(sep).join('/');
+  return `${DL_PREFIX}${rel.split('/').map(encodeURIComponent).join('/')}?s=${sign(secret, rel)}`;
+}
+
+/** The file a signed `/dl/` request names, or null: bad signature, or a path that leaves the root. */
+export function dlResolve(secret: string, root: string, rel: string, sig: string): string | null {
+  const want = Buffer.from(sign(secret, rel));
+  const got = Buffer.from(sig);
+  if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+  const file = resolve(root, ...rel.split('/'));
+  return file.startsWith(resolve(root) + sep) ? file : null;
+}
+
+/** File times run on the kernel's coarse clock (a Linux tick, up to 10 ms; a Windows tick, 15.6 ms), so a file written just after `Date.now()` can carry an earlier time. */
+const COARSE_MS = 16;
+
+/**
+ * Files written in `dir` (any depth, up to 4) at or after `sinceMs`, oldest first. A missing
+ * folder is no files. shortcut: mtime decides "made this turn"; a file only touched counts.
+ */
+export async function filesSince(dir: string, sinceMs: number, depth = 4): Promise<string[]> {
+  const out: { f: string; t: number }[] = [];
+  for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    const f = join(dir, e.name);
+    if (e.isDirectory()) {
+      if (depth > 0) for (const x of await filesSince(f, sinceMs, depth - 1)) out.push({ f: x, t: Math.max(...(await stat(x).then((q) => [q.mtimeMs, q.ctimeMs]).catch(() => [0]))) });
+    } else if (e.isFile()) {
+      const st = await stat(f).catch(() => null);
+      const t = st === null ? 0 : Math.max(st.mtimeMs, st.ctimeMs);
+      if (t >= sinceMs - COARSE_MS) out.push({ f, t });
+    }
+  }
+  return out.sort((a, b) => a.t - b.t).map((x) => x.f);
+}
+
+/** Content types a browser shows inline; anything else is sent as a download. */
+export const DL_TYPES: Readonly<Record<string, string>> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif', '.bmp': 'image/bmp',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.aac': 'audio/aac', '.opus': 'audio/ogg',
+};
+
+const FILE_PATH = /(?<![\w:/.])(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|*?]+?\.(?:png|jpe?g|webp|gif|avif|bmp|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|glb|gltf|fbx|obj|blend|usdz|stl|c4d|pdf|docx?|xlsx?|pptx?)(?![\w])/gi;
+
+/** The first bare path to a file in a report that lies outside the session's downloads folder `dir`, or null (such a file is not shown in Media). */
+export function strayPath(report: string, dir: string): string | null {
+  const norm = (p: string): string => p.replaceAll(String.fromCharCode(92), '/').toLowerCase();
+  const inside = norm(dir).replace(/\/+$/, '') + '/';
+  for (const m of report.matchAll(FILE_PATH)) if (!norm(m[0]).startsWith(inside)) return m[0];
+  return null;
+}

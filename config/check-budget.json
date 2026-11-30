@@ -1,0 +1,21 @@
+{
+  "about": "How much of each computer the checks (typecheck, tests) may use, and how a check is sized and shared. Read by scripts/check-budget.ps1 and scripts/check.mjs. The owner's settings on a computer (Settings > Computers) are kept in %LOCALAPPDATA%/senka-check-budget/settings.json and override any key here.",
+  "mainCpuPercent": 50,
+  "workerCpuPercent": 75,
+  "sizes": [
+    { "name": "small", "maxFiles": 15, "threads": 2 },
+    { "name": "medium", "maxFiles": 110, "threads": 4 },
+    { "name": "large", "threads": 8 }
+  ],
+  "maxWaitSec": 1800,
+  "starveSec": 120,
+  "concurrencyWithoutBudget": 6,
+  "secondsPerFile": { "win32": 24, "linux": 3 },
+  "shareMinFiles": 8,
+  "workerWaitSec": 60,
+  "workerWaitFullSec": 600,
+  "workerPort": 8080,
+  "serverCpuPercent": 50,
+  "serverMaxChecks": 2,
+  "linuxBoxPort": 8090
+}

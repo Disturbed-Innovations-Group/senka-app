@@ -1,0 +1,72 @@
+/**
+ * The compass lives behind ONE mark at the bottom, never in the conversation.
+ *
+ * Owner, 2026-10-13: the compass stood in two places -- under every answer in
+ * the log, and behind a small flag in the branch bar. The flag becomes a
+ * compass (bigger, easier to find); hover shows the panel, a click pins it,
+ * the next click hides it; and the copy in the log goes, so the conversation
+ * gets its room back.
+ *
+ * Source assertions, like route-mark.test.ts: the panel is DOM assembled by
+ * app.js and there is no browser in the test run.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+// LF, whatever the checkout: the slices below end at '\n  }\n', and a Windows
+// checkout (core.autocrlf) has CRLF -- the body then ran to the end of the file
+// and every merge proof on the PC failed (2026-10-14).
+const app = async () => (await readFile(join(process.cwd(), 'web', 'app.js'), 'utf8')).replace(/\r\n/g, '\n');
+const css = async () => (await readFile(join(process.cwd(), 'web', 'app.css'), 'utf8')).replace(/\r\n/g, '\n');
+
+test('no compass is put in the log under an answer any more', async () => {
+  const src = await app();
+  assert.doesNotMatch(src, /fo-compass-inline/, 'the inline copy is gone');
+  const fn = src.slice(src.indexOf('function answerCompass('));
+  const body = fn.slice(0, fn.indexOf('\n  }\n'));
+  assert.match(body, /const box = turnCompass\(e\);/, 'it still draws the compass (turnCompass places it behind the mark)');
+  assert.doesNotMatch(body, /\.append\(/, 'and appends nothing to the answer');
+  const turn = src.slice(src.indexOf('function turnCompass('), src.indexOf('async function reviewDiff('));
+  assert.match(turn, /placeCompass\(box\);/, 'its one home is the bar mark');
+});
+
+test('the bar mark is a compass glyph, not the flag', async () => {
+  const src = await app();
+  const at = src.indexOf('data-act="compass-info"');
+  const button = src.slice(at, src.indexOf('</button>', at));
+  assert.doesNotMatch(button, /&#9873;|⚑/, 'the flag is gone');
+  assert.match(button, /<svg class="fo-compass-glyph"/, 'a compass glyph is drawn');
+  assert.match(src.slice(src.lastIndexOf('<button', at), at), /fo-compass-mark/, 'with its own class');
+  const style = await css();
+  assert.match(style, /\.fo-compass-glyph \{[^}]*width: 17px;/, 'bigger than the 13px glyphs beside it');
+  assert.match(style, /\.fo-branch\[data-compass="open"\] > \.fo-branch-row > \.fo-compass-mark \{/, 'pinned has its own look');
+});
+
+test('hover shows the compass; a click pins it until the next click', async () => {
+  const style = await css();
+  assert.match(style, /\.fo-branch:has\(\[data-act="compass-info"\]:hover\) \.fo-compass-hold/, 'hover shows it');
+  assert.match(style, /\.fo-branch\[data-compass="open"\] \.fo-compass-hold/, 'the latch shows it');
+
+  const src = await app();
+  assert.match(src, /compassMark\.onclick = \(\) => showCompass\(routeBar\.dataset\['compass'\] !== 'open'\);/, 'a click toggles');
+  // Pinned means pinned: a click elsewhere must not shut it.
+  assert.doesNotMatch(src, /routeBar\.dataset\['compass'\] === 'open' && !routeBar\.contains/, 'no outside-click close');
+  // A session switch clears the content, not the owner's pin.
+  const clear = src.slice(src.indexOf('function clearCompass('));
+  const clearBody = clear.slice(0, clear.indexOf('\n  }\n'));
+  assert.doesNotMatch(clearBody, /dataset\['compass'\] = 'shut'/, 'clearCompass leaves the pin');
+  assert.match(src, /localStorage\.setItem\('fo-compass', open \? 'pinned' : 'shut'\)/, 'the pin survives a reload');
+});
+
+test('the compass hold is outside the scrolling log, anchored to the bottom bar', async () => {
+  const src = await app();
+  const bar = src.indexOf('<div class="fo-branch" data-branch>');
+  const hold = src.indexOf('data-compass-hold hidden');
+  const composer = src.indexOf('<form class="fo-composer"', bar);
+  assert.ok(bar !== -1 && hold > bar && hold < composer, 'the hold is inside the branch bar, above the composer');
+  const style = await css();
+  assert.match(style, /\.fo-route-hold \{\s*position: absolute; left: 0; right: 0; bottom: 100%;/, 'absolute over the bar, so the log scrolls under it');
+});

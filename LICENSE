@@ -1,0 +1,83 @@
+Senka Personal Use License, version 1.0
+
+Copyright (c) 2026 Disturbed Innovations Group. All rights reserved.
+
+The source code of Senka ("the Software") is published so that you can read
+it, check what it does, and install and run it yourself. It is not open source
+software, and it is not free software: it remains the property of its owner
+("the Owner"), and you may use it only as this license allows.
+
+1. What you may do
+
+   Free of charge, you may:
+
+   a) read and study the source code;
+   b) download, install and run the Software on computers you yourself use,
+      for your own purposes, your own professional work included;
+   c) change the Software for that same personal use;
+   d) pass on complete, unmodified copies of the Software to other people,
+      free of charge, as long as this license travels with every copy.
+
+2. What you may not do
+
+   Unless the Owner has agreed in writing, you may not:
+
+   a) sell, resell, rent, lease or sublicense the Software or any part of it;
+   b) charge for a copy of the Software, for access to it, or for a product or
+      service whose value comes mainly from the Software -- hosting it for
+      other people included;
+   c) distribute a modified version of the Software, or a work built on its
+      source code, to anyone but the Owner;
+   d) use the Software on behalf of a company or other organisation that
+      provides it to its staff or customers: this license is for personal use;
+   e) remove or change this license, or any copyright or attribution notice;
+   f) present the Software, or a copy of it, as your own work or under another
+      name.
+
+3. The team's servers are not part of this license
+
+   The Software can talk to services run by the Owner: the team cloud and the
+   shared model server among them. This license gives you no right to use
+   those services. They are open to the Owner's team only, by invitation, and
+   the Software works on your own computer without them. Other services the
+   Software can reach (model vendors, Stvorio) have their own accounts and
+   their own terms.
+
+4. Changes you send back
+
+   If you send the Owner a change to the Software (a patch, a pull request, a
+   suggestion written as code), you allow the Owner to use it, change it and
+   publish it as part of the Software, without payment and without conditions.
+
+5. Names and marks
+
+   This license gives no right to the names "Senka" and "Stvorio", or to any
+   logo or mark of the Owner, beyond saying truthfully what the Software is.
+
+6. Other people's code
+
+   Parts of this repository that say they come from someone else stay under
+   the license they name, and so do the packages the Software installs. This
+   license covers everything else.
+
+7. No warranty
+
+   The Software is provided "as is", without warranty of any kind, express or
+   implied, including the warranties of merchantability, fitness for a
+   particular purpose and non-infringement. You install and run it at your own
+   risk: it runs commands and changes files on your computer at your request.
+
+8. Liability
+
+   To the extent the law allows, the Owner is not liable for any claim, damage
+   or other loss arising from the Software or from its use, whether in
+   contract, tort or otherwise.
+
+9. When this license ends
+
+   Your rights under this license end automatically if you break any of its
+   terms. You must then stop using the Software and delete your copies of it.
+   Sections 4 to 8 continue to apply.
+
+For anything this license does not allow -- use by a company, a commercial
+arrangement, resale -- ask the Owner first.

@@ -1,0 +1,45 @@
+node_modules/
+dist/
+build/
+
+# Extension build output and package. The .vsix is rebuilt from source with
+# `npm run package`; committing a binary that drifts from the source it claims
+# to be is worse than not having it.
+extension/out/
+extension/*.vsix
+
+# The app icon is GENERATED, by app/make-icon.mjs, which is committed. Same
+# rule as the .vsix: a binary in the tree drifts from the code that claims to
+# produce it, and nobody notices until they differ.
+app/icon.png
+app/icon.ico
+
+# Runtime state: sessions, job envelopes, router health. Local to this machine,
+# and session transcripts must never reach a remote.
+state/
+
+*.log
+storyboard/bird_of_prey_blocking_preview.mp4
+.proof-green
+# tsc --incremental (npm run typecheck): what the last typecheck learned, per worktree.
+.tsbuildinfo
+
+# No secret is ever COMMITTED from this repo. A key reaches the daemon one of
+# two ways: by reference through scripts/secrets.ps1 in the stvorio repo, or
+# typed into Settings -- in which case it is encrypted into state/keys.enc.json,
+# already ignored by the state/ rule above and read only by the daemon itself
+# (docs/BOUNDARIES.md holds the whole boundary). No .env is ever read.
+.env
+.env.*
+!.env.example
+
+# storyboard scratch (frame dumps, contact sheets)
+storyboard/p2d*_frames*/
+storyboard/contact_p2d*.png
+
+# storyboard 16:9 scratch
+storyboard/p16_frames/
+
+# The owner's one place for saved files (src/downloads.ts): downloads/<day>/<session>/.
+# What a session keeps for the person, never source.
+downloads/

@@ -1,0 +1,12 @@
+{
+  "name": "Senka",
+  "short_name": "Senka",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#171512",
+  "theme_color": "#171512",
+  "icons": [
+    { "src": "/senka.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

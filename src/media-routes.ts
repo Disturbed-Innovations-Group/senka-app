@@ -1,0 +1,301 @@
+/**
+ * The media routes: `/api/image` (store and serve a pasted image or video),
+ * `/api/transcribe` (dictation) and `/api/speak` (read an answer aloud).
+ *
+ * Moved out of daemon.ts on 2026-10-02 unchanged (pattern: profile-routes.ts).
+ * They share bytes-in/bytes-out handling and the session store, and nothing
+ * else of the daemon.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { store as storeImage, read as readImage, acceptableMedia as mediaAcceptable, maxBytesFor as mediaMaxBytes } from './images.ts';
+import { redact } from './providers.ts';
+import { synthesize, SpeechUnavailable } from './tts.ts';
+import { transcribe, TranscriptionUnavailable } from './voice.ts';
+import { buildLiveSetup, liveKey, LIVE_MODEL, LIVE_WS_URL, LiveUnavailable, mintLiveToken, recentContext } from './live-voice.ts';
+import type { CurrentSession } from './live-voice.ts';
+import type { RateLimiter } from './rate-limit.ts';
+import type { Store, Record_ } from './state.ts';
+import { pickedRecords } from './state.ts';
+
+export interface MediaRouteDeps {
+  readonly store: Store;
+  readonly stateRoot: string;
+  readonly speakLimiter: RateLimiter;
+  /** Throttle on /api/voice/live: each token opens a paid, per-minute session. */
+  readonly liveLimiter: RateLimiter;
+  /** Whether the caller is the owner. Live voice is the owner's, like the key it spends. */
+  readonly isOwner: boolean;
+  readonly body: (req: IncomingMessage) => Promise<Record<string, unknown>>;
+  /** True for the daemon's own "body is not JSON" error, which answers 400. */
+  readonly isBadBody: (e: unknown) => boolean;
+  readonly json: (res: ServerResponse, status: number, value: unknown) => undefined;
+}
+
+/** Answers the request when it is a media route; false leaves it to the caller. */
+export async function mediaRoute(path: string, req: IncomingMessage, res: ServerResponse, url: URL, actor: string, d: MediaRouteDeps): Promise<boolean> {
+  /**
+   * One pasted image, stored against a session.
+   *
+   * Raw bytes rather than JSON: base64 through a JSON body makes the request
+   * a third larger and is decoded twice on the way in. The type comes from
+   * the content-type header, checked against what all three vendors read.
+   */
+  if (path === '/api/image' && req.method === 'POST') {
+    const sid = url.searchParams.get('session') ?? '';
+    const snap = sid === '' ? null : await d.store.load(sid).catch(() => null);
+    if (snap === null) {
+      d.json(res, 400, { ok: false, error: 'unknown session' });
+      return true;
+    }
+
+    const mime = String(req.headers['content-type'] ?? '').split(';')[0]?.trim() ?? '';
+    if (!mediaAcceptable(mime)) {
+      d.json(res, 415, {
+        ok: false,
+        error: `${mime || 'that'} is not an image or video type Senka can show a model (png, jpeg, gif, webp, mp4, webm, mov)`,
+      });
+      return true;
+    }
+
+    const limit = mediaMaxBytes(mime);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      // Refused while it arrives, rather than after: an oversized file would
+      // otherwise be held in memory in full before anyone objects.
+      if (size > limit) {
+        d.json(res, 413, {
+          ok: false,
+          error: `that ${mime.startsWith('video/') ? 'video' : 'image'} is over ${limit / 1_000_000} MB`,
+        });
+        return true;
+      }
+      chunks.push(c as Buffer);
+    }
+
+    try {
+      const name = url.searchParams.get('name') ?? undefined;
+      const saved = await storeImage(d.stateRoot, sid, {
+        mime,
+        bytes: Buffer.concat(chunks),
+        ...(name !== undefined && name !== '' ? { name } : {}),
+      });
+      d.json(res, 200, { ok: true, ...saved });
+    } catch (e) {
+      d.json(res, 400, { ok: false, error: (e as Error).message });
+    }
+    return true;
+  }
+
+  // Serving one back, so a reopened session can show what was pasted rather
+  // than a placeholder for a picture the daemon still holds.
+  if (path.startsWith('/api/image/')) {
+    const id = path.slice('/api/image/'.length);
+    const sid = url.searchParams.get('session') ?? '';
+    const found = sid === '' ? null : await readImage(d.stateRoot, sid, id);
+    if (found === null) {
+      d.json(res, 404, { error: 'no such image' });
+      return true;
+    }
+
+    res.writeHead(200, {
+      'content-type': found.mime,
+      'content-length': String(found.bytes.length),
+      // Immutable: the id is random and the bytes never change under it.
+      'cache-control': 'private, max-age=31536000, immutable',
+    });
+    res.end(found.bytes);
+    return true;
+  }
+
+  if (path === '/api/transcribe' && req.method === 'POST') {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const mime = req.headers['content-type'] ?? 'audio/webm';
+    try {
+      const r = await transcribe(Buffer.concat(chunks), mime);
+      d.json(res, 200, r);
+    } catch (e) {
+      const reason = e instanceof TranscriptionUnavailable ? e.reason : 'transport';
+      // 422 ONLY for a recording the service looked at and refused -- "say
+      // that again". Everything else is 503, "dictation is not working right
+      // now": a missing key, the key rule, and `transport` alike. A DNS
+      // failure or an offline machine is not an unprocessable payload, and
+      // answering 422 for one told the owner to repeat himself over a network
+      // that was down (found 2026-09-26 reviewing this change; the old rule
+      // listed two of the four reasons and swept the rest into 422).
+      const status = reason === 'rejected' ? 422 : 503;
+      // Redacted: anything that is NOT a TranscriptionUnavailable arrives here
+      // carrying whatever message it has, and this path holds a URL with the
+      // Gemini key in its query string. voice.ts scrubs its own messages; this
+      // was the one string on the path that nothing scrubbed.
+      d.json(res, status, { error: redact((e as Error).message), reason });
+    }
+    return true;
+  }
+
+  /**
+   * Read an answer aloud -- the other half of /api/transcribe.
+   *
+   * `{ text }` is the ordinary case: the browser already has the final
+   * answer on screen (it arrived as the 'outcome' SSE event's `report`) and
+   * asks for its audio. `{ sessionId }` alone speaks that session's LAST
+   * assistant outcome from the transcript, for a client that reopened a
+   * session and wants to hear the last answer again without having kept it
+   * in memory. There is no third, `eventId`-addressed mode: nothing in this
+   * daemon assigns an id to one SSE event, and inventing one only for this
+   * route would be a second, parallel identity for the same record the
+   * transcript already indexes by session and position.
+   *
+   * Rate-limited per actor (not per session): a shared daemon must not let
+   * one runaway Conversation-mode tab in one session spend every actor's
+   * speech budget, but it also must not let the SAME actor dodge the limit
+   * by opening a second session.
+   */
+  if (path === '/api/speak' && req.method === 'POST') {
+    const allowed = d.speakLimiter.allow(actor);
+    if (!allowed.ok) {
+      res.setHeader('retry-after', String(Math.ceil(allowed.retryAfterMs / 1000)));
+      d.json(res, 429, {
+        error: `too many speech requests -- try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s`,
+      });
+      return true;
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      body = await d.body(req);
+    } catch (e) {
+      if (d.isBadBody(e)) {
+        d.json(res, 400, { error: (e as Error).message });
+        return true;
+      }
+      throw e;
+    }
+
+    const voice = typeof body['voice'] === 'string' ? (body['voice'] as string) : undefined;
+    let text = typeof body['text'] === 'string' ? (body['text'] as string) : '';
+
+    if (text.trim() === '') {
+      const sid = typeof body['sessionId'] === 'string' ? (body['sessionId'] as string) : '';
+      if (sid === '') {
+        d.json(res, 400, { error: 'give either text or sessionId' });
+        return true;
+      }
+      const snap = await d.store.load(sid).catch(() => null);
+      if (snap === null) {
+        d.json(res, 400, { error: 'unknown session' });
+        return true;
+      }
+      const last = [...snap.records].reverse().find((r): r is Extract<Record_, { t: 'outcome' }> => r.t === 'outcome');
+      if (last === undefined || last.report.trim() === '') {
+        d.json(res, 404, { error: 'this session has no answer yet to read aloud' });
+        return true;
+      }
+      text = last.report;
+    }
+
+    try {
+      const result = await synthesize(d.stateRoot, text, voice !== undefined ? { voice } : {});
+      res.writeHead(200, {
+        'content-type': result.mime,
+        'content-length': String(result.audio.length),
+        'x-speech-backend': result.backend,
+        'x-speech-cached': result.cached ? '1' : '0',
+      });
+      res.end(result.audio);
+    } catch (e) {
+      const reason = e instanceof SpeechUnavailable ? e.reason : 'transport';
+      // Same status mapping as /api/transcribe just above, for the same
+      // reason: 'rejected' is the service having looked and said no
+      // (nothing left to say, or a vendor refusal), everything else is
+      // "speech is not working right now" rather than the caller's fault.
+      const status = reason === 'rejected' ? 422 : 503;
+      d.json(res, status, { error: redact((e as Error).message), reason });
+    }
+    return true;
+  }
+
+  /**
+   * Open a live voice session (live-voice.ts): a single-use ephemeral Gemini
+   * token plus the setup the browser sends first, with the open session's
+   * last few exchanges written into it.
+   *
+   * Owner only: the session runs on the owner's key and is billed per minute;
+   * a colleague's panel gets 403 and voice.js falls back to the old loop.
+   */
+  if (path === '/api/voice/live' && req.method === 'POST') {
+    if (!d.isOwner) {
+      d.json(res, 403, { error: "live voice is the owner's", reason: 'not-owner' });
+      return true;
+    }
+    const allowed = d.liveLimiter.allow(actor);
+    if (!allowed.ok) {
+      res.setHeader('retry-after', String(Math.ceil(allowed.retryAfterMs / 1000)));
+      d.json(res, 429, { error: `too many live sessions -- try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s`, reason: 'rate' });
+      return true;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await d.body(req);
+    } catch (e) {
+      if (d.isBadBody(e)) {
+        d.json(res, 400, { error: (e as Error).message });
+        return true;
+      }
+      throw e;
+    }
+    const sid = typeof body['sessionId'] === 'string' ? (body['sessionId'] as string) : '';
+    if (sid !== '' && !/^[A-Za-z0-9_-]{1,100}$/.test(sid)) {
+      // An id is a file name under sessions/: nothing with a dot or a slash.
+      d.json(res, 400, { error: 'that is not a session id' });
+      return true;
+    }
+    const key = liveKey();
+    if (key === null) {
+      d.json(res, 503, { error: 'no Gemini key for live voice', reason: 'no-key' });
+      return true;
+    }
+    // No session (a fresh panel) is fine: the voice starts without history.
+    // One that cannot be read is said, not swallowed -- a voice without its
+    // context would make up an answer to "what did you just do?".
+    let context: 'none' | 'included' | 'unavailable' = 'none';
+    let history = '';
+    // The open session by name, so "current" and "this one" mean something to the voice.
+    let current: CurrentSession | null = null;
+    if (sid !== '') {
+      try {
+        const snap = await d.store.load(sid);
+        if (snap === null) {
+          context = 'unavailable';
+        } else {
+          history = recentContext(pickedRecords(snap.records));
+          current = { id: sid, title: snap.title, workDir: snap.workDir, ...(snap.task !== undefined ? { task: snap.task } : {}) };
+          context = 'included';
+        }
+      } catch (e) {
+        console.error(`live voice: session ${sid} could not be read for context: ${redact((e as Error).message)}`);
+        context = 'unavailable';
+      }
+    }
+    try {
+      const { token, expiresAt } = await mintLiveToken(key);
+      d.json(res, 200, {
+        token,
+        expiresAt,
+        url: LIVE_WS_URL,
+        model: LIVE_MODEL,
+        context,
+        setup: buildLiveSetup(history, current),
+      });
+    } catch (e) {
+      const reason = e instanceof LiveUnavailable ? e.reason : 'transport';
+      d.json(res, reason === 'rejected' ? 502 : 503, { error: redact((e as Error).message), reason });
+    }
+    return true;
+  }
+
+  return false;
+}

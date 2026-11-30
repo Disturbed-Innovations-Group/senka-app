@@ -1,0 +1,96 @@
+{
+  "name": "senka",
+  "displayName": "Senka",
+  "description": "Talk to the Senka daemon from inside the editor. The daemon holds the conversation; this is one of its clients.",
+  "version": "0.1.0",
+  "publisher": "disturbedmediagroup",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Other"],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "senka",
+          "title": "Senka",
+          "icon": "media/icon.png"
+        }
+      ]
+    },
+    "views": {
+      "senka": [
+        {
+          "type": "webview",
+          "id": "senka.chat",
+          "name": "Conversation"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "senka.focus",
+        "title": "Senka: Focus conversation",
+        "category": "Senka"
+      },
+      {
+        "command": "senka.askAboutSelection",
+        "title": "Senka: Ask about the selection",
+        "category": "Senka"
+      },
+      {
+        "command": "senka.newSession",
+        "title": "Senka: Start a new session",
+        "category": "Senka"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "senka.askAboutSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@9"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "senka.focus",
+        "key": "ctrl+shift+f1",
+        "mac": "cmd+shift+f1"
+      }
+    ],
+    "configuration": {
+      "title": "Senka",
+      "properties": {
+        "senka.url": {
+          "type": "string",
+          "default": "http://127.0.0.1:7777",
+          "description": "Where the daemon is listening. Change this to reach a daemon on another machine over Tailscale."
+        },
+        "senka.token": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Shared token, needed only when `#senka.url#` is not on this machine — a daemon on loopback requires none. Left empty against a remote daemon, every request is refused with a 401 that reads as the daemon being down."
+        },
+        "senka.reviewWrites": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show every file change as a diff and wait for you to accept it. Turn this off to let the model write directly."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -p . -w",
+    "package": "npx --yes @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.8.3"
+  }
+}

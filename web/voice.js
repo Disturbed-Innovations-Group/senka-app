@@ -1,0 +1,1204 @@
+/**
+ * Voice OUT and Voice mode -- the other half of dictation.
+ *
+ * Loaded by index.html beside app.js, the same way push.js is (see that
+ * file's own header): app.js stays at zero imports so the editor panel can
+ * inline it (client.test.ts enforces this), so anything voice.js needs from
+ * the conversation UI arrives either as a DOM query against markup app.js
+ * already rendered, or as the one CustomEvent app.js dispatches on a finished
+ * turn ('senka:outcome' -- see the case 'outcome' handler in onEvent()).
+ *
+ * Two features:
+ *
+ *   Read aloud   a toggle in the mode menu; when on, the FINAL answer of a
+ *                finished turn is spoken through /api/speak (or the browser's
+ *                own speechSynthesis when no server voice is configured).
+ *
+ *   Voice mode   the button beside the microphone (owner, 2026-10-13: "like
+ *                ChatGPT -- switch it on and talk"). Two engines behind it:
+ *
+ *     live       the first choice (voice-live.js): a real-time Gemini Live
+ *                conversation -- first sound about a second after the owner
+ *                stops talking, and talking over Senka stops her. Real work
+ *                goes to the worker through the send_to_senka tool, which is
+ *                answered here by submitting through the SAME composer a
+ *                human types into; the worker's report goes back to the voice.
+ *     classic    the fallback when live is not available (a colleague's
+ *                panel, no Gemini key, the token refused): a pure VAD
+ *                (vad.js) decides when the person stopped talking, the clip
+ *                goes to /api/transcribe, the transcript is submitted, the
+ *                answer is spoken, and listening starts again. The strip says
+ *                which engine is talking, so the slower one is never taken
+ *                for a broken fast one.
+ *
+ * Both run through one state machine -- idle | listening | thinking |
+ * speaking | error -- and setState() is its only writer, so the strip, the
+ * button and the code can never disagree about where it is. The decisions
+ * with silent wrong answers live in voice-flow.js, where a test drives them.
+ *
+ * Interrupting: in live mode by voice (Gemini's own turn detection, with the
+ * browser's echo cancellation keeping Senka's voice out of the microphone) or
+ * by tapping the circle. In classic mode by touch only -- there nothing can
+ * tell the owner's voice from Senka's own coming out of the speakers.
+ */
+
+import { createVad, start as vadStart, feed as vadFeed, rmsOf } from './vad.js';
+import { afterListen, stateLabel, speakableText, isGoWord, isStopWord, gateSend, planAction, listText, statusText } from './voice-flow.js';
+import { openLive } from './voice-live.js';
+import { createWake } from './wake.js';
+
+const WAKE_KEY = 'fo-wake';
+/** A session opened by the name ends sooner when nobody speaks: it was a call, not a sitting. */
+const WAKE_IDLE_MS = 45_000;
+/** How long send_to_senka waits for the owner's "pošalji" transcript to catch up with the tool call. */
+const GO_LAG_MS = 1500;
+
+const READ_ALOUD_KEY = 'fo-read-aloud';
+// The old hands-free switch persisted itself; voice mode deliberately does
+// not. Reopening the panel must never open the microphone by itself (and the
+// browser would refuse audio without a click anyway). Cleared on mount so a
+// stale '1' from before this change cannot linger.
+const LEGACY_CONVERSATION_KEY = 'fo-conversation';
+
+/**
+ * How long the stop button must stay hidden before a turn counts as over when
+ * no outcome event arrived (a fan-out ends without one, so do the daemon's
+ * error broadcasts). A streaming turn flips busy off and straight back on per
+ * chunk -- see working() in app.js -- so an instant reading would be wrong.
+ */
+const SETTLE_MS = 1500;
+/** Grace after sending before a turn that never started counts as over. */
+const START_GRACE_MS = 4000;
+
+function getStored(key) {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setStored(key, on) {
+  try {
+    if (on) localStorage.setItem(key, '1');
+    else localStorage.removeItem(key);
+  } catch {
+    // A private window forgets the preference on reload, which is fine --
+    // the toggle itself still works for the rest of this session.
+  }
+}
+
+/** A Serbian/Croatian/Bosnian voice if the browser has one, else the default. */
+function pickBrowserVoice() {
+  const voices = typeof speechSynthesis !== 'undefined' ? speechSynthesis.getVoices() : [];
+  return voices.find((v) => /^(sr|hr|bs)\b/i.test(v.lang)) ?? null;
+}
+
+/**
+ * Speak through the browser's own speechSynthesis -- the key-free fallback.
+ * Used whenever the daemon reports no server backend is live. The text is
+ * stripped and capped here the same way the server does it (voice-flow.js).
+ * `onEnd(problem?)` is called once; a `problem` string means nothing was heard.
+ */
+function speakInBrowser(text, onEnd) {
+  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+    // Without this, calling onEnd() immediately is indistinguishable from a
+    // successful, instant, silent playback.
+    console.warn('voice: no TTS available in this browser and no server backend; cannot read the answer aloud');
+    onEnd?.('no voice available in this browser');
+    return { stop: () => {} };
+  }
+  const utter = new SpeechSynthesisUtterance(speakableText(text));
+  const voice = pickBrowserVoice();
+  if (voice) {
+    utter.voice = voice;
+    utter.lang = voice.lang;
+  }
+  utter.onend = () => onEnd?.();
+  utter.onerror = () => onEnd?.('the browser voice failed');
+  speechSynthesis.cancel(); // over anything already queued
+  speechSynthesis.speak(utter);
+  return { stop: () => speechSynthesis.cancel() };
+}
+
+/** Speak through the daemon's /api/speak, falling back to the browser voice on any failure. */
+async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
+  let res;
+  try {
+    res = await fetch('/api/speak', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(host.token ? { authorization: `Bearer ${host.token}` } : {}),
+      },
+      body: JSON.stringify({ text }),
+    });
+  } catch (e) {
+    console.warn('voice: /api/speak unreachable, falling back to the browser voice', e);
+    return speakInBrowser(text, onEnd);
+  }
+  if (!res.ok) {
+    console.warn(`voice: /api/speak -> ${res.status}, falling back to the browser voice`);
+    return speakInBrowser(text, onEnd);
+  }
+  let url = null;
+  let audio;
+  try {
+    // Inside the try: a connection dropped while the clip downloads must end
+    // in onEnd(problem), not in "Speaking…" over silence (silent-failure-hunter
+    // 2026-10-13).
+    const blob = await res.blob();
+    url = URL.createObjectURL(blob);
+    audio = new Audio(url);
+  } catch (e) {
+    console.warn('voice: could not load the spoken answer', e);
+    if (url) URL.revokeObjectURL(url);
+    onEnd?.('the spoken answer did not download');
+    return { stop: () => {} };
+  }
+  const release = () => {
+    if (url) URL.revokeObjectURL(url);
+    url = null;
+  };
+  audio.addEventListener('ended', () => {
+    release();
+    onEnd?.();
+  });
+  audio.addEventListener('error', () => {
+    release();
+    onEnd?.('playback failed');
+  });
+  const playback = {
+    stopped: false,
+    stop() {
+      playback.stopped = true;
+      audio.pause();
+      release();
+    },
+  };
+  // Cancelled while the clip was fetching: do not start, not even for the
+  // instant before the caller would stop it.
+  if (isCancelled()) {
+    release();
+    return playback;
+  }
+  try {
+    await audio.play();
+  } catch (e) {
+    // Autoplay refused (no user gesture yet on this page load) is reported,
+    // not swallowed: the strip says why nothing was heard.
+    console.warn('voice: playback refused by the browser', e);
+    release();
+    onEnd?.('the browser refused to play audio');
+  }
+  return playback;
+}
+
+export function mount(root, host) {
+  const speakBtn = root.querySelector('[data-act="speak-toggle"]');
+  const voiceBtn = root.querySelector('[data-act="voice-mode"]');
+  const bar = root.querySelector('[data-voice-bar]');
+  const orb = root.querySelector('[data-act="voice-orb"]');
+  const label = root.querySelector('[data-voice-label]');
+  const detailEl = root.querySelector('[data-voice-detail]');
+  const endBtn = root.querySelector('[data-act="voice-end"]');
+  const micBtn = root.querySelector('[data-act="mic"]');
+  const stopBtn = root.querySelector('[data-act="stop"]');
+  const form = root.querySelector('[data-composer]');
+  const input = root.querySelector('[data-input]');
+  const pendingEl = root.querySelector('[data-voice-pending]');
+  const pendingTextEl = root.querySelector('[data-voice-pending-text]');
+  const sendBtn = root.querySelector('[data-act="voice-send"]');
+  const cancelBtn = root.querySelector('[data-act="voice-cancel"]');
+  const wakeBtn = root.querySelector('[data-act="wake-toggle"]');
+  if (
+    !speakBtn || !voiceBtn || !bar || !orb || !label || !detailEl || !endBtn || !form || !input ||
+    !pendingEl || !pendingTextEl || !sendBtn || !cancelBtn || !wakeBtn
+  ) {
+    // An older/different shell. Said out loud: a missing selector after a
+    // markup change would otherwise just make the button do nothing.
+    console.warn('voice: the panel markup voice mode needs is missing; voice is not wired up');
+    return;
+  }
+
+  setStored(LEGACY_CONVERSATION_KEY, false);
+
+  let readAloud = getStored(READ_ALOUD_KEY);
+  /** Whether voice mode is on at all. `state` is where in the loop it is. */
+  let active = false;
+  /** @type {import('./voice-flow.js').VoiceState} */
+  let state = 'idle';
+  let failures = 0;
+  let serverAvailable = false;
+  let currentPlayback = null;
+  /** The one open recording: { recorder, stream, raf, cancelled, finishNow }. */
+  let recording = null;
+  let settleTimer = null;
+  /** Until when a just-sent message may still be starting its turn (ms epoch). */
+  let graceUntil = 0;
+  /** The message voice mode last submitted, until its turn is seen to settle. */
+  let pendingText = null;
+  /** Stops whatever is being spoken right now; null when nothing is. */
+  let cancelSpeech = null;
+  /** Which engine voice mode runs on while active: 'live' or 'classic'. */
+  let engine = 'classic';
+  /** The open live session (voice-live.js), or null. */
+  let live = null;
+  /** Bumped by every start/end, so a live session that opens after End is closed, not used. */
+  let liveSeq = 0;
+  /** The worker's last finished answer, for the voice's senka_status tool. */
+  let lastReport = '';
+  /**
+   * Chain of command (owner, 2026-10-14): the proposal Senka made -- a task
+   * for one session, or a stop (voice-flow.js planAction) -- and whether the
+   * owner has said to carry it out.
+   *
+   * `ownerTurn` numbers the owner's utterances (voice-live.js heard hook).
+   * An order counts only in an utterance that began AFTER Senka spoke about
+   * the proposal (`voiceSpokeTurn`) -- not by arrival order of transcripts,
+   * which lag: the words that caused a proposal can be transcribed after it.
+   * And `approved` always reflects the owner's LATEST such utterance: one
+   * that is anything but a bare order ("čekaj", "a još nešto", "ne to")
+   * takes it back.
+   */
+  let pendingTask = null;
+  let voiceSpokeTurn = null;
+  let ownerTurn = 0;
+  /** Whether Senka has spoken since the owner's latest utterance began. */
+  let voiceSpokeSinceOwner = false;
+  let approved = false;
+  /** The wake word listener (wake.js), created when the toggle is first used. */
+  let wake = null;
+  // OFF unless the owner switched it on in this browser: getStored answers
+  // true only for a stored '1', so a missing key is off (supervisor, CP1 open).
+  let wakeOn = getStored(WAKE_KEY);
+  /** Whether /api/status says live voice is open to this caller (owner + Gemini key). */
+  let liveAllowed = false;
+  /** Waiting for the page's first click before the microphone may start. */
+  let wakeNeedsClick = false;
+  /** The wake listener reported an error; only the owner re-arms it. */
+  let wakeFailed = false;
+  /** Whether the open voice session was started by the name (shorter idle, greeting). */
+  let fromWake = false;
+  /**
+   * The sessions as the daemon last listed them (the /api/status poll and
+   * senka_list_sessions): id -> { title, state, workDir }. A proposal may name
+   * only a session seen here, and the strip shows its title, not its id.
+   */
+  const sessionsSeen = new Map();
+  /**
+   * Sessions the voice itself sent work to, until their report has been
+   * told. The poll alone would miss a turn that starts and ends between two
+   * of its readings (30 s apart), and the voice had promised a report.
+   */
+  const awaiting = new Set();
+  let mcpSeq = 0;
+
+  // ---------------------------------------------------------------- state
+
+  function setState(next, detail = '') {
+    state = next;
+    bar.dataset.voiceState = next;
+    voiceBtn.dataset.voiceState = next;
+    label.textContent = stateLabel(next);
+    detailEl.textContent = detail;
+    detailEl.hidden = detail === '';
+    orb.setAttribute(
+      'aria-label',
+      next === 'speaking' ? 'Interrupt' : next === 'listening' ? (engine === 'live' ? 'Listening' : 'Send now') : 'Listen',
+    );
+    if (next !== 'listening') bar.style.removeProperty('--fo-voice-level');
+  }
+
+  function renderButtons() {
+    speakBtn.dataset.on = readAloud ? 'yes' : 'no';
+    voiceBtn.dataset.on = active ? 'yes' : 'no';
+    voiceBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    voiceBtn.title = active ? 'End voice mode (Esc)' : 'Voice mode: talk with Senka';
+    bar.hidden = !active;
+  }
+
+  /** Whether at least one speech backend (server or browser) can plausibly speak. */
+  function anyVoiceAvailable() {
+    return serverAvailable || typeof speechSynthesis !== 'undefined';
+  }
+
+  /**
+   * The voice button is offered only where both halves can work: something
+   * can speak, and the microphone button is shown (app.js unhides it when
+   * transcription is configured).
+   */
+  function renderAvailability() {
+    const usable = anyVoiceAvailable();
+    speakBtn.hidden = !usable;
+    voiceBtn.hidden = !usable || micBtn?.hidden === true;
+    // The wake word is the owner's: only where the daemon says live voice is
+    // available to THIS caller (/api/status liveVoice).
+    wakeBtn.hidden = voiceBtn.hidden || !liveAllowed;
+    // The dot that shows a listening microphone lives on the voice button: a
+    // hidden button means nothing may be listening behind it.
+    if (wakeBtn.hidden) {
+      if (wake?.armed) {
+        wake.disarm();
+        renderWake('off');
+      }
+    } else if (wakeOn && !active && !(wake?.armed ?? false) && !wakeFailed && !wakeNeedsClick) {
+      // First known to be allowed, or back after being hidden. Not after a
+      // failure: that waits for the owner (the toggle, or End), so a broken
+      // model is not retried every 30 s.
+      void armWake();
+    }
+  }
+
+  async function refreshAvailability() {
+    try {
+      const res = await fetch('/api/status', {
+        headers: host.token ? { authorization: `Bearer ${host.token}` } : {},
+      });
+      if (!res.ok) return;
+      const status = await res.json();
+      serverAvailable = status?.speak?.available === true;
+      liveAllowed = status?.liveVoice?.available === true;
+      // The same poll is how the voice learns that ANOTHER session's turn
+      // ended: the outcome event reaches only the open conversation, whose
+      // report arrives through it, so the open one is left out here.
+      const rows = Array.isArray(status?.sessions) ? status.sessions : [];
+      const current = root.senkaSessionId ?? null;
+      const finished = rows.filter(
+        (r) => r.id !== current && r.state !== 'running' && (awaiting.has(r.id) || sessionsSeen.get(r.id)?.state === 'running'),
+      );
+      noteSessions(rows);
+      if (live !== null && active && engine === 'live') {
+        // Said in the console, not lost: a report the voice never got would
+        // leave the owner waiting for a session that is already done.
+        for (const r of finished) tellFinished(r).catch((e) => console.warn(`voice: could not tell the voice that "${r.title}" finished`, e));
+      }
+    } catch {
+      serverAvailable = false;
+    }
+    renderAvailability();
+  }
+
+  // ---------------------------------------------------------------- speaking
+
+  function stopPlayback() {
+    currentPlayback?.stop();
+    currentPlayback = null;
+  }
+
+  /** Speak `text`; `onDone(problem?)` runs once when it ends, unless cancelled. */
+  function speak(text, onDone) {
+    // Cancel the previous answer, not just stop its audio: speechSynthesis
+    // .cancel() fires the old utterance's onerror/onend, and an un-cancelled
+    // old onDone would open the mic while the new answer is being spoken.
+    cancelSpeech?.();
+    stopPlayback();
+    let finished = false;
+    // Set BEFORE playback starts: the browser path can end synchronously (no
+    // voice at all), and assigning afterwards would leave a stale canceller.
+    const cancel = () => {
+      finished = true;
+      if (cancelSpeech === cancel) cancelSpeech = null;
+      stopPlayback();
+    };
+    cancelSpeech = cancel;
+    const onEnd = (problem) => {
+      if (finished) return; // cancelled: whoever cancelled already moved on
+      finished = true;
+      currentPlayback = null;
+      if (cancelSpeech === cancel) cancelSpeech = null;
+      onDone(problem);
+    };
+    void (async () => {
+      const playback = serverAvailable
+        ? await speakOnServer(host, text, onEnd, () => finished)
+        : speakInBrowser(text, onEnd);
+      // Cancelled while /api/speak was still fetching: the clip arrived after
+      // the person had moved on, so it must not start talking over them.
+      if (finished) playback.stop();
+      else currentPlayback = playback;
+    })();
+  }
+
+  // ---------------------------------------------------------------- listening
+
+  /**
+   * Every listen() takes a number; any newer listen, an answer arriving, or
+   * End bumps it. After each await a listen checks it still holds the newest
+   * number and, if not, releases what it opened and goes quiet. State alone
+   * could not say this: two listens are both 'listening' (silent-failure-
+   * hunter 2026-10-13 found the second one overwriting the first's recorder
+   * and leaving its microphone lit).
+   */
+  let listenSeq = 0;
+
+  function stopRecording({ cancel }) {
+    if (cancel) listenSeq++;
+    micBtn?.classList.remove('fo-rec');
+    if (recording === null) return;
+    const r = recording;
+    recording = null;
+    r.cancelled = cancel;
+    clearInterval(r.timer);
+    for (const t of r.stream.getTracks()) t.stop();
+    if (r.recorder.state !== 'inactive') r.recorder.stop();
+  }
+
+  function fail(message) {
+    stopRecording({ cancel: true });
+    setState('error', message);
+  }
+
+  /** How often the VAD reads the level. A timer, not requestAnimationFrame,
+   *  which stops in a hidden tab and would never see the speech it records. */
+  const VAD_TICK_MS = 40;
+  /** A transcription that has not answered by then is reported, not waited on. */
+  const TRANSCRIBE_TIMEOUT_MS = 60_000;
+
+  /**
+   * Record one utterance with VAD-driven auto-stop, transcribe it, and act on
+   * afterListen()'s decision.
+   *
+   * Reuses /api/transcribe -- the SAME endpoint the manual mic button posts
+   * to -- so server-side behaviour is identical for both paths. The recording
+   * mechanics are necessarily duplicated from app.js's toggleMic (a private
+   * closure app.js cannot export without breaking its zero-import contract);
+   * the "when do we stop" decision is shared through vad.js.
+   */
+  async function listen(note = '') {
+    if (!active) return;
+    stopRecording({ cancel: true });
+    const seq = listenSeq;
+    const current = () => active && seq === listenSeq;
+    if (navigator.mediaDevices?.getUserMedia === undefined) {
+      fail('The microphone needs a secure page (https or localhost).');
+      return;
+    }
+    setState('listening', note);
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+    } catch (e) {
+      console.warn('voice: microphone refused', e);
+      if (current()) fail('Microphone access was refused.');
+      return;
+    }
+    // Ended, or moved on (an answer, another listen), while the prompt was up.
+    if (!current()) {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
+
+    // From here the stream's tracks are live: anything that throws must stop
+    // them before returning, or the mic indicator stays lit with nothing
+    // listening (silent-failure-hunter, 2026-09-29).
+    let ctx, analyser, buf, recorder;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) throw new Error('no AudioContext in this browser');
+      ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      buf = new Float32Array(analyser.fftSize);
+      recorder = new MediaRecorder(stream);
+    } catch (e) {
+      console.warn('voice: could not start listening', e);
+      for (const t of stream.getTracks()) t.stop();
+      void ctx?.close();
+      fail('Could not start the microphone in this browser.');
+      return;
+    }
+
+    const chunks = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data);
+    };
+    const done = new Promise((resolve) => {
+      recorder.onstop = () => resolve();
+    });
+
+    const vad = vadStart(createVad(), performance.now());
+    const mine = { recorder, stream, timer: 0, cancelled: false, finishNow: null };
+    // Tapping the circle while listening means "that's all, send it" -- the
+    // person's word that they spoke outranks a VAD that may have heard a quiet
+    // voice as silence. An empty result then counts as "didn't catch that".
+    mine.finishNow = () => {
+      vad.heardSpeech = true;
+      stopRecording({ cancel: false });
+    };
+
+    try {
+      // Inside the try: start() throws if the track ended between the prompt
+      // and here, and that must not leave the tracks live behind "Listening…".
+      recorder.start();
+    } catch (e) {
+      console.warn('voice: the recorder would not start', e);
+      for (const t of stream.getTracks()) t.stop();
+      void ctx.close();
+      fail('Could not start recording.');
+      return;
+    }
+    recording = mine;
+    micBtn?.classList.add('fo-rec');
+    mine.timer = setInterval(() => {
+      if (recording !== mine) return; // stopped or replaced
+      analyser.getFloatTimeDomainData(buf);
+      const rms = rmsOf(buf);
+      // The circle swells with the voice it hears: the one sign that the
+      // microphone is really getting sound, not just switched on.
+      bar.style.setProperty('--fo-voice-level', Math.min(1, rms * 12).toFixed(3));
+      vadFeed(vad, rms, performance.now());
+      if (vad.phase === 'done') stopRecording({ cancel: false });
+    }, VAD_TICK_MS);
+
+    await done;
+    void ctx.close();
+    if (mine.cancelled || !current()) return;
+
+    let transcript = null;
+    let error = null;
+    if (vad.heardSpeech && chunks.length === 0) {
+      // Speech heard (or the circle tapped) but the recorder handed over no
+      // audio: said as a failure, never mistaken for silence.
+      error = 'no audio was recorded';
+    } else if (vad.heardSpeech) {
+      setState('thinking', 'Transcribing…');
+      const type = recorder.mimeType || 'audio/webm';
+      try {
+        const res = await fetch('/api/transcribe', {
+          method: 'POST',
+          headers: { 'content-type': type, ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
+          body: new Blob(chunks, { type }),
+          signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error ?? `HTTP ${res.status}`);
+        }
+        ({ text: transcript } = await res.json());
+      } catch (e) {
+        console.warn('voice: transcription failed in voice mode', e);
+        error = e?.name === 'TimeoutError' ? 'it took too long' : e instanceof Error ? e.message : String(e);
+      }
+    }
+    // Ended, or an answer took over, while transcribing.
+    if (!current()) return;
+
+    const decision = afterListen({ heardSpeech: vad.heardSpeech, transcript, error }, failures);
+    failures = decision.failures;
+    if (decision.action === 'submit') submitAsMessage(transcript.trim());
+    else if (decision.action === 'relisten') void listen(decision.note);
+    else setState('error', decision.note);
+  }
+
+  /** Submit text as the next message by driving the SAME composer a human uses. */
+  function submitAsMessage(text) {
+    // A draft already in the box is kept, the spoken words go after it --
+    // overwriting would throw away what was typed (or what a refused send
+    // put back).
+    const draft = input.value.trim();
+    const message = draft === '' ? text : `${draft} ${text}`;
+    input.value = message;
+    // The input event is what app.js listens to: without it the send button
+    // can still be in its Resume face (a paused session, empty box), and the
+    // submit below would resume instead of sending (silent-failure-hunter
+    // 2026-10-13).
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    // The existing 'submit' listener on this form calls send(); dispatching a
+    // real submit is how this reuses that path instead of re-implementing
+    // "post a message" a second time.
+    if (typeof form.requestSubmit === 'function') form.requestSubmit();
+    else form.dispatchEvent(new Event('submit', { cancelable: true }));
+    pendingText = message;
+    graceUntil = Date.now() + START_GRACE_MS;
+    setState('thinking', `You: ${text}`);
+    armSettle(START_GRACE_MS);
+  }
+
+  // ---------------------------------------------------------------- turn end
+
+  /**
+   * A turn that ends WITHOUT an outcome event (fan-out, a daemon-side error
+   * broadcast) would otherwise leave voice mode on "Thinking…" forever. The
+   * stop button is app.js's own busy signal; once it has stayed hidden long
+   * enough, the turn is over and the loop listens again.
+   */
+  function armSettle(ms) {
+    clearTimeout(settleTimer);
+    // Never before the start grace has run out: send()'s own `finally` hides
+    // the stop button when the POST returns, which can be before the turn's
+    // first event shows it again -- opening the mic then would be a false end.
+    const wait = Math.max(ms, graceUntil - Date.now());
+    settleTimer = setTimeout(() => {
+      if (!active || state !== 'thinking') return;
+      if (stopBtn && !stopBtn.hidden) return; // still working; the observer re-arms
+      // send() puts a refused or failed message back into the box. Still
+      // there means it never went: say so here, not only in the log the
+      // person is not looking at while talking.
+      const unsent = pendingText !== null && input.value.trim() === pendingText;
+      pendingText = null;
+      if (unsent) {
+        setState('error', 'The message was not sent — see the conversation. Tap the circle to talk again.');
+        return;
+      }
+      void listen();
+    }, wait);
+  }
+
+  if (stopBtn) {
+    new MutationObserver(() => {
+      // Live mode has no listen-then-send loop to steer: the voice keeps
+      // listening while the worker runs, and its report arrives as an outcome.
+      if (!active || engine === 'live') return;
+      if (!stopBtn.hidden) {
+        // A turn started. If it came from typing while the mic was open, the
+        // open listen is dropped: the person chose the keyboard.
+        if (state === 'listening') {
+          stopRecording({ cancel: true });
+          setState('thinking');
+        }
+        clearTimeout(settleTimer);
+      } else if (state === 'thinking') {
+        armSettle(SETTLE_MS);
+      }
+    }).observe(stopBtn, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  if (micBtn) {
+    new MutationObserver(renderAvailability).observe(micBtn, { attributes: true, attributeFilter: ['hidden'] });
+  }
+
+  window.addEventListener('senka:outcome', (ev) => {
+    const e = ev.detail ?? {};
+    const text = typeof e.report === 'string' ? e.report : '';
+    if (text.trim() !== '') lastReport = text;
+    if (active && engine === 'live') {
+      if (text.trim() === '') return;
+      // The voice says what came of it, in its own words and length; it gets
+      // the report stripped of markdown and code, which it would only stumble on.
+      // With the live session gone (the error state), the answer is read by
+      // the ordinary voice instead of being dropped.
+      if (live === null || !live.report(speakableText(text, 3000))) speak(text, () => {});
+      return;
+    }
+    if (active) {
+      clearTimeout(settleTimer);
+      pendingText = null; // a turn ran: whatever was submitted was taken
+      // An answer can arrive while the mic is open (a turn that started
+      // before voice mode did): the answer wins, the half-heard listen goes.
+      stopRecording({ cancel: true });
+      if (text.trim() === '') {
+        void listen();
+        return;
+      }
+      setState('speaking');
+      speak(text, (problem) => {
+        if (!active) return;
+        void listen(problem ? `Could not speak the answer: ${problem}` : '');
+      });
+      return;
+    }
+    if (readAloud && text.trim() !== '') speak(text, () => {});
+  });
+
+  // ---------------------------------------------------------------- controls
+
+  function interrupt() {
+    cancelSpeech?.();
+    void listen();
+  }
+
+  /** How long send() may take to take the text out of the box (a new session is created first). */
+  const SEND_CONFIRM_MS = 8000;
+
+  /**
+   * Hand a task the voice asked for to the worker, through the composer, and
+   * tell the voice the TRUTH about it. app.js's send() empties the box only
+   * once the message is on its way and puts it back when refused; a box that
+   * still holds the task after the wait means it never went (silent-failure-
+   * hunter 2026-10-13: a busy panel with no session, an armed Multi mode and
+   * a refused send all left the voice saying "passed it on").
+   *
+   * A draft the owner was typing is set aside and put back afterwards, never
+   * sent along with the spoken task.
+   */
+  async function sendFromVoice(task) {
+    const text = task.trim();
+    if (text === '') return 'failed: the task was empty, nothing was sent.';
+    const busy = stopBtn !== null && !stopBtn.hidden;
+    const draft = input.value;
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (typeof form.requestSubmit === 'function') form.requestSubmit();
+    else form.dispatchEvent(new Event('submit', { cancelable: true }));
+    const deadline = Date.now() + SEND_CONFIRM_MS;
+    while (input.value.trim() === text && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    const sent = input.value.trim() !== text;
+    if (!sent) input.value = '';
+    if (draft.trim() !== '') {
+      input.value = input.value.trim() === '' ? draft : `${draft} ${input.value}`;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (!sent) {
+      return 'failed: the message was NOT sent to the worker (the panel refused it; the reason is in the conversation). Tell the owner and do not claim it is being done.';
+    }
+    return busy
+      ? 'Added to the work the worker is already doing; it reads it after its current step. Its report will arrive as a [SENKA] message.'
+      : 'Sent to the worker, which is working on it now. Its report will arrive as a [SENKA] message.';
+  }
+
+  // ---------------------------------------------------------------- chain of command
+
+  /** A session's title as last listed, or its id when it was never listed. */
+  function titleOf(id) {
+    return sessionsSeen.get(id)?.title ?? id;
+  }
+
+  function renderPending() {
+    pendingEl.hidden = pendingTask === null;
+    if (pendingTask === null) {
+      pendingTextEl.textContent = '';
+    } else if (pendingTask.kind === 'stop') {
+      pendingTextEl.textContent = `Waiting for "zaustavi": stop "${titleOf(pendingTask.session)}"`;
+    } else {
+      const where =
+        pendingTask.session === 'current' ? '' : pendingTask.session === 'new' ? ' → a new session' : ` → "${titleOf(pendingTask.session)}"`;
+      pendingTextEl.textContent = `Waiting for "send" (or "pošalji"): ${pendingTask.task}${where}`;
+    }
+  }
+
+  function clearPending() {
+    pendingTask = null;
+    voiceSpokeTurn = null;
+    approved = false;
+    renderPending();
+  }
+
+  /** Put a proposal on the strip (Send / Cancel). Nothing is sent or stopped by this. */
+  function propose(p) {
+    pendingTask = p;
+    // Senka usually says the task back BEFORE calling this; that counts as
+    // having spoken about it, so the owner's next utterance may be the order.
+    voiceSpokeTurn = voiceSpokeSinceOwner ? ownerTurn : null;
+    approved = false;
+    renderPending();
+  }
+
+  /**
+   * The voice proposes a task for one session; nothing is sent. A session
+   * named by id must be one this panel has seen listed: an id the voice made
+   * up would otherwise reach the daemon and come back as "no such session",
+   * which the voice reads as a wrong guess about a session that exists.
+   */
+  function proposeFromVoice(args) {
+    const text = String(args?.task ?? '').trim();
+    if (text === '') return 'failed: the proposed task was empty.';
+    const raw = String(args?.session ?? '').trim();
+    const session = raw === '' ? 'current' : raw;
+    if (session !== 'current' && session !== 'new' && !sessionsSeen.has(session)) {
+      return `failed: no session with id ${session} is known. Call senka_list_sessions and use an id from it, "current" or "new".`;
+    }
+    const repo = String(args?.repo ?? '').trim();
+    propose({ kind: 'task', task: text, session, ...(session === 'new' && repo !== '' ? { repo } : {}) });
+    const where = session === 'current' ? 'the open conversation' : session === 'new' ? 'a new session' : `the session "${titleOf(session)}"`;
+    return `Proposed for ${where} and shown to the owner. NOTHING was sent. Ask whether you understood it right and whether to send it, then wait.`;
+  }
+
+  /** The voice proposes a stop; nothing stops. Only a session last seen running can be proposed. */
+  function proposeStop(args) {
+    const session = String(args?.session ?? '').trim();
+    const seen = sessionsSeen.get(session);
+    if (seen === undefined) return `failed: no session with id ${session} is known. Call senka_list_sessions and use an id from it.`;
+    if (seen.state !== 'running') return `failed: "${seen.title}" is not running (it is ${seen.state}); there is nothing to stop.`;
+    propose({ kind: 'stop', session });
+    return `Proposed stopping "${seen.title}" and shown to the owner. NOTHING was stopped. Ask "Da je zaustavim?" and wait for the owner's word.`;
+  }
+
+  /**
+   * The gate. The voice asks to act; this answers from what the owner
+   * actually said after the proposal, not from what the voice believes it
+   * heard. The transcript of "pošalji" can arrive a moment after the tool
+   * call it caused, so a refusal waits briefly for it first.
+   *
+   * What an approved proposal DOES is decided in voice-flow.js (planAction):
+   * the open conversation goes through the composer, everything else is one
+   * call to Senka's own MCP server. No orchestration lives here.
+   */
+  async function sendApproved() {
+    const deadline = Date.now() + GO_LAG_MS;
+    while (pendingTask !== null && !approved && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    const gate = gateSend({ pending: pendingTask, approved });
+    if (!gate.ok) return gate.why;
+    const action = planAction(pendingTask, root.senkaSessionId ?? null);
+    clearPending();
+    if (action.via === 'composer') return sendFromVoice(action.task);
+    const r = await mcpCall(action.name, action.args);
+    if (!r.ok) return `failed: ${r.error}. Nothing was ${action.name === 'senka_stop' ? 'stopped' : 'sent'}; tell the owner.`;
+    if (action.name === 'senka_stop') {
+      const title = titleOf(action.args.session);
+      return r.result.wasRunning === true ? `Stop requested for "${title}"; it ends at its next step.` : `Nothing was running in "${title}".`;
+    }
+    const id = String(r.result.session ?? '');
+    const seen = sessionsSeen.get(id);
+    sessionsSeen.set(id, { title: seen?.title ?? 'the new session', state: 'running', workDir: seen?.workDir ?? action.args.repo ?? '' });
+    awaiting.add(id);
+    const where = action.name === 'senka_start' ? 'a new session' : `"${titleOf(id)}"`;
+    return `Sent to ${where}, which is working on it now. Its report will arrive as a [SENKA] message when it finishes (checked every half minute).`;
+  }
+
+  /**
+   * Senka's own MCP server (POST /mcp, src/mcp-server.ts): the same session
+   * tools any client gets, called as this panel's own caller -- the daemon's
+   * auth decides, not this file.
+   */
+  async function mcpCall(name, args) {
+    let res;
+    try {
+      res = await fetch('/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
+        body: JSON.stringify({ jsonrpc: '2.0', id: ++mcpSeq, method: 'tools/call', params: { name, arguments: args } }),
+      });
+    } catch (e) {
+      return { ok: false, error: `Senka did not answer: ${e?.message ?? e}` };
+    }
+    const body = await res.json().catch(() => null);
+    if (body === null || typeof body !== 'object') return { ok: false, error: `Senka answered ${res.status} without a result` };
+    if (body.error) return { ok: false, error: String(body.error.message ?? (typeof body.error === 'string' ? body.error : JSON.stringify(body.error))) };
+    const r = body.result ?? {};
+    if (r.isError === true) return { ok: false, error: String(r.content?.[0]?.text ?? 'failed') };
+    return { ok: true, result: r.structuredContent ?? {} };
+  }
+
+  /** Remember what the daemon listed, so a proposal can name a session and the strip can show its title. */
+  function noteSessions(rows) {
+    for (const r of rows) {
+      if (typeof r?.id !== 'string') continue;
+      sessionsSeen.set(r.id, { title: String(r.title ?? r.id), state: String(r.state ?? ''), workDir: String(r.workDir ?? '') });
+    }
+  }
+
+  /** The voice's eyes -- Senka's read-only session tools, answered through /mcp -- and the stop proposal. */
+  async function voiceTool(name, args) {
+    if (name === 'propose_stop') return proposeStop(args);
+    if (name === 'senka_list_sessions') {
+      const n = Number.isInteger(args?.limit) && args.limit >= 1 ? Math.min(100, args.limit) : 12;
+      const r = await mcpCall('senka_list_sessions', { limit: n });
+      if (!r.ok) return `failed: ${r.error}`;
+      const rows = Array.isArray(r.result.sessions) ? r.result.sessions : [];
+      noteSessions(rows);
+      return listText(rows, root.senkaSessionId ?? null);
+    }
+    if (name === 'senka_status') {
+      const asked = String(args?.session ?? '').trim();
+      const current = root.senkaSessionId ?? null;
+      const id = asked !== '' && asked !== 'current' ? asked : current;
+      // A fresh panel has no session yet: the only worker it knows is the one behind the stop button.
+      if (id === null) return workerStatus();
+      const r = await mcpCall('senka_status', { session: id, lines: 5 });
+      if (!r.ok) return `failed: ${r.error}`;
+      noteSessions([{ id, title: r.result.title ?? id, state: r.result.state, workDir: r.result.workDir ?? '' }]);
+      return statusText(r.result, id === current);
+    }
+    return `unknown tool ${name}`;
+  }
+
+  function workerStatus() {
+    const busy = stopBtn !== null && !stopBtn.hidden;
+    const last = lastReport === '' ? 'There is no finished answer in this conversation yet.' : `Last finished answer: ${speakableText(lastReport, 1200)}`;
+    return `${busy ? 'The worker is busy right now.' : 'The worker is idle.'} ${last}`;
+  }
+
+  /**
+   * Another session's turn ended since the last poll: tell the voice, with
+   * the daemon's own account of it, read fresh. A poll answered before the
+   * send it crossed shows the session idle while it has just started; that
+   * one is left for the next poll. A report the voice could not be given
+   * (its session gone) is kept for the next poll too, never dropped.
+   */
+  async function tellFinished(row) {
+    const r = await mcpCall('senka_status', { session: row.id, lines: 3 });
+    if (r.ok && r.result.state === 'running') return;
+    const what = r.ok ? statusText(r.result, false) : `The session "${row.title}" is now ${row.state}.`;
+    if (live?.tell(`[SENKA] Another session's turn ended. ${what}`) === true) {
+      awaiting.delete(row.id);
+      return;
+    }
+    awaiting.add(row.id);
+    console.warn(`voice: no open voice session to tell that "${row.title}" ended; it is told on the next poll`);
+  }
+
+  /** Try live first; on any refusal fall back to the classic loop, saying why. */
+  async function startLive() {
+    const seq = ++liveSeq;
+    // A new session has no memory of an earlier proposal or approval, and
+    // numbers the owner's utterances from 1 again.
+    clearPending();
+    ownerTurn = 0;
+    voiceSpokeSinceOwner = false;
+    setState('thinking', 'Connecting…');
+    try {
+      const session = await openLive({
+        token: host.token,
+        sessionId: root.senkaSessionId ?? null,
+        greet: fromWake,
+        idleMs: fromWake ? WAKE_IDLE_MS : undefined,
+        hooks: {
+          state: (s, detail) => {
+            if (seq === liveSeq) setState(s, detail ?? detailEl.textContent);
+          },
+          heard: (t, turn) => {
+            if (seq !== liveSeq) return;
+            detailEl.textContent = `You: ${t}`;
+            detailEl.hidden = false;
+            if (typeof turn === 'number' && turn !== ownerTurn) {
+              ownerTurn = turn;
+              voiceSpokeSinceOwner = false;
+            }
+            if (pendingTask === null) return;
+            if (isStopWord(t)) approved = false;
+            // Only an utterance that began after Senka spoke about the
+            // proposal can carry the order, and only if it IS the order.
+            else if (voiceSpokeTurn !== null && ownerTurn > voiceSpokeTurn) approved = isGoWord(t, pendingTask.kind);
+          },
+          said: (t) => {
+            if (seq !== liveSeq) return;
+            detailEl.textContent = `Senka: ${t}`;
+            detailEl.hidden = false;
+            voiceSpokeSinceOwner = true;
+            // Senka has now spoken about the pending task (said it back,
+            // asked): the owner's NEXT utterance may carry the order.
+            if (pendingTask !== null && voiceSpokeTurn === null) voiceSpokeTurn = ownerTurn;
+          },
+          level: (rms) => {
+            if (seq === liveSeq && state === 'listening') {
+              bar.style.setProperty('--fo-voice-level', Math.min(1, rms * 12).toFixed(3));
+            }
+          },
+          // Gated like the rest: a session that outlived End must not submit work.
+          propose: (args) => (seq === liveSeq && active ? proposeFromVoice(args) : 'failed: voice mode was ended.'),
+          send: () =>
+            seq === liveSeq && active ? sendApproved() : Promise.resolve('failed: voice mode was ended; nothing was sent.'),
+          tool: (name, args) => (seq === liveSeq && active ? voiceTool(name, args) : 'Voice mode was ended.'),
+          keepAlive: () => seq === liveSeq && active && stopBtn !== null && !stopBtn.hidden,
+          closed: (reason) => {
+            if (seq !== liveSeq || !active) return;
+            live = null;
+            // A call made by name that simply went quiet goes back to waiting
+            // for the name. Any OTHER ending is a failure the owner must see:
+            // re-arming over it would chime, connect and fall silent on every
+            // "Senka" with a green dot and no reason.
+            if (fromWake && wakeOn && /^ended after \d+ s of silence$/.test(reason)) {
+              end();
+              return;
+            }
+            setState('error', `Live voice stopped: ${reason}. Tap the circle to reconnect.`);
+          },
+        },
+      });
+      if (seq !== liveSeq || !active) {
+        session.close(); // ended (or restarted) while connecting
+        return;
+      }
+      live = session;
+      engine = 'live';
+    } catch (e) {
+      if (seq !== liveSeq || !active) return;
+      // This attempt is over: nothing it opened may report into the next one.
+      liveSeq++;
+      console.warn('voice: live voice unavailable', e);
+      if (e?.reason === 'mic' || e?.reason === 'audio') {
+        // A local problem the slower voice would hit too: say it, and let a
+        // tap on the circle (a fresh gesture) try live again.
+        engine = 'live';
+        setState('error', e.message);
+        return;
+      }
+      if (fromWake) {
+        // Woken by name but the live voice cannot open: the slower loop would
+        // record and send every sentence with no idle end. Say why instead.
+        engine = 'live';
+        setState('error', `Live voice unavailable (${e?.message ?? e}). Tap the circle to retry, or End.`);
+        return;
+      }
+      engine = 'classic';
+      void listen(`Live voice unavailable (${e?.message ?? e}) — using the slower voice`);
+    }
+  }
+
+  function start(byName = false) {
+    // One microphone at a time: the wake listener lets go before voice mode opens its own.
+    wake?.disarm();
+    fromWake = byName;
+    active = true;
+    failures = 0;
+    engine = 'classic';
+    clearPending();
+    renderButtons();
+    renderWake('off');
+    void startLive();
+  }
+
+  function end() {
+    active = false;
+    liveSeq++;
+    live?.close();
+    live = null;
+    engine = 'classic';
+    fromWake = false;
+    clearTimeout(settleTimer);
+    pendingText = null;
+    graceUntil = 0;
+    clearPending();
+    cancelSpeech?.();
+    stopRecording({ cancel: true });
+    setState('idle');
+    renderButtons();
+    // Back to waiting for the name, if that is switched on.
+    if (wakeOn) {
+      wakeFailed = false;
+      void armWake();
+    }
+  }
+
+  voiceBtn.addEventListener('click', () => (active ? end() : start()));
+  endBtn.addEventListener('click', end);
+
+  // Send / Cancel on the pending task: the owner's tap is as good as the word.
+  sendBtn.addEventListener('click', async () => {
+    if (pendingTask === null) return;
+    approved = true;
+    const result = await sendApproved();
+    live?.tell(`[OWNER] tapped Send on screen. Result: ${result}`);
+  });
+  cancelBtn.addEventListener('click', () => {
+    if (pendingTask === null) return;
+    clearPending();
+    live?.tell('[OWNER] cancelled the proposed task on screen. Do not send it; ask what they want instead.');
+  });
+
+  // ---------------------------------------------------------------- wake word
+
+  function renderWake(status = '', detail = '') {
+    wakeBtn.dataset.on = wakeOn ? 'yes' : 'no';
+    voiceBtn.dataset.wake = wakeOn && !active ? status || 'armed' : 'off';
+    const why = detail !== '' ? ` — ${detail}` : '';
+    wakeBtn.title = wakeOn
+      ? `Listening on this computer for "Senka"${why}. Nothing is sent anywhere until the name is heard.`
+      : 'Say "Senka" to start voice mode. Listens on this computer only.';
+  }
+
+  async function armWake() {
+    if (!wakeOn || active || !liveAllowed) return;
+    wakeNeedsClick = false;
+    wake ??= createWake({
+      wake: () => {
+        if (!wakeOn || active) return;
+        // Senka's own voice reading an answer aloud says her name often;
+        // that must not wake her.
+        if (cancelSpeech !== null) return;
+        chime();
+        start(true);
+      },
+      status: (s, detail) => {
+        wakeFailed = s === 'error';
+        renderWake(s, detail ?? '');
+        if (s === 'needs-click' && !wakeNeedsClick) {
+          // Audio stays off until a gesture on this page load; the next click
+          // arms it. One listener: the 30 s availability poll does not re-arm
+          // (and so does not add another) while this one waits.
+          wakeNeedsClick = true;
+          document.addEventListener('pointerdown', () => void armWake(), { once: true, capture: true });
+        }
+      },
+      stats: (st) => {
+        wakeBtn.dataset.stats = `${st.runs} checks · ${st.wakes} wakes · last ${st.lastMs} ms · ${st.device || 'loading'}`;
+        console.info(`wake: ${wakeBtn.dataset.stats}${st.busySkips ? ` · ${st.busySkips} skipped while busy` : ''}`);
+      },
+    });
+    await wake.arm();
+  }
+
+  /** A short tone the moment the name is heard: the live voice takes a second to connect. */
+  function chime() {
+    try {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.3);
+      osc.onended = () => void ctx.close();
+    } catch (e) {
+      console.warn('wake: could not play the chime', e);
+    }
+  }
+
+  wakeBtn.addEventListener('click', () => {
+    wakeOn = !wakeOn;
+    wakeFailed = false;
+    setStored(WAKE_KEY, wakeOn);
+    if (wakeOn) void armWake();
+    else wake?.disarm();
+    renderWake(wakeOn ? 'loading' : 'off');
+  });
+  orb.addEventListener('click', () => {
+    if (engine === 'live') {
+      if (state === 'speaking') live?.interrupt();
+      else if (state === 'error') void startLive();
+      return;
+    }
+    if (state === 'speaking') interrupt();
+    else if (state === 'listening') recording?.finishNow?.();
+    else if (state === 'error') {
+      failures = 0;
+      void listen();
+    }
+  });
+  // Esc ends voice mode -- unless something else already used that Esc
+  // (closing a menu or a dialog calls preventDefault or sits in an open one).
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !active || e.defaultPrevented) return;
+    if (document.querySelector('details.fo-menu[open], dialog[open]')) return;
+    end();
+  });
+
+  speakBtn.addEventListener('click', () => {
+    readAloud = !readAloud;
+    setStored(READ_ALOUD_KEY, readAloud);
+    renderButtons();
+    if (!readAloud && !active) cancelSpeech?.();
+  });
+
+  // A tap anywhere else while Senka is talking stops her. In voice mode that
+  // is an interrupt (she stops and listens); otherwise it just stops reading.
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (cancelSpeech === null) return;
+      if (e.target instanceof Node && (bar.contains(e.target) || voiceBtn.contains(e.target))) return;
+      if (active && state === 'speaking') interrupt();
+      else cancelSpeech();
+    },
+    { capture: true },
+  );
+
+  setState('idle');
+  renderButtons();
+  renderAvailability();
+  renderPending();
+  renderWake('off');
+  // Switched on in an earlier visit: armed by renderAvailability once
+  // /api/status confirms this caller may use live voice.
+  void refreshAvailability();
+  // /api/status can change (a key added in Settings) without a reload; a
+  // slow poll keeps the buttons honest without a second SSE stream.
+  setInterval(refreshAvailability, 30_000);
+}

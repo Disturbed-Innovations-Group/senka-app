@@ -1,0 +1,5 @@
+{
+  "label": "Stvorio",
+  "url": "https://www.stvorio.com/chat",
+  "readRequests": ["/rest/v1/rpc/comm_mark_read"]
+}

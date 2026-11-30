@@ -1,0 +1,11 @@
+# Test files that run ALONE, one at a time, before the concurrent run
+# (scripts/run-tests.mjs). One repo-relative path per line.
+#
+# Only for a test that measures real processes by the clock and is green alone
+# but fails beside a full concurrent run -- not a place to hide a broken test.
+#
+# 2026-10-14 (TODO -352): kills real bash/node process trees and waits for them
+# to die. Alone: green every time. Beside 8 concurrent files and a typecheck on
+# the LAN worker: red whenever an added test file shifted the schedule (4/4 on
+# fix/held-job-stop, 5/5 on feat/wake-word), green on the same tree without it.
+src/bash-timeout.test.ts

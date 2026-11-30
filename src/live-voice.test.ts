@@ -1,0 +1,218 @@
+/**
+ * Live voice (src/live-voice.ts, web/voice-live.js, the /api/voice/live route).
+ *
+ * What a test can hold here: the session setup the browser sends (model,
+ * audio out, transcription both ways, the two tools, the Latin-script rule),
+ * the conversation context written into it, the token mint against a stubbed
+ * Gemini (success, refusal, and that no key leaks into an error), the route's
+ * answer with no key, and the PCM/base64 helpers the microphone and the
+ * speakers depend on. What it cannot hold is a real voice: that was measured
+ * live on 2026-10-13 (first answer audio 1.85 s after a spoken request, the
+ * tool called at 1.16 s) and is proven again by talking.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildLiveSetup, LIVE_MODEL, LIVE_TOOLS, LiveUnavailable, mintLiveToken, recentContext, systemText, VOICE_MCP_TOOLS } from './live-voice.ts';
+import { TOOLS as MCP_TOOLS } from './mcp-server.ts';
+import type { Record_ } from './state.ts';
+import { Daemon } from './daemon.ts';
+
+const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+// Dynamic, for the reason vad.test.ts gives: web/*.js is outside tsc's graph.
+const pcm = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
+
+const at = '2026-10-13T20:00:00.000Z';
+const user = (text: string): Record_ => ({ t: 'user', at, text }) as Record_;
+const outcome = (report: string, status = 'done'): Record_ =>
+  ({ t: 'outcome', at, provider: 'claude', status, report }) as Record_;
+
+test('the setup asks for audio, both transcriptions, both tools, on the measured model', () => {
+  const s = buildLiveSetup('') as Record<string, any>;
+  assert.equal(s['model'], LIVE_MODEL);
+  assert.deepEqual(s['generationConfig'], { responseModalities: ['AUDIO'] });
+  assert.ok(s['inputAudioTranscription'] && s['outputAudioTranscription'], 'both transcriptions on: the strip shows them');
+  const names = s['tools'][0].functionDeclarations.map((f: { name: string }) => f.name);
+  assert.deepEqual(names, ['senka_list_sessions', 'senka_status', 'propose_task', 'propose_stop', 'send_to_senka']);
+});
+
+test('the voice\'s eyes and hands are Senka\'s own MCP tools, and the instruction names the open session (owner, 2026-10-22)', () => {
+  // The thin layer: every senka_* name the voice declares or reaches for is
+  // served by src/mcp-server.ts, so there is one orchestrator, not two.
+  const served = new Set(MCP_TOOLS.map((t) => t.name));
+  for (const n of VOICE_MCP_TOOLS) assert.ok(served.has(n), `${n} is not an MCP tool`);
+  const declared = LIVE_TOOLS[0].functionDeclarations.map((d) => d.name).filter((n) => n.startsWith('senka_'));
+  for (const n of declared) assert.ok((VOICE_MCP_TOOLS as readonly string[]).includes(n), `${n} declared to the voice but not mapped`);
+  // Acting tools are never declared directly: a send, a start or a stop goes
+  // through propose -> the owner's word -> send_to_senka.
+  for (const n of ['senka_send', 'senka_start', 'senka_stop']) assert.ok(!(declared as readonly string[]).includes(n), `${n} must not be callable without the gate`);
+
+  const plain = systemText('');
+  assert.match(plain, /What Senka is: a local orchestrator that runs WORK SESSIONS/);
+  assert.match(plain, /senka_list_sessions/);
+  assert.match(plain, /propose_stop/);
+  assert.match(plain, /"current"/);
+  assert.match(plain, /Name sessions by their TITLE/);
+  assert.doesNotMatch(plain, /open on screen is the session/, 'no open session, no line about one');
+
+  const named = systemText('', { id: 'abc-1', title: 'Topaz   refund\n', workDir: 'C:\\x\\repo', task: 'vrati kredite' });
+  assert.match(named, /The conversation open on screen is the session "Topaz refund" \(id abc-1\), in the folder C:\\x\\repo\. It is about: vrati kredite/);
+  const setup = buildLiveSetup('', { id: 'abc-1', title: 'T', workDir: 'C:\\x' }) as Record<string, any>;
+  assert.match(setup['systemInstruction']['parts'][0]['text'], /session "T" \(id abc-1\)/);
+});
+
+test('the instruction pins Latin script, short spoken answers, and no pretending to work', () => {
+  const t = systemText('');
+  assert.match(t, /Latin script, never Cyrillic/);
+  assert.match(t, /one to three sentences/);
+  assert.match(t, /Never pretend to have done work/);
+  assert.match(t, /send_to_senka/);
+  assert.match(t, /\[SENKA\]/);
+  assert.doesNotMatch(t, /Recent conversation/, 'no history section when there is none');
+});
+
+test('the context is the last exchanges, oldest first, each clipped to one line', () => {
+  const recs: Record_[] = [];
+  for (let i = 0; i < 10; i++) {
+    recs.push(user(`pitanje ${i}`));
+    recs.push(outcome(`odgovor ${i}\n\nsa više\nredova`));
+  }
+  recs.push({ t: 'outcome', at, provider: 'claude', status: 'done', report: '   ' } as Record_);
+  const ctx = recentContext(recs, 2);
+  assert.deepEqual(ctx.split('\n'), [
+    'Owner: pitanje 8',
+    'Senka (done): odgovor 8 sa više redova',
+    'Owner: pitanje 9',
+    'Senka (done): odgovor 9 sa više redova',
+  ]);
+  const long = recentContext([user('x'.repeat(2000))]);
+  assert.ok(long.length < 600 && long.endsWith('…'), 'a long message is clipped, not copied whole');
+  assert.match(systemText(ctx), /Recent conversation in this session, oldest first:\nOwner: pitanje 8/);
+});
+
+test('a minted token is returned with its expiry; the request carries uses 1 and short windows', async () => {
+  let sent: any = null;
+  let url = '';
+  const fake = (async (u: string, init: RequestInit) => {
+    url = u;
+    sent = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({ name: 'auth_tokens/abc' }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const now = Date.parse(at);
+  const r = await mintLiveToken('KEY123', now, fake);
+  assert.equal(r.token, 'auth_tokens/abc');
+  assert.match(url, /v1alpha\/auth_tokens\?key=KEY123$/);
+  assert.equal(sent.uses, 1);
+  assert.equal(Date.parse(sent.newSessionExpireTime) - now, 60_000);
+  assert.equal(Date.parse(sent.expireTime) - now, 30 * 60_000);
+});
+
+test('a refused mint is a named LiveUnavailable, and the key never appears in its message', async () => {
+  const key = 'AIzaSySECRETSECRETSECRET123456789';
+  const refused = (async () =>
+    new Response(JSON.stringify({ error: { message: `bad key ${key}` } }), { status: 400 })) as unknown as typeof fetch;
+  await assert.rejects(mintLiveToken(key, Date.now(), refused), (e: unknown) => {
+    assert.ok(e instanceof LiveUnavailable);
+    assert.equal(e.reason, 'rejected');
+    assert.doesNotMatch(e.message, /SECRETSECRET/);
+    return true;
+  });
+  const offline = (async () => {
+    throw new Error(`connect ECONNREFUSED https://x/?key=${key}`);
+  }) as unknown as typeof fetch;
+  await assert.rejects(mintLiveToken(key, Date.now(), offline), (e: unknown) => {
+    assert.ok(e instanceof LiveUnavailable);
+    assert.equal(e.reason, 'transport');
+    assert.doesNotMatch(e.message, /SECRETSECRET/);
+    return true;
+  });
+});
+
+test('POST /api/voice/live with no Gemini key answers 503 no-key, so the panel falls back', async () => {
+  const names = ['GOOGLE_AI_API_KEY', 'GEMINI_API_KEY'] as const;
+  const saved = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+  for (const n of names) delete process.env[n];
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-live-'));
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [], system: 'test system' });
+  const { port, close } = await daemon.start();
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/voice/live`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    const body = (await res.json()) as { reason?: string; token?: string };
+    assert.equal(res.status, 503);
+    assert.equal(body.reason, 'no-key');
+    assert.equal(body.token, undefined);
+    // A session id is a file name: anything that could walk out of sessions/ is refused.
+    const bad = await fetch(`http://127.0.0.1:${port}/api/voice/live`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: '../secrets' }),
+    });
+    assert.equal(bad.status, 400);
+  } finally {
+    await close();
+    for (const n of names) if (saved[n] !== undefined) process.env[n] = saved[n];
+  }
+});
+
+test('PCM: float to 16-bit and back is faithful, and clipping is clamped', () => {
+  const f = new Float32Array([0, 0.5, -0.5, 1, -1, 2, -2]);
+  const back = pcm.pcm16ToFloat(pcm.floatToPcm16(f));
+  for (let i = 0; i < 5; i++) assert.ok(Math.abs(back[i] - (f[i] as number)) < 1e-3, `sample ${i}`);
+  assert.ok(back[5] <= 1 && back[5] > 0.99, 'over-range clamps to full scale');
+  assert.ok(back[6] >= -1 && back[6] < -0.99);
+  const bytes = pcm.floatToPcm16(new Float32Array([0.25]));
+  // Little-endian, as Gemini reads it: 0.25 * 0x7fff = 8191.75, stored as 8191.
+  assert.equal(new DataView(bytes.buffer).getInt16(0, true), 8191);
+});
+
+test('base64 round-trips binary audio of any length', () => {
+  const bytes = new Uint8Array(70_001);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 37) & 0xff;
+  assert.deepEqual(pcm.base64ToBytes(pcm.bytesToBase64(bytes)), bytes);
+});
+
+test('resampling 48 kHz to 16 kHz keeps duration and the waveform', () => {
+  const n = 4800; // 100 ms
+  const tone = new Float32Array(n);
+  for (let i = 0; i < n; i++) tone[i] = Math.sin((2 * Math.PI * 440 * i) / 48000);
+  const out = pcm.resample(tone, 48000, 16000);
+  assert.equal(out.length, 1600);
+  for (let i = 0; i < out.length; i += 97) {
+    const expected = Math.sin((2 * Math.PI * 440 * i) / 16000);
+    assert.ok(Math.abs(out[i] - expected) < 0.02, `sample ${i}`);
+  }
+  assert.equal(pcm.resample(tone, 16000, 16000), tone, 'same rate is a no-op');
+});
+
+test('the panel wires live voice: STATIC serves both files, voice.js opens live first', async () => {
+  const daemonSrc = await readFile(join(dirname(fileURLToPath(import.meta.url)), 'daemon.ts'), 'utf8');
+  assert.match(daemonSrc, /'\/voice-live\.js':/);
+  assert.match(daemonSrc, /'\/live-mic-worklet\.js':/);
+  const live = await readFile(join(WEB, 'voice-live.js'), 'utf8');
+  assert.match(live, /addModule\('\/live-mic-worklet\.js'\)/, 'the worklet URL is the served one');
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  assert.match(voice, /function start\([^)]*\)[\s\S]*?startLive\(\)/, 'voice mode tries live first');
+  assert.match(voice, /engine = 'classic';\s*\n\s*void listen\(`Live voice unavailable/, 'and says so when it falls back');
+  // The voice is told the truth about a send: the box still holding the task means it never went.
+  assert.match(voice, /const sent = input\.value\.trim\(\) !== text;/);
+  assert.match(voice, /failed: the message was NOT sent/);
+  // Every way a live session ends releases it in one place.
+  assert.match(live, /if \(msg\.goAway\) \{[\s\S]*?shutdown\(/, 'goAway ends the session, not just the strip');
+  // Silence ends a paid session: two minutes, reset by the owner speaking,
+  // a tap and a worker report, and held open while the worker is busy.
+  assert.equal(pcm.IDLE_MS, 120_000);
+  assert.match(live, /inputTranscription\?\.text\) \{\s*\n\s*touch\(\);/, 'owner speech resets the clock');
+  assert.match(live, /report\(text\) \{\s*\n\s*touch\(\);/, 'a worker report resets the clock');
+  assert.match(live, /interrupt\(\) \{\s*\n\s*touch\(\);/, 'a tap resets the clock');
+  assert.match(live, /hooks\.keepAlive\?\.\(\) === true/, 'a busy worker keeps it open');
+  assert.match(live, /shutdown\(`ended after/, 'and it ends through the one shutdown, visibly');
+  assert.match(voice, /keepAlive: \(\) => seq === liveSeq && active && stopBtn !== null && !stopBtn\.hidden/);
+});

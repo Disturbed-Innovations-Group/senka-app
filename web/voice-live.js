@@ -1,0 +1,446 @@
+/**
+ * Live voice: a real-time spoken conversation through Gemini Live
+ * (src/live-voice.ts explains why, with the measurements).
+ *
+ * The daemon hands this module a single-use token and the session setup
+ * (POST /api/voice/live); the Gemini key never reaches the page. From then on
+ * it is one WebSocket: microphone audio streams up as 16 kHz PCM, the voice
+ * streams down as 24 kHz PCM and is played the moment it arrives. Gemini's
+ * own voice-activity detection decides when the owner stopped talking, and
+ * when the owner talks over the answer it says `interrupted` -- the queued
+ * audio is dropped at once, which is what makes it feel like a conversation
+ * instead of a phone menu.
+ *
+ * The voice has no hands. Real work goes through the `send_to_senka` tool,
+ * which voice.js answers by submitting the task through the SAME composer a
+ * human uses; the worker's finished report comes back through report(), and
+ * the voice says what came of it.
+ *
+ * Every way the session can end -- End, a failure while opening, Gemini's
+ * goAway, the socket dropping, the microphone going away -- goes through one
+ * shutdown(), so the microphone, both audio contexts and the socket are
+ * released together and `closed` is reported exactly once (silent-failure-
+ * hunter 2026-10-13 found a goAway that left the mic streaming behind a strip
+ * that said "stopped").
+ *
+ * The pure parts (resampling, PCM encoding, base64) are exported for
+ * src/live-voice.test.ts.
+ */
+
+/** Gemini Live wants 16-bit PCM at 16 kHz in, and sends 24 kHz out. */
+export const IN_RATE = 16000;
+export const OUT_RATE = 24000;
+/** How much microphone audio goes in one message: small enough to feel live. */
+const SEND_MS = 80;
+/** No microphone block within this long after start means capture is not running. */
+const MIC_WATCHDOG_MS = 2000;
+/**
+ * A live session bills per minute and keeps the microphone hot. Nobody
+ * speaking for this long ends it -- unless the worker is still busy, when
+ * the silence is the owner waiting for the report (hooks.keepAlive).
+ */
+export const IDLE_MS = 120_000;
+
+/** Linear resampling of one Float32 block from `from` Hz to `to` Hz. */
+export function resample(input, from, to) {
+  if (from === to) return input;
+  const ratio = from / to;
+  const out = new Float32Array(Math.floor(input.length / ratio));
+  for (let i = 0; i < out.length; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(i0 + 1, input.length - 1);
+    const f = pos - i0;
+    out[i] = input[i0] * (1 - f) + input[i1] * f;
+  }
+  return out;
+}
+
+/** Float32 [-1, 1] to little-endian 16-bit PCM bytes. */
+export function floatToPcm16(samples) {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return bytes;
+}
+
+/** Little-endian 16-bit PCM bytes to Float32 [-1, 1]. */
+export function pcm16ToFloat(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = new Float32Array(Math.floor(bytes.byteLength / 2));
+  for (let i = 0; i < out.length; i++) out[i] = view.getInt16(i * 2, true) / 0x8000;
+  return out;
+}
+
+export function bytesToBase64(bytes) {
+  let s = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) s += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  return btoa(s);
+}
+
+export function base64ToBytes(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+export class LiveVoiceError extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.name = 'LiveVoiceError';
+    /** 'not-owner' | 'no-key' | 'rate' | 'rejected' | 'transport' | 'mic' | 'audio' | 'socket' */
+    this.reason = reason;
+  }
+}
+
+/**
+ * Open a live voice session. Resolves once Gemini has accepted the setup and
+ * the microphone is streaming; rejects with a LiveVoiceError otherwise, having
+ * released everything it opened.
+ *
+ * hooks:
+ *   state(s, detail)             'listening' | 'speaking' | 'thinking'
+ *   heard(text, turn)            what the owner said (input transcription, growing), and which utterance
+ *   said(text)                   what the voice said (output transcription, growing)
+ *   level(rms)                   microphone level, for the circle
+ *   propose(args) -> string      a task for one session, for the owner to approve; nothing is sent
+ *   send() -> Promise<string>    carry out the approved proposal; refuses without the owner's go
+ *   tool(name, args) -> string   every other tool the voice calls: its eyes (over /mcp) and propose_stop
+ *   keepAlive() -> boolean       true while the worker is busy: silence then is not idleness
+ *   closed(reason)               the session ended without close() being called (once)
+ */
+export async function openLive({ token: authToken, sessionId, hooks, greet = false, idleMs = IDLE_MS }) {
+  const res = await fetch('/api/voice/live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(authToken ? { authorization: `Bearer ${authToken}` } : {}) },
+    body: JSON.stringify(sessionId ? { sessionId } : {}),
+  }).catch((e) => {
+    throw new LiveVoiceError('transport', `Senka did not answer: ${e?.message ?? e}`);
+  });
+  const grant = await res.json().catch(() => ({}));
+  if (!res.ok || typeof grant.token !== 'string') {
+    throw new LiveVoiceError(grant.reason ?? 'rejected', grant.error ?? `HTTP ${res.status}`);
+  }
+
+  let stream = null;
+  let inCtx = null;
+  let outCtx = null;
+  let ws = null;
+  let watchdog = null;
+  let idleTimer = null;
+  /** Set once: by close(), by a failure while opening, or by shutdown(). */
+  let ended = false;
+
+  /** Restart the silence clock: the owner spoke, tapped, or the worker reported. */
+  function touch() {
+    clearTimeout(idleTimer);
+    if (ended) return;
+    idleTimer = setTimeout(() => {
+      if (hooks.keepAlive?.() === true) {
+        touch(); // the worker is still on it: waiting is not idling
+        return;
+      }
+      shutdown(`ended after ${Math.round(idleMs / 1000)} s of silence`);
+    }, idleMs);
+  }
+
+  /** Release everything. `reason` set means the session died on its own: report it once. */
+  function shutdown(reason) {
+    if (ended) return;
+    ended = true;
+    clearTimeout(watchdog);
+    clearTimeout(idleTimer);
+    flushPlayback();
+    for (const t of stream?.getTracks() ?? []) t.stop();
+    void inCtx?.close().catch(() => {});
+    void outCtx?.close().catch(() => {});
+    if (ws && ws.readyState <= 1) ws.close();
+    if (reason) hooks.closed(reason);
+  }
+  /** A failure before the session was handed over: release, then throw. */
+  function failOpening(err) {
+    shutdown(null);
+    return err instanceof LiveVoiceError ? err : new LiveVoiceError('audio', String(err?.message ?? err));
+  }
+
+  // ---------------------------------------------------------------- playback
+
+  let playHead = 0;
+  const playing = new Set();
+  /** Set by a TAP interrupt only: the rest of the turn being cut off is not played. */
+  let muted = false;
+  let turnDone = false;
+
+  function settleIfQuiet() {
+    if (playing.size === 0 && turnDone) {
+      turnDone = false;
+      hooks.state('listening');
+    }
+  }
+
+  function play(bytes) {
+    if (muted || ended || outCtx === null) return;
+    const pcm = pcm16ToFloat(bytes);
+    if (pcm.length === 0) return;
+    const buf = outCtx.createBuffer(1, pcm.length, OUT_RATE);
+    buf.copyToChannel(pcm, 0);
+    const src = outCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(outCtx.destination);
+    playHead = Math.max(playHead, outCtx.currentTime + 0.02);
+    src.start(playHead);
+    playHead += buf.duration;
+    playing.add(src);
+    src.onended = () => {
+      playing.delete(src);
+      settleIfQuiet();
+    };
+    hooks.state('speaking');
+  }
+
+  function flushPlayback() {
+    for (const s of playing) {
+      try {
+        s.stop();
+      } catch {
+        // already stopped
+      }
+    }
+    playing.clear();
+    playHead = 0;
+  }
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  } catch (e) {
+    throw failOpening(new LiveVoiceError('mic', `Microphone access was refused (${e?.name ?? e}).`));
+  }
+
+  try {
+    outCtx = new AudioContext();
+    inCtx = new AudioContext();
+    // Created after awaits (the token fetch, the permission prompt), when the
+    // click that started voice mode may no longer count as a gesture: a
+    // context left suspended plays nothing and captures nothing while the
+    // strip says otherwise. Resumed, and checked.
+    await Promise.all([outCtx.resume(), inCtx.resume()]);
+    if (outCtx.state !== 'running' || inCtx.state !== 'running') {
+      throw new LiveVoiceError('audio', 'The browser is holding audio back. Tap the circle to start it.');
+    }
+    await inCtx.audioWorklet.addModule('/live-mic-worklet.js');
+  } catch (e) {
+    throw failOpening(e instanceof LiveVoiceError ? e : new LiveVoiceError('audio', `Could not start audio (${e?.message ?? e}).`));
+  }
+
+  // ---------------------------------------------------------------- socket
+
+  ws = new WebSocket(`${grant.url}?access_token=${encodeURIComponent(grant.token)}`);
+  // ArrayBuffer, decoded synchronously: a Blob needs an awaited .text(), and
+  // awaiting per message lets audio chunks finish decoding out of order.
+  ws.binaryType = 'arraybuffer';
+  let heard = '';
+  let said = '';
+  let ownerTurn = 0;
+
+  const ready = new Promise((resolve, reject) => {
+    const failOpen = (why) => reject(new LiveVoiceError('socket', why));
+    ws.onopen = () => ws.send(JSON.stringify({ setup: grant.setup }));
+    ws.onerror = () => failOpen('the live connection failed');
+    ws.onclose = (ev) => failOpen(`the live connection closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ''})`);
+    ws.onmessage = (ev) => {
+      const msg = parse(ev.data);
+      if (msg?.setupComplete) resolve();
+      else if (msg?.error) failOpen(msg.error.message ?? 'Gemini refused the session');
+    };
+  });
+
+  try {
+    await withTimeout(ready, 15_000, 'Gemini did not accept the session in time');
+  } catch (e) {
+    throw failOpening(e);
+  }
+
+  ws.onerror = () => {};
+  ws.onclose = (ev) => shutdown(`the connection closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ''})`);
+  ws.onmessage = async (ev) => {
+    if (ended) return;
+    const msg = parse(ev.data);
+    if (msg === null) return;
+    if (msg.goAway) {
+      // Gemini is about to end the session. Ended here, cleanly and visibly,
+      // rather than half-open: a "stopped" strip over a live microphone is
+      // the one state this must never reach.
+      shutdown('Gemini ended the session (its time limit)');
+      return;
+    }
+    if (msg.toolCall) {
+      const responses = [];
+      for (const fc of msg.toolCall.functionCalls ?? []) {
+        let result;
+        try {
+          if (fc.name === 'propose_task') {
+            result = await hooks.propose(fc.args ?? {});
+          } else if (fc.name === 'send_to_senka') {
+            // The gate lives in hooks.send (voice.js): it carries out only
+            // what was proposed, and only after the owner said to go.
+            result = await hooks.send();
+          } else {
+            // The voice's eyes (Senka's own session tools, over /mcp) and the
+            // stop proposal: voice.js answers them, this file only forwards.
+            result = await hooks.tool(fc.name, fc.args ?? {});
+          }
+        } catch (e) {
+          // Said to the voice, so it tells the owner instead of claiming success.
+          result = `failed: ${e?.message ?? e}`;
+        }
+        responses.push({ id: fc.id, name: fc.name, response: { result } });
+      }
+      if (ended) return;
+      send({ toolResponse: { functionResponses: responses } });
+      // Back to listening until the voice's answer arrives; play() moves it on.
+      hooks.state('listening');
+      return;
+    }
+    const sc = msg.serverContent;
+    if (!sc) return;
+    if (sc.interrupted) {
+      // The owner spoke over the answer. Gemini has already dropped the rest
+      // of that turn; only what is queued here must stop. No mute: muting on
+      // the server's word risked silencing the NEXT answer if no turnComplete
+      // followed the cut.
+      flushPlayback();
+      hooks.state('listening');
+    }
+    if (sc.inputTranscription?.text) {
+      touch();
+      // The owner talking starts a new exchange: whatever a tap muted is over.
+      muted = false;
+      if (said !== '') {
+        said = '';
+        heard = '';
+      }
+      // A new owner utterance gets a new number: voice.js uses it to tell an
+      // order given AFTER a proposal from the words that led to it.
+      if (heard === '') ownerTurn++;
+      heard += sc.inputTranscription.text;
+      hooks.heard(heard.trim(), ownerTurn);
+    }
+    for (const p of sc.modelTurn?.parts ?? []) {
+      if (p.inlineData?.data && /^audio\//.test(p.inlineData.mimeType ?? 'audio/pcm')) play(base64ToBytes(p.inlineData.data));
+    }
+    if (sc.outputTranscription?.text && !muted) {
+      said += sc.outputTranscription.text;
+      hooks.said(said.trim());
+    }
+    if (sc.turnComplete || sc.generationComplete) {
+      if (sc.turnComplete) {
+        muted = false;
+        heard = '';
+      }
+      turnDone = true;
+      settleIfQuiet();
+    }
+  };
+
+  function send(obj) {
+    if (ws.readyState === 1) {
+      ws.send(JSON.stringify(obj));
+      return true;
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------- microphone
+
+  try {
+    const source = inCtx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(inCtx, 'live-mic-capture');
+    source.connect(node);
+    // Connected to the output so the graph pulls it: a node reachable from
+    // nothing may never be processed. The worklet writes no output, so what
+    // reaches the speakers is silence -- the owner never hears themselves.
+    node.connect(inCtx.destination);
+    let pending = [];
+    let pendingLen = 0;
+    const flushAt = Math.round((IN_RATE * SEND_MS) / 1000);
+    node.port.onmessage = (ev) => {
+      clearTimeout(watchdog);
+      const block = resample(ev.data, inCtx.sampleRate, IN_RATE);
+      let sum = 0;
+      for (let i = 0; i < ev.data.length; i++) sum += ev.data[i] * ev.data[i];
+      hooks.level(Math.sqrt(sum / Math.max(1, ev.data.length)));
+      pending.push(block);
+      pendingLen += block.length;
+      if (pendingLen < flushAt) return;
+      const joined = new Float32Array(pendingLen);
+      let o = 0;
+      for (const b of pending) {
+        joined.set(b, o);
+        o += b.length;
+      }
+      pending = [];
+      pendingLen = 0;
+      send({ realtimeInput: { audio: { data: bytesToBase64(floatToPcm16(joined)), mimeType: `audio/pcm;rate=${IN_RATE}` } } });
+    };
+    // A worklet that never delivers a block means nothing is being heard,
+    // whatever the strip would otherwise say.
+    watchdog = setTimeout(() => shutdown('the microphone delivered no sound'), MIC_WATCHDOG_MS);
+    for (const t of stream.getAudioTracks()) t.onended = () => shutdown('the microphone stopped');
+  } catch (e) {
+    throw failOpening(new LiveVoiceError('audio', `Could not start audio capture (${e?.message ?? e}).`));
+  }
+
+  hooks.state('listening');
+  touch();
+  if (greet) {
+    // Woken by name (web/wake.js): the owner is waiting for a sign she heard.
+    // The instruction (src/live-voice.ts) answers [WAKE] with a word or two.
+    send({ clientContent: { turns: [{ role: 'user', parts: [{ text: '[WAKE]' }] }], turnComplete: true } });
+  }
+
+  return {
+    /** The worker finished: let the voice say what came of it. False when the session is gone. */
+    report(text) {
+      touch();
+      return send({ clientContent: { turns: [{ role: 'user', parts: [{ text: `[SENKA] ${text}` }] }], turnComplete: true } });
+    },
+    /** Tell the voice something the owner did on screen (sent or cancelled the task by tap). */
+    tell(text) {
+      touch();
+      return send({ clientContent: { turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true } });
+    },
+    /** Stop talking now (a tap on the circle): the rest of this turn is not played. */
+    interrupt() {
+      touch();
+      flushPlayback();
+      muted = true;
+      hooks.state('listening');
+    },
+    close() {
+      shutdown(null);
+    },
+  };
+}
+
+const utf8 = new TextDecoder();
+
+function parse(data) {
+  try {
+    const raw = typeof data === 'string' ? data : utf8.decode(data);
+    return JSON.parse(raw);
+  } catch (e) {
+    console.warn('live voice: unreadable message from Gemini', e);
+    return null;
+  }
+}
+
+function withTimeout(p, ms, why) {
+  return Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new LiveVoiceError('socket', why)), ms))]);
+}

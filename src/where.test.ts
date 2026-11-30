@@ -1,0 +1,190 @@
+/**
+ * Where a session is: which branch, and what it has cost.
+ *
+ * Ten sessions open and the provider chips are identical in all of them. The
+ * part that differs -- the name, the branch, the price of this conversation --
+ * was not shown anywhere, so "which of these is the one on fix/topaz-refund"
+ * could only be answered by reading the transcript.
+ *
+ * The failure worth guarding against is a header that is confidently wrong:
+ * a branch read once and cached while the worktree moved, or a price that is
+ * the daemon's total presented as this session's. Both read as fact.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { currentBranch } from './worktree.ts';
+import { Daemon } from './daemon.ts';
+import type { Provider, Turn } from './providers.ts';
+
+const root = () => mkdtemp(join(tmpdir(), 'senka-where-'));
+
+function git(args: readonly string[], cwd: string): Promise<number> {
+  return new Promise((resolve) => {
+    const c = spawn('git', [...args], { cwd, windowsHide: true });
+    c.on('error', () => resolve(-1));
+    c.on('close', (code) => resolve(code ?? -1));
+  });
+}
+
+/** A real repository with one commit, so the branch is a real branch. */
+async function repo(): Promise<string> {
+  const dir = await root();
+  await git(['init', '-q', '-b', 'main'], dir);
+  await git(['config', 'user.email', 'test@example.com'], dir);
+  await git(['config', 'user.name', 'Test'], dir);
+  await writeFile(join(dir, 'a.txt'), 'x', 'utf8');
+  await git(['add', 'a.txt'], dir);
+  await git(['commit', '-qm', 'first'], dir);
+  return dir;
+}
+
+test('the branch of a real repository is read', async () => {
+  const dir = await repo();
+  assert.equal(await currentBranch(dir), 'main');
+
+  await git(['checkout', '-q', '-b', 'fix/topaz-refund'], dir);
+  assert.equal(await currentBranch(dir), 'fix/topaz-refund');
+});
+
+test('a detached HEAD says "detached", not a branch name', async () => {
+  // The preview worktree lives detached on purpose, so this is not an error --
+  // but "detached" and "main" must not read the same. Knowing where the next
+  // commit lands is the whole reason to show a branch.
+  const dir = await repo();
+  await git(['checkout', '-q', '--detach', 'HEAD'], dir);
+  assert.equal(await currentBranch(dir), 'detached');
+});
+
+test('a directory that is not a repository is null, not a crash', async () => {
+  // A header that cannot render because git said no is worse than a header
+  // with one field missing.
+  assert.equal(await currentBranch(await root()), null);
+  assert.equal(await currentBranch(join(await root(), 'does-not-exist')), null);
+});
+
+// ------------------------------------------------------------ through HTTP
+
+const post = async <T>(url: string, body: unknown): Promise<T> => {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return (await r.json()) as T;
+};
+
+const get = async <T>(url: string): Promise<T> => (await fetch(url).then((r) => r.json())) as T;
+
+interface SessionJson {
+  readonly title: string;
+  readonly branch: string | null;
+  readonly cost: { readonly usd: number; readonly input: number; readonly output: number };
+}
+
+const quiet: Provider = {
+  id: 'alpha',
+  capabilities: [],
+  async send(): Promise<Turn> {
+    return { text: '', toolCalls: [{ id: 'c1', name: 'done', input: { report: 'ok' } }], stop: 'tools' };
+  },
+};
+
+test('a session reports its branch, read fresh rather than remembered', async () => {
+  // Stored at creation, a branch would name where work landed a week ago. A
+  // worktree can be switched under a long-running session, and the header is
+  // for knowing where the NEXT commit goes.
+  const work = await repo();
+  const stateRoot = await root();
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [quiet], system: 's' });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const { id } = await post<{ id: string }>(`${base}/api/session`, { title: 't', workDir: work, scope: [] });
+    assert.equal((await get<SessionJson>(`${base}/api/session/${id}`)).branch, 'main');
+
+    // Move the worktree under the session.
+    await git(['checkout', '-q', '-b', 'feat/something'], work);
+    assert.equal(
+      (await get<SessionJson>(`${base}/api/session/${id}`)).branch,
+      'feat/something',
+      'the second read sees the new branch',
+    );
+  } finally {
+    await close();
+  }
+});
+
+test('a session outside a repository reports null rather than failing', async () => {
+  const work = await root();
+  const stateRoot = await root();
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [quiet], system: 's' });
+  const { port, close } = await daemon.start();
+
+  try {
+    const { id } = await post<{ id: string }>(`http://127.0.0.1:${port}/api/session`, {
+      title: 't',
+      workDir: work,
+      scope: [],
+    });
+    const snap = await get<SessionJson>(`http://127.0.0.1:${port}/api/session/${id}`);
+    assert.equal(snap.branch, null);
+    assert.equal(snap.title, 't', 'and the rest of the session still loads');
+  } finally {
+    await close();
+  }
+});
+
+test('the cost reported is THIS session, not the daemon total', async () => {
+  // The daemon-wide figure already exists in /api/status and is the wrong
+  // number to act on: "this conversation has cost $2" is invisible inside a
+  // total that includes every other session since the process started.
+  //
+  // Measured by spending in ONE session and reading both. Two zeros would
+  // have proved nothing -- the shape would look right whether the ledger was
+  // per session or global.
+  const work = await root();
+  const stateRoot = await root();
+
+  const spender: Provider = {
+    id: 'spender',
+    capabilities: [],
+    async send(): Promise<Turn> {
+      return {
+        text: '',
+        toolCalls: [{ id: 'c1', name: 'done', input: { report: 'ok' } }],
+        stop: 'tools',
+        // `model` sits on the Turn, not inside `usage` -- it is what the
+        // pricing table is looked up by, and a usage figure with no model
+        // attached is counted as unpriced rather than as free.
+        usage: { inputTokens: 100_000, outputTokens: 50_000, cachedTokens: 0 },
+        model: 'claude-opus-5',
+      };
+    },
+  };
+
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [spender], system: 's' });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const a = await post<{ id: string }>(`${base}/api/session`, { title: 'a', workDir: work, scope: [] });
+    const b = await post<{ id: string }>(`${base}/api/session`, { title: 'b', workDir: work, scope: [] });
+
+    await post(`${base}/api/session/${a.id}/send`, { text: 'spend something' });
+
+    const one = await get<SessionJson>(`${base}/api/session/${a.id}`);
+    const two = await get<SessionJson>(`${base}/api/session/${b.id}`);
+
+    assert.ok(one.cost.usd > 0, `the session that spent has a cost (got ${one.cost.usd})`);
+    assert.equal(two.cost.usd, 0, 'and the one that did not is still zero');
+    assert.ok(one.cost.input >= 100_000, 'the tokens are the session\'s own');
+  } finally {
+    await close();
+  }
+});

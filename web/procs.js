@@ -1,0 +1,116 @@
+/**
+ * "Procesi": the background processes workers started with bg_start, every
+ * session's, with the tail of each and a Stop button. Owner only -- the daemon
+ * answers 403 to anyone else, and then this shows nothing at all.
+ *
+ * Loaded by index.html beside the app, like push.js, and never able to break
+ * it: a failure here is a missing button. The button appears only while at
+ * least one process is running or was seen this page load.
+ *
+ * All copy is English, like the rest of the UI.
+ */
+
+const POLL_MS = 5_000;
+
+function el(tag, style, text) {
+  const e = document.createElement(tag);
+  if (style) e.style.cssText = style;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+export function setupProcs(token) {
+  const auth = token === '' ? {} : { authorization: `Bearer ${token}` };
+  const call = async (path, method = 'GET') => {
+    const res = await fetch(path, { method, headers: auth });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(json.error || `${path} -> ${res.status}`), { status: res.status });
+    return json;
+  };
+
+  const btn = el(
+    'button',
+    'position:fixed;left:12px;bottom:12px;z-index:50;display:none;font:12px system-ui;padding:6px 10px;border-radius:8px;border:1px solid #444;background:#15181d;color:#ddd;cursor:pointer',
+  );
+  const panel = el(
+    'div',
+    'position:fixed;left:12px;bottom:48px;z-index:50;display:none;width:min(560px,calc(100vw - 24px));max-height:60vh;overflow:auto;font:12px system-ui;border-radius:10px;border:1px solid #444;background:#0f1216;color:#ddd;padding:8px',
+  );
+  document.body.append(btn, panel);
+  let open = false;
+  let seen = false;
+  btn.onclick = () => {
+    open = !open;
+    panel.style.display = open ? 'block' : 'none';
+    if (open) void refresh(true);
+  };
+
+  async function showTail(id, pre) {
+    try {
+      const r = await call(`/api/bg/${id}/output?tail=80`);
+      pre.textContent = r.text;
+      pre.style.display = 'block';
+    } catch (e) {
+      pre.textContent = String(e.message || e);
+      pre.style.display = 'block';
+    }
+  }
+
+  async function refresh(render) {
+    let data;
+    try {
+      data = await call('/api/bg');
+    } catch (e) {
+      // Not the owner, or an older daemon without the route: nothing to show.
+      if (e.status === 403 || e.status === 404) {
+        btn.style.display = 'none';
+        return 'stop';
+      }
+      btn.textContent = 'Processes: unavailable';
+      btn.title = String(e.message || e);
+      return;
+    }
+    const list = Array.isArray(data.processes) ? data.processes : [];
+    if (data.running > 0) seen = true;
+    btn.style.display = seen ? 'block' : 'none';
+    btn.textContent = `Processes: ${data.running} running`;
+    // The list is redrawn when opened or after a stop, not on every poll: a
+    // redraw would close the tail someone is reading.
+    if (!open || !render) return;
+    panel.replaceChildren();
+    if (list.length === 0) panel.append(el('div', 'opacity:.7', 'No background processes.'));
+    for (const p of [...list].reverse()) {
+      const row = el('div', 'border-bottom:1px solid #2a2e35;padding:6px 0');
+      const state = p.state === 'running' ? `running, pid ${p.pid}` : p.state === 'exited' ? `exited ${p.exitCode}` : p.state;
+      const head = el('div', 'display:flex;gap:8px;align-items:center');
+      head.append(el('b', '', p.name), el('span', 'opacity:.7', `${p.id} · ${state} · ${p.age} · session ${String(p.sessionId).slice(0, 8)}`));
+      const pre = el('pre', 'display:none;white-space:pre-wrap;max-height:30vh;overflow:auto;background:#090b0e;padding:6px;border-radius:6px;margin:6px 0 0');
+      const tail = el('button', 'margin-left:auto;font:11px system-ui', 'Tail');
+      tail.onclick = () => void showTail(p.id, pre);
+      head.append(tail);
+      if (p.state === 'running') {
+        const stop = el('button', 'font:11px system-ui;color:#f88', 'Stop');
+        stop.onclick = async () => {
+          stop.disabled = true;
+          try {
+            const r = await call(`/api/bg/${p.id}/stop`, 'POST');
+            pre.textContent = r.text;
+          } catch (e) {
+            pre.textContent = `NOT stopped: ${String(e.message || e)}`;
+          }
+          pre.style.display = 'block';
+          void refresh(true);
+        };
+        head.append(stop);
+      }
+      row.append(head, el('div', 'opacity:.6;font-family:monospace;margin-top:2px', p.command), ...(p.note ? [el('div', 'opacity:.6', p.note)] : []), pre);
+      panel.append(row);
+    }
+  }
+
+  const tick = async () => {
+    const r = await refresh(false).catch(() => undefined);
+    if (r !== 'stop') setTimeout(tick, POLL_MS);
+  };
+  void tick();
+}
