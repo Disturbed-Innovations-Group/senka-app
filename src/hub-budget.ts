@@ -52,18 +52,21 @@ export interface Reading {
   /** Unix seconds when the window resets. */
   readonly resetsAt: number;
 }
-export type Windows = Partial<Record<BudgetWindow, Reading>>;
+/** By window key: the two budget windows, and any other the subscription reports (Claude's `seven_day_overage_included`, its Fable weekly). */
+export type Windows = { [key: string]: Reading };
 
 interface Stored {
   totals: Partial<Record<BudgetPool, Windows>>;
   people: Partial<Record<BudgetPool, Record<string, Windows>>>;
+  /** Unix ms of each subscription's last reading: how old the figure a member is shown is. */
+  readAt: Partial<Record<BudgetPool, number>>;
 }
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 const nowS = (): number => Date.now() / 1000;
 
 export class BudgetLedger {
-  private state: Stored = { totals: {}, people: {} };
+  private state: Stored = { totals: {}, people: {}, readAt: {} };
   private readonly file: string | null;
   private readonly log: (line: string) => void;
 
@@ -74,15 +77,19 @@ export class BudgetLedger {
     if (file === null) return;
     try {
       const j = JSON.parse(readFileSync(file, 'utf8')) as Partial<Stored>;
-      if (j !== null && typeof j === 'object') this.state = { totals: j.totals ?? {}, people: j.people ?? {} };
+      if (j !== null && typeof j === 'object') this.state = { totals: j.totals ?? {}, people: j.people ?? {}, readAt: j.readAt ?? {} };
     } catch (e) {
       // Missing (first start): an empty ledger. Unreadable: also empty -- everyone's count restarts -- and said.
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log(`hub: the budget ledger ${file} could not be read (${e instanceof Error ? e.message : String(e)}); counting starts again from 0`);
     }
   }
 
-  /** A new reading of a subscription, brought by `who`'s run: the growth since the last one is theirs. */
-  observe(pool: BudgetPool, who: string, w: Readonly<Record<string, Reading>>): void {
+  /**
+   * A new reading of a subscription, brought by `who`'s run: the growth since
+   * the last one is theirs. `who` null: the hub read it on its own (hub.ts
+   * pollUsage) -- the figure moves, nobody is charged for the growth.
+   */
+  observe(pool: BudgetPool, who: string | null, w: Readonly<Record<string, Reading>>, at: number = Date.now()): void {
     const totals = (this.state.totals[pool] ??= {});
     const people = (this.state.people[pool] ??= {});
     let changed = false;
@@ -95,14 +102,27 @@ export class BudgetLedger {
       const same = prev !== undefined && Math.abs(prev.resetsAt - now.resetsAt) <= SAME_WINDOW_S;
       // No earlier reading: a baseline, charged to nobody. A new window started at 0.
       const delta = prev === undefined ? 0 : same ? Math.max(0, now.usedPercent - prev.usedPercent) : now.usedPercent;
-      const mine = (people[who] ??= {});
-      const m = mine[key];
-      const base = m !== undefined && Math.abs(m.resetsAt - now.resetsAt) <= SAME_WINDOW_S ? m.usedPercent : 0;
-      mine[key] = { usedPercent: round1(base + delta), resetsAt: now.resetsAt };
+      if (who !== null) {
+        const mine = (people[who] ??= {});
+        const m = mine[key];
+        const base = m !== undefined && Math.abs(m.resetsAt - now.resetsAt) <= SAME_WINDOW_S ? m.usedPercent : 0;
+        mine[key] = { usedPercent: round1(base + delta), resetsAt: now.resetsAt };
+      }
       totals[key] = { usedPercent: now.usedPercent, resetsAt: now.resetsAt };
       changed = true;
     }
-    if (changed) this.save();
+    // Windows no budget is set on (Fable weekly): kept as the subscription's own figure, charged to nobody.
+    for (const [key, now] of Object.entries(w)) {
+      if ((BUDGET_WINDOWS as readonly string[]).includes(key) || key === '__proto__') continue;
+      const prev = totals[key];
+      if (prev !== undefined && now.resetsAt < prev.resetsAt - SAME_WINDOW_S) continue;
+      totals[key] = { usedPercent: now.usedPercent, resetsAt: now.resetsAt };
+      changed = true;
+    }
+    if (changed) {
+      this.state.readAt[pool] = at;
+      this.save();
+    }
   }
 
   /** Points of `pool`'s window `who` used in the current window (0 once it reset). */
@@ -112,16 +132,32 @@ export class BudgetLedger {
   }
 
   /** The subscription's own reading, while its window lasts. */
-  total(pool: BudgetPool, key: BudgetWindow, at: number = nowS()): Reading | null {
+  total(pool: BudgetPool, key: string, at: number = nowS()): Reading | null {
     const t = this.state.totals[pool]?.[key];
     return t !== undefined && t.resetsAt > at ? t : null;
+  }
+
+  /** Unix ms of `pool`'s last reading, or null when it was never read. */
+  readAt(pool: BudgetPool): number | null {
+    return this.state.readAt[pool] ?? null;
+  }
+
+  /** Windows the subscription reports beyond the two budget ones (Fable weekly), while they last. */
+  extras(pool: BudgetPool, at: number = nowS()): Windows {
+    const out: Windows = {};
+    for (const key of Object.keys(this.state.totals[pool] ?? {})) {
+      if ((BUDGET_WINDOWS as readonly string[]).includes(key)) continue;
+      const t = this.total(pool, key, at);
+      if (t !== null) out[key] = t;
+    }
+    return out;
   }
 
   /** Everything current, for the owner's overview: totals and each person's points. */
   snapshot(at: number = nowS()): Record<string, { total: Windows; people: Record<string, Windows> }> {
     const out: Record<string, { total: Windows; people: Record<string, Windows> }> = {};
     for (const pool of ['claude', 'codex', 'kimi', 'gemini'] as const) {
-      const total: Windows = {};
+      const total: Windows = { ...this.extras(pool, at) };
       const people: Record<string, Windows> = {};
       for (const key of BUDGET_WINDOWS) {
         const t = this.total(pool, key, at);
@@ -199,7 +235,8 @@ export function decideBudget(p: HubPolicy, ledger: BudgetLedger, pool: BudgetPoo
  * vidim"). Percents only: no token or sign-in ever leaves the hub here.
  */
 export function shareWindows(p: HubPolicy, ledger: BudgetLedger, pool: BudgetPool, at: number = nowS()): Windows {
-  const out: Windows = {};
+  // No budget is ever set on these (Fable weekly): the subscription's own figure, as for a member without one.
+  const out: Windows = { ...ledger.extras(pool, at) };
   for (const key of BUDGET_WINDOWS) {
     const budget = budgetOf(p, key);
     if (budget === null) {
@@ -215,17 +252,17 @@ export function shareWindows(p: HubPolicy, ledger: BudgetLedger, pool: BudgetPoo
   return out;
 }
 
-/** A member's share as a Claude rate_limit_event line: what their Subscription block reads (plan-usage.ts parseClaudeEvents). */
-export function claudeShareEvent(w: Windows): string {
+/** A member's share as a Claude rate_limit_event line: what their Subscription block reads (plan-usage.ts parseClaudeEvents). `readAt`: when the hub read it (plan-usage refreshClaudeHub). */
+export function claudeShareEvent(w: Windows, readAt?: number | null): string {
   const unifiedWindows: Record<string, { utilization: number; resetsAt: number }> = {};
   for (const [key, r] of Object.entries(w)) unifiedWindows[key] = { utilization: r.usedPercent / 100, resetsAt: r.resetsAt };
-  return JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows } });
+  return JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows }, ...(typeof readAt === 'number' ? { readAt } : {}) });
 }
 
 /** A member's share in Codex's account/rateLimits/read shape (plan-usage.ts parseCodexRateLimits), or null without a budget. */
-export function codexShareText(w: Windows): string | null {
+export function codexShareText(w: Windows, readAt?: number | null): string | null {
   const slot = (key: BudgetWindow, mins: number) => (w[key] === undefined ? null : { usedPercent: w[key].usedPercent, windowDurationMins: mins, resetsAt: w[key].resetsAt });
   const primary = slot('five_hour', 300);
   const secondary = slot('seven_day', 10080);
-  return primary === null && secondary === null ? null : JSON.stringify({ rateLimits: { primary, secondary } });
+  return primary === null && secondary === null ? null : JSON.stringify({ rateLimits: { primary, secondary }, ...(typeof readAt === 'number' ? { readAt } : {}) });
 }

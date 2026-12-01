@@ -50,6 +50,27 @@ export interface PlanUsageRow {
   readonly seenAt: number;
   /** Why `windows` is empty, in a few words; absent when there is a reading. */
   readonly note?: string;
+  /** A figure the team's server read longer ago than it reads (HUB_STALE_MS): kept, but shown as old. */
+  readonly stale?: true;
+}
+
+/** The team's server reads every 15 min (hub.ts HUB_USAGE_POLL_MS), Claude every 30: older than this, a read failed. */
+export const HUB_STALE_MS = 45 * 60_000;
+
+/** `readAt` the hub put beside a figure (hub.ts claudeShareEvent / codexShareText): when IT read it. */
+function hubReadAt(text: string): number | null {
+  try {
+    const v = (JSON.parse(text) as { readAt?: unknown }).readAt;
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A reading the team's server made, and when it made it (hub-client.ts hubKimiLimits / hubGeminiLimits). */
+export interface HubWindows {
+  readonly windows: Record<string, StoredWindow>;
+  readonly readAt: number | null;
 }
 
 // `seven_day_overage_included` arrives only on a Fable run (measured 2026-10-11:
@@ -73,6 +94,8 @@ interface StoredWindow {
 interface Stored {
   readonly seenAt: number;
   readonly windows: Readonly<Record<string, StoredWindow>>;
+  /** Read by the team's server, `seenAt` its time: may be shown as stale. */
+  readonly hub?: true;
 }
 
 function pct(v: unknown): number | null {
@@ -348,13 +371,13 @@ export class PlanUsage {
   }
 
   /** Feed a Claude stream; whatever rate_limit_event it holds becomes the reading. */
-  noteClaudeStream(stdout: string, now: number = Date.now()): void {
+  noteClaudeStream(stdout: string, now: number = Date.now(), hub = false): void {
     const w = parseClaudeEvents(stdout);
     if (w === null) return;
     // An earlier window is kept only while it still runs: since 2026-10-30 a verified
     // Ultra plan has no 5-hour window, and a stale one must not stay on the card as "5h -".
     const kept = Object.entries(this.claude?.windows ?? {}).filter(([, x]) => x.resetsAt * 1000 > now);
-    this.claude = { seenAt: now, windows: { ...Object.fromEntries(kept), ...w } };
+    this.claude = { seenAt: now, windows: { ...Object.fromEntries(kept), ...w }, ...(hub ? { hub } : {}) };
     this.save();
   }
 
@@ -373,7 +396,8 @@ export class PlanUsage {
         this.claudeHubAt = 0;
         return;
       }
-      this.noteClaudeStream(line, now);
+      const at = hubReadAt(line);
+      this.noteClaudeStream(line, at ?? now, at !== null);
     } catch (e) {
       console.error(`plan-usage: the hub's Claude limits not read: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -415,16 +439,16 @@ export class PlanUsage {
   }
 
   /** No Kimi key here but a team hub: Kimi calls go through it, so its reading comes from there (hub.ts /hub/kimi-limits). */
-  async refreshKimiHub(run: () => Promise<Record<string, StoredWindow> | null>, now: number = Date.now()): Promise<void> {
+  async refreshKimiHub(run: () => Promise<HubWindows | null>, now: number = Date.now()): Promise<void> {
     if (now - this.kimiAt < KIMI_REFRESH_MS) return;
     this.kimiAt = now;
     try {
       const w = await run();
       if (w === null) {
-        this.kimiNote = "the team's server has not read Kimi yet (it reads it after a Kimi call)";
+        this.kimiNote = "the team's server has not read Kimi yet (it reads it every 15 minutes)";
         return;
       }
-      this.kimi = { seenAt: now, windows: w };
+      this.kimi = { seenAt: w.readAt ?? now, windows: w.windows, hub: true };
       this.save();
     } catch (e) {
       this.kimiNote = "the team's server did not answer for Kimi";
@@ -433,18 +457,18 @@ export class PlanUsage {
   }
 
   /** No usable agy here but a team hub: Gemini runs on it (agyRunsOnHub), so its reading comes from there (hub.ts /hub/gemini-limits). */
-  async refreshGeminiHub(run: () => Promise<Record<string, StoredWindow> | null>, now: number = Date.now()): Promise<void> {
+  async refreshGeminiHub(run: () => Promise<HubWindows | null>, now: number = Date.now()): Promise<void> {
     const age = now - this.geminiAt;
     if (age >= 0 && age < GEMINI_REFRESH_MS) return;
     this.geminiAt = now;
     try {
       const w = await run();
       if (w === null) {
-        this.geminiNote = "the team's server has not read Gemini yet (it reads it after a Gemini run)";
+        this.geminiNote = "the team's server has not read Gemini yet (it reads it every 15 minutes)";
         this.geminiAt = 0;
         return;
       }
-      this.gemini = { seenAt: now, windows: w };
+      this.gemini = { seenAt: w.readAt ?? now, windows: w.windows, hub: true };
       this.save();
     } catch (e) {
       this.geminiNote = "the team's server did not answer for Gemini";
@@ -503,7 +527,8 @@ export class PlanUsage {
       }
       const w = parseCodexRateLimits(json);
       if (w === null) throw new Error(`unrecognised rateLimits answer: ${JSON.stringify(json.slice(0, 160))}`);
-      this.codexLive = { seenAt: now, windows: w };
+      const at = hubReadAt(json);
+      this.codexLive = at === null ? { seenAt: now, windows: w } : { seenAt: at, windows: w, hub: true };
       this.save();
     } catch (e) {
       console.error(`plan-usage: codex rate limits not read: ${e instanceof Error ? e.message : String(e)}`);
@@ -522,7 +547,7 @@ export class PlanUsage {
       const windows = Object.entries(s?.windows ?? {})
         .map(([key, w]) => ({ key, label: LABELS[key] ?? key, usedPercent: w.usedPercent, resetsAt: w.resetsAt, expired: w.resetsAt * 1000 <= now }))
         .sort((a, b) => a.resetsAt - b.resetsAt);
-      if (s !== null && windows.length > 0) rows.push({ provider, label, windows, seenAt: s.seenAt });
+      if (s !== null && windows.length > 0) rows.push({ provider, label, windows, seenAt: s.seenAt, ...(s.hub === true && now - s.seenAt > HUB_STALE_MS ? { stale: true as const } : {}) });
       else rows.push({ provider, label, windows: [], seenAt: 0, note: why });
     };
     // Order: Claude, Kimi, OpenAI, Gemini (owner, 2026-10-25).

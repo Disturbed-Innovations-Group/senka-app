@@ -17397,6 +17397,13 @@ export function mount(root, host) {
         name.textContent = r.label;
         row.append(name);
         const age = Math.max(0, Math.round((Date.now() - r.seenAt) / 60000));
+        if (r.stale) {
+          // plan-usage.ts HUB_STALE_MS: the team's server missed its reads; the figure is kept, said as old.
+          const old = document.createElement('span');
+          old.className = 'fo-usage-none';
+          old.textContent = 'old reading: the team server read it ' + age + ' min ago';
+          row.append(old);
+        }
         for (const w of r.windows || []) {
           const cell = document.createElement('span');
           cell.className = 'fo-usage-win';

@@ -40,7 +40,7 @@ import { ANSWER_SCHEMA, CLAUDE_LIVE_SCRIPT, agyArgs, agyEnv, childEnv, claudeArg
 import { HUB_MEDIA_MARK, HUB_POLL_MS, HUB_WHY_LOGIN, HUB_WHY_REVOKED, readSpec, type HubAnswer, type HubEvent, type HubEventBody, type HubRunSpec } from './hub-protocol.ts';
 import { DEFAULT_CLOUD, validCloudUrl } from './cloud.ts';
 import { HUB_DICTATION, HUB_OFF_MESSAGE, HUB_REVOKED_MESSAGE, decideKeyCall, decideRun, type HubPolicy } from './hub-access.ts';
-import { BudgetLedger, budgetPool, claudeShareEvent, codexShareText, decideBudget, shareWindows } from './hub-budget.ts';
+import { BudgetLedger, budgetPool, type BudgetPool, claudeShareEvent, codexShareText, decideBudget, shareWindows } from './hub-budget.ts';
 import { parseAgyUsage, parseClaudeEvents, parseCodexRateLimits, parseKimiUsages } from './plan-usage.ts';
 import { KEY_FUNDED, KNOWN_PROVIDERS } from './providers.ts';
 import { TRANSCRIPTION_KEY_NAMES, TRANSCRIPTION_MODEL } from './voice.ts';
@@ -89,7 +89,17 @@ export interface HubOptions {
   readonly cloudFetch?: typeof fetch;
   /** Policy cache, ms (default 20 s). */
   readonly policyTtlMs?: number;
+  /**
+   * How often the hub reads its subscriptions' percents on its own (Codex,
+   * Kimi, Gemini; Claude every second time, since its reading costs a one-word
+   * turn), so a member's Subscription block is fresh without anyone's run.
+   * 0 or absent = never (tests); `serve` sets HUB_USAGE_POLL_MS, default 15 min.
+   */
+  readonly usagePollMs?: number;
 }
+
+/** Default for `serve`: four reads an hour each -- far below any rate limit, fresh enough for a bar. */
+export const HUB_USAGE_POLL_MS = 15 * 60_000;
 
 export const HUB_IDLE_MS = 120_000;
 const KEEP_EXITED_MS = 10 * 60_000;
@@ -331,41 +341,106 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     return Object.keys(share).length > 0 ? [claudeShareEvent(share)] : [];
   };
 
-  /** Codex says its limits only when asked (~1 s): asked after each Codex run, charged to that run's person. */
-  const noteCodex = (key: string): void => {
-    void codexRateLimitsText({ command: () => commandCandidate('codex', env) }, 20_000, env)
-      .then((t) => {
-        const w = t === null ? null : parseCodexRateLimits(t);
-        if (w !== null) ledger.observe('codex', key, w);
-      })
-      .catch((e: unknown) => log(`hub: Codex limits not read after a run: ${e instanceof Error ? e.message : String(e)}`));
+  // Each reader feeds the ledger and resolves true when it read. A failure is logged and the last figure stays:
+  // its readAt -- the age a member's card shows -- does not move. `key` null: the hub's own poll, nobody charged.
+  const fail = (what: string, when: string) => (e: unknown): false => {
+    log(`hub: ${what} not read ${when}: ${e instanceof Error ? e.message : String(e)}`);
+    return false;
   };
 
+  /** Codex says its limits only when asked (~1 s): asked after each Codex run, charged to that run's person. */
+  const noteCodex = (key: string | null): Promise<boolean> =>
+    codexRateLimitsText({ command: () => commandCandidate('codex', env) }, 20_000, env)
+      .then((t) => {
+        const w = t === null ? null : parseCodexRateLimits(t);
+        if (w === null) throw new Error(t === null ? 'no codex on this hub' : 'unrecognised rateLimits answer');
+        ledger.observe('codex', key, w);
+        return true;
+      })
+      .catch(fail('Codex limits', key === null ? 'by the poll' : 'after a run'));
+
   /** Kimi For Coding is a subscription with the same two windows: read after each forwarded call. */
-  const noteKimi = (key: string, apiKey: string): void => {
+  const noteKimi = (key: string | null, apiKey: string): Promise<boolean> => {
     const base = KNOWN_PROVIDERS.find((p) => p.id === 'kimi')?.baseUrl;
-    if (base === undefined) return;
-    void fetch(`${base}/usages`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(8_000) })
+    if (base === undefined) return Promise.resolve(false);
+    return fetch(`${base}/usages`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(8_000) })
       .then(async (r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const w = parseKimiUsages(await r.json());
-        if (w !== null) ledger.observe('kimi', key, w);
+        if (w === null) throw new Error('unrecognised usages shape');
+        ledger.observe('kimi', key, w);
+        return true;
       })
-      .catch((e: unknown) => log(`hub: Kimi usage not read after a call: ${e instanceof Error ? e.message : String(e)}`));
+      .catch(fail('Kimi usage', key === null ? 'by the poll' : 'after a call'));
   };
 
   /** agy says its Gemini windows only when asked (`/usage`, no model turn): asked after each agy run, in the hub's agy profile. */
-  const noteGemini = (key: string, home: string): void => {
+  const noteGemini = (key: string | null, home: string): Promise<boolean> => {
     const bin = commandCandidate('agy', env);
-    if (bin === null) return;
-    void runQuiet(bin.cmd, [...bin.pre, '-p', '/usage'], agyEnv('gemini-3.8-flash-high', home, env), 30_000)
+    if (bin === null) return Promise.resolve(false);
+    return runQuiet(bin.cmd, [...bin.pre, '-p', '/usage'], agyEnv('gemini-3.8-flash-high', home, env), 30_000)
       .then((r) => {
         if (r.timedOut || r.error !== undefined || r.code !== 0) throw new Error(r.timedOut ? 'timed out' : (r.error ?? `exited ${String(r.code)}`));
         const w = parseAgyUsage(r.stdout);
         if (w === null) throw new Error(`unrecognised /usage output: ${JSON.stringify(r.stdout.slice(0, 160))}`);
         ledger.observe('gemini', key, w);
+        return true;
       })
-      .catch((e: unknown) => log(`hub: Gemini usage not read after a run: ${e instanceof Error ? e.message : String(e)}`));
+      .catch(fail('Gemini usage', key === null ? 'by the poll' : 'after a run'));
+  };
+
+  /**
+   * Claude says its windows only inside a run (rate_limit_event), and its Fable
+   * weekly only on a Fable run (plan-usage.ts LABELS): the poll's reading is one
+   * one-word Fable turn with the hub's sign-in, no tools, nothing kept.
+   */
+  const readClaude = (): Promise<boolean> => {
+    const bin = commandCandidate('claude', env);
+    if (bin === null) return Promise.resolve(false);
+    const model = KNOWN_PROVIDERS.find((p) => p.id === 'claude')?.tiers?.frontier ?? 'claude-fable-5-2';
+    const runEnv: NodeJS.ProcessEnv = { ...childEnv(model, env) };
+    const signIn = claudeToken(env, loginHome(env));
+    if (signIn !== null) runEnv[CLAUDE_TOKEN_ENV] = signIn.token;
+    return runQuiet(bin.cmd, [...bin.pre, '-p', 'Reply with the single word: ok', '--model', model, '--output-format', 'stream-json', '--verbose', '--tools', '', '--no-session-persistence'], runEnv, 120_000)
+      .then((r) => {
+        const w = parseClaudeEvents(r.stdout);
+        // Only the exit is said, never the CLI's text: it could carry the sign-in.
+        if (w === null) throw new Error(r.timedOut ? 'no answer within 120 s' : `no rate_limit_event (exit ${String(r.code)})`);
+        ledger.observe('claude', null, w);
+        return true;
+      })
+      .catch(fail('Claude limits', 'by the poll'));
+  };
+
+  /** One round of the hub's own reading: every subscription on its own, so one that fails never holds up the others. */
+  let pollRound = 0;
+  let polling = false;
+  const pollUsage = async (): Promise<void> => {
+    // A round slower than the interval (a CLI's first start) is not doubled by the next.
+    if (polling) return;
+    polling = true;
+    try {
+      await pollRoundNow(pollRound++ % 2 === 0);
+    } finally {
+      polling = false;
+    }
+  };
+  const pollRoundNow = async (withClaude: boolean): Promise<void> => {
+    const kimi = proxyTarget('kimi', '/chat/completions', 'POST', env);
+    const kimiKey = typeof kimi === 'string' ? null : kimi.key;
+    const jobs: [BudgetPool, Promise<boolean>][] = [['codex', noteCodex(null)], ['gemini', noteGemini(null, env['SENKA_AGY_HOME'] || join(loginHome(env), 'agy-home'))]];
+    if (kimiKey !== null) jobs.push(['kimi', noteKimi(null, kimiKey)]);
+    if (withClaude) jobs.push(['claude', readClaude()]);
+    // Each said as it lands: a slow one (Codex's first start) does not hold up the others' line.
+    await Promise.all(
+      jobs.map(async ([pool, job]) => {
+        const ok = await job;
+        const w = ledger.snapshot()[pool]?.total ?? {};
+        const at = ledger.readAt(pool);
+        const figures = Object.entries(w).map(([k, r]) => `${k}=${r.usedPercent}%`).join(' ');
+        log(`hub: usage poll ${pool} ${ok ? 'read' : 'NOT read, last figure kept'}: ${figures || 'no figure'} (read at ${at === null ? 'never' : new Date(at).toISOString()})`);
+      }),
+    );
   };
 
   const push = (run: Run, e: HubEventBody): void => {
@@ -585,8 +660,8 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       }
       run.exited = true;
       run.exitedAt = Date.now();
-      if (cli === 'codex' && spawnError === undefined) noteCodex(ledgerKey(run));
-      if (cli === 'agy' && spawnError === undefined) noteGemini(ledgerKey(run), agyHomeDir);
+      if (cli === 'codex' && spawnError === undefined) void noteCodex(ledgerKey(run));
+      if (cli === 'agy' && spawnError === undefined) void noteGemini(ledgerKey(run), agyHomeDir);
       push(run, { type: 'exit', code, ...(recorded !== undefined ? { recorded } : {}), ...(gate !== undefined ? { gate } : {}), ...(run.why !== undefined ? { why: run.why } : {}), ...(run.detail !== undefined ? { detail: run.detail } : {}) });
       await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e: unknown) => log(`hub: could not remove ${scratch}: ${String(e)}`));
     };
@@ -667,6 +742,11 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     const r = runs.get(id);
     return r !== undefined && r.who === who ? r : undefined;
   };
+
+  const pollMs = o.usagePollMs ?? 0;
+  const poll = pollMs > 0 ? setInterval(() => void pollUsage(), pollMs) : null;
+  poll?.unref();
+  if (pollMs > 0) void pollUsage();
 
   const sweep = setInterval(() => {
     const now = Date.now();
@@ -775,7 +855,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         }
         // A member sees their own share, never the owner's whole subscription.
         if (mine.policy.role !== 'owner') {
-          json(res, 200, { limits: codexShareText(shareWindows(mine.policy, ledger, 'codex')) });
+          json(res, 200, { limits: codexShareText(shareWindows(mine.policy, ledger, 'codex'), ledger.readAt('codex')), readAt: ledger.readAt('codex') });
           return;
         }
       }
@@ -800,7 +880,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         }
         if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'claude');
       }
-      json(res, 200, { event: Object.keys(w).length > 0 ? claudeShareEvent(w) : null });
+      json(res, 200, { event: Object.keys(w).length > 0 ? claudeShareEvent(w, ledger.readAt('claude')) : null, readAt: ledger.readAt('claude') });
       return;
     }
 
@@ -815,7 +895,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         }
         if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'kimi');
       }
-      json(res, 200, { windows: w });
+      json(res, 200, { windows: w, readAt: ledger.readAt('kimi') });
       return;
     }
 
@@ -830,7 +910,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         }
         if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'gemini');
       }
-      json(res, 200, { windows: w });
+      json(res, 200, { windows: w, readAt: ledger.readAt('gemini') });
       return;
     }
 
@@ -914,7 +994,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         return;
       }
       res.end();
-      if (proxied[1] === 'kimi' && req.method === 'POST') noteKimi(cloudUser?.userId ?? who, t.key);
+      if (proxied[1] === 'kimi' && req.method === 'POST') void noteKimi(cloudUser?.userId ?? who, t.key);
       return;
     }
 
@@ -1218,6 +1298,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     running: () => [...runs.values()].filter((r) => !r.exited).length,
     close: async () => {
       clearInterval(sweep);
+      if (poll !== null) clearInterval(poll);
       for (const r of runs.values()) if (!r.exited) end(r, 'the hub is stopping');
       server.closeAllConnections();
       await new Promise<void>((ok) => server.close(() => ok()));
@@ -1267,6 +1348,7 @@ async function main(): Promise<void> {
     port: Number(process.env['HUB_PORT'] ?? 7790),
     host: process.env['HUB_HOST'] ?? '127.0.0.1',
     configFile,
+    usagePollMs: Number(process.env['HUB_USAGE_POLL_MS'] ?? HUB_USAGE_POLL_MS),
   });
   const stop = () => void hub.close().then(() => process.exit(0));
   process.on('SIGTERM', stop);

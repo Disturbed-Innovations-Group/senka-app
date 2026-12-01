@@ -20,6 +20,7 @@ import { appendFile, writeFile } from 'node:fs/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { lookupKey } from './providers.ts';
 import { HUB_POLL_MS, HUB_REVOKED_MARK, HUB_WHY_REVOKED, currentHubTarget, type HubAnswer, type HubEvent, type HubRunSpec, type HubTarget } from './hub-protocol.ts';
+import type { HubWindows } from './plan-usage.ts';
 
 export type { HubTarget };
 
@@ -112,23 +113,25 @@ export async function hubClaudeLimits(target: HubTarget): Promise<string | null>
 }
 
 /** Kimi's windows as the hub last read them (hub.ts /hub/kimi-limits): key -> percent and reset, or null when it has none. */
-export async function hubKimiLimits(target: HubTarget): Promise<Record<string, { usedPercent: number; resetsAt: number }> | null> {
+export async function hubKimiLimits(target: HubTarget): Promise<HubWindows | null> {
   return hubWindows(target, '/hub/kimi-limits');
 }
 
 /** Gemini's windows as agy on the hub last said them (hub.ts /hub/gemini-limits), or null when it has none. */
-export async function hubGeminiLimits(target: HubTarget): Promise<Record<string, { usedPercent: number; resetsAt: number }> | null> {
+export async function hubGeminiLimits(target: HubTarget): Promise<HubWindows | null> {
   return hubWindows(target, '/hub/gemini-limits');
 }
 
-async function hubWindows(target: HubTarget, path: string): Promise<Record<string, { usedPercent: number; resetsAt: number }> | null> {
-  const w = (await request(target, path, undefined, 25_000))['windows'];
+async function hubWindows(target: HubTarget, path: string): Promise<HubWindows | null> {
+  const r = await request(target, path, undefined, 25_000);
+  const w = r['windows'];
   if (w === null || typeof w !== 'object') return null;
   const out: Record<string, { usedPercent: number; resetsAt: number }> = {};
   for (const [k, v] of Object.entries(w as Record<string, { usedPercent?: unknown; resetsAt?: unknown }>)) {
     if (typeof v?.usedPercent === 'number' && typeof v.resetsAt === 'number') out[k] = { usedPercent: v.usedPercent, resetsAt: v.resetsAt };
   }
-  return Object.keys(out).length > 0 ? out : null;
+  // readAt: when the hub read it (its own poll or a run), so the card's age is the hub's, not this request's.
+  return Object.keys(out).length > 0 ? { windows: out, readAt: typeof r['readAt'] === 'number' ? r['readAt'] : null } : null;
 }
 
 /** The hub's long-lived Claude sign-in as it reports it (hub.ts /hub/logins): when it ends, and how its check at the hub's start went. */
