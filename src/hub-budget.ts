@@ -29,13 +29,14 @@ import { dirname } from 'node:path';
 
 import type { HubPolicy } from './hub-access.ts';
 
-export type BudgetPool = 'claude' | 'codex' | 'kimi';
+// gemini: read and shown only (agy on the hub); budgetPool never names it, so no budget blocks it.
+export type BudgetPool = 'claude' | 'codex' | 'kimi' | 'gemini';
 export type BudgetWindow = 'five_hour' | 'seven_day';
 export const BUDGET_WINDOWS: readonly BudgetWindow[] = ['five_hour', 'seven_day'];
 /** Warned from this share of a budget on (owner's warning before the block). */
 export const BUDGET_WARN_AT = 0.8;
 
-const POOL_NAMES: Readonly<Record<BudgetPool, string>> = { claude: 'Claude', codex: 'Codex (ChatGPT)', kimi: 'Kimi' };
+const POOL_NAMES: Readonly<Record<BudgetPool, string>> = { claude: 'Claude', codex: 'Codex (ChatGPT)', kimi: 'Kimi', gemini: 'Gemini' };
 const WINDOW_NAMES: Readonly<Record<BudgetWindow, string>> = { five_hour: '5-hour', seven_day: 'weekly' };
 /** Two readings whose reset times differ by less are one window (a reset time can move by seconds). */
 const SAME_WINDOW_S = 600;
@@ -119,7 +120,7 @@ export class BudgetLedger {
   /** Everything current, for the owner's overview: totals and each person's points. */
   snapshot(at: number = nowS()): Record<string, { total: Windows; people: Record<string, Windows> }> {
     const out: Record<string, { total: Windows; people: Record<string, Windows> }> = {};
-    for (const pool of ['claude', 'codex', 'kimi'] as const) {
+    for (const pool of ['claude', 'codex', 'kimi', 'gemini'] as const) {
       const total: Windows = {};
       const people: Record<string, Windows> = {};
       for (const key of BUDGET_WINDOWS) {
@@ -191,12 +192,21 @@ export function decideBudget(p: HubPolicy, ledger: BudgetLedger, pool: BudgetPoo
   return warnings.length > 0 ? { ok: true, warning: warnings.join('; ') } : { ok: true };
 }
 
-/** A member's own windows: how much of THEIR share is used (0..100), only where they have a budget. */
+/**
+ * A member's windows: how much of THEIR share is used (0..100) where they have
+ * a budget; where they have none, the subscription's own percent -- the same
+ * figure the owner sees (owner, 2026-12-01: "on bi morao da vidi kao što ja
+ * vidim"). Percents only: no token or sign-in ever leaves the hub here.
+ */
 export function shareWindows(p: HubPolicy, ledger: BudgetLedger, pool: BudgetPool, at: number = nowS()): Windows {
   const out: Windows = {};
   for (const key of BUDGET_WINDOWS) {
     const budget = budgetOf(p, key);
-    if (budget === null) continue;
+    if (budget === null) {
+      const t = ledger.total(pool, key, at);
+      if (t !== null) out[key] = { usedPercent: t.usedPercent, resetsAt: t.resetsAt };
+      continue;
+    }
     const u = ledger.used(pool, p.userId, key, at);
     const resets = u ?? ledger.total(pool, key, at);
     if (resets === null) continue;

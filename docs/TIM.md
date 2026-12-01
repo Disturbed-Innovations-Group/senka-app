@@ -71,6 +71,14 @@ svaki potez ima svoj id, pa se ponovljeno slanje ne broji dvaput.
    osvežava sa `supabase migration up` umesto `db reset` traži jednom:
    `update public.server_gate set team_only = false;`. Dokaz na pravoj bazi:
    `cloud/supabase/tests/team_only.test.sql`.
+   **`20261201120000_hub_gemini.sql` (Gemini na serveru tima)**: dodaje dva
+   Gemini modela na spisak servera, da owner može da čekira Gemini po članu.
+   Član čija polisa ima „svi modeli“ dobija Gemini i bez nje; član sa
+   izabranim modelima tek posle nje i čekiranog Gemini-ja.
+   **Gemini prijava na serveru, jednom** (posle deploya nove slike servera):
+   `ssh -t ovh-heavy sudo docker exec -it -e HOME=/home/node/agy-home senka-hub agy`
+   pa prijava Google AI Pro nalogom. Član tada koristi Gemini bez ikakve
+   prijave na svom računaru; ključ i prijava ostaju samo na serveru.
 3. **Auth podešavanja** (Dashboard → Authentication):
    - *Sign In / Providers → Email → Confirm email*: **isključiti**. Ugrađeni
      Supabase mejl šalje samo članovima Supabase organizacije, pa kolega ne bi

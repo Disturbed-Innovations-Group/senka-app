@@ -19,7 +19,7 @@ import { gitBin } from './git-bin.ts';
 const here = join(import.meta.dirname, '..');
 const STATUS = {
   BackendState: 'Running',
-  Self: { ID: 'nSELF', HostName: 'MainUnit', OS: 'windows', TailscaleIPs: ['100.64.0.10', 'fd7a::1'], Online: true },
+  Self: { ID: 'nSELF', HostName: 'MyPC', OS: 'windows', TailscaleIPs: ['100.64.0.10', 'fd7a::1'], Online: true },
   Peer: {
     a: { ID: 'nPHONE', HostName: 'localhost', OS: 'iOS', TailscaleIPs: ['100.1.1.1'], Online: true },
     b: { ID: 'nSECOND', HostName: 'SecondUnit', OS: 'windows', TailscaleIPs: ['fd7a::2', '100.64.0.20'], Online: true },
@@ -29,7 +29,7 @@ const STATUS = {
 
 test('Tailscale lists the computers; phones are not computers a check can run on', () => {
   const t = parseTailscale(STATUS);
-  assert.deepEqual(t.self, { id: 'nSELF', name: 'MainUnit', os: 'windows', ip: '100.64.0.10', online: true });
+  assert.deepEqual(t.self, { id: 'nSELF', name: 'MyPC', os: 'windows', ip: '100.64.0.10', online: true });
   assert.deepEqual(t.peers.map((p) => `${p.name} ${p.os} ${p.ip} ${p.online}`), ['ovh linux 100.9.9.9 false', 'SecondUnit windows 100.64.0.20 true']);
   assert.deepEqual(parseTailscale(null), { self: null, peers: [] });
   assert.deepEqual(parseTailscale({ Self: { HostName: 'x', OS: 'windows' } }), { self: null, peers: [] }, 'a device with no id cannot be pinned');
@@ -326,7 +326,7 @@ test('a silent worker on a Windows PC: a lost connection, a stopped Linux (WSL) 
       asked.push(command);
       return command === 'wsl.exe -l -v' ? wsl : curl;
     };
-    return { asked, go: () => reach({ id, kind: 'pc', ssh: 'aleksandar@100.64.0.20', os: 'windows', port: 8080, ports: [] }, exec) };
+    return { asked, go: () => reach({ id, kind: 'pc', ssh: 'korisnik@100.64.0.20', os: 'windows', port: 8080, ports: [] }, exec) };
   };
   const silentCurl = { code: 1, out: '', err: 'Command failed: ssh ...' };
   const stopped = { code: 0, out: '  NAME STATE VERSION\r\n* Ubuntu-24.04 Stopped 2\r\n'.split('').join('\0'), err: '' };
@@ -335,17 +335,17 @@ test('a silent worker on a Windows PC: a lost connection, a stopped Linux (WSL) 
   const off = pc('pc:wsl-off', silentCurl, stopped);
   const v = await off.go();
   assert.equal(v.ok, false);
-  assert.equal(v.why, 'aleksandar@100.64.0.20 answers, but its Linux (WSL) is turned off -- the worker on port 8080 runs inside it');
+  assert.equal(v.why, 'korisnik@100.64.0.20 answers, but its Linux (WSL) is turned off -- the worker on port 8080 runs inside it');
 
   const crashed = await pc('pc:wsl-on', silentCurl, running).go();
   assert.match(crashed.why, /^the worker on port 8080 did not answer -- the computer is reachable/);
 
   const lost = pc('pc:lost', { code: 255, out: '', err: 'ssh: connect to host 100.64.0.20 port 22: Connection timed out' }, stopped);
-  assert.equal((await lost.go()).why, 'cannot reach aleksandar@100.64.0.20 -- the connection failed: ssh: connect to host 100.64.0.20 port 22: Connection timed out');
+  assert.equal((await lost.go()).why, 'cannot reach korisnik@100.64.0.20 -- the connection failed: ssh: connect to host 100.64.0.20 port 22: Connection timed out');
   assert.equal(lost.asked.length, 1, 'an unreachable computer is never asked about its Linux');
 
   const late = await pc('pc:late', { code: TIMED_OUT, out: '', err: 'Command failed: ssh ...' }, stopped).go();
-  assert.match(late.why, /^cannot reach aleksandar@100\.64\.0\.20 -- the connection failed/, 'no answer in time is not a stopped Linux');
+  assert.match(late.why, /^cannot reach korisnik@100\.64\.0\.20 -- the connection failed/, 'no answer in time is not a stopped Linux');
 
   const unmeasured = await pc('pc:no-wsl', silentCurl, { code: 255, out: '', err: 'Connection reset' }).go();
   assert.match(unmeasured.why, /^the worker on port 8080 did not answer/, 'Linux is called off only when that was measured');

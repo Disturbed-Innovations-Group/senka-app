@@ -194,6 +194,6 @@ describe('CloudResults', () => {
   });
 
   it('a job the DESKTOP ran is marked as such, not as cloud', () => {
-    assert.match(resultRecords(row({ id: 'd', worker_kind: 'desktop', worker_label: 'MainUnit' }), new Date(T0).toISOString()).title, /^⇄ /);
+    assert.match(resultRecords(row({ id: 'd', worker_kind: 'desktop', worker_label: 'MyPC' }), new Date(T0).toISOString()).title, /^⇄ /);
   });
 });

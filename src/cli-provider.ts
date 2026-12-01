@@ -67,7 +67,7 @@ import { planUsage } from './plan-usage.ts';
 import { withPonytail } from './ponytail.ts';
 import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, keepSpare, releaseParked, sparesWanted, takeSpare, type LiveDeps } from './cli-live.ts';
 import { HubChild, HubError, asChild, hubCodexLimits, hubTarget, runOnHub, startHubRun } from './hub-client.ts';
-import { HUB_REVOKED_MARK, HUB_TURN_REVOKED, HUB_WHY_LOGIN, HUB_WHY_REVOKED } from './hub-protocol.ts';
+import { HUB_MEDIA_MARK, HUB_REVOKED_MARK, HUB_TURN_REVOKED, HUB_WHY_LOGIN, HUB_WHY_REVOKED } from './hub-protocol.ts';
 import { LOCAL, loginWatch } from './login-watch.ts';
 
 /**
@@ -2118,6 +2118,70 @@ export async function codexUsageText(availability = cliAvailability): Promise<st
   return hub !== null && codexRunsOnHub(availability) ? hubCodexLimits(hub) : codexRateLimitsText(availability);
 }
 
+/** agy's arguments for one step. Exported for the hub (hub.ts), which builds them itself. */
+export function agyArgs(model: string, effort: Effort | undefined): string[] {
+  return ['--input-format', 'stream-json', '--output-format', 'stream-json', '--model', model, ...effortArgs('agy', effort), '--disable-slash-commands'];
+}
+
+/**
+ * Gemini runs on the hub when this computer has a hub and no usable agy of its
+ * own -- none, or one not signed in (as Codex: a working local agy stays local).
+ */
+export function agyRunsOnHub(availability = cliAvailability): boolean {
+  return hubTarget() !== null && availability.unusable('agy');
+}
+
+/** One agy step run on the hub (hub.ts): the same prompt and the same checks as a local step. */
+async function hubAgyStep(
+  hub: NonNullable<ReturnType<typeof hubTarget>>,
+  model: string,
+  effort: Effort | undefined,
+  system: string,
+  messages: readonly Message[],
+  tools: readonly ToolDefinition[],
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  note: string,
+): Promise<Parsed> {
+  const images = promptImages(messages);
+  // Named under the hub's mark; the hub writes them in its own folder and allows exactly those (hub-protocol HUB_MEDIA_MARK).
+  const media = images.map((img, i) => `${HUB_MEDIA_MARK}/media-${i + 1}.${imageExt(img.mime)}`);
+  const withTools = tools.length > 0;
+  let r: Awaited<ReturnType<typeof runOnHub>>;
+  try {
+    r = await runOnHub(
+      hub,
+      {
+        cli: 'agy',
+        mode: withTools ? 'capture' : 'plain',
+        model,
+        ...(effort !== undefined ? { effort } : {}),
+        system: '',
+        ...(withTools ? { tools: mcpTools(tools) } : {}),
+        ...(images.length > 0 ? { images: images.map((i) => ({ mime: i.mime, base64: i.base64 })) } : {}),
+      },
+      agyInput(renderAgyPrompt(system, messages, media) + note),
+      timeoutMs,
+      signal,
+      'agy',
+    );
+  } catch (e) {
+    if (e instanceof Error && !(e instanceof HubError) && e.message.includes('stopped by you')) throw e;
+    throw hubFailure(e, 'agy');
+  }
+  const stopped = revokedOnHub(r.stderr);
+  if (stopped !== null) throw stopped;
+  try {
+    // No recorded calls or gate log is NOT "no calls": the hub could not read them, or its tool server never started.
+    if ((withTools && r.recorded === undefined) || r.gate === undefined) throw new AgyRefused('fatal', `the hub sent back no recorded tool calls or gate log: ${r.stderr.trim().slice(-300)}`);
+    const parsed = parseAgy(r.stdout, r.recorded ?? '', r.gate, media);
+    if (r.code !== 0) throw new AgyRefused(classifyAgy(r.stderr), `agy on the hub exited ${String(r.code)} after answering: ${r.stderr.trim().slice(-300)}`);
+    return parsed;
+  } catch (e) {
+    throw failureFrom('agy', e, r.code, r.stderr, classifyAgy);
+  }
+}
+
 /** One agy step: Senka's own agy profile, Senka's tools over MCP, the answer checked (agy.ts). */
 async function stepAgy(
   model: string,
@@ -2130,6 +2194,7 @@ async function stepAgy(
   note = '',
   availability = cliAvailability,
 ): Promise<Parsed> {
+  if (agyRunsOnHub(availability)) return hubAgyStep(hubTarget()!, model, effort, system, messages, tools, timeoutMs, signal, note);
   let home: string;
   try {
     home = await availability.prepareAgy();
@@ -2172,13 +2237,7 @@ async function stepAgy(
     env['SENKA_AGY_READY'] = readyFile;
     // Always set, empty when there is nothing: the gate allows no read then.
     env['SENKA_AGY_MEDIA'] = JSON.stringify(forms.flat());
-    const args = [
-      '--input-format', 'stream-json',
-      '--output-format', 'stream-json',
-      '--model', model,
-      ...effortArgs('agy', effort),
-      '--disable-slash-commands',
-    ];
+    const args = agyArgs(model, effort);
     const seen = { stdout: '' };
     let ran: { code: number | null; stdout: string; stderr: string };
     try {

@@ -242,9 +242,9 @@ import { applyProposal, type FileProposal, type ToolResult } from './tools.ts';
 import { Ledger, priceOf, type Usage } from './cost.ts';
 import { BalanceStore, wishWithinShare } from './balance.ts';
 import { planUsage } from './plan-usage.ts';
-import { agyUsageText, claudeRunsOn, codexRunsOnHub, codexUsageText } from './cli-provider.ts';
+import { agyRunsOnHub, agyUsageText, claudeRunsOn, codexRunsOnHub, codexUsageText } from './cli-provider.ts';
 import { LOCAL, loginWatch, type LoginEvent, type LoginFact } from './login-watch.ts';
-import { hubLongLived, type HubLongLived } from './hub-client.ts';
+import { hubClaudeLimits, hubGeminiLimits, hubKimiLimits, hubLongLived, type HubLongLived } from './hub-client.ts';
 import { finishHubSignIn, hubSshHost, sameHub, sshTo, startHubSignIn, type Ssh } from './hub-signin.ts';
 import { spareScope } from './cli-live.ts';
 import { appendScore, readScorecard } from './scorecard.ts';
@@ -1230,7 +1230,7 @@ export class Daemon {
    *
    * Kept so the reason reaches /api/status. "The microphone does not work"
    * with no explanation is the shape of problem someone spends an evening on;
-   * "no certificate for mainunit.tail0example.ts.net, run enable-https.ps1" is
+   * "no certificate for mypc.tail0example.ts.net, run enable-https.ps1" is
    * one they fix in a minute.
    */
   private tls: TlsStatus = { kind: 'no-domain', why: 'not started yet' };
@@ -14938,7 +14938,18 @@ This request comes from the person's Senka session, where they already confirmed
     // how work is spread across the owner's subscriptions is owner only.
     // How full each subscription's 5-hour and weekly limit is (plan-usage.ts).
     if (path === '/api/plan-usage' && req.method === 'GET') {
-      await Promise.all([planUsage.refreshKimi(lookupKey('KIMI_CODING_API_KEY')), planUsage.refreshGemini(() => agyUsageText()), planUsage.refreshCodex(() => codexUsageText())]);
+      const hub = currentHubTarget(lookupKey);
+      await Promise.all([
+        // No Kimi key here: Kimi goes through the team's hub (hub-proxy), and so does its reading.
+        lookupKey('KIMI_CODING_API_KEY') === null && hub !== null
+          ? planUsage.refreshKimiHub(() => hubKimiLimits(hub))
+          : planUsage.refreshKimi(lookupKey('KIMI_CODING_API_KEY')),
+        // No usable agy here: Gemini runs on the team's hub (agyRunsOnHub), and so does its reading.
+        hub !== null && agyRunsOnHub() ? planUsage.refreshGeminiHub(() => hubGeminiLimits(hub)) : planUsage.refreshGemini(() => agyUsageText()),
+        planUsage.refreshCodex(() => codexUsageText()),
+        // Claude runs on the hub when there is one (availability): its reading comes from there too.
+        planUsage.refreshClaudeHub(async () => (hub === null ? null : hubClaudeLimits(hub))),
+      ]);
       const deepseek = this.ledger.summary().byProvider.find((row) => row.id === 'deepseek') ?? { input: 0, output: 0, usd: 0, unpriced: 0 };
       return this.json(res, 200, {
         rows: [...planUsage.snapshot().rows, {

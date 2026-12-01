@@ -28,26 +28,28 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { authorise, hashToken, newToken, type Person } from './auth.ts';
-import { AGY_CAPTURE_SCRIPT } from './agy.ts';
+import { AGY_CAPTURE_SCRIPT, cleanupAgyStep, conversationIdOf, prepareAgyHome } from './agy.ts';
 import { commandCandidate } from './cli-command.ts';
 import { codexLiveArgs } from './codex-live.ts';
-import { ANSWER_SCHEMA, CLAUDE_LIVE_SCRIPT, childEnv, claudeArgs, codexArgs, codexRateLimitsText, imageExt, killTree, runQuiet } from './cli-provider.ts';
-import { HUB_POLL_MS, HUB_WHY_LOGIN, HUB_WHY_REVOKED, readSpec, type HubAnswer, type HubEvent, type HubEventBody, type HubRunSpec } from './hub-protocol.ts';
+import { ANSWER_SCHEMA, CLAUDE_LIVE_SCRIPT, agyArgs, agyEnv, childEnv, claudeArgs, codexArgs, codexRateLimitsText, imageExt, killTree, runQuiet } from './cli-provider.ts';
+import { HUB_MEDIA_MARK, HUB_POLL_MS, HUB_WHY_LOGIN, HUB_WHY_REVOKED, readSpec, type HubAnswer, type HubEvent, type HubEventBody, type HubRunSpec } from './hub-protocol.ts';
 import { DEFAULT_CLOUD, validCloudUrl } from './cloud.ts';
 import { HUB_DICTATION, HUB_OFF_MESSAGE, HUB_REVOKED_MESSAGE, decideKeyCall, decideRun, type HubPolicy } from './hub-access.ts';
 import { BudgetLedger, budgetPool, claudeShareEvent, codexShareText, decideBudget, shareWindows } from './hub-budget.ts';
-import { parseClaudeEvents, parseCodexRateLimits, parseKimiUsages } from './plan-usage.ts';
+import { parseAgyUsage, parseClaudeEvents, parseCodexRateLimits, parseKimiUsages } from './plan-usage.ts';
 import { KEY_FUNDED, KNOWN_PROVIDERS } from './providers.ts';
 import { TRANSCRIPTION_KEY_NAMES, TRANSCRIPTION_MODEL } from './voice.ts';
 import { HubAuth, looksLikeJwt, type HubCloud } from './hub-auth.ts';
 import { CLAUDE_TOKEN_ENV, claudeLogin, claudeToken, codexLogin, deadLogin, hubLogins, longLivedClaude } from './hub-logins.ts';
 import { McpRelay, readOffer } from './hub-mcp.ts';
 
+/** A string as it stands inside a JSON string: agy's stdin and output are JSON lines (agyInput, stream-json). */
+const jsonText = (s: string): string => JSON.stringify(s).slice(1, -1);
 /** Where the CLIs keep their logins: the HOME they run with. */
 const loginHome = (e: NodeJS.ProcessEnv): string => e['HOME'] ?? e['USERPROFILE'] ?? homedir();
 
@@ -352,6 +354,20 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       .catch((e: unknown) => log(`hub: Kimi usage not read after a call: ${e instanceof Error ? e.message : String(e)}`));
   };
 
+  /** agy says its Gemini windows only when asked (`/usage`, no model turn): asked after each agy run, in the hub's agy profile. */
+  const noteGemini = (key: string, home: string): void => {
+    const bin = commandCandidate('agy', env);
+    if (bin === null) return;
+    void runQuiet(bin.cmd, [...bin.pre, '-p', '/usage'], agyEnv('gemini-3.8-flash-high', home, env), 30_000)
+      .then((r) => {
+        if (r.timedOut || r.error !== undefined || r.code !== 0) throw new Error(r.timedOut ? 'timed out' : (r.error ?? `exited ${String(r.code)}`));
+        const w = parseAgyUsage(r.stdout);
+        if (w === null) throw new Error(`unrecognised /usage output: ${JSON.stringify(r.stdout.slice(0, 160))}`);
+        ledger.observe('gemini', key, w);
+      })
+      .catch((e: unknown) => log(`hub: Gemini usage not read after a run: ${e instanceof Error ? e.message : String(e)}`));
+  };
+
   const push = (run: Run, e: HubEventBody): void => {
     run.seq++;
     const ev = { ...e, seq: run.seq } as HubEvent;
@@ -373,7 +389,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
 
   const startRun = async (who: string, spec: HubRunSpec, cfgNow: HubConfig, cloudUser?: { userId: string; token: string; policy?: HubPolicy }): Promise<Run | string> => {
     const cli = spec.cli ?? 'claude';
-    const cliName = cli === 'codex' ? 'Codex' : 'Claude';
+    const cliName = cli === 'codex' ? 'Codex' : cli === 'agy' ? 'Gemini (agy)' : 'Claude';
     const bin = commandCandidate(cli, env);
     if (bin === null) return `the ${cliName} CLI is not installed on this hub`;
     const scratch = await mkdtemp(join(tmpdir(), 'senka-hub-'));
@@ -407,8 +423,24 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     const codexImages: string[] = [];
     let codexServer: { command: string; args: string[]; env: Record<string, string> } | undefined;
     const schemaFile = join(scratch, 'answer.schema.json');
+    // agy: the hub's own profile (its Google sign-in and Senka's gate, agy.ts), kept in the mounted HOME.
+    const agyHomeDir = env['SENKA_AGY_HOME'] || join(loginHome(env), 'agy-home');
+    const gateLog = join(scratch, 'gate.jsonl');
+    const agyMedia: string[] = [];
     try {
-      if (cli === 'codex') {
+      if (cli === 'agy') {
+        // No gate, no run: agy without its hook would run its own tools.
+        prepareAgyHome(agyHomeDir);
+        await writeFile(join(scratch, 'tools.json'), JSON.stringify(spec.tools ?? []), 'utf8');
+        await writeFile(run.callsFile, '', 'utf8');
+        await writeFile(gateLog, '', 'utf8');
+        // The names the computer gave them under HUB_MEDIA_MARK (cli-provider hubAgyStep).
+        for (const [i, img] of (spec.images ?? []).entries()) {
+          const file = join(scratch, `media-${i + 1}.${imageExt(img.mime)}`);
+          await writeFile(file, Buffer.from(img.base64, 'base64'));
+          agyMedia.push(file);
+        }
+      } else if (cli === 'codex') {
         // Codex has no system-prompt flag: the computer sends the whole prompt on
         // stdin, as it does to a local codex. The hub writes the schema (plain) and
         // the pictures itself, under names of its own.
@@ -419,7 +451,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
           codexImages.push(`--image=${file}`);
         }
       } else await writeFile(systemFile, spec.system, 'utf8');
-      if (spec.mode !== 'plain') {
+      if (spec.mode !== 'plain' && cli !== 'agy') {
         const toolsFile = join(scratch, 'tools.json');
         const mcpFile = join(scratch, 'mcp.json');
         await writeFile(toolsFile, JSON.stringify(spec.tools ?? []), 'utf8');
@@ -440,21 +472,37 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       return `could not prepare the run: ${(e as Error).message}`;
     }
     const args =
-      cli === 'codex'
+      cli === 'agy'
+        ? agyArgs(spec.model, spec.effort)
+        : cli === 'codex'
         ? codexServer !== undefined
           ? codexLiveArgs(spec.model, spec.effort, codexServer, spec.toolTimeoutMs ?? 12 * 60_000, codexImages)
           : codexArgs(spec.model, spec.effort, schemaFile, codexImages)
         : [...claudeArgs(spec.model, spec.effort, systemFile, mcpArgs), ...(spec.mode === 'live' ? ['--include-partial-messages'] : [])];
-    const childEnvNow: NodeJS.ProcessEnv = { ...childEnv(spec.model, env) };
+    const childEnvNow: NodeJS.ProcessEnv = cli === 'agy' ? agyEnv(spec.model, agyHomeDir, env) : { ...childEnv(spec.model, env) };
+    if (cli === 'agy') {
+      childEnvNow['SENKA_AGY_TOOLS'] = join(scratch, 'tools.json');
+      childEnvNow['SENKA_AGY_CALLS'] = run.callsFile;
+      childEnvNow['SENKA_AGY_GATE_LOG'] = gateLog;
+      childEnvNow['SENKA_AGY_READY'] = join(scratch, 'mcp.ready');
+      // Always set, empty when there is nothing: the gate allows no read then.
+      childEnvNow['SENKA_AGY_MEDIA'] = JSON.stringify(agyMedia);
+    }
     for (const n of cfgNow.passEnv ?? []) if (env[n] !== undefined) childEnvNow[n] = env[n];
     // childEnv drops every *_TOKEN so nothing can bill a key. This one is the
     // subscription's own sign-in (hub-logins.ts): given back by name, to Claude only.
-    const signIn = cli !== 'codex' ? claudeToken(env, loginHome(env)) : null;
+    const signIn = cli === 'claude' ? claudeToken(env, loginHome(env)) : null;
     if (signIn !== null) childEnvNow[CLAUDE_TOKEN_ENV] = signIn.token;
     // Whatever passEnv names, Claude's sign-in is never Codex's to hold.
     else delete childEnvNow[CLAUDE_TOKEN_ENV];
     // The CLI has no reason to print it; should it ever, it does not travel to a computer.
-    const hide = (t: string): string => (signIn === null ? t : t.split(signIn.token).join('[sign-in]'));
+    // agy names its files by the hub's folder; the computer knows them by the mark it sent.
+    // Its output is JSON, so the folder appears escaped there (a Windows hub's backslashes).
+    const hide = (t: string): string => {
+      const o = signIn === null ? t : t.split(signIn.token).join('[sign-in]');
+      return cli === 'agy' ? o.split(jsonText(scratch)).join(HUB_MEDIA_MARK).split(scratch).join(HUB_MEDIA_MARK) : o;
+    };
+    let agyConversation: string | undefined;
     if (spec.mode === 'live') childEnvNow['MCP_TOOL_TIMEOUT'] = String(spec.toolTimeoutMs ?? 12 * 60_000);
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -476,12 +524,13 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       }
       run.partial = text.slice(cut + 1);
       const kept = text.slice(0, cut).split('\n').flatMap((l) => outLine(run, l));
+      if (cli === 'agy') agyConversation ??= conversationIdOf(kept.join('\n'));
       if (kept.length > 0) push(run, { type: 'stdout', data: hide(`${kept.join('\n')}\n`) });
     });
     let stderrTail = '';
     child.stderr.on('data', (d: string) => {
       if (signIn === null) {
-        push(run, { type: 'stderr', data: d });
+        push(run, { type: 'stderr', data: hide(d) });
         return;
       }
       // Keep only a possible token prefix between writes, so a split token never becomes an event.
@@ -517,17 +566,35 @@ export async function startHub(o: HubOptions): Promise<Hub> {
           return undefined;
         });
       }
+      let gate: string | undefined;
+      if (cli === 'agy') {
+        // Unreadable is not "no decisions": parseAgy then refuses the answer on the computer.
+        gate = await readFile(gateLog, 'utf8').then(hide, (e: unknown) => {
+          run.why ??= `the gate log could not be read: ${String(e)}`;
+          return undefined;
+        });
+        // Senka's tool server must have RUN whenever tools were offered (as cli-provider stepAgy checks): no calls sent back then.
+        if (spec.mode !== 'plain' && !(await access(join(scratch, 'mcp.ready')).then(() => true, () => false))) {
+          recorded = undefined;
+          run.why ??= "Senka's tool server (MCP) did not start in agy on the hub -- the model had no tools";
+        }
+        if (recorded !== undefined) recorded = hide(recorded);
+        // agy's own copy of this conversation is never read again (agy.ts cleanupAgyStep).
+        const leftover = await cleanupAgyStep(agyHomeDir, agyConversation).catch((e: unknown) => [String(e)]);
+        if (leftover.length > 0) log(`hub: agy history of run ${run.id} not removed: ${leftover.join('; ')}`);
+      }
       run.exited = true;
       run.exitedAt = Date.now();
       if (cli === 'codex' && spawnError === undefined) noteCodex(ledgerKey(run));
-      push(run, { type: 'exit', code, ...(recorded !== undefined ? { recorded } : {}), ...(run.why !== undefined ? { why: run.why } : {}), ...(run.detail !== undefined ? { detail: run.detail } : {}) });
+      if (cli === 'agy' && spawnError === undefined) noteGemini(ledgerKey(run), agyHomeDir);
+      push(run, { type: 'exit', code, ...(recorded !== undefined ? { recorded } : {}), ...(gate !== undefined ? { gate } : {}), ...(run.why !== undefined ? { why: run.why } : {}), ...(run.detail !== undefined ? { detail: run.detail } : {}) });
       await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e: unknown) => log(`hub: could not remove ${scratch}: ${String(e)}`));
     };
     child.on('close', (c) => void finish(c));
     child.on('error', (e) => void finish(null, e.message));
     runs.set(id, run);
     log(`hub: run ${id} (${cli}, ${spec.mode}, ${spec.model}) started for ${who}`);
-    noteLogin(cli, childEnvNow);
+    if (cli !== 'agy') noteLogin(cli, childEnvNow);
     return run;
   };
 
@@ -616,7 +683,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
 
     if (req.method === 'GET' && path === '/health') {
       const c = config();
-      json(res, 200, { ok: true, service: 'senka-hub', instance, ready: c.people.length > 0 || cloudAuth !== null, claude: commandCandidate('claude', env) !== null, codex: commandCandidate('codex', env) !== null, rev: env['SENKA_HUB_REV'] ?? null, key: env['SENKA_HUB_KEY'] ?? null, versions: { claude: env['SENKA_HUB_CLAUDE'] ?? null, codex: env['SENKA_HUB_CODEX'] ?? null }, running: [...runs.values()].filter((r) => !r.exited).length });
+      json(res, 200, { ok: true, service: 'senka-hub', instance, ready: c.people.length > 0 || cloudAuth !== null, claude: commandCandidate('claude', env) !== null, codex: commandCandidate('codex', env) !== null, agy: commandCandidate('agy', env) !== null, rev: env['SENKA_HUB_REV'] ?? null, key: env['SENKA_HUB_KEY'] ?? null, versions: { claude: env['SENKA_HUB_CLAUDE'] ?? null, codex: env['SENKA_HUB_CODEX'] ?? null }, running: [...runs.values()].filter((r) => !r.exited).length });
       return;
     }
 
@@ -717,6 +784,53 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       } catch (e) {
         json(res, 502, { error: `the hub's Codex did not say its limits: ${(e as Error).message}` });
       }
+      return;
+    }
+
+    // How full the hub's Claude subscription is, as a rate_limit_event line, for a
+    // computer whose Claude runs here and has not run yet (plan-usage refreshClaudeHub).
+    // The figure the hub's own runs last read; a member gets shareWindows. Same gate.
+    if (req.method === 'GET' && path === '/hub/claude-limits') {
+      let w = ledger.snapshot()['claude']?.total ?? {};
+      if (cloudUser !== undefined && auth !== null) {
+        const mine = await auth.policy(cloudUser.userId, cloudUser.token);
+        if (!mine.ok) {
+          json(res, mine.status, { error: mine.error });
+          return;
+        }
+        if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'claude');
+      }
+      json(res, 200, { event: Object.keys(w).length > 0 ? claudeShareEvent(w) : null });
+      return;
+    }
+
+    // Kimi's windows as the hub's forwarded calls last read them (noteKimi), percents only. Same gate.
+    if (req.method === 'GET' && path === '/hub/kimi-limits') {
+      let w = ledger.snapshot()['kimi']?.total ?? {};
+      if (cloudUser !== undefined && auth !== null) {
+        const mine = await auth.policy(cloudUser.userId, cloudUser.token);
+        if (!mine.ok) {
+          json(res, mine.status, { error: mine.error });
+          return;
+        }
+        if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'kimi');
+      }
+      json(res, 200, { windows: w });
+      return;
+    }
+
+    // Gemini's windows as agy on the hub last said them (noteGemini), percents only. Same gate.
+    if (req.method === 'GET' && path === '/hub/gemini-limits') {
+      let w = ledger.snapshot()['gemini']?.total ?? {};
+      if (cloudUser !== undefined && auth !== null) {
+        const mine = await auth.policy(cloudUser.userId, cloudUser.token);
+        if (!mine.ok) {
+          json(res, mine.status, { error: mine.error });
+          return;
+        }
+        if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'gemini');
+      }
+      json(res, 200, { windows: w });
       return;
     }
 
@@ -973,7 +1087,8 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       // Refused before a process starts: the run could only fail on its sign-in,
       // and the computer must read it as the HUB's login, not its own token.
       // With the long-lived sign-in the login FILE no longer decides for Claude: an expired one beside it is not a dead login.
-      const dead = spec.cli !== 'codex' && longLivedClaude(env, loginHome(env)) !== null ? null : deadLogin(spec.cli === 'codex' ? 'codex' : 'claude', loginHome(env));
+      // agy keeps its Google sign-in where this hub reads no file: its own refusal says it, as on a computer.
+      const dead = spec.cli === 'agy' ? null : spec.cli !== 'codex' && longLivedClaude(env, loginHome(env)) !== null ? null : deadLogin(spec.cli === 'codex' ? 'codex' : 'claude', loginHome(env));
       if (dead !== null) {
         log(`hub: refused a run for ${who}: ${dead}`);
         json(res, 503, { error: dead, why: HUB_WHY_LOGIN });
@@ -1053,7 +1168,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         json(res, 409, { error: 'the process is gone' });
         return;
       }
-      if (typeof body['data'] === 'string' && body['data'] !== '') child.stdin.write(body['data']);
+      if (typeof body['data'] === 'string' && body['data'] !== '') child.stdin.write(run.spec.cli === 'agy' ? body['data'].split(HUB_MEDIA_MARK).join(jsonText(run.scratch)) : body['data']);
       if (body['end'] === true) child.stdin.end();
       json(res, 200, { ok: true });
       return;

@@ -105,6 +105,32 @@ export async function hubCodexLimits(target: HubTarget): Promise<string | null> 
   return typeof r['limits'] === 'string' ? r['limits'] : null;
 }
 
+/** The hub's Claude limits as a rate_limit_event line (hub.ts /hub/claude-limits); null when it has no reading. */
+export async function hubClaudeLimits(target: HubTarget): Promise<string | null> {
+  const r = await request(target, '/hub/claude-limits', undefined, 25_000);
+  return typeof r['event'] === 'string' ? r['event'] : null;
+}
+
+/** Kimi's windows as the hub last read them (hub.ts /hub/kimi-limits): key -> percent and reset, or null when it has none. */
+export async function hubKimiLimits(target: HubTarget): Promise<Record<string, { usedPercent: number; resetsAt: number }> | null> {
+  return hubWindows(target, '/hub/kimi-limits');
+}
+
+/** Gemini's windows as agy on the hub last said them (hub.ts /hub/gemini-limits), or null when it has none. */
+export async function hubGeminiLimits(target: HubTarget): Promise<Record<string, { usedPercent: number; resetsAt: number }> | null> {
+  return hubWindows(target, '/hub/gemini-limits');
+}
+
+async function hubWindows(target: HubTarget, path: string): Promise<Record<string, { usedPercent: number; resetsAt: number }> | null> {
+  const w = (await request(target, path, undefined, 25_000))['windows'];
+  if (w === null || typeof w !== 'object') return null;
+  const out: Record<string, { usedPercent: number; resetsAt: number }> = {};
+  for (const [k, v] of Object.entries(w as Record<string, { usedPercent?: unknown; resetsAt?: unknown }>)) {
+    if (typeof v?.usedPercent === 'number' && typeof v.resetsAt === 'number') out[k] = { usedPercent: v.usedPercent, resetsAt: v.resetsAt };
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 /** The hub's long-lived Claude sign-in as it reports it (hub.ts /hub/logins): when it ends, and how its check at the hub's start went. */
 export interface HubLongLived {
   readonly expiresAt: string | null;
@@ -144,6 +170,8 @@ export class HubChild extends EventEmitter {
   exitCode: number | null = null;
   /** Capture mode: the hub's recorded calls, written into `callsFile` before close. */
   recorded: string | undefined;
+  /** agy: the hub's gate decisions log, with the exit. */
+  gate: string | undefined;
   private done = false;
   private stopping = false;
   private readonly target: HubTarget;
@@ -241,6 +269,7 @@ export class HubChild extends EventEmitter {
         else if (e.type === 'exit') {
           code = e.code;
           this.recorded = e.recorded;
+          this.gate = e.gate;
           // Revoked: a fixed mark, so the provider can tell it apart from any
           // other way a process ends (cli-provider.ts revokedOnHub).
           if (e.why === HUB_WHY_REVOKED) this.stderr.write(`\n${HUB_REVOKED_MARK} ${e.detail ?? ''}`);
@@ -347,7 +376,7 @@ export async function runOnHub(
   timeoutMs: number,
   signal?: AbortSignal,
   cli = 'claude',
-): Promise<{ code: number | null; stdout: string; stderr: string; recorded: string | undefined }> {
+): Promise<{ code: number | null; stdout: string; stderr: string; recorded: string | undefined; gate?: string }> {
   if (signal?.aborted === true) throw new Error(`${cli} CLI step stopped by you before it started`);
   // The step's time limit starts now, not when the hub answers: a slow start
   // reply uses up the same budget, and one that comes too late ends the run.
@@ -379,7 +408,7 @@ export async function runOnHub(
       void child.stop('stopped by the person');
       finish(() => reject(new Error(`${cli} CLI step stopped by you`)));
     };
-    child.on('close', (code: number | null) => finish(() => resolve({ code, stdout: out, stderr: err, recorded: child.recorded })));
+    child.on('close', (code: number | null) => finish(() => resolve({ code, stdout: out, stderr: err, recorded: child.recorded, ...(child.gate !== undefined ? { gate: child.gate } : {}) })));
     // A Stop pressed while the hub was still answering the start request has
     // already fired: listening now would miss it, the prompt would go down and
     // the run would complete as if nobody had stopped it. End it on the hub.

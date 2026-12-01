@@ -320,6 +320,7 @@ export class PlanUsage {
   private geminiAt = 0;
   private codexLive: Stored | null = null;
   private codexAt = 0;
+  private claudeHubAt = 0;
   /** Why Kimi / Gemini have no reading, shown on their row while they have none. */
   private kimiNote = 'not asked yet';
   private geminiNote = 'not asked yet';
@@ -357,6 +358,27 @@ export class PlanUsage {
     this.save();
   }
 
+  /**
+   * Where Claude runs on the team's hub, ask the hub for its reading (hub.ts
+   * /hub/claude-limits), so a member's row has numbers before their first run.
+   * `run` returns a rate_limit_event line, or null (no hub / no reading yet).
+   */
+  async refreshClaudeHub(run: () => Promise<string | null>, now: number = Date.now()): Promise<void> {
+    const age = now - this.claudeHubAt;
+    if (age >= 0 && age < CODEX_REFRESH_MS) return;
+    this.claudeHubAt = now;
+    try {
+      const line = await run();
+      if (line === null) {
+        this.claudeHubAt = 0;
+        return;
+      }
+      this.noteClaudeStream(line, now);
+    } catch (e) {
+      console.error(`plan-usage: the hub's Claude limits not read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   private save(): void {
     const file = this.file;
     if (file === null) return;
@@ -389,6 +411,44 @@ export class PlanUsage {
     } catch (e) {
       this.kimiNote = 'last read failed';
       console.error(`plan-usage: kimi usages not read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** No Kimi key here but a team hub: Kimi calls go through it, so its reading comes from there (hub.ts /hub/kimi-limits). */
+  async refreshKimiHub(run: () => Promise<Record<string, StoredWindow> | null>, now: number = Date.now()): Promise<void> {
+    if (now - this.kimiAt < KIMI_REFRESH_MS) return;
+    this.kimiAt = now;
+    try {
+      const w = await run();
+      if (w === null) {
+        this.kimiNote = "the team's server has not read Kimi yet (it reads it after a Kimi call)";
+        return;
+      }
+      this.kimi = { seenAt: now, windows: w };
+      this.save();
+    } catch (e) {
+      this.kimiNote = "the team's server did not answer for Kimi";
+      console.error(`plan-usage: the hub's Kimi limits not read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** No usable agy here but a team hub: Gemini runs on it (agyRunsOnHub), so its reading comes from there (hub.ts /hub/gemini-limits). */
+  async refreshGeminiHub(run: () => Promise<Record<string, StoredWindow> | null>, now: number = Date.now()): Promise<void> {
+    const age = now - this.geminiAt;
+    if (age >= 0 && age < GEMINI_REFRESH_MS) return;
+    this.geminiAt = now;
+    try {
+      const w = await run();
+      if (w === null) {
+        this.geminiNote = "the team's server has not read Gemini yet (it reads it after a Gemini run)";
+        this.geminiAt = 0;
+        return;
+      }
+      this.gemini = { seenAt: now, windows: w };
+      this.save();
+    } catch (e) {
+      this.geminiNote = "the team's server did not answer for Gemini";
+      console.error(`plan-usage: the hub's Gemini limits not read: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

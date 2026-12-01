@@ -30,8 +30,15 @@ export interface HubTool {
   readonly inputSchema: unknown;
 }
 
-/** Which subscription CLI the hub runs. Claude is the default; Codex runs plain (its tools are text in its prompt, not MCP). */
-export type HubCli = 'claude' | 'codex';
+/** Which subscription CLI the hub runs. Claude is the default; Codex runs plain (its tools are text in its prompt, not MCP); agy (Gemini) runs capture or plain. */
+export type HubCli = 'claude' | 'codex' | 'agy';
+
+/**
+ * agy reads pictures as files the prompt names by path. The computer cannot know
+ * the hub's folder, so it names them under this mark; the hub puts its scratch
+ * folder in its place on the way in, and the mark back on the way out.
+ */
+export const HUB_MEDIA_MARK = '/@senka-hub-media@';
 
 /** A picture for a CLI that reads files (Codex --image): the hub writes it, the computer never names a path. */
 export interface HubImage {
@@ -70,6 +77,8 @@ export type HubEvent =
       readonly code: number | null;
       /** Capture and live mode: the recorded calls file, whole. */
       readonly recorded?: string;
+      /** agy: its gate's decisions log (agy-gate.mjs), whole -- parseAgy refuses an own-tool step without it. */
+      readonly gate?: string;
       /**
        * Why the hub ended it, when the hub did (the computer stopped asking, the
        * output grew too big). HUB_WHY_REVOKED when the team owner took the
@@ -156,7 +165,7 @@ export function readSpec(x: unknown): HubRunSpec | string {
   if (x === null || typeof x !== 'object' || Array.isArray(x)) return 'the run spec must be an object';
   const o = x as Record<string, unknown>;
   const cli = o['cli'];
-  if (cli !== undefined && cli !== 'claude' && cli !== 'codex') return 'cli must be claude or codex';
+  if (cli !== undefined && cli !== 'claude' && cli !== 'codex' && cli !== 'agy') return 'cli must be claude, codex or agy';
   const mode = o['mode'];
   if (mode !== 'live' && mode !== 'capture' && mode !== 'plain') return 'mode must be live, capture or plain';
   const model = o['model'];
@@ -179,10 +188,11 @@ export function readSpec(x: unknown): HubRunSpec | string {
     }
   }
   if (cli === 'codex' && mode === 'capture') return 'codex runs live (the tools over MCP) or plain (no tools)';
+  if (cli === 'agy' && mode === 'live') return 'agy runs capture (the tools over MCP) or plain (no tools)';
   const rawImages = o['images'];
   let images: HubImage[] | undefined;
   if (rawImages !== undefined) {
-    if (cli !== 'codex') return 'images are only for codex (claude takes them on its stdin)';
+    if (cli !== 'codex' && cli !== 'agy') return 'images are only for codex and agy (claude takes them on its stdin)';
     if (!Array.isArray(rawImages) || rawImages.length > 20) return 'images must be a list of at most 20';
     images = [];
     for (const im of rawImages) {

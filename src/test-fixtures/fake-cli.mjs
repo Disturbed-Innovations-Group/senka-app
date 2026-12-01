@@ -7,6 +7,7 @@
 // array of { stdout, code?, stderr? }, consumed in order).
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { decide } from '../agy-gate-lib.mjs';
 
 const log = process.env.FAKE_CLI_LOG;
 const replies = JSON.parse(readFileSync(process.env.FAKE_CLI_REPLIES, 'utf8'));
@@ -65,6 +66,20 @@ process.stdin.on('end', () => {
       const m = /"tool_name":"([^"]+)"/.exec(line);
       if (m && /"state":"(DONE|ERROR)"/.test(line)) appendFileSync(process.env.SENKA_AGY_GATE_LOG, `${JSON.stringify({ name: m[1] })}\n`);
     }
+  }
+  // `viewMedia`: agy opens every listed media file (SENKA_AGY_MEDIA) with view_file, judged by
+  // the REAL gate's decision -- an allow is logged and the step is DONE, a deny is the hook's error.
+  if (r.viewMedia && process.env.SENKA_AGY_MEDIA) {
+    const out = String(r.stdout).split('\n');
+    const last = out.pop();
+    for (const [i, p] of JSON.parse(process.env.SENKA_AGY_MEDIA).entries()) {
+      const d = decide(JSON.stringify({ toolCall: { name: 'view_file', args: { AbsolutePath: p } } }), process.env.SENKA_AGY_MEDIA).ok ? 'allow' : 'deny';
+      if (process.env.SENKA_AGY_GATE_LOG) appendFileSync(process.env.SENKA_AGY_GATE_LOG, `${JSON.stringify({ name: 'view_file', server: '', path: p, decision: d })}\n`);
+      const info = { parameters: { AbsolutePath: p }, ...(d === 'allow' ? {} : { error: { type: 'TOOL_ERROR', message: 'tool call denied by pre-tool hook' } }) };
+      out.push(JSON.stringify({ event: 'step_update', step_update: { step_index: 90 + i, step_type: 'tool', tool_name: 'view_file', state: d === 'allow' ? 'DONE' : 'ERROR', tool_info: info } }));
+    }
+    out.push(last);
+    r.stdout = out.join('\n');
   }
   if (r.stderr) process.stderr.write(r.stderr);
   process.stdout.write(r.stdout);

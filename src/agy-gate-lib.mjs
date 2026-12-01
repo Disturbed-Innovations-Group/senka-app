@@ -11,13 +11,15 @@
 import { lstatSync } from 'node:fs';
 
 /** `C:\...` and nothing else: no UNC, no `\\?\` / `\\.\` device paths, no relative or drive-relative paths. */
-const LOCAL = /^[A-Za-z]:[\\/]/;
+// Or an absolute POSIX path (`/tmp/...`): the team's Linux hub runs agy too (hub.ts). Never `//host` or `/\host`.
+const LOCAL = /^(?:[A-Za-z]:[\\/]|\/(?![\\/]))/;
 
 /** A path as text: separators unified, `.` and `..` segments refused, case folded. Null when it is not a plain local path. */
 export function normalise(p) {
   if (typeof p !== 'string' || !LOCAL.test(p)) return null;
   const parts = p.replace(/\//g, '\\').split('\\');
-  if (parts.some((s, i) => s === '.' || s === '..' || (s === '' && i !== parts.length - 1))) return null;
+  // A POSIX path's leading `/` is the one empty first segment allowed.
+  if (parts.some((s, i) => s === '.' || s === '..' || (s === '' && i !== parts.length - 1 && !(i === 0 && p[0] === '/')))) return null;
   return parts.join('\\').toLowerCase();
 }
 

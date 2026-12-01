@@ -50,7 +50,7 @@ export interface Discovery {
    * The host a client must USE, which is not always the one it would guess.
    *
    * Measured 2026-09-22: with a Tailscale certificate present the daemon serves
-   * HTTPS, and that certificate is issued for `mainunit.tail0example.ts.net` with
+   * HTTPS, and that certificate is issued for `mypc.tail0example.ts.net` with
    * no IP among its names. So `https://127.0.0.1:7777` is refused outright --
    * ERR_TLS_CERT_ALTNAME_INVALID -- while the same request to the certificate's
    * own name answers with every row. A client told only the scheme and the port

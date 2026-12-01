@@ -105,7 +105,7 @@ describe('exportTree + scanTree', () => {
 
   it("the real exclude list keeps working material and the owner's server side out, and lets the code through", () => {
     const serverSide = ['cloud/supabase/migrations/20260929120000_team_cloud.sql', 'cloud/web/index.html', 'cloud/verify/fly.toml', 'fly.toml', 'Dockerfile', 'Dockerfile.hub', 'scripts/hub-deploy.sh', 'scripts/gateway-secrets.ps1', PUBLIC_COPY_CONFIG];
-    for (const p of ['cheese-blocking/reskin_final_1080p.mp4', 'storyboard/a.blend', '.senka-tmp/x.mjs', 'storm_prompt.txt', '.claude/skills/hypergram-animation/SKILL.md', ...serverSide]) {
+    for (const p of ['cheese-blocking/reskin_final_1080p.mp4', 'storyboard/a.blend', '.senka-tmp/x.mjs', '.scratch/dayboat/build_v5.py', 'config/previews.json', 'storm_prompt.txt', '.claude/skills/hypergram-animation/SKILL.md', ...serverSide]) {
       assert.ok(isExcluded(p), `${p} stays private`);
     }
     for (const p of ['src/cloud.ts', 'src/hub.ts', 'src/cloud-worker.ts', 'config/copilot-bridge.json', 'kit/room/stvorio-image/SKILL.md', '.claude/skills/prompt-editor/SKILL.md', 'storyboard.md', 'runners/box/Dockerfile', 'scripts/install.ps1', 'scripts/install-linux-box.ps1', 'cloud/verify/worker.mjs', 'LICENSE']) {

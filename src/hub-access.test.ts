@@ -49,19 +49,21 @@ test('SQL hub_known_models() and HUB_MODEL_IDS are the same list', () => {
   assert.deepEqual([...ids].sort(), [...HUB_MODEL_IDS].sort(), `${file} and src/hub-access.ts disagree -- add a migration that redefines hub_known_models()`);
 });
 
-test('the list is read off KNOWN_PROVIDERS, nothing invented: the claude and codex CLI providers and the key-funded ones, model and tiers, plus dictation', () => {
+test('the list is read off KNOWN_PROVIDERS, nothing invented: the claude, codex and agy CLI providers and the key-funded ones, model and tiers, plus dictation', () => {
   const expected = new Set<string>([TRANSCRIPTION_MODEL]);
   for (const p of KNOWN_PROVIDERS) {
-    if (!(p.wire === 'cli' && (p.cli === 'claude' || p.cli === 'codex')) && !(p.wire !== 'cli' && KEY_FUNDED.has(p.id))) continue;
+    if (!(p.wire === 'cli' && (p.cli === 'claude' || p.cli === 'codex' || p.cli === 'agy')) && !(p.wire !== 'cli' && KEY_FUNDED.has(p.id))) continue;
     for (const v of Object.values(p.tiers ?? {})) if (v !== undefined) expected.add(v);
     expected.add(p.model);
   }
   assert.deepEqual(new Set(HUB_MODEL_IDS), expected);
   // As measured on 2026-11-18 in providers.ts; a change there shows here by name.
-  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.2-astra', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
+  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-3.8-flash-medium', 'gemini-4-argon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
   assert.equal(new Set(HUB_MODEL_IDS).size, HUB_MODEL_IDS.length, 'no id twice');
-  assert.deepEqual(HUB_MODELS.map((m) => m.cli), ['claude', 'claude', 'claude', 'codex', 'codex', 'key', 'key', 'key', 'key', 'key']);
-  assert.equal(hubCliOf('gemini-4-argon-high'), null, 'a provider the hub does not run is not on the list');
+  assert.deepEqual(HUB_MODELS.map((m) => m.cli), ['claude', 'claude', 'claude', 'codex', 'codex', 'agy', 'agy', 'key', 'key', 'key', 'key', 'key']);
+  assert.equal(hubCliOf('gemini-4-argon-high'), 'agy', 'Gemini runs on the hub since 2026-12-01 (agy)');
+  assert.equal(hubCliOf('gemini-4-argon-low'), 'agy', 'at every depth of a listed Gemini model');
+  assert.equal(hubCliOf('gpt-4o'), null, 'a model the hub does not run is not on the list');
 });
 
 test('decideKeyCall: the owner\'s tick decides; seats do not apply; a model is only good for its own provider', () => {

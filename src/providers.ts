@@ -682,6 +682,8 @@ export function availability(cfg: ProviderConfig): { readonly ok: true } | { rea
     if (cfg.cli === 'claude' && currentHubTarget(lookupKey) !== null) return { ok: true };
     // Codex too, when this computer has no usable one of its own (cli-provider codexRunsOnHub).
     if (cfg.cli === 'codex' && currentHubTarget(lookupKey) !== null && cliAvailability.unusable('codex')) return { ok: true };
+    // And Gemini (cli-provider agyRunsOnHub): a member needs no Google sign-in of their own.
+    if (cfg.cli === 'agy' && currentHubTarget(lookupKey) !== null && cliAvailability.unusable('agy')) return { ok: true };
     const snap = cliAvailability.snapshot(cfg.cli);
     if (snap === undefined) return { ok: true };
     if (snap.state === 'unavailable') return { ok: false, why: snap.why };

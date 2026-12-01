@@ -1323,6 +1323,24 @@ export class Cloud {
     return this.teamHubLoading;
   }
 
+  private repickAt = 0;
+  /**
+   * Signed in with no team picked, and the cloud never answered "no team" in this
+   * run: ask again, at most once a minute. A sign-in whose team list failed once
+   * (autoPickTeam) otherwise stayed teamless for good -- no hub, Claude greyed out
+   * (2026-12-01, a member whose cloud row and team_hub were both fine).
+   */
+  private repickTeam(): void {
+    if (this.teamsListed !== null || this.now() - this.repickAt < 60_000) return;
+    this.repickAt = this.now();
+    void (async () => {
+      await this.autoPickTeam();
+      if (this.teamId === null) return;
+      await this.saveConfigFile();
+      await this.loadTeamHub();
+    })().catch((e: unknown) => console.warn(`team cloud: picking the team again failed: ${(e as Error).message}`));
+  }
+
   /** The cloud said this account is not on `team`: forget the pick, so this Senka stops asking (local mode). */
   private async offTeam(team: string): Promise<void> {
     if (this.teamId !== team) return;
@@ -1347,6 +1365,7 @@ export class Cloud {
   hubTarget(): HubTarget | null {
     const s = this.session;
     const team = this.teamId;
+    if (s !== null && team === null) this.repickTeam();
     if (s === null || team === null) return null;
     const cached = this.teamHub !== null && this.teamHub.team === team ? this.teamHub : null;
     if (cached === null || this.now() - cached.at > 60_000) void this.loadTeamHub();

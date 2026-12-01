@@ -39,7 +39,7 @@ import { AgyRefused, agyInput, classifyAgy, mcpTools, parseAgy } from './agy.ts'
 import { cliAvailability, type AvailabilityService } from './availability-service.ts';
 import { flatSystem } from './cache-boundary.ts';
 import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveStream } from './cli-live.ts';
-import { CLAUDE_LIVE_SCRIPT, CLI_STEP_TIMEOUT_MS, SENKA_MCP_PREFIX, agyEnv, checkedCommand, failureFrom, killTree, removeScratch } from './cli-provider.ts';
+import { CLAUDE_LIVE_SCRIPT, CLI_STEP_TIMEOUT_MS, SENKA_MCP_PREFIX, agyEnv, agyRunsOnHub, checkedCommand, failureFrom, killTree, removeScratch } from './cli-provider.ts';
 import { renderConversation } from './kimi-live.ts';
 import { withPonytail } from './ponytail.ts';
 import { ProviderFailure, isSmallModel, type Effort, type Message, type Provider, type RequestedTool, type Tuning, type Turn } from './providers.ts';
@@ -307,8 +307,9 @@ export async function agyLiveStep(
 
 /**
  * Gemini's provider: a step WITH tools runs live on this computer's agy;
- * judges, namers, a conversation carrying media and SENKA_AGY_LIVE=0 stay the
- * one-process-per-step call they were, through `step`.
+ * judges, namers, a conversation carrying media, SENKA_AGY_LIVE=0 and a step on
+ * the team's hub (cli-provider agyRunsOnHub) stay the one-process-per-step call
+ * they were, through `step`. shortcut: on the hub every step is a fresh agy; live there when it is measured to matter.
  */
 export function withAgyLive(step: Provider, rebuild: (t: Tuning) => Provider, model: string, _effort: Effort | undefined, availability: AvailabilityService = cliAvailability): Provider {
   return {
@@ -316,7 +317,7 @@ export function withAgyLive(step: Provider, rebuild: (t: Tuning) => Provider, mo
     at: rebuild,
     async send(messages, tools, system, signal): Promise<Turn> {
       // A small model is refused in step.send (the no-small-models rule); it never reaches the live path.
-      if (tools.length === 0 || !agyLiveEnabled() || isSmallModel(model) || messages.some((m) => (m.images?.length ?? 0) > 0)) return step.send(messages, tools, system, signal);
+      if (tools.length === 0 || !agyLiveEnabled() || isSmallModel(model) || messages.some((m) => (m.images?.length ?? 0) > 0) || agyRunsOnHub(availability)) return step.send(messages, tools, system, signal);
       return agyLiveStep(model, system, messages, tools, signal, CLI_STEP_TIMEOUT_MS, availability);
     },
   };

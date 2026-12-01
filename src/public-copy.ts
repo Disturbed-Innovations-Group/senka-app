@@ -50,6 +50,7 @@ import { gitBin } from './git-bin.ts';
  */
 export const PUBLIC_EXCLUDE: readonly string[] = [
   '.senka-tmp/',
+  '.scratch/',
   '.impeccable/',
   'tmp-frames/',
   'cheese-blocking/',
@@ -71,6 +72,8 @@ export const PUBLIC_EXCLUDE: readonly string[] = [
   'scripts/hub-update.sh',
   // Where the owner's ship it publishes: a copy that carried it would try to publish too.
   'config/public-copy.json',
+  // The owner's own repositories and their folders; without the file a copy simply has no preview (preview-serve.ts, ENOENT).
+  'config/previews.json',
 ];
 
 export const PUBLIC_COPY_CONFIG = 'config/public-copy.json';

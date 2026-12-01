@@ -44,7 +44,7 @@ Plan je napisan 2026-10-16 pre koda; odluke vlasnika ispod (§0) su ga zaključa
 | Service worker | `web/sw.js` | `push` → uvek `showNotification` (iOS ukida pretplatu pushu koji ne prikaže ništa); `notificationclick` → fokusira otvoren prozor i `navigate(url)` ako `url !== '/'`, inače `openWindow(url)` |
 | Manifest | `web/manifest.webmanifest` | `start_url: "/"`, `scope: "/"`, `display: standalone` |
 | Token | `web/index.html:78-95` | `?token=` se jednom upiše u `localStorage['fo-token']` i obriše iz adrese |
-| HTTPS | `src/tls.ts`, `scripts/enable-https.ps1` | sertifikat iz `tailscale cert` — na mašini postoji `state/tls/mainunit.tail0example.ts.net.crt` |
+| HTTPS | `src/tls.ts`, `scripts/enable-https.ps1` | sertifikat iz `tailscale cert` — na mašini postoji `state/tls/mypc.tail0example.ts.net.crt` |
 
 Stanje na ovoj mašini 2026-10-16 (`C:\Users\Korisnik\senka\state\push\`):
 
@@ -54,7 +54,7 @@ Stanje na ovoj mašini 2026-10-16 (`C:\Users\Korisnik\senka\state\push\`):
 ### 1.2 Deep link u sesiju — VEĆ POSTOJI, ali ga skoro niko ne koristi
 
 Format: **`/?session=<session-id>`** (relativan; service worker ga razreši na origin aplikacije,
-npr. `https://mainunit.tail0example.ts.net:7777/?session=08119817-…`).
+npr. `https://mypc.tail0example.ts.net:7777/?session=08119817-…`).
 
 - `web/app.js:12623-12632` — na kraju `mount()`: pročita `?session=`, obriše ga iz adrese
   (`history.replaceState`) da reload ne otvara istu sesiju ponovo, i pozove `openSession(id)`.

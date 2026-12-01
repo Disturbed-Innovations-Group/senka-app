@@ -337,18 +337,18 @@ test('a file holding JSON null does not throw out of writeDiscovery', async () =
 
 test('the host a client must USE is carried, not guessed', async () => {
   // MEASURED 2026-09-22: with a Tailscale certificate the daemon serves HTTPS,
-  // and that certificate is issued for mainunit.tail0example.ts.net with NO IP
+  // and that certificate is issued for mypc.tail0example.ts.net with NO IP
   // among its names. https://127.0.0.1:7777 is refused outright
   // (ERR_TLS_CERT_ALTNAME_INVALID) while the same request to the certificate
   // name answers with every row. A client told only scheme and port would
   // swap one broken address for another -- which is what my first fix did.
   const home = await mkdtemp(join(tmpdir(), 'senka-disc-'));
   await writeDiscovery(
-    { port: 7777, scheme: 'https', host: 'mainunit.tail0example.ts.net', token: 'T', pid: 1, startedUtc: 'x' },
+    { port: 7777, scheme: 'https', host: 'mypc.tail0example.ts.net', token: 'T', pid: 1, startedUtc: 'x' },
     home,
   );
   const parsed = JSON.parse(await readFile(discoveryPath(home), 'utf8')) as Record<string, unknown>;
-  assert.equal(parsed['host'], 'mainunit.tail0example.ts.net', 'the cert name, not loopback');
+  assert.equal(parsed['host'], 'mypc.tail0example.ts.net', 'the cert name, not loopback');
 
   // And the extension builds its url from all three, not from a literal.
   const src = await readFile(join(process.cwd(), 'extension', 'src', 'extension.ts'), 'utf8');

@@ -19,8 +19,8 @@ import { KEY_FUNDED, KNOWN_PROVIDERS, TIER_ORDER, type ModelTier } from './provi
 import { TRANSCRIPTION_MODEL } from './voice.ts';
 
 /** The CLIs the hub runs (hub.ts startRun). */
-export type HubCli = 'claude' | 'codex';
-const HUB_CLIS: readonly HubCli[] = ['claude', 'codex'];
+export type HubCli = 'claude' | 'codex' | 'agy';
+const HUB_CLIS: readonly HubCli[] = ['claude', 'codex', 'agy'];
 /** 'key': a call the hub forwards with ITS key (hub.ts /hub/proxy) -- Kimi, DeepSeek, dictation. */
 export type HubWire = HubCli | 'key';
 /** The provider id of dictation on the hub's Gemini key (voice.ts). */
@@ -63,7 +63,19 @@ export const HUB_MODEL_IDS: readonly string[] = HUB_MODELS.map((m) => m.id);
 
 /** The CLI that runs a model ('key' for a forwarded call), or null for a model the hub does not run. */
 export function hubCliOf(model: string): HubWire | null {
-  return HUB_MODELS.find((m) => m.id === model)?.cli ?? null;
+  return hubModelOf(model)?.cli ?? null;
+}
+
+/**
+ * The listed model, or -- for agy, whose depth is the id's suffix and is
+ * rewritten per class (classify.ts) -- the listed one of the same Gemini model
+ * at another depth (gemini-3.8-flash-low is gemini-3.8-flash-medium's model).
+ */
+function hubModelOf(model: string): HubModel | undefined {
+  const exact = HUB_MODELS.find((m) => m.id === model);
+  if (exact !== undefined) return exact;
+  const stem = /^(gemini-.+)-(low|medium|high)$/.exec(model)?.[1];
+  return stem === undefined ? undefined : HUB_MODELS.find((m) => m.cli === 'agy' && m.id.replace(/-(low|medium|high)$/, '') === stem);
 }
 
 /**
@@ -76,7 +88,7 @@ export function hubCliOf(model: string): HubWire | null {
  * screen saves every id of a ticked provider, so one dropped id loses nothing.
  */
 export function hubProviderOf(model: string): string | null {
-  return HUB_MODELS.find((m) => m.id === model)?.provider ?? null;
+  return hubModelOf(model)?.provider ?? null;
 }
 
 function providerGranted(p: HubPolicy, model: string): boolean {
@@ -133,14 +145,15 @@ export type HubDecision = { readonly ok: true } | { readonly ok: false; readonly
  */
 export function decideRun(p: HubPolicy, cli: HubCli, model: string): HubDecision {
   if (p.serverAccess !== 'seats') return { ok: false, error: HUB_OFF_MESSAGE };
-  const name = cli === 'codex' ? 'Codex (ChatGPT)' : 'Claude';
+  const name = cli === 'codex' ? 'Codex (ChatGPT)' : cli === 'agy' ? 'Gemini' : 'Claude';
   // A model the hub does not run, or one run by the other CLI, is not "allowed
   // because models is null": null means every model in the list, not any string.
   const runsOn = hubCliOf(model);
   if (runsOn === null) return { ok: false, error: `the model ${model} is not one the hub runs` };
   if (runsOn !== cli) return { ok: false, error: `the model ${model} does not run on ${name}` };
   const seatProviders = new Set(p.seats.filter((s) => s.status !== 'disabled').map((s) => s.provider));
-  if (p.seats.length > 0 && !seatProviders.has(cli)) {
+  // Seats are Claude and Codex sign-ins; Gemini has one sign-in on the hub, no seats.
+  if (cli !== 'agy' && p.seats.length > 0 && !seatProviders.has(cli)) {
     return { ok: false, error: `your server access has no ${name} seat — ask the team owner` };
   }
   if (!providerGranted(p, model)) {
