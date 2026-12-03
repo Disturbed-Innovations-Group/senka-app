@@ -85,7 +85,23 @@ test('Open page: the session\'s newest design page beside the plan, opened insid
   // Shown only for the session it was looked up for.
   assert.match(src, /const hasPage = pageDocShare !== null && state\.sessionId !== null && pageDocSession === state\.sessionId;/);
   assert.match(src, /sidePage\.hidden = true;/);
-  assert.match(src, /sideActions\.hidden = !has && !hasPlan && list\.length === 0;/);
+  assert.match(src, /sideActions\.hidden = !has && !hasPlan;/);
+
+  // Pages tab (owner, 2026-12-03): newest first with date and time; a new page reopens it.
+  // Only pages THIS session published, never its own report/plan pages or another session's.
+  const lst = src.slice(src.indexOf('sessionPageList = (r.pages'), src.indexOf('} catch (e) {', src.indexOf('sessionPageList = (r.pages')));
+  const flt = /\.filter\(\(p\) => (.+?)\)\n/.exec(lst);
+  assert.ok(flt !== null, 'the Pages list is filtered');
+  const keep = new Function('pages', 'id', 'planDocIdOf', 'planPageIdOf', `return pages.filter((p) => ${flt[1]}).map((p) => p.id);`) as (
+    pages: { id: string; session?: string }[], id: string, a: (s: string) => string, b: (s: string) => string) => string[];
+  assert.deepEqual(
+    keep([{ id: 'plan-s1', session: 's1' }, { id: 'planpage-s1', session: 's1' }, { id: 'mine', session: 's1' }, { id: 'theirs', session: 's2' }, { id: 'loose' }], 's1', (s) => 'plan-' + s, (s) => 'planpage-' + s),
+    ['mine'],
+  );
+  assert.match(src, /data-plan-tab="pages"/);
+  assert.match(src, /String\(b\.updatedAt\)\.localeCompare\(String\(a\.updatedAt\)\)/);
+  assert.match(src, /else if \(sorted\.length > pagesSeenCount\) setPlanTab\('pages'\);/);
+  assert.match(src, /w\.textContent = pageStamp\(pg\.updatedAt\);/);
 
   // Opens like the plan: inside Senka, a modified click keeps the tab.
   const i = src.indexOf('sidePage.onclick');

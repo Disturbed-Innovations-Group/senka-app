@@ -4790,9 +4790,19 @@ button.fo-resume.fo-state:focus-visible {
   border: 1px solid var(--fo-line); border-radius: 6px; background: var(--fo-raised);
   font: 600 var(--fo-font-xs)/1 var(--fo-mono); color: var(--fo-ink); text-decoration: none; cursor: pointer;
 }
-.fo-side-pages { flex: 1 1 100%; display: flex; flex-direction: column; gap: 4px; max-height: 132px; overflow-y: auto; }
-.fo-side-pages[hidden] { display: none; }
-.fo-side-pg { display: block; min-height: 28px; line-height: 28px; padding: 0 10px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Pages tab of the Planning card (owner, 2026-12-03): one row per page, newest on top. */
+.fo-side-sec-plan > .fo-side-head { flex: none; }
+.fo-pages { display: none; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.fo-side-sec-plan[data-ptab="pages"] .fo-pages { display: flex; }
+.fo-side-sec-plan[data-ptab="pages"] > .fo-side-empty, .fo-side-sec-plan[data-ptab="pages"] .fo-side-actions, .fo-side-sec-plan[data-ptab="pages"] .fo-side-scroll { display: none; }
+.fo-pages [data-pages-empty][hidden] { display: none; }
+.fo-pages-list { display: flex; flex-direction: column; gap: 2px; padding: 2px 6px 10px; overflow-y: auto; min-height: 0; }
+.fo-pg { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; color: var(--fo-ink); text-decoration: none; min-width: 0; }
+.fo-pg:hover, .fo-pg:focus-visible { background: color-mix(in srgb, var(--fo-ink) 7%, transparent); }
+.fo-pg-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.fo-pg-when { font-size: calc(12px * var(--fo-scale, 1)); color: var(--fo-dim); font-variant-numeric: tabular-nums; }
+.fo-pages-count { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--fo-ok) 16%, transparent); color: var(--fo-ink); }
+.fo-pages-count[hidden] { display: none; }
 .fo-side-accept { background: var(--fo-accent); border-color: var(--fo-accent); color: var(--fo-bg); }
 .fo-side-link[hidden], .fo-side-accept[hidden] { display: none; }
 .fo-side-sec-plan:has([data-plan-report]) [data-side-doc][data-report="yes"] { display: none; }

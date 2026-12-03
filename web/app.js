@@ -2353,9 +2353,17 @@ export function mount(root, host) {
             worker back, the button that accepts it. Hidden until the daemon
             has written the page for THIS session.
           -->
-          <section class="fo-side-sec fo-side-sec-plan" aria-label="Planning">
-          <div class="fo-side-head"><span class="fo-side-title">Planning</span></div>
-          <p class="fo-side-empty">No plan or pages in this session yet.</p>
+          <section class="fo-side-sec fo-side-sec-plan" data-plan-sec data-ptab="plan" aria-label="Planning">
+          <!-- Planning and Pages: two tabs of one card (owner, 2026-12-03). Pages opens by itself when the session has a page. -->
+          <div class="fo-side-head fo-sys-head" role="tablist">
+            <button type="button" class="fo-side-tab" role="tab" data-plan-tab="plan" aria-selected="true">Planning</button>
+            <button type="button" class="fo-side-tab" role="tab" data-plan-tab="pages" aria-selected="false">Pages<span class="fo-pages-count" data-pages-count hidden></span></button>
+          </div>
+          <p class="fo-side-empty">No plan in this session yet.</p>
+          <div class="fo-pages" data-pages-panel>
+            <p class="fo-side-empty" data-pages-empty>No pages in this session yet.</p>
+            <div class="fo-pages-list" data-pages-list></div>
+          </div>
           <div class="fo-side-actions" data-side-actions hidden>
             <a class="fo-side-link" data-side-doc target="_blank" rel="noopener" hidden>Open plan</a>
             <!--
@@ -2370,8 +2378,6 @@ export function mount(root, host) {
               until the session has one.
             -->
             <a class="fo-side-link" data-side-page target="_blank" rel="noopener" hidden>Open page</a>
-            <!-- Every page this session published, newest first, one pinned link each (owner, 2026-11-11). -->
-            <div class="fo-side-pages" data-side-pages hidden></div>
             <button type="button" class="fo-side-accept" data-act="plan-accept" hidden>Accept plan</button>
           </div>
           <div class="fo-side-scroll" data-side-scroll></div>
@@ -2644,7 +2650,24 @@ export function mount(root, host) {
    * `session`). The session's own plan page is not one of them.
    */
   const sidePage = $('[data-side-page]');
-  const sidePages = $('[data-side-pages]');
+  const planSec = $('[data-plan-sec]');
+  const pagesList = $('[data-pages-list]');
+  const pagesEmpty = $('[data-pages-empty]');
+  const pagesCount = $('[data-pages-count]');
+  const setPlanTab = (name) => {
+    planSec.dataset['ptab'] = name;
+    for (const t of planSec.querySelectorAll('[data-plan-tab]')) t.setAttribute('aria-selected', String(t.dataset['planTab'] === name));
+  };
+  for (const t of planSec.querySelectorAll('[data-plan-tab]')) t.onclick = () => setPlanTab(t.dataset['planTab']);
+  /** 03.12.2026 · 17:31, in the person's own time zone. */
+  const pageStamp = (iso) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear() + ' · ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  };
+  let pagesSeenSession = null;
+  let pagesSeenCount = 0;
   /** All pages this session published, newest first: {id, title, share}. */
   let sessionPageList = [];
   let pageDocShare = null;
@@ -2693,22 +2716,38 @@ export function mount(root, host) {
     const prompt = promptDoc();
     // pageDocSession: the list is the one looked up for THIS session, never the previous one's.
     const list = prompt || pageDocSession !== state.sessionId ? [] : sessionPageList;
-    sideActions.hidden = !has && !hasPlan && list.length === 0;
+    sideActions.hidden = !has && !hasPlan;
     // The report belongs with the plan it concludes: with a plan header on
     // screen the CSS leaves the report to that header's button. Without one
     // this is the only way to it (owner, 2026-11-29).
     sideDoc.hidden = !has && !prompt;
     sideDoc.dataset['report'] = planDocIsReport && !prompt ? 'yes' : 'no';
     sidePage.hidden = true; // replaced by the pinned list below
-    sidePages.hidden = list.length === 0;
-    sidePages.replaceChildren(...list.map((pg) => {
+    // Newest first by the time of the last publish.
+    const sorted = [...list].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    pagesEmpty.hidden = sorted.length > 0;
+    pagesCount.hidden = sorted.length === 0;
+    pagesCount.textContent = String(sorted.length);
+    // Open Pages for a session that has pages, and again whenever one more arrives.
+    if (pagesSeenSession !== state.sessionId) {
+      pagesSeenSession = state.sessionId;
+      setPlanTab(sorted.length > 0 ? 'pages' : 'plan');
+    } else if (sorted.length > pagesSeenCount) setPlanTab('pages');
+    pagesSeenCount = sorted.length;
+    pagesList.replaceChildren(...sorted.map((pg) => {
       const a = document.createElement('a');
-      a.className = 'fo-side-link fo-side-pg';
+      a.className = 'fo-pg';
       a.href = pg.share;
       a.target = '_blank';
       a.rel = 'noopener';
       a.title = pg.title;
-      a.textContent = pg.title;
+      const t = document.createElement('span');
+      t.className = 'fo-pg-title';
+      t.textContent = pg.title;
+      const w = document.createElement('span');
+      w.className = 'fo-pg-when';
+      w.textContent = pageStamp(pg.updatedAt);
+      a.append(t, w);
       a.onclick = (e) => {
         if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
         if (previewHost.open(pg.share, pg.title || 'Page', 'page')) e.preventDefault();
@@ -2851,7 +2890,7 @@ export function mount(root, host) {
       pageDocSession = id;
       sessionPageList = (r.pages ?? [])
         .filter((p) => p.session === id && p.id !== planDocIdOf(id) && p.id !== planPageIdOf(id))
-        .map((p) => ({ id: p.id, title: String(p.title ?? ''), share: p.share }));
+        .map((p) => ({ id: p.id, title: String(p.title ?? ''), share: p.share, updatedAt: String(p.updatedAt ?? '') }));
     } catch (e) {
       failed = String(e?.message ?? e);
       // A late failure for a session the person already left must not clear
