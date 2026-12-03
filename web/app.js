@@ -1379,6 +1379,10 @@ export function mount(root, host) {
     /** The repository chosen in the session filter, or '' for all of them. */
     // Starts on All until the daemon answers with the folder chosen on any device (owner, 2026-11-21; was 2026-11-17: never restored).
     filterRepo: '',
+    /** True: the chosen folder is HIDDEN (everything else shows) instead of shown alone. */
+    filterExclude: (() => {
+      try { return localStorage.getItem(key('session-filter-exclude')) === '1'; } catch { return false; }
+    })(),
     /** Where the work has got to: '' (anywhere), development, main, merging, stuck, none. */
     place: (() => {
       try {
@@ -1695,9 +1699,13 @@ export function mount(root, host) {
             Both narrow the same list and combine: a word AND a folder.
           -->
           <div class="fo-rail-filter">
-            <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
-                   name="senka-session-find" autocomplete="off"
-                   placeholder="Find a session" aria-label="Find a session by name" />
+            <div class="fo-rail-find-row">
+              <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
+                     name="senka-session-find" autocomplete="off"
+                     placeholder="Find a session" aria-label="Find a session by name" />
+              <button type="button" class="fo-icon fo-rail-ctl fo-rail-sq" data-session-exclude aria-pressed="false"
+                      title="Exclude: hide the chosen folder instead of showing only it" aria-label="Exclude the chosen folder">&ne;</button>
+            </div>
             <div class="fo-rail-tags" data-rail-folders hidden></div>
             <div data-folder-status role="status"></div>
             <div class="fo-rail-tags" data-rail-tags hidden></div>
@@ -5719,15 +5727,16 @@ export function mount(root, host) {
     return sessions.filter((s) => (s.github ?? []).some((g) => g.number === ref.number && (ref.repo === null || String(g.repo).toLowerCase() === ref.repo) && (ref.kind === undefined || g.kind === ref.kind)));
   }
 
-  function filterSessions(sessions, word, repo) {
+  function filterSessions(sessions, word, repo, exclude = false) {
+    const inRepo = (s) => repo === '' || (repoKey(s) === repoKey({ repo })) !== exclude;
     const w = word.trim().toLowerCase();
     // A pasted PR or issue finds the sessions linked to it; a bare "#123" no session links stays a tag search.
     const ref = w !== '' && typeof githubRefOf === 'function' ? githubRefOf(w) : null;
     if (ref !== null) {
-      const linked = githubLinked(sessions, ref).filter((s) => repo === '' || repoKey(s) === repoKey({ repo }));
+      const linked = githubLinked(sessions, ref).filter(inRepo);
       const remote = state.githubSearch;
       if (remote?.word === w) {
-        return sessions.filter((s) => (remote.ids.has(s.id) || linked.includes(s)) && (repo === '' || repoKey(s) === repoKey({ repo })));
+        return sessions.filter((s) => (remote.ids.has(s.id) || linked.includes(s)) && inRepo(s));
       }
       if (linked.length > 0 || ref.repo !== null) return linked;
     }
@@ -5748,7 +5757,7 @@ export function mount(root, host) {
     // per-device eye (show-done) toggle above.
     return sessions.filter((s) => {
       if (!showDone && s.done === true && s.id !== state.sessionId) return false;
-      if (repo !== '' && repoKey(s) !== repoKey({ repo })) return false;
+      if (!inRepo(s)) return false;
       if (w === '') return true;
       return matches(s.title || s.id, state.personal?.tags?.[s.id] ?? []);
     });
@@ -7079,7 +7088,7 @@ export function mount(root, host) {
 
     // FILTERED FIRST, then capped. The other order hides real matches behind
     // the cap and says "nothing found" about a list it never looked at.
-    let shown = filterSessions(mine, state.filterWord, state.filterRepo);
+    let shown = filterSessions(mine, state.filterWord, state.filterRepo, state.filterExclude);
 
     // Safety: local-only filters must not look like data loss.
     // If we have sessions from the daemon but NONE survive filters, automatically
@@ -7096,7 +7105,7 @@ export function mount(root, host) {
         try { localStorage.setItem(key('session-filter-repo'), ''); } catch {}
         // The daemon too, or its stale word would come back on the next read.
         if (typeof saveRail === 'function') saveRail({ word: '', repo: '' });
-        shown = filterSessions(mine, state.filterWord, state.filterRepo);
+        shown = filterSessions(mine, state.filterWord, state.filterRepo, state.filterExclude);
       }
     }
 
@@ -16941,18 +16950,19 @@ export function mount(root, host) {
   async function openGithubSearch() {
     const word = state.filterWord;
     const repo = state.filterRepo;
+    const exclude = state.filterExclude;
     const ref = githubRefOf(word);
     if (ref === null) return;
     try {
       const result = await host.api(`/api/sessions/github?ref=${encodeURIComponent(word.trim())}`);
-      if (state.filterWord !== word || state.filterRepo !== repo) return;
+      if (state.filterWord !== word || state.filterRepo !== repo || state.filterExclude !== exclude) return;
       const ids = new Set(result.sessions.map((session) => session.id));
       if (ref.kind === 'pr') {
         state.githubSearch = { word: word.trim().toLowerCase(), ids };
         renderSessions();
       }
       if (result.branchError) turn('trace', '', tr('GitHub branch search', 'GitHub pretraga po grani') + ': ' + result.branchError, 'fo-err');
-      const linked = state.sessions.filter((session) => ids.has(session.id) && (repo === '' || repoKey(session) === repoKey({ repo })));
+      const linked = state.sessions.filter((session) => ids.has(session.id) && (repo === '' || (repoKey(session) === repoKey({ repo })) !== exclude));
       if (linked.length === 1 && linked[0].id !== state.sessionId) void openSession(linked[0].id);
       else if (ids.size === 0 && !result.branchError) {
         const label = ref.repo === null ? `#${ref.number}` : `${ref.repo}#${ref.number}`;
@@ -16966,6 +16976,14 @@ export function mount(root, host) {
     state.filterRepo = e.target.value;
     try { localStorage.setItem(key('session-filter-repo'), state.filterRepo); } catch {}
     saveRail({ repo: state.filterRepo });
+    renderSessions();
+  };
+  const excludeBtn = $('[data-session-exclude]');
+  excludeBtn.setAttribute('aria-pressed', String(state.filterExclude));
+  excludeBtn.onclick = () => {
+    state.filterExclude = !state.filterExclude;
+    excludeBtn.setAttribute('aria-pressed', String(state.filterExclude));
+    try { localStorage.setItem(key('session-filter-exclude'), state.filterExclude ? '1' : '0'); } catch {}
     renderSessions();
   };
 

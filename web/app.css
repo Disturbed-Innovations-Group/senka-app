@@ -1049,6 +1049,7 @@
   max-width: 66px;
 }
 .fo-rail-view { position: relative; display: inline-flex; }
+.fo-rail-sq[aria-pressed="true"][data-session-exclude] { color: var(--fo-accent); border-color: var(--fo-accent); }
 .fo-rail-sq[aria-pressed="true"][data-act="view"] { color: var(--fo-accent); border-color: var(--fo-accent); }
 .fo-rail-pop {
   position: absolute; top: 36px; right: 0; z-index: 40; min-width: 210px;
@@ -1069,6 +1070,7 @@ select.fo-rail-ctl:focus { outline: none; border-color: var(--fo-accent); }
 .fo-rail-filter {
   padding: 0 12px 8px;
 }
+.fo-rail-find-row { display: flex; align-items: center; gap: 6px; }
 .fo-rail-find {
   width: 100%;
   box-sizing: border-box;

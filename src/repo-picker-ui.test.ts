@@ -355,6 +355,12 @@ describe('the filter predicate, actually run', () => {
     assert.equal(f(rows, '#missing', '').length, 0);
   });
 
+  it('exclude hides the chosen folder and keeps every other', async () => {
+    const f = (await predicate()) as (s: unknown[], w: string, r: string, x?: boolean) => { id: string }[];
+    assert.deepEqual(f(rows, '', 'C:\\repo\\senka', true).map((r) => r.id), ['a1', 'b2']);
+    assert.equal(f(rows, '', '', true).length, 4, 'no folder chosen: exclude hides nothing');
+  });
+
   it('filters by repository exactly, never by name fragment', async () => {
     const f = await predicate();
     assert.deepEqual((f(rows, '', 'C:\\repo\\senka') as { id: string }[]).map((r) => r.id), ['c3', 'd4']);
