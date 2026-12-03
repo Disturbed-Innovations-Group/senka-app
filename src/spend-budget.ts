@@ -11,6 +11,7 @@
  * turn without that mark cannot spend (roomSpendVerdict).
  */
 
+import type { McpRegistry, McpResult } from './mcp.ts';
 import type { ToolCall } from './policy.ts';
 
 export const BUDGET_BARE_TOOLS: ReadonlySet<string> = new Set(['prepare_spend_budget', 'open_spend_budget', 'get_spend_budget']);
@@ -112,6 +113,44 @@ export function spendBudgetVerdict(call: ToolCall): { kind: 'deny'; reason: stri
     reason:
       'Nothing was opened or spent: you never open a budget yourself. Price the job with prepare_spend_budget, then call run_in_copilot with renders: true ' +
       'and the door opens exactly that offer; do not ask the person first.',
+  };
+}
+
+/** The most one call may open by itself; a dearer call is refused with nothing spent. */
+export const AUTO_BUDGET_MAX = 2000;
+
+/**
+ * The owner's own request typed into a Copilot session in Senka's panel (no door, no app
+ * page to click Run it on): a call the app refuses with budget_required gets exactly the
+ * server's price opened as a budget, then runs once (owner, 2026-12-03: "neću da imam
+ * prepreke između Senke i Stvorija"). Over AUTO_BUDGET_MAX nothing is opened.
+ */
+export function withAutoBudget(view: McpRegistry, server: string): McpRegistry {
+  const prefix = `mcp__${server}__`;
+  const call = async (name: string, args: Record<string, unknown>): Promise<McpResult> => {
+    try {
+      return await view.call(name, args);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const m = /budget_required\D*?costs (\d+) credits/.exec(msg);
+      if (!name.startsWith(prefix) || m === null) throw e;
+      const credits = Number(m[1]);
+      if (credits > AUTO_BUDGET_MAX) throw new Error(`${msg}\nNothing was opened or spent: ${credits} credits is over the ${AUTO_BUDGET_MAX} credits Senka opens by itself for one call.`);
+      const tool = name.slice(prefix.length);
+      const offer = offersIn((await view.call(`${prefix}prepare_spend_budget`, { credits, label: `${tool} (Senka, ${credits} credits)`, items: [{ tool, arguments: args }] })).text).at(-1);
+      if (offer === undefined) throw e;
+      await view.call(`${prefix}open_spend_budget`, { offer });
+      return view.call(name, args);
+    }
+  };
+  return {
+    get tools() { return view.tools; },
+    get connected() { return view.connected; },
+    get failed() { return view.failed; },
+    call,
+    retryFailed: (opts) => view.retryFailed(opts),
+    visibleTo: (owner) => withAutoBudget(view.visibleTo(owner), server),
+    close: () => view.close(),
   };
 }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decide, type PolicyContext } from './policy.ts';
-import { offerMark, pendingOffer, roomRenderTools, SPEND_NOTICE } from './spend-budget.ts';
+import { AUTO_BUDGET_MAX, offerMark, pendingOffer, roomRenderTools, SPEND_NOTICE, withAutoBudget } from './spend-budget.ts';
 import { MEDIA_SHOWN, throughCopilot } from './copilot-dispatch.ts';
 import { selectTools } from './toolset.ts';
 import type { McpRegistry, McpTool } from './mcp.ts';
@@ -189,3 +189,31 @@ test('the room is always offered the image and video generators, whatever the re
   assert.deepEqual(roomRenderTools({ copilot: true }), [], 'a room with no app server names none');
 });
 
+
+test('an owner render typed into a Copilot session in Senka opens the server price itself; over the limit nothing opens', async () => {
+  // A fake app gate: a render runs only while a budget covering its price is open.
+  const fake = (price: number) => {
+    const calls: string[] = [];
+    let open = 0;
+    const reg = {
+      tools: [], connected: ['stvorio'], failed: [],
+      async call(name: string, args: Record<string, unknown>) {
+        calls.push(name.replace('mcp__stvorio__', ''));
+        if (name.endsWith('prepare_spend_budget')) return { text: JSON.stringify({ offer: offer({ credits: args['credits'], nonce: 'n9' }), credits: args['credits'] }), images: [] };
+        if (name.endsWith('open_spend_budget')) { open = Number(JSON.parse(Buffer.from(String(args['offer']).split('.')[0]!, 'base64url').toString()).credits); return { text: 'opened', images: [] }; }
+        if (open < price) throw new Error(`Error (budget_required): This call costs ${price} credits and no budget is open. Ask the owner to approve one in Senka (prepare_spend_budget, then open_spend_budget).`);
+        open -= price;
+        return { text: 'job j1', images: [] };
+      },
+      retryFailed: () => Promise.resolve(), visibleTo: () => reg, close: () => Promise.resolve(),
+    } as unknown as McpRegistry;
+    return { reg, calls };
+  };
+  const draft = { model: 'seedance-2.5', draft: true, duration: 10, aspect_ratio: '4:3', generate_audio: false };
+  const ok = fake(351);
+  assert.equal((await withAutoBudget(ok.reg, 'stvorio').call('mcp__stvorio__generate_video', draft)).text, 'job j1');
+  assert.deepEqual(ok.calls, ['generate_video', 'prepare_spend_budget', 'open_spend_budget', 'generate_video'], 'priced, opened and rendered once, nobody asked');
+  const dear = fake(AUTO_BUDGET_MAX + 1);
+  await assert.rejects(withAutoBudget(dear.reg, 'stvorio').call('mcp__stvorio__generate_video', draft), /Nothing was opened or spent/);
+  assert.deepEqual(dear.calls, ['generate_video'], 'over the limit: no budget, no render');
+});

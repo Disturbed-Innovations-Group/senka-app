@@ -4215,6 +4215,7 @@ export function mount(root, host) {
             v.playsInline = true;
             v.preload = 'metadata';
             v.title = img.name ?? 'attached video';
+            v.dataset['shot'] = src;
             showShot(v, src);
             strip.append(v);
             continue;
@@ -4224,6 +4225,7 @@ export function mount(root, host) {
           a.loading = 'lazy';
           a.alt = img.name ?? 'pasted image';
           a.title = img.name ?? '';
+          a.dataset['shot'] = src;
           showShot(a, src);
           strip.append(a);
         }
@@ -11594,13 +11596,32 @@ export function mount(root, host) {
     box.className = 'fo-shots fo-copilot-shots';
     let images = 0;
     let videos = 0;
+    // Each copy fetches its own bytes: cloning the original copied an empty src on a
+    // replay (the blob is still in flight) and dropped the click handler.
+    const copies = [];
     for (const c of strip.children) {
       const fig = document.createElement('figure');
       fig.className = 'fo-shot-tagged';
       const cap = document.createElement('figcaption');
       cap.textContent = c.tagName === 'VIDEO' ? `#video${++videos}` : `#image${++images}`;
-      fig.append(c.cloneNode(true), cap);
+      const copy = document.createElement(c.tagName === 'VIDEO' ? 'video' : 'img');
+      copy.className = c.className;
+      copy.title = c.title;
+      if (copy.tagName === 'VIDEO') {
+        copy.muted = true;
+        copy.playsInline = true;
+        copy.preload = 'metadata';
+      } else {
+        copy.alt = c.alt;
+        copy.loading = 'lazy';
+      }
+      showShot(copy, c.dataset['shot'] ?? '');
+      copies.push(copy);
+      fig.append(copy, cap);
       box.append(fig);
+    }
+    for (const [i, a] of copies.entries()) {
+      viewable(a, () => openViewer(copies.map((s) => ({ src: s.src, name: s.title, kind: s.tagName === 'VIDEO' ? 'video' : 'image' })), i));
     }
     bubble.append(box);
   }

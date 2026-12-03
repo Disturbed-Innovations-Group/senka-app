@@ -29,7 +29,7 @@ import { join, dirname, isAbsolute, relative, resolve, basename, extname, sep } 
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
 import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
-import { offerMark, pendingOffer, SPEND_NOTICE } from './spend-budget.ts';
+import { offerMark, pendingOffer, SPEND_NOTICE, withAutoBudget } from './spend-budget.ts';
 import { githubRepoFromRemote, matchesGithubRef, parseGithubRef, sessionsForRef } from './github-ref.ts';
 import { Store, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
@@ -3376,6 +3376,8 @@ export class Daemon {
     route?: {
       readonly sessionId: string;
       readonly copilot: boolean;
+      /** The owner's own message in a Copilot session in Senka's panel: the app's price opens itself (withAutoBudget). */
+      readonly autoBudget?: boolean;
       readonly ownerTexts?: readonly string[];
       readonly attachments?: readonly { path: string; mime: string; bytes: number; name?: string }[];
     },
@@ -3390,6 +3392,7 @@ export class Daemon {
     // A session this turn opens through senka_start / senka_fanout is filed under it (subsessions.ts).
     const filed = route === undefined ? named : withParent(named, route.sessionId);
     const names = this.opts.copilotBridge?.names;
+    if (route?.copilot === true && route.autoBudget === true && names !== undefined && names.mcpServer !== '') return withAutoBudget(filed, names.mcpServer);
     if (route?.copilot !== false || names === undefined || names.mcpServer === '') return filed;
     return throughCopilot(filed, names.mcpServer, names.product, (args, confirmed) =>
       this.dispatchToCopilot(route.sessionId, name || session || route.sessionId, args, route.attachments ?? [], confirmed, route.ownerTexts),
@@ -5303,6 +5306,8 @@ export class Daemon {
       const mcpRoute = {
         sessionId,
         copilot: kind === 'copilot',
+        // Not on a turn the app's own chat runs: that one carries spendConfirmed and stays behind roomSpendVerdict.
+        autoBudget: kind === 'copilot' && ownerTurn && actor?.spendConfirmed === undefined,
         ownerTexts,
         ...(dispatchAttachments.length > 0 ? { attachments: dispatchAttachments } : {}),
       };
