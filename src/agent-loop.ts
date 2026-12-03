@@ -24,6 +24,7 @@ import { releaseParked } from './cli-live.ts';
 import { FAST_PROOF_ENV, runProof, proofMessage, proofFoundNoRoom, type ProofResult } from './proof.ts';
 import { creativeProof } from './creative.ts';
 import { filesSince, strayPath } from './downloads.ts';
+import { VisualWork, visualMessage, visualOpenLine, visualVerdict, type VisualVerdict } from './visual-proof.ts';
 import { gateRun, isNearMissProof, mayReuseProof, recordRun, type ReuseVerdict, type SeenRun } from './proof-reuse.ts';
 import { unkeptPromise, promiseRefusal } from './stop-promise.ts';
 import { awaitsOwner, endsWithQuestion } from './session-state.ts';
@@ -318,7 +319,7 @@ export function answerShapeInstruction(replyLang?: ReplyLang): string {
     '- If the person only answers questions from a proposed plan they asked you to write, update the proposal with those answers and return it through `done`. Start implementation only when the person asks you to carry out the plan. Once they approve execution, use their answers to finish the remaining work and verification. Use `ask_owner` for a decision that genuinely blocks execution.',
     `Everything that proves it -- ids, files and line numbers, commands and their output, hashes, query results, test counts -- goes in \`done\`'s \`evidence\` argument: Senka shows it on the session page, never in the chat. After point 5 the chat answer has exactly one more line: "${h.evidence}" (left out only when there is no evidence at all).`,
     `Text the person is meant to LOOK at or choose from (variants, scenarios, proposals, a draft, a preview) goes on a page you publish with \`publish_page\`: Senka puts that page's button under your answer and in the side panel. Whenever you offer a page that is already published, put its link in the report as [its title](its link): Senka takes the address out of the text and shows the button again.`,
-    `Images and videos the person is meant to LOOK at (renders, variants, drafts, results) are shown as media cards with thumbnails: open each file with \`view_media\` (or let the tool that made it return it) in this turn, so it appears in the Media section under your answer -- never hand them over only as a link, and never bury them inside a published page alone. Pictures that are also on a published page are still opened with \`view_media\`. Do not repeat a web address in the chat.`,
+    `Visual work -- a 3D scene, images, video, or how a screen looks -- is NOT done until the person can see it. Before \`done\`: save each new picture in your downloads folder (renders; \`browser_screenshot\` with \`save\` for a screen), open each one with \`view_media\` in this turn so it is a thumbnail under your answer, and publish ONE page for the work with \`publish_page\` and \`gallery\` (the same id again = a new version of the same link), with the old picture beside the new one. Then call \`done\` with \`visual\`: [{what, image}], one entry per thing that changed. Senka checks every picture -- newer than the last save, opened, on the page -- and sends \`done\` back with what is missing. Pictures are always media cards with thumbnails: never hand them over only as a link, and never bury them inside a page alone. Work nobody can see needs none of this. Do not repeat a web address in the chat.`,
     `When you offer a choice or a next step, end that line with a hidden action button: <!-- senka:action {"label":"Primeni B","send":"Primeni varijantu B iz testa"} --> . "label" is at most 40 characters, "send" is the full sentence the button sends as the person's own message (clear without context, at most 500 characters). At most three per answer. Never make a button for shipping to production, deleting data or pushing to GitHub.`,
     `Every point is about the person's own request and their own problem. What happened to YOU on the way -- an approval, a retried or refused call, a wrong file name, what a reviewer asked for -- never goes into any point: put it in \`done\`'s \`evidence\`.`,
     `Write no summary line, no closing block and no compass after it: Senka builds the turn's summary itself by joining the text of points 2 and 5 word for word, so those two must say the substance on their own.`,
@@ -554,6 +555,8 @@ export interface LoopOutcome {
    * Said with the outcome so a "done" with work left is never read as finished.
    */
   readonly openSteps?: readonly string[];
+  /** The run did work the person should see, and what of it is not shown (visual-proof.ts). */
+  readonly visual?: VisualVerdict;
 }
 
 export interface LoopOptions {
@@ -1696,6 +1699,22 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   const seenProofRuns: SeenRun[] = [];
   /** Creative proof (creative.ts): what this run's view_media calls opened, the `done` being judged, and when the task began. */
   const viewedMedia = new Set<string>();
+  /** What this run did that the person should SEE, and how often it was sent back for not showing it (visual-proof.ts). */
+  const visualWork = new VisualWork();
+  let visualSendBacks = 0;
+  let visualNow: VisualVerdict = { visual: false, missing: [] };
+  /** What is still not shown. Not visual where there is no page to show it on. */
+  const judgeVisual = async (input: unknown): Promise<VisualVerdict> => {
+    const dl = opts.ctx.downloads;
+    if (opts.pages === undefined || dl === undefined || opts.ctx.planOnly === true || opts.ctx.copilot === true) return { visual: false, missing: [] };
+    const dirs = dl.dirs !== undefined ? await dl.dirs() : [await dl.dir()];
+    return visualVerdict(visualWork, input, dirs, runStartedMs);
+  };
+  /** The report and open steps of a run that ended without showing its visual work: never a plain "done". */
+  const visualEnd = (report: string): { visual?: VisualVerdict; report?: string; openSteps?: readonly string[] } => ({
+    ...(visualNow.visual || visualNow.noChange !== undefined ? { visual: visualNow } : {}),
+    ...(visualNow.missing.length === 0 ? {} : { report: `${report}\n\n${visualOpenLine(visualNow.missing, opts.replyLang === 'sr')}`, openSteps: [...(openAtEnd ?? []), ...visualNow.missing] }),
+  });
   let creativeDone: unknown;
   const runStartedMs = Date.now();
   let sentBackFolder = false;
@@ -2200,6 +2219,15 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         continue;
       }
 
+      // Visual work that ends in prose is shown like any other (visual-proof.ts).
+      visualNow = await judgeVisual(null);
+      if (visualNow.missing.length > 0 && visualSendBacks < 2) {
+        visualSendBacks++;
+        emit({ type: 'tool', provider: opts.provider.id, detail: 'prose ending refused: visual work that is not shown', toolName: 'stop-check' });
+        messages.push({ role: 'user', content: visualMessage(visualNow.missing) });
+        continue;
+      }
+
       /**
        * A prose ending after edits is a claim of completion, and gets the gate.
        *
@@ -2304,6 +2332,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             usage: tally,
             proof: verdict,
             ...openNote(),
+            ...visualEnd(turn.text),
           };
         }
       }
@@ -2328,6 +2357,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         steps: step + 1,
         usage: tally,
         ...openNote(),
+            ...visualEnd(turn.text),
       };
     }
 
@@ -3048,6 +3078,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       // by the daemon's page store. Matched on the name, like todo.
       if (PAGE_TOOL_NAMES.has(call.name)) {
         const r = await answerPageCall(opts.pages, call.name, call.input, ctx);
+        if (r.ok && call.name === 'publish_page') visualWork.published(r.text);
         emit({ type: 'result', provider: opts.provider.id, detail: r.text.slice(0, 300), callId: call.id, ok: r.ok, full: r.text });
         messages.push({ role: 'tool', content: r.text, toolCallId: call.id });
         continue;
@@ -3423,6 +3454,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         }
       }
       stall.onCall(reads);
+      if (r.ok) visualWork.saw(call.name, call.input, root.dir, resultText(r));
       // Only a view_media call that SUCCEEDED counts as a render looked at.
       if (call.name === 'view_media' && r.ok) {
         const p = (call.input as { path?: unknown } | null)?.path;
@@ -3550,6 +3582,17 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           continue;
         }
       }
+      // Visual work is done only once it is shown (visual-proof.ts): sent back twice with the exact list, then it ends as not finished.
+      if (call.name === 'done' && r.ok) {
+        visualNow = await judgeVisual(call.input);
+        if (visualNow.missing.length > 0 && visualSendBacks < 2) {
+          visualSendBacks++;
+          const back = visualMessage(visualNow.missing);
+          emit({ type: 'result', provider: opts.provider.id, detail: back.slice(0, 300), callId: call.id, ok: false, full: back });
+          messages.push({ role: 'tool', content: back, toolCallId: call.id });
+          continue;
+        }
+      }
       if (call.name === 'done' && r.ok && prove()) {
         // Proven where the work IS: after a move, that is the worktree.
         // Not run at all when the folder is unknown: the proof writes its token
@@ -3650,6 +3693,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           usage: tally,
           proof: verdict,
           ...openNote(),
+          ...visualEnd(resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path)}`),
         };
       }
 
@@ -3701,6 +3745,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           steps: step + 1,
           usage: tally,
           ...openNote(),
+          ...visualEnd(resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path)}`),
         };
       }
     }

@@ -140,7 +140,7 @@ export interface PolicyContext {
    * like `workRoot`. Writes under `root` are not held to `scope`, which names
    * repository files.
    */
-  readonly downloads?: { readonly root: string; readonly dir: () => Promise<string> };
+  readonly downloads?: { readonly root: string; readonly dir: () => Promise<string>; /** Every day's folder of this session (downloads.ts sessionDirs). */ readonly dirs?: () => Promise<readonly string[]> };
   /**
    * Fingerprints the human has explicitly approved. Held by the daemon and passed
    * in here -- deliberately NOT read from the tool input, because the model writes

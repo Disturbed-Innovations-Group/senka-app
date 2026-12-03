@@ -216,3 +216,18 @@ test('once the plan is accepted the same text is a report again, and a report fr
   const html = planDocHtml({ sessionId: 's', title: 'T', planOnly: true, at, steps, report: 'finished work' });
   assert.ok(!html.includes('class="sub proposal"'));
 });
+
+test('the report page carries the pictures, and the latest fix round under the person\'s own report', () => {
+  const img = (n: string) => ({ url: `https://h:1/dl/${n}.png?s=1`, kind: 'image', title: n });
+  const shown = (text: string, ...media: object[]): Record_ => ({ ...outcome(text), media }) as Record_;
+  const p = sessionDocParts([user('owner'), shown('the report', img('a')), user('supervisor'), shown('fixed once', img('b')), user('supervisor'), shown('fixed twice', img('a')), user('auto-commit'), outcome('committed')]);
+  assert.equal(p.report, 'the report');
+  assert.equal(p.after, 'fixed twice');
+  assert.deepEqual(p.media.map((m) => m.title), ['a', 'b']);
+  const base = { sessionId: 's', title: 'T', planOnly: false, steps: [], report: 'the report' };
+  const html = planDocHtml({ ...base, at, after: p.after ?? '', media: p.media, lang: 'sr' });
+  assert.ok(html.includes('src="/dl/a.png?s=1"') && html.includes('Posle ispravki') && html.includes('fixed twice'));
+  assert.notEqual(sessionDocFingerprint({ ...base, media: p.media }), sessionDocFingerprint(base));
+  assert.equal(sessionDocFingerprint({ ...base, media: [] }), sessionDocFingerprint(base), 'a page without pictures keeps its fingerprint');
+  assert.deepEqual(sessionDocParts([user('owner'), shown('one', img('a')), user('owner'), outcome('two')]).media, [], 'a new report starts clean');
+});

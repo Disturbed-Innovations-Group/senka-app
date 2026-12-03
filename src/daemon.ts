@@ -25,7 +25,7 @@ import { randomUUID, X509Certificate } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { writeJournal, shortHead, isInsideReal, type JournalEntry } from './journal.ts';
 import { addTodo, closeTodo, listOpen, archiveTodo } from './todo-file.ts';
-import { join, dirname, isAbsolute, relative, resolve, basename, extname } from 'node:path';
+import { join, dirname, isAbsolute, relative, resolve, basename, extname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
 import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
@@ -204,10 +204,10 @@ import { findBash } from './shell.ts';
 import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn } from './copilot-bridge.ts';
 import { PROMPT_PAGE_PREFIX, promptPageId, promptSend, refsFromTurn, versionsFromTurn } from './prompt-page.ts';
 import { copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
-import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince } from './downloads.ts';
+import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs } from './downloads.ts';
 import { CopilotSessionList, appCopilotSessions, type AppCopilotSession } from './copilot-sessions.ts';
 import { ROOM_MEDIA_PREFIX, planAppMirror, turnMedia, type TurnMedia } from './app-mirror.ts';
-import { answerMedia, mediaKind, moveLinks, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
+import { answerMedia, mediaKind, moveLinks, openedMedia, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
 import { ROOM_HUB_FOLDER, isRoomDigestDir, isRoomSkillName, roomDigestDir, roomModelCards, roomOf, roomSkillDirs, type Room } from './copilot-room.ts';
 import { RoomObserver } from './room-observer.ts';
 import { HISTORY_LIMIT, MAX_WEEKLY_PROPOSALS, RoomDigest, historyText, notOpenIds } from './room-digest.ts';
@@ -278,7 +278,7 @@ import {
   GATE_VERDICTS,
   REVIEW_VERDICTS,
   gatePrompt,
-  reviewPrompt,
+  displayFix, reviewPrompt,
   taskWithLaterWords,
   fixTask,
   ask as askSupervisor,
@@ -297,7 +297,7 @@ import { turnTiming } from './turn-timing.ts';
 import { delegate, type DelegateOptions } from './delegate.ts';
 import { DelegateBranches, writeDelegateAsReport, adoptBranch, adoptText } from './write-delegate.ts';
 import { readVersion, checkForUpdate, type Git, type Version, type UpdateState, type ApplyResult } from './self-update.ts';
-import { git, mapLimited, checkouts, makeWorktree, commitAtOrBefore, currentBranch, defaultBranch, repoIdentity, repoRoot, worktreeOn, hasPreviewWorktree, removeIfUntouched, resolveBase, findAbandoned, inspect, subtractPrior, splitByTouched, splitDirty, splitScratch, isScratchPath, isSourcePath, contentHash, lastMerge, integrationBranch, mergeBase, waitingForShip, productionBranch, singleBranchShipBlock, builtOnProduction, prepareBackmerge, removeLandedBackmerges, dirtyCount, dirtyPaths, commitsAhead, gitFailed, checkoutTop, sessionStartPoint, branchStart, type AbandonedWorktree, type WaitingMerge } from './worktree.ts';
+import { canonicalPath, git, mapLimited, checkouts, makeWorktree, commitAtOrBefore, currentBranch, defaultBranch, repoIdentity, repoRoot, worktreeOn, hasPreviewWorktree, removeIfUntouched, resolveBase, findAbandoned, inspect, subtractPrior, splitByTouched, splitDirty, splitScratch, isScratchPath, isSourcePath, contentHash, lastMerge, integrationBranch, mergeBase, waitingForShip, productionBranch, singleBranchShipBlock, builtOnProduction, prepareBackmerge, removeLandedBackmerges, dirtyCount, dirtyPaths, commitsAhead, gitFailed, checkoutTop, sessionStartPoint, branchStart, type AbandonedWorktree, type WaitingMerge } from './worktree.ts';
 import { applyShipOnly, applyShipOnlyPackage, ownCommits, type ShipOnlyPackagePlan } from './ship-only.ts';
 import { branchState, runtimeWhy, stateLine, stateTone, stepDots, taskState, type BranchState, type BranchFacts, type TaskRepo } from './branch-state.ts';
 import { BranchWatcher, type TrackedSession } from './branch-watch.ts';
@@ -2337,6 +2337,17 @@ export class Daemon {
       .catch((e: unknown) => console.error(`session ${sessionId}: interruption notice not stored -- ${String(e)}`));
   }
 
+  /** The signed path of a picture or video this session saved (any day), or null: what a gallery page may show. */
+  private async savedPicture(sessionId: string, file: string): Promise<string | null> {
+    const root = downloadsRoot(this.opts.stateRoot);
+    const abs = resolve(file);
+    const real = canonicalPath(abs);
+    if (!isAbsolute(file) || !(await sessionDirs(root, sessionId)).some((d) => real.startsWith(`${canonicalPath(d)}/`))) return null;
+    const st = await stat(abs).catch(() => null);
+    if (st === null || !st.isFile() || !['image', 'video'].includes(mediaKind(`http://x/${encodeURIComponent(basename(abs))}`))) return null;
+    return dlPath(this.opts.token ?? '', root, abs, st.mtimeMs);
+  }
+
   /**
    * What this answer shows in Media (media-links.ts): all its addresses, without those
    * already shown in this session or in the session a link was carried over from. Only
@@ -2348,15 +2359,19 @@ export class Daemon {
     const root = downloadsRoot(this.opts.stateRoot);
     const saved = await this.store.load(sessionId).catch(() => null);
     const base = this.pagesBase ?? '';
-    const files: AnswerMedia[] =
-      saved === null || base === ''
-        ? []
-        : (await filesSince(await downloadsDir(root, { id: sessionId, title: saved.title }), Date.parse(since) || 0)).map((f) => {
-            const url = `${base}${dlPath(this.opts.token ?? '', root, f)}`;
-            return { url, kind: mediaKind(url), title: basename(f) };
-          });
-    const here = answerMedia(records, { server, since, reportLinks, seen: shownIn(records, since), files });
-    const made = new Set([...(server === '' ? [] : turnMedia(records, server, since)).map((m) => urlKey(m.url)), ...files.map((m) => urlKey(m.url))]);
+    const item = async (f: string): Promise<AnswerMedia[]> => {
+      const st = await stat(f).catch(() => null);
+      if (st === null || !st.isFile()) return [];
+      const url = `${base}${dlPath(this.opts.token ?? '', root, f, st.mtimeMs)}`;
+      return [{ url, kind: mediaKind(url), title: basename(f) }];
+    };
+    const on = saved !== null && base !== '';
+    const dirs = on ? await sessionDirs(root, sessionId) : [];
+    const savedNow = (await Promise.all(dirs.map((d) => filesSince(d, Date.parse(since) || 0)))).flat();
+    const files = (await Promise.all(savedNow.map(item))).flat();
+    const opened = on ? (await Promise.all(openedMedia(records, since).filter((f) => resolve(f).startsWith(resolve(root) + sep)).map(item))).flat().filter((m) => m.kind === 'image' || m.kind === 'video') : [];
+    const here = answerMedia(records, { server, since, reportLinks, seen: shownIn(records, since), files, opened });
+    const made = new Set([...(server === '' ? [] : turnMedia(records, server, since)).map((m) => urlKey(m.url)), ...files.map((m) => urlKey(m.url)), ...opened.map((m) => urlKey(m.url))]);
     const carried = here.filter((m) => m.kind !== 'page' && !made.has(urlKey(m.url))).map((m) => m.url);
     const elsewhere = await shownElsewhere(join(this.opts.stateRoot, 'sessions'), sessionId, parent, carried).catch((e: unknown) => {
       console.error(`session ${sessionId}: other sessions' Media not read, a carried link may show again -- ${String(e)}`);
@@ -6037,6 +6052,8 @@ export class Daemon {
               pages: pageTools(this.pages, { actor: turnPerson(by, snap.records) ?? 'owner', session: sessionId }, () => this.pagesBase, {
                 design: pageDesignBrief,
                 workDir: workRoot,
+                image: (f) => this.savedPicture(sessionId, f),
+                serbian: replyLang === 'sr',
                 // Online goes through the OWNER's cloud account, so only the owner's
                 // turns get it -- the same line /api/cloud draws. Not in plan mode.
                 ...(isOwner(by ?? 'owner', this.people) && snap.planOnly !== true
@@ -6088,7 +6105,7 @@ export class Daemon {
           ...(kind !== 'copilot'
             ? (() => {
                 const root = downloadsRoot(this.opts.stateRoot);
-                return { downloads: { root, dir: () => downloadsDir(root, { id: sessionId, title: snap.title }) } };
+                return { downloads: { root, dir: () => downloadsDir(root, { id: sessionId, title: snap.title }), dirs: () => sessionDirs(root, sessionId) } };
               })()
             : {}),
           ...(snap.planOnly ? {} : { isolateBeforeWrite: () => this.isolateBeforeWrite(sessionId, snap) }),
@@ -6517,7 +6534,8 @@ export class Daemon {
           supervised: creative
             ? reviewAsked || fixRound !== undefined
             : supervised || (kind === undefined && readSupervisor(this.opts.stateRoot, this.opts.providers === undefined ? undefined : { everyTask: false, provider: '', model: '' }).everyTask),
-          requested: creative && (reviewAsked || fixRound !== undefined),
+          // Visual work, and a claim that nothing visible changed, is reviewed even when no file of the folder changed: a scene and its renders are saved elsewhere.
+          requested: (creative && (reviewAsked || fixRound !== undefined)) || (!creative && result.outcome.visual !== undefined),
           status: result.outcome.status,
           asked: result.outcome.asked === true,
           ownFiles: work === null ? null : work.files.length,
@@ -6866,7 +6884,7 @@ export class Daemon {
                 worker: result.provider,
                 text: 'the answer waits on your decision and changed no files of its own -- nothing to review until you answer',
               });
-            } else if (review === 'review' && (work !== null || creative)) {
+            } else if (review === 'review' && (work !== null || creative || result.outcome.visual !== undefined)) {
               // Creative work on request: the scene lives outside any repository, so no files were measured.
               const reviewed = work ?? { files: [], added: 0, removed: 0 };
               // A fix round is ALWAYS reviewed: it may correct lines without
@@ -6900,6 +6918,15 @@ export class Daemon {
                 ...(fixRound?.verifyRound !== undefined ? { verifyRound: fixRound.verifyRound } : {}),
                 ...(landed !== undefined ? { landed } : {}),
                 earlier: fixRound?.earlier ?? [],
+                ...(result.outcome.visual === undefined
+                  ? {}
+                  : {
+                      display: {
+                        shown: media.filter((m) => m.kind === 'image' || m.kind === 'video' || m.kind === 'page').map((m) => `${m.kind}: ${m.title ?? m.url.split('?')[0]}`),
+                        missing: result.outcome.visual.missing,
+                        ...(result.outcome.visual.noChange === undefined ? {} : { noChange: result.outcome.visual.noChange }),
+                      },
+                    }),
               }, { provider: result.provider, workDir: endDir }, fixRound?.reviewer, replyLang);
               if (next !== null) followUp = explicit && chosen !== undefined ? { ...next, prefer: chosen } : next;
             } else if (review === 'skip-foreign') {
@@ -7677,6 +7704,8 @@ export class Daemon {
         lang,
         ...(parts.report !== null ? { report: parts.report } : {}),
         ...(parts.evidence !== null ? { evidence: parts.evidence } : {}),
+        ...(parts.after !== null ? { after: parts.after } : {}),
+        ...(parts.media.length > 0 ? { media: parts.media } : {}),
         ...(parts.turnContext !== null ? { turnContext: parts.turnContext, ruleTexts: ruleTexts(snap.records), ...(parts.turnTiming !== null ? { turnTiming: parts.turnTiming } : {}) } : {}),
         // A plan-mode proposal the session waits on is drawn as one.
         ...(parts.proposal ? { proposal: true } : {}),
@@ -8052,6 +8081,9 @@ export class Daemon {
       return null;
     }
     this.chargeSupervisor(sessionId, r.asked);
+    // Measured, so it outranks a reviewer's PASS: visual work that is not shown goes back.
+    const unshown = displayFix(input);
+    if (unshown !== null) r.asked = r.asked.verdict === 'FIX' ? { ...r.asked, body: `${r.asked.body}\n${unshown}` } : { ...r.asked, verdict: 'FIX', body: unshown };
     const v = r.asked.verdict;
     // A PASS that an independent test still has to confirm says so: the panel
     // keeps the answer amber until VERIFIED / NOT VERIFIED / VERIFY FAILED.

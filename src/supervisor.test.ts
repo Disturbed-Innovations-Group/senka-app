@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { clipReport, parseVerdict, gatePrompt, reviewPrompt, fixTask, ask, MAX_FIX_ROUNDS, GATE_VERDICTS, REVIEW_VERDICTS } from './supervisor.ts';
+import { clipReport, displayFix, parseVerdict, gatePrompt, reviewPrompt, fixTask, ask, MAX_FIX_ROUNDS, GATE_VERDICTS, REVIEW_VERDICTS } from './supervisor.ts';
 import { Daemon } from './daemon.ts';
 import type { Message, Provider, Turn } from './providers.ts';
 
@@ -482,4 +482,15 @@ test('a long report reaches the reviewer whole up to the cap, and a cut is Senka
   const cut = clipReport('b'.repeat(40_000));
   assert.match(cut, /SENKA SHORTENED THIS TEXT: 10000 characters/);
   assert.ok(cut.startsWith('b') && cut.endsWith('b'));
+});
+
+test('visual work reaches the reviewer with what is shown, and an incomplete display is a fix item whatever the reviewer says', () => {
+  const base = { task: 't', klass: 'hard' as const, direction: null, report: 'did it', files: [], added: 0, removed: 0, round: 0 };
+  assert.ok(!reviewPrompt(base).includes('VISUAL WORK'));
+  const r = reviewPrompt({ ...base, display: { shown: ['image: soba.png'], missing: ['zid: not on a page'], noChange: 'x' } });
+  assert.match(r, /image: soba\.png/);
+  assert.match(r, /MISSING: zid: not on a page/);
+  assert.match(displayFix({ display: { shown: [], missing: ['zid: not on a page'] } }) ?? '', /\[WORKER\].*not on a page/);
+  assert.equal(displayFix({ display: { shown: ['image: a'], missing: [] } }), null);
+  assert.equal(displayFix({}), null);
 });

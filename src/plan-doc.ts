@@ -41,6 +41,12 @@ function esc(s: string): string {
 const MARK: Readonly<Record<Step['state'], string>> = { done: '✓', running: '▸', pending: '○' };
 const WORD: Readonly<Record<Step['state'], string>> = { done: 'done', running: 'in progress', pending: 'waiting' };
 
+export interface DocMedia {
+  readonly url: string;
+  readonly kind: 'image' | 'video';
+  readonly title?: string;
+}
+
 export interface PlanDocInput {
   readonly sessionId: string;
   readonly title: string;
@@ -71,6 +77,10 @@ export interface PlanDocInput {
    * session page" -- this is where it is, drawn under the report.
    */
   readonly evidence?: string;
+  /** The report of the latest supervisor fix round after it: the person's report stays whole, this follows it. */
+  readonly after?: string;
+  /** The pictures and videos the reported work showed, fix rounds included. */
+  readonly media?: readonly DocMedia[];
   /**
    * The report is a plan-mode PROPOSAL the session waits on (sessionDocParts):
    * drawn under its own line, so the page says it waits for the person's
@@ -244,6 +254,9 @@ export const REPORT_PAGE_MIN_CHARS = 800;
 /** Turns Senka starts on its own: their `done` is a commit note or a fix, never the session's report. */
 const SYSTEM_TURN_BY = new Set(['auto-commit', 'supervisor']);
 
+const pictures = (media: readonly { readonly url: string; readonly kind: string; readonly title?: string }[] | undefined): DocMedia[] =>
+  (media ?? []).flatMap((m) => (m.kind === 'image' || m.kind === 'video' ? [{ url: m.url, kind: m.kind, ...(m.title !== undefined ? { title: m.title } : {}) }] : []));
+
 /**
  * What the session page shows, read from the session's records: the latest
  * plan, and the report of the latest finished turn the person asked for.
@@ -258,6 +271,10 @@ export function sessionDocParts(records: readonly Record_[]): {
   report: string | null;
   /** The evidence handed in with that report, or null. */
   evidence: string | null;
+  /** The latest fix round's report after that one, or null. */
+  after: string | null;
+  /** What the reported work showed, fix rounds included. */
+  media: readonly DocMedia[];
   /** The report is a plan-mode proposal still waiting for the person's accept. */
   proposal: boolean;
   /**
@@ -306,6 +323,8 @@ export function sessionDocParts(records: readonly Record_[]): {
   let turnContext: TurnContextSnapshot | null = null;
   let turnTiming: TurnTiming | null = null;
   let reportInPlanMode = false;
+  let after: string | null = null;
+  let media: readonly DocMedia[] = [];
   let planOnly = false;
   let turnPlanOnly = false;
   let plan: string | null = null;
@@ -330,9 +349,14 @@ export function sessionDocParts(records: readonly Record_[]): {
       turnContext = r.turnContext ?? null;
       turnTiming = r.timing ?? null;
       reportInPlanMode = turnPlanOnly;
+      after = null;
+      media = pictures(r.media);
+    } else if (report !== null && by === 'supervisor' && r.t === 'outcome' && r.status === 'done' && r.provider !== 'supervisor' && hasReport(r.report)) {
+      after = noActionMarks(r.report);
+      media = [...media, ...pictures(r.media).filter((m) => !media.some((x) => x.url === m.url))];
     }
   }
-  return { steps, report, evidence, proposal: report !== null && reportInPlanMode && planOnly, plan, turnContext, turnTiming };
+  return { steps, report, evidence, after, media, proposal: report !== null && reportInPlanMode && planOnly, plan, turnContext, turnTiming };
 }
 
 /**
@@ -360,6 +384,9 @@ export function sessionDocFingerprint(p: Omit<PlanDocInput, 'at'>): string {
     // Same rule: a page written before turnContext existed keeps its fingerprint.
     ...(p.turnContext !== undefined ? { turnContext: p.turnContext } : {}),
     ...(p.turnTiming !== undefined ? { turnTiming: p.turnTiming } : {}),
+    // Same rule for the fix round's report and the pictures.
+    ...(hasReport(p.after) ? { after: p.after } : {}),
+    ...(p.media !== undefined && p.media.length > 0 ? { media: p.media.map((m) => m.url) } : {}),
     proposal: hasReport(p.report) && p.proposal === true,
     steps: p.steps.map((s) => [s.text, s.state, s.note ?? null]),
   });
@@ -396,6 +423,13 @@ export function planDocHtml(p: PlanDocInput): string {
     report !== null && hasReport(p.evidence)
       ? `<h2 class="evidence">${p.lang === 'sr' ? 'Dokazi' : 'Evidence'}</h2>\n<section class="report evidence">\n${markdownToHtml(p.evidence)}\n</section>\n`
       : '';
+  const after = report !== null && hasReport(p.after) ? `<h2 class="evidence">${p.lang === 'sr' ? 'Posle ispravki' : 'After fixes'}</h2>\n<section class="report">\n${markdownToHtml(p.after)}\n</section>\n` : '';
+  // Senka's own saved files by path alone: the page then works on whatever address it is opened at.
+  const src = (u: string): string => esc(/^https?:\/\/[^/]+(\/dl\/.*)$/.exec(u)?.[1] ?? u);
+  const shown =
+    report !== null && p.media !== undefined && p.media.length > 0
+      ? `<section class="shots">\n${p.media.map((m) => `<figure>${m.kind === 'video' ? `<video src="${src(m.url)}" controls preload="metadata"></video>` : `<img src="${src(m.url)}" alt="${esc(m.title ?? '')}" loading="lazy">`}<figcaption>${esc(m.title ?? '')}</figcaption></figure>`).join('\n')}\n</section>\n`
+      : '';
   const context = report !== null && p.turnContext !== undefined ? turnContextHtml(p.turnContext, p.ruleTexts ?? new Map(), p.lang === 'sr', p.turnTiming) : '';
   const stamp = esc(p.at.replace('T', ' ').slice(0, 16));
   // A report with no plan behind it is the page alone: no "0/0 steps".
@@ -412,7 +446,7 @@ ${rows}
   const head =
     report === null
       ? ''
-      : `${proposal ? '<div class="sub proposal">Proposal — waiting for you to accept it in Senka</div>\n' : ''}<section class="report">\n${report}\n</section>\n${evidence}${context}${p.steps.length > 0 ? `<h2 class="steps">${p.lang === 'sr' ? 'Koraci rada' : 'Steps'}</h2>\n` : ''}`;
+      : `${proposal ? '<div class="sub proposal">Proposal — waiting for you to accept it in Senka</div>\n' : ''}<section class="report">\n${report}\n</section>\n${after}${shown}${evidence}${context}${p.steps.length > 0 ? `<h2 class="steps">${p.lang === 'sr' ? 'Koraci rada' : 'Steps'}</h2>\n` : ''}`;
   // "Steps", not "Plan" (2026-10-16): the plan the person asked for has its
   // own page (planPageHtml); these are the worker's progress checklist.
   return `<!doctype html>
@@ -442,6 +476,7 @@ ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .report ol{list-style:decimal;display:block;padding-left:1.6em}.report ol li{margin:6px 0}
 .report blockquote{margin:0;padding:0 14px;border-left:3px solid var(--line);color:var(--dim)}
 h2.steps{font-size:1.05rem;margin:0 0 4px}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:0 0 28px}.shots figure{margin:0;min-width:0}.shots img,.shots video{display:block;width:100%;border-radius:8px}.shots figcaption{font-size:.85rem;color:var(--dim);overflow-wrap:anywhere}
 table.ctx{border-collapse:collapse;width:100%;display:block;overflow-x:auto;margin-bottom:20px;font-size:.9rem}table.ctx th,table.ctx td{border:1px solid var(--line);padding:5px 8px;text-align:left}
 details.rule{border:1px solid var(--line);border-radius:8px;margin:6px 0;padding:6px 10px;background:var(--card)}details.rule summary{cursor:pointer;overflow-wrap:anywhere;font-size:.9rem}
 details.rule pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px ui-monospace,Consolas,monospace;max-height:480px;overflow:auto}

@@ -10,7 +10,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Record_ } from './state.ts';
-import { answerMedia, mediaKind, moveLinks, shownElsewhere, shownIn, urlKey } from './media-links.ts';
+import { answerMedia, mediaKind, moveLinks, openedMedia, shownElsewhere, shownIn, urlKey } from './media-links.ts';
 
 const PIC = 'https://s3.example/refined/room-8d426162.png';
 
@@ -110,4 +110,19 @@ test('a link carried over from another session that already showed it is not sho
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('a picture the worker opened this turn is shown even when it was shown before; a failed open is not', () => {
+  const at = '2026-12-02T10:00:00.000Z';
+  const file = join(tmpdir(), 'soba.png');
+  const call = (id: string, path: string, ok: boolean, when = at): Record_[] => [
+    { t: 'tool', at: when, provider: 'p', name: 'mcp__senka__view_media', input: { path }, callId: id } as Record_,
+    { t: 'result', at: when, ok, detail: '', callId: id } as Record_,
+  ];
+  assert.deepEqual(openedMedia([...call('0', join(tmpdir(), 'ranije.png'), true, '2026-12-01T10:00:00.000Z'), ...call('1', file, true), ...call('2', join(tmpdir(), 'b.png'), false)], at), [file]);
+  const url = 'http://h:1/dl/soba.png?s=1&v=1';
+  const o = { server: '', since: at, reportLinks: [], seen: new Set([urlKey(url)]) };
+  assert.deepEqual(answerMedia([], { ...o, files: [{ url, kind: 'image' }] }), []);
+  assert.deepEqual(answerMedia([], { ...o, opened: [{ url, kind: 'image' }] }).map((m) => m.url), [url]);
+  assert.notEqual(urlKey(url), urlKey('http://h:1/dl/soba.png?s=1&v=2'), 'rendered again under the same name is a new picture');
 });

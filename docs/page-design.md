@@ -93,6 +93,13 @@ body { background: var(--bg); color: var(--ink); }
 - `@media print`: white background, black ink, no fixed elements, links shown
   as text, `break-inside: avoid` on cards and table rows.
 
+## Visual work
+
+A page that shows visual work (3D, images, video, how a screen looks) is made
+with `publish_page`'s `gallery`, never by hand: every new picture on top, then
+per item the new pictures beside the old ones, what changed, what is not done.
+One job is one page: the same `id` again is a new version of the same link.
+
 ## Before publishing — check
 
 1. 360px wide: nothing overflows, nothing is cut.

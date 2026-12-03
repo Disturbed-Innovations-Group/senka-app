@@ -173,3 +173,14 @@ test('a file from outside is shown once copied into the session folder; a report
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('every day\'s folder of a session is found, and a file rendered again is a new address', async () => {
+  const { sessionDirs, dlPath, dlResolve } = await import('./downloads.ts');
+  const root = await mkdtemp(join(tmpdir(), 'senka-dl-days-'));
+  const days = ['2026-11-29/kuca-abc12345', '2026-12-02/kuca-nova-abc12345', '2026-12-02/druga-99999999', 'x/kuca-abc12345'].map((d) => join(root, ...d.split('/')));
+  for (const d of days) await mkdir(d, { recursive: true });
+  assert.deepEqual(await sessionDirs(root, 'abc12345-ffff'), days.slice(0, 2));
+  const f = join(days[0] as string, 'a.png');
+  assert.notEqual(dlPath('k', root, f, 1), dlPath('k', root, f, 2));
+  assert.equal(dlResolve('k', root, '2026-11-29/kuca-abc12345/a.png', new URL(`http://h${dlPath('k', root, f, 2)}`).searchParams.get('s') ?? ''), f);
+});

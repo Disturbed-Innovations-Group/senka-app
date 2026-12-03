@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { Daemon } from './daemon.ts';
 import type { Message, Provider, Turn } from './providers.ts';
 
@@ -36,15 +36,19 @@ function worker(dir: string, opts: { skipScene?: () => boolean } = {}) {
       void tools;
       n++;
       const scene = join(dir, 'scene.c4d');
-      const render = join(dir, 'still.png');
+      // The render goes where the person is shown it (visual-proof.ts).
+      const shown = /^Files saved for the person go in: (.+)$/m.exec(system)?.[1] ?? dir;
+      const render = join(shown, 'still.png');
+      const visual = [{ what: 'the lines', image: render }];
       if (last?.role === 'user') {
         // c4d in the command: what drovesScene recognises.
-        return { text: '', toolCalls: [{ id: `b${n}`, name: 'bash', input: { command: `cd "${dir.replace(/\\/g, '/')}" && echo c4d-scene-${n} > scene.c4d && echo ${PNG_B64} | base64 -d > still.png` } }], stop: 'tools' };
+        return { text: '', toolCalls: [{ id: `b${n}`, name: 'bash', input: { command: `cd "${dir.replace(/\\/g, '/')}" && echo c4d-scene-${n} > scene.c4d && echo ${PNG_B64} | base64 -d > still.png && mkdir -p "${shown.replaceAll(sep, '/')}" && cp still.png "${render.replaceAll(sep, '/')}"` } }], stop: 'tools' };
       }
       if (sinceUser === 1) return { text: '', toolCalls: [{ id: `v${n}`, name: 'view_media', input: { path: render } }], stop: 'tools' };
+      if (sinceUser === 2) return { text: '', toolCalls: [{ id: `p${n}`, name: 'publish_page', input: { title: 'Lines', id: 'lines', gallery: { items: [{ title: 'Lines', now: [render] }] } } }], stop: 'tools' };
       // A first `done` without the scene, when asked to: the creative proof must refuse it.
-      if (opts.skipScene?.() === true) return { text: '', toolCalls: [{ id: `d${n}`, name: 'done', input: { report: 'done, saved' } }], stop: 'tools' };
-      return { text: '', toolCalls: [{ id: `d${n}`, name: 'done', input: { report: 'done', scene, render } }], stop: 'tools' };
+      if (opts.skipScene?.() === true) return { text: '', toolCalls: [{ id: `d${n}`, name: 'done', input: { report: 'done, saved', visual } }], stop: 'tools' };
+      return { text: '', toolCalls: [{ id: `d${n}`, name: 'done', input: { report: 'done', scene, render, visual } }], stop: 'tools' };
     },
   };
   return provider;

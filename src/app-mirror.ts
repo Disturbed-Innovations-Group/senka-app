@@ -161,7 +161,7 @@ export interface TurnMedia {
 }
 
 /** Most files one report draws; a turn that made more shows the newest. */
-export const TURN_MEDIA_MAX = 24;
+export const TURN_MEDIA_MAX = 60;
 
 /**
  * The files the app finished in this turn (records at or after `since`): every finished

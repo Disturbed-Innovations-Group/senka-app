@@ -1699,13 +1699,9 @@ export function mount(root, host) {
             Both narrow the same list and combine: a word AND a folder.
           -->
           <div class="fo-rail-filter">
-            <div class="fo-rail-find-row">
-              <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
-                     name="senka-session-find" autocomplete="off"
-                     placeholder="Find a session" aria-label="Find a session by name" />
-              <button type="button" class="fo-icon fo-rail-ctl fo-rail-sq" data-session-exclude aria-pressed="false"
-                      title="Exclude: hide the chosen folder instead of showing only it" aria-label="Exclude the chosen folder">&ne;</button>
-            </div>
+            <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
+                   name="senka-session-find" autocomplete="off"
+                   placeholder="Find a session" aria-label="Find a session by name" />
             <div class="fo-rail-tags" data-rail-folders hidden></div>
             <div data-folder-status role="status"></div>
             <div class="fo-rail-tags" data-rail-tags hidden></div>
@@ -5923,7 +5919,7 @@ export function mount(root, host) {
     bar.hidden = !state.personal.loaded || state.workspaceMode === 'creative';
     if (bar.hidden) return;
     const { folders } = state.personal;
-    const signature = JSON.stringify([folders, state.selectedFolder, lang()]);
+    const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, lang()]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.replaceChildren();
@@ -5944,6 +5940,15 @@ export function mount(root, host) {
     choose(null, tr('All sessions', 'Sve sesije'));
     choose('', tr('No folder', 'Bez foldera'));
     for (const f of folders) choose(f.id, f.name);
+    // Hides the chosen folder (and the repository chosen in the select) instead of showing only it.
+    const ex = button('≠ ' + tr('Exclude', 'Izuzmi'), () => {
+      state.filterExclude = !state.filterExclude;
+      try { localStorage.setItem(key('session-filter-exclude'), state.filterExclude ? '1' : '0'); } catch {}
+      renderSessions();
+    });
+    ex.dataset.sessionExclude = '';
+    ex.setAttribute('aria-pressed', String(state.filterExclude));
+    ex.title = tr('Show every session EXCEPT the chosen folder', 'Prikaži sve sesije OSIM izabranog foldera');
     button('+ Folder', () => folderDialog('create'));
     if (state.selectedFolder) button(tr('Edit folder', 'Uredi folder'), () => folderDialog('rename'));
   }
@@ -6963,7 +6968,7 @@ export function mount(root, host) {
     let notCopilot = state.sessions.filter((s) => s.copilot !== true);
     if (state.selectedFolder != null) {
       const byId = new Map(state.sessions.map((s) => [s.id, s]));
-      notCopilot = notCopilot.filter((s) => sessionFolder(s, byId, state.personal.folderBySession) === state.selectedFolder);
+      notCopilot = notCopilot.filter((s) => (sessionFolder(s, byId, state.personal.folderBySession) === state.selectedFolder) !== state.filterExclude);
     }
     const mine = notCopilot.filter((s) => !state.parked.has(s.id));
     const parkedRows = notCopilot.filter((s) => state.parked.has(s.id));
@@ -7088,7 +7093,7 @@ export function mount(root, host) {
 
     // FILTERED FIRST, then capped. The other order hides real matches behind
     // the cap and says "nothing found" about a list it never looked at.
-    let shown = filterSessions(mine, state.filterWord, state.filterRepo, state.filterExclude);
+    let shown = filterSessions(mine, state.filterWord, state.filterRepo, state.filterExclude && state.selectedFolder == null);
 
     // Safety: local-only filters must not look like data loss.
     // If we have sessions from the daemon but NONE survive filters, automatically
@@ -7105,7 +7110,7 @@ export function mount(root, host) {
         try { localStorage.setItem(key('session-filter-repo'), ''); } catch {}
         // The daemon too, or its stale word would come back on the next read.
         if (typeof saveRail === 'function') saveRail({ word: '', repo: '' });
-        shown = filterSessions(mine, state.filterWord, state.filterRepo, state.filterExclude);
+        shown = filterSessions(mine, state.filterWord, state.filterRepo, state.filterExclude && state.selectedFolder == null);
       }
     }
 
@@ -16950,12 +16955,12 @@ export function mount(root, host) {
   async function openGithubSearch() {
     const word = state.filterWord;
     const repo = state.filterRepo;
-    const exclude = state.filterExclude;
+    const exclude = state.filterExclude && state.selectedFolder == null;
     const ref = githubRefOf(word);
     if (ref === null) return;
     try {
       const result = await host.api(`/api/sessions/github?ref=${encodeURIComponent(word.trim())}`);
-      if (state.filterWord !== word || state.filterRepo !== repo || state.filterExclude !== exclude) return;
+      if (state.filterWord !== word || state.filterRepo !== repo || (state.filterExclude && state.selectedFolder == null) !== exclude) return;
       const ids = new Set(result.sessions.map((session) => session.id));
       if (ref.kind === 'pr') {
         state.githubSearch = { word: word.trim().toLowerCase(), ids };
@@ -16976,14 +16981,6 @@ export function mount(root, host) {
     state.filterRepo = e.target.value;
     try { localStorage.setItem(key('session-filter-repo'), state.filterRepo); } catch {}
     saveRail({ repo: state.filterRepo });
-    renderSessions();
-  };
-  const excludeBtn = $('[data-session-exclude]');
-  excludeBtn.setAttribute('aria-pressed', String(state.filterExclude));
-  excludeBtn.onclick = () => {
-    state.filterExclude = !state.filterExclude;
-    excludeBtn.setAttribute('aria-pressed', String(state.filterExclude));
-    try { localStorage.setItem(key('session-filter-exclude'), state.filterExclude ? '1' : '0'); } catch {}
     renderSessions();
   };
 

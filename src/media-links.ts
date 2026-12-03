@@ -11,7 +11,7 @@
  * on disk (each outcome's `media`), at the moment the turn ends.
  */
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import type { Record_ } from './state.ts';
 import { TURN_MEDIA_MAX, turnMedia } from './app-mirror.ts';
 
@@ -135,7 +135,7 @@ export function shownIn(records: readonly Record_[], before = '￿'): Set<string
  */
 export function answerMedia(
   records: readonly Record_[],
-  o: { readonly server: string; readonly since: string; readonly reportLinks: readonly { url: string; title?: string }[]; readonly seen: ReadonlySet<string>; /** Files the session saved in its downloads folder this turn (downloads.ts). */ readonly files?: readonly AnswerMedia[] },
+  o: { readonly server: string; readonly since: string; readonly reportLinks: readonly { url: string; title?: string }[]; readonly seen: ReadonlySet<string>; /** Files the session saved in its downloads folder this turn (downloads.ts). */ readonly files?: readonly AnswerMedia[]; /** Saved pictures the worker opened this turn to show: here every time, like a page. */ readonly opened?: readonly AnswerMedia[] },
 ): AnswerMedia[] {
   const out = new Map<string, AnswerMedia>();
   /** `offered`: a page published or named by this turn's answer is shown even when it was before. */
@@ -145,6 +145,7 @@ export function answerMedia(
   };
   for (const m of o.server === '' ? [] : turnMedia(records, o.server, o.since)) add(m);
   for (const m of o.files ?? []) add(m);
+  for (const m of o.opened ?? []) add(m, true);
   const pageCalls = new Map<string, string | undefined>();
   for (const r of records) {
     if (r.at < o.since) continue;
@@ -164,6 +165,20 @@ export function answerMedia(
     add({ url: l.url, kind, ...(l.title !== undefined ? { title: l.title } : {}) }, kind === 'page');
   }
   return [...out.values()].slice(-TURN_MEDIA_MAX);
+}
+
+/** The local files this turn opened with view_media, in order, each once. */
+export function openedMedia(records: readonly Record_[], since: string): string[] {
+  const asked = new Map<string, string>();
+  const out = new Set<string>();
+  for (const r of records) {
+    if (r.at < since) continue;
+    if (r.t === 'tool' && /(?:^|__)view_media$/.test(r.name) && r.callId !== undefined) {
+      const p = (r.input as Record<string, unknown> | null)?.['path'];
+      if (typeof p === 'string' && isAbsolute(p)) asked.set(r.callId, p);
+    } else if (r.t === 'result' && r.ok && r.callId !== undefined && asked.has(r.callId)) out.add(asked.get(r.callId) as string);
+  }
+  return [...out];
 }
 
 function jsonLink(detail: string): string | undefined {

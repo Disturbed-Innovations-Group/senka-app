@@ -82,6 +82,17 @@ and Senka's own state (`state/`, e.g. chat attachments). `downloads/` is
 gitignored; the live Senka resolves it through its `state` junction, so it is
 the main checkout's `downloads/`.
 
+## Visual work is not done until it is SEEN (owner's rule, 2026-12-02)
+
+A 3D scene, images, video or how a screen looks: every such job ends with its
+pictures as thumbnails under the answer AND one page (`publish_page` with
+`gallery`, the same id again for the same job). `src/visual-proof.ts` checks it
+at `done` -- each picture newer than the last save, opened, on the page -- sends
+it back twice with the exact list, then the run ends as not finished; the
+reviewer cannot pass it either (`supervisor.ts` `displayFix`). Work nobody can
+see is asked for nothing. The one rule text every worker reads is
+`answerShapeInstruction` (agent-loop.ts).
+
 ## Preview
 
 The preview pill opens `development` running as a second Senka on

@@ -116,6 +116,14 @@ export interface ReviewInput {
   readonly earlier?: readonly PriorReview[];
   /** What the system itself measured about the work landing (landedNote): never to be waited for or re-proved by the agent. */
   readonly landed?: string;
+  /** Visual work (visual-proof.ts): what the answer shows, what of it is missing, or why nothing visible changed. */
+  readonly display?: { readonly shown: readonly string[]; readonly missing: readonly string[]; readonly noChange?: string };
+}
+
+/** The fix item for visual work whose display Senka measured as incomplete; null when nothing is missing. A reviewer's PASS does not outrank it. */
+export function displayFix(r: Pick<ReviewInput, 'display'>): string | null {
+  const missing = r.display?.missing ?? [];
+  return missing.length === 0 ? null : `1. [WORKER] The work is visual and is not fully shown: ${missing.join('; ')}. done when: every picture is opened with view_media, on a published gallery page, and named in done's \`visual\``;
 }
 
 /**
@@ -184,6 +192,16 @@ export function reviewPrompt(r: ReviewInput): string {
     ...(r.landed !== undefined && r.landed !== ''
       ? ["MEASURED BY THE SYSTEM JUST NOW (from git, not the agent's words -- newer than the report below):", r.landed, '']
       : []),
+    ...(r.display === undefined
+      ? []
+      : [
+          "VISUAL WORK -- what the person sees under the answer (measured by the system):",
+          ...(r.display.shown.length > 0 ? r.display.shown.map((x) => `  ${x}`) : ['  nothing']),
+          ...r.display.missing.map((x) => `  MISSING: ${x}`),
+          ...(r.display.noChange === undefined ? [] : [`  The agent says nothing visible changed: ${r.display.noChange}`]),
+          '  If something the TASK asked to change is in none of the pictures, answer FIX.',
+          '',
+        ]),
     "THE AGENT'S OWN REPORT:",
     clipReport(r.report),
     '',

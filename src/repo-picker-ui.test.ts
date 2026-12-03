@@ -448,3 +448,19 @@ describe('the repository filter entries, actually run', () => {
     assert.deepEqual(got.map((o) => o.label), ['All', 'senka', 'stvorio-development']);
   });
 });
+
+describe('the exclude button', () => {
+  it('sits among the folder chips and inverts the personal-folder filter', async () => {
+    const src = await app();
+    const chips = src.slice(src.indexOf('function renderFolderChips'), src.indexOf('async function loadPersonal'));
+    assert.ok(chips.includes('dataset.sessionExclude'), 'the chip row draws it');
+    assert.ok(src.includes('folderBySession) === state.selectedFolder) !== state.filterExclude'), 'and the folder filter honours it');
+  });
+});
+
+describe('the exclude button with a personal folder chosen', () => {
+  it('inverts only the folder, never the repository select at the same time', async () => {
+    const src = await app();
+    assert.ok(src.includes('state.filterRepo, state.filterExclude && state.selectedFolder == null)'), 'the repository filter is inverted only when no personal folder is chosen');
+  });
+});

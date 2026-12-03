@@ -34,6 +34,7 @@
  * one thing the owner's standing rule says always stops for the owner.
  */
 
+import { galleryHtml, readGallery } from './page-gallery.ts';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -828,6 +829,7 @@ export const PUBLISH_PAGE_TOOL: ToolDefinition = {
     'get() -> Promise<data>, set(key, value), merge(obj), onChange(cb) (polled every 5 s) -- viewers\' changes are shared. ' +
     'The page runs sandboxed: no cookies, no localStorage, no access to Senka. Give the returned `link` to people. ' +
     'Before writing a page, call page_design once and follow it. ' +
+    'For visual work give `gallery` INSTEAD of html or markdown: Senka lays the page out (every new picture on top, then per item new beside old, what changed, what is not done). ' +
     'Optional `files`: paths (in your work folder) of files to offer for download beside the page -- models, images, ' +
     'PDF, JSON, CSV, ZIP; never html/svg/scripts; max 50 MB each, 20 per page. Link them in the html as ' +
     '`<a href="senka-file:NAME">` (NAME = the lowercased file name, returned in `files`); Senka turns that into the ' +
@@ -841,6 +843,28 @@ export const PUBLISH_PAGE_TOOL: ToolDefinition = {
       html: { type: 'string' },
       html_file: { type: 'string', description: 'instead of html: an .html file to publish as the page (absolute, or relative to the work folder)' },
       markdown: { type: 'string' },
+      gallery: {
+        type: 'object',
+        description: 'A page of pictures, any number: absolute paths in your downloads folder, or https addresses the app returned. `open` is what is not done yet.',
+        properties: {
+          lede: { type: 'string' },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                now: { type: 'array', items: { type: 'string' } },
+                before: { type: 'array', items: { type: 'string' } },
+                changed: { type: 'array', items: { type: 'string' } },
+                open: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['title', 'now'],
+            },
+          },
+        },
+        required: ['items'],
+      },
       id: { type: 'string', description: 'lowercase letters, digits, dashes; an existing id adds a version' },
       data: { type: 'object' },
       files: { type: 'array', items: { type: 'string' }, description: 'paths in your work folder to offer for download; kept across versions' },
@@ -974,11 +998,32 @@ export interface PageToolOptions {
   readonly design?: () => Promise<string>;
   /** The turn's work folder: where publish_page may take `files` from. Absent, no files. */
   readonly workDir?: () => string;
+  /** The address a gallery picture is served from; null when it is not a picture this session saved. Absent, no galleries. */
+  readonly image?: (path: string) => Promise<string | null>;
+  /** The gallery's own words are in Serbian. */
+  readonly serbian?: boolean;
 }
 
 /** The share path of one of a page's files. */
 export function filePath(meta: PageMeta, name: string): string {
   return `/p/${meta.id}/f/${name}?t=${encodeURIComponent(meta.token)}`;
+}
+
+/** publish_page's `gallery` as a page: every picture checked and given the address it is served from. */
+async function galleryPage(input: Readonly<Record<string, unknown>>, opts: PageToolOptions): Promise<{ html: string; images: string[] }> {
+  if (opts.image === undefined) throw new PageError('gallery is not available on this turn');
+  if (['html', 'html_file', 'markdown'].some((k) => input[k] !== undefined && input[k] !== '')) throw new PageError('give gallery instead of html or markdown, not both');
+  if (input['online'] === true) throw new PageError('a gallery shows pictures from this Senka, so it cannot be published online');
+  const g = readGallery(input['gallery']);
+  if (typeof g === 'string') throw new PageError(g);
+  const urls = new Map<string, string>();
+  for (const f of g.items.flatMap((it) => [...it.now, ...(it.before ?? [])])) {
+    const url = /^https:\/\//i.test(f) ? f : await opts.image(f);
+    if (url === null) throw new PageError(`not a picture or video saved in this session's downloads folder: ${f}`);
+    urls.set(f, url);
+  }
+  const title = typeof input['title'] === 'string' ? input['title'].trim() : '';
+  return { html: galleryHtml(title, g, (f) => urls.get(f) ?? '', opts.serbian === true), images: [...new Set(g.items.flatMap((it) => it.now))] };
 }
 
 /**
@@ -995,13 +1040,15 @@ export function pageTools(store: PageStore, who: Publisher, base: () => string |
       try {
         if (name === 'publish_page') {
           const wantsDir = (Array.isArray(input['files']) && input['files'].length > 0) || input['html_file'] !== undefined;
-          const { meta, version } = await store.publish(input, who, wantsDir ? opts.workDir?.() : undefined);
+          const shown = input['gallery'] === undefined ? null : await galleryPage(input, opts);
+          const { meta, version } = await store.publish(shown === null ? input : { ...input, html: shown.html }, who, wantsDir ? opts.workDir?.() : undefined);
           const out: Record<string, unknown> = {
             id: meta.id,
             version: version.n,
             url: sharePath(meta),
             link: link(sharePath(meta)),
             bytes: version.bytes,
+            ...(shown !== null ? { images: shown.images } : {}),
             ...((meta.files ?? []).length > 0
               ? { files: (meta.files ?? []).map((f) => ({ name: f.name, bytes: f.bytes, href: `senka-file:${f.name}`, link: link(filePath(meta, f.name)) })) }
               : {}),

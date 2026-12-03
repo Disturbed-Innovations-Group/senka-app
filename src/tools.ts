@@ -465,6 +465,12 @@ export const TOOLS: readonly ToolDefinition[] = [
         evidence: { type: 'string', description: 'The proof: ids, files, commands, measurements. Shown on the session page only.' },
         scene: { type: 'string', description: 'Creative work (Cinema 4D / Blender sessions) only: the scene file you saved during this task, absolute path. Senka reads it back from disk.' },
         render: { type: 'string', description: 'Creative work only: an image rendered from the saved scene during this task that you opened with view_media.' },
+        visual: {
+          type: 'array',
+          description: 'Visual work (a 3D scene, images, video, how a screen looks): one entry per thing that changed, and the picture that shows it -- an absolute path in your downloads folder, or the https address the app returned. Opened with view_media and on a page published after it was made, or done is sent back.',
+          items: { type: 'object', properties: { what: { type: 'string' }, image: { type: 'string' } }, required: ['what', 'image'] },
+        },
+        noVisualChange: { type: 'string', description: 'Only when you ran a 3D program or edited a screen file and NOTHING anyone can see changed: why. The reviewer reads it.' },
         plan: {
           type: 'string',
           description: 'Only when the person asked for a plan: the whole plan, in Markdown. Shown under the report in the chat and alone on the Plan page.',

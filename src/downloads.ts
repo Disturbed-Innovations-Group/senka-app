@@ -50,14 +50,30 @@ export async function downloadsDir(root: string, session: { readonly id: string;
   return join(day, name === '' ? tail : `${name}-${tail}`);
 }
 
+/**
+ * Every day's folder of one session, oldest first: work that goes on over
+ * several days keeps saving into the folder it began in (2026-12-01: seven
+ * renders saved into a folder two days old were never shown).
+ */
+export async function sessionDirs(root: string, id: string): Promise<string[]> {
+  const tail = id.slice(0, 8);
+  const out: string[] = [];
+  for (const day of (await readdir(root).catch(() => [] as string[])).filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).sort())
+    for (const n of await readdir(join(root, day)).catch(() => [] as string[])) if (n === tail || n.endsWith(`-${tail}`)) out.push(join(root, day, n));
+  return out;
+}
+
 /** Where Senka serves a saved file from (daemon.ts), and how an address is signed. */
 export const DL_PREFIX = '/dl/';
 const sign = (secret: string, rel: string): string => createHmac('sha256', secret).update(rel).digest('hex').slice(0, 32);
 
-/** The path (no host) of one saved file: relative to the downloads root, with a signature only Senka can make. */
-export function dlPath(secret: string, root: string, file: string): string {
+/**
+ * The path (no host) of one saved file: relative to the downloads root, with a signature only Senka can make.
+ * `version` (its time on disk) makes a file rendered again under the same name a NEW address.
+ */
+export function dlPath(secret: string, root: string, file: string, version?: number): string {
   const rel = relative(root, file).split(sep).join('/');
-  return `${DL_PREFIX}${rel.split('/').map(encodeURIComponent).join('/')}?s=${sign(secret, rel)}`;
+  return `${DL_PREFIX}${rel.split('/').map(encodeURIComponent).join('/')}?s=${sign(secret, rel)}${version === undefined ? '' : `&v=${Math.round(version)}`}`;
 }
 
 /** The file a signed `/dl/` request names, or null: bad signature, or a path that leaves the root. */

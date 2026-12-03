@@ -38,9 +38,9 @@
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { gate, type ToolDefinition, type ToolResult } from './tools.ts';
 import type { PolicyContext } from './policy.ts';
@@ -1238,8 +1238,8 @@ export const BROWSER_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: 'browser_screenshot',
-    description: 'A PNG screenshot of the page (viewport 1280x800, or `fullPage: true`), returned as an image you can see.',
-    parameters: { type: 'object', properties: { fullPage: { type: 'boolean' } } },
+    description: 'A PNG screenshot of the page (viewport 1280x800, or `fullPage: true`), returned as an image you can see. `save`: a file name, to also keep it in your downloads folder (Media, and the page that shows the work).',
+    parameters: { type: 'object', properties: { fullPage: { type: 'boolean' }, save: { type: 'string' } } },
   },
   {
     name: 'browser_console',
@@ -1488,5 +1488,18 @@ export async function runBrowserTool(
   if (verdict.kind === 'ask' && ctx.approved?.has(verdict.fingerprint) !== true) {
     return { ok: false, needsApproval: true, reason: verdict.reason, fingerprint: verdict.fingerprint };
   }
-  return handle.call(name, input);
+  const r = await handle.call(name, input);
+  const save = name === 'browser_screenshot' && typeof input['save'] === 'string' ? input['save'].trim() : '';
+  if (!r.ok || save === '' || r.images?.[0] === undefined) return r;
+  if (ctx.downloads === undefined || ctx.planOnly === true) return { ok: false, error: 'browser_screenshot: nothing can be saved on this turn; call it without `save`' };
+  const dir = await ctx.downloads.dir();
+  const file = join(dir, `${basename(save.replace(/\\/g, '/')).replace(/\.png$/i, '').replace(/[^\w .-]/g, '_')}.png`);
+  try {
+    await mkdir(dir, { recursive: true });
+    // Never over an earlier picture: that one is the "before".
+    await writeFile(file, Buffer.from(r.images[0].base64, 'base64'), { flag: 'wx' });
+  } catch (e) {
+    return { ok: false, error: `browser_screenshot: not saved as ${file}: ${(e as NodeJS.ErrnoException).code === 'EEXIST' ? 'that name is taken, give another' : (e as Error).message}` };
+  }
+  return { ...r, content: `${r.content}\nSaved: ${file}` };
 }
