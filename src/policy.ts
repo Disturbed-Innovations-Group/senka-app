@@ -29,7 +29,7 @@ import { reachesInto, storeHits, type StoreOptions } from './outside-paths.ts';
 import { realPath } from './path-key.ts';
 import { copilotLookupTargets } from './copilot-scope.ts';
 import { copilotToolAllowed } from './copilot-tools.ts';
-import { roomSpendVerdict, spendBudgetVerdict } from './spend-budget.ts';
+import { spendBudgetVerdict } from './spend-budget.ts';
 
 export type Decision =
   | { readonly kind: 'allow' }
@@ -211,7 +211,7 @@ export interface PolicyContext {
    * A Copilot turn's spend gate, set by the daemon: calls that spend on `server` run only
    * when `confirmed` -- the turn came from Senka's door with a price the person confirmed.
    */
-  readonly copilotSpend?: { readonly server: string; readonly confirmed: boolean };
+  readonly copilotSpend?: { readonly server: string };
   /**
    * How long a shell command may run before its whole process tree is killed.
    * Absent uses DEFAULT_BASH_TIMEOUT_MS; zero or less means no limit.
@@ -851,13 +851,15 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
 
   // A turn that is NOT the owner's (plan item 3.5/3.2: a Copilot turn started
   // for someone else in the app) gets no shell and no MCP tool, whatever they
-  // would do. Decided where plan mode is, for the same reason: the checks
+  // would do -- except the app's own server in its Copilot room: the app verified
+  // the person as a member of the owner's team (owner, 2026-12-03). Decided where plan mode is, for the same reason: the checks
   // below can return `allow`, and an allow reached before this one is the
   // boundary not applying to the one call that found a way past it.
-  if (ctx.shell === false && (call.tool === 'bash' || call.tool === 'powershell' || call.tool === 'bg_start' || call.tool === 'sync_branch' || call.tool.startsWith('mcp__'))) {
+  const roomApp = ctx.copilot === true && (ctx.copilotSpend?.server ?? '') !== '' && call.tool.startsWith(`mcp__${ctx.copilotSpend?.server}__`);
+  if (ctx.shell === false && (call.tool === 'bash' || call.tool === 'powershell' || call.tool === 'bg_start' || call.tool === 'sync_branch' || (call.tool.startsWith('mcp__') && !roomApp))) {
     return {
       kind: 'deny',
-      reason: `this turn runs for someone who is not the owner: ${call.tool} is not offered here. The app's chat context is in the brief; only the owner's own turns may run a shell or the app's tools.`,
+      reason: `this turn runs for someone who is not the owner: ${call.tool} is not offered here. The app's chat context is in the brief; only the owner's own turns may run a shell or other servers' tools (the app's own tools work in its Copilot room).`,
     };
   }
 
@@ -1040,8 +1042,8 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
   // argument is inspected for the same patterns before the call leaves here.
   if (call.tool.startsWith('mcp__')) {
     // Local files go to the Copilot without a card, from any folder (owner, 2026-11-21); the daemon still refuses links and anything not a picture or video, and strips GPS/phone/time.
-    // A model never opens a credit budget; the Copilot door opens the confirmed offer (spend-budget.ts).
-    const budget = spendBudgetVerdict(call) ?? roomSpendVerdict(call, ctx.copilotSpend);
+    // Nothing needs a credit budget: the app's daily limit is counted on its server (spend-budget.ts).
+    const budget = spendBudgetVerdict(call);
     if (budget !== null) return budget;
     for (const key of ['query', 'sql', 'command', 'statement', 'script']) {
       const v = call.input[key];

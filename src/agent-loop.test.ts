@@ -73,7 +73,7 @@ test('Copilot sees every app tool even when the request names none of them', asy
   await runAgentLoop({
     ...base,
     task: 'Ukloni crvenu fotelju sa ove slike.',
-    ctx: { ...await workspace(), copilot: true, copilotSpend: { server: 'stvorio', confirmed: false } },
+    ctx: { ...await workspace(), copilot: true, copilotSpend: { server: 'stvorio' } },
     mcp,
     provider: {
       ...provider,

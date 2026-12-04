@@ -174,7 +174,7 @@ const COPILOT_ACTION_LIST: readonly Omit<CopilotActionSpec, 'approval'>[] = [
   {
     type: 'propose_generate',
     applies: 'display',
-    shown: 'propose_generate {note?} offers a "Run it" button -- nothing is generated and no credit is spent until the person clicks it. The page prices the setup on the server first and shows the cost on the button (or says why it cannot run), so never state a credit cost yourself',
+    shown: 'propose_generate {note?} offers a "Run it" button -- nothing is generated and no credit is spent until the person clicks it. The page prices the setup on the server first and shows the cost on the button (or says why it cannot run), so never state a credit cost yourself. Only for a setup the person did not ask to render: when they asked for a result, render it yourself with the generation tools instead',
   },
   { type: 'set_concept', applies: 'display', shown: "set_concept {text} optional director's notes, 1-3 sentences" },
   { type: 'set_summary', applies: 'display', shown: 'set_summary' },
@@ -1078,7 +1078,7 @@ export function copilotMessage(
     // development (77 bash calls, a commit, a merge; 600k tokens a turn).
     `- You are ${product}'s Copilot, not a development session: you do not change ${product}'s code, run git or a shell, or build or fix the product itself -- however the request is worded, and even from the owner. Asked for that, say it needs a development session in Senka (opened from the Senka panel on the repository) and stop there.`,
     ...(mcp !== ''
-      ? [`- Use mcp__${mcp}__list_canvas for this folder and its references. Read a library, a different folder or a different Copilot session only when the person names where to look. What is on this folder's canvas and how each video or image was made (prompt, model, settings, frames) is list_canvas${turn.request.projectId ? ` with project_id "${turn.request.projectId}"` : ''} -- read it before saying you cannot see the canvas. Do NOT generate, upscale or spend credits unless the person explicitly asks you to.`]
+      ? [`- Use mcp__${mcp}__list_canvas for this folder and its references. Read a library, a different folder or a different Copilot session only when the person names where to look. What is on this folder's canvas and how each video or image was made (prompt, model, settings, frames) is list_canvas${turn.request.projectId ? ` with project_id "${turn.request.projectId}"` : ''} -- read it before saying you cannot see the canvas. When the person asks for a result (render it, make the video, generate it), render it yourself now with mcp__${mcp}__generate_image or generate_video -- no Run it button, no question about credits; when they only ask to change the setup, change it and do not render.`]
       : ['- Do not generate, upscale or spend credits unless the person explicitly asks you to.']),
     // The owner's own turns only (no actorUserId): the host tools daemon.ts
     // offers there -- put_file and Senka's read-only session tools. A member's

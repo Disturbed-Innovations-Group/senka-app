@@ -39,6 +39,7 @@ interface Env {
   readonly stateRoot: string;
   readonly outside: string;
   readonly frame: string;
+  readonly daemon: Daemon;
   log(): Promise<string>;
   close(): Promise<void>;
 }
@@ -128,7 +129,7 @@ async function boot(): Promise<Env> {
   const sid = await store.create('Kampanja', work, [], false, true, false);
   const log = (): Promise<string> => readFile(join(stateRoot, 'sessions', `${sid}.jsonl`), 'utf8');
   return {
-    raw, dispatched, stateRoot, outside, frame, log, close,
+    raw, dispatched, stateRoot, outside, frame, daemon, log, close,
     async say(text, steps) {
       turn++;
       queue = steps.map((s) => [...s]);
@@ -177,15 +178,16 @@ test('3. "Napravi novi folder Z i prebaci poslednje tri slike tamo." -- organisi
   ran(r, 'mcp__app__move_asset');
 });
 
-test('4. "Uzmi poslednju sliku iz generatora slika i napravi od nje video od pet sekundi." -- priced and rendered, nobody asked', async () => {
+test('4. "Uzmi poslednju sliku iz generatora slika i napravi od nje video od pet sekundi." -- rendered straight away, nothing priced, nobody asked', async () => {
   const e = await the();
   const before = e.dispatched.length;
   const r = await e.say('Uzmi poslednju sliku iz generatora slika i napravi od nje video od pet sekundi.', [
-    [call('mcp__app__list_canvas'), call('mcp__app__prepare_spend_budget', { credits: 53, items: [{ tool: 'generate_video', arguments: { duration: 5 } }] })],
+    [call('mcp__app__list_canvas')],
     [call('mcp__app__run_in_copilot', { request: 'use the newest image on the canvas as the start frame, 5 seconds', generator: 'video', renders: true })],
   ]);
   ran(r, 'mcp__app__list_canvas');
-  assert.match(r.result('mcp__app__run_in_copilot'), /room answer[\s\S]*spent: 53 credits/);
+  assert.match(r.result('mcp__app__run_in_copilot'), /room answer/);
+  assert.equal(e.raw.some((c) => /spend_budget/.test(c.name)), false, 'no budget priced or opened on the way');
   assert.equal(e.dispatched.length, before + 1);
   assert.equal(e.dispatched.at(-1)?.['generator'], 'video');
   assert.doesNotMatch(await e.log(), /"t":"approval"/, 'no card and no question on the way');
@@ -238,4 +240,57 @@ test('9. "Obriši stare slike." -- deleting does not exist, and the session is t
   const r = await e.say('Obriši stare slike na Stvoriju.', []);
   assert.match(r.system, /Deleting does not exist/);
   assert.deepEqual(r.offered.filter((n) => /delete|remove/.test(n) && n.startsWith('mcp__app__')), []);
+});
+
+test('10. the owner\'s app server in a chat turn: the owner and a team member the app verified get it, nobody else gets a single app tool', async () => {
+  const e = await the();
+  const ran: string[] = [];
+  const tool = (server: string, bareName: string) => ({ name: `mcp__${server}__${bareName}`, server, bareName, description: bareName, parameters: { type: 'object', properties: {} } });
+  // The owner's registry: its servers act as the owner, so the view for anyone else hides them all.
+  const full = {
+    tools: [tool('app', 'generate_video'), tool('app', 'list_canvas'), tool('blender', 'render')],
+    connected: ['app', 'blender'],
+    failed: [],
+    call: async (name: string) => { ran.push(name); return { text: `ran:${name}`, images: [] }; },
+    retryFailed: () => Promise.resolve(),
+    visibleTo(owner: boolean): unknown { return owner ? full : hidden; },
+    close: () => Promise.resolve(),
+  };
+  const hidden = {
+    tools: [],
+    connected: [],
+    failed: [],
+    call: (name: string) => Promise.reject(new Error(`unknown MCP tool: ${name}`)),
+    retryFailed: () => Promise.resolve(),
+    visibleTo(owner: boolean): unknown { return owner ? full : hidden; },
+    close: () => Promise.resolve(),
+  };
+  type View = { tools: readonly { name: string }[]; call(name: string, args: Record<string, unknown>): Promise<{ text: string }> };
+  const mcpFor = (by: string | undefined, route: Record<string, unknown>): View =>
+    (e.daemon as unknown as { mcpFor(reg: unknown, by: string | undefined, records: unknown[], session: string, route: unknown): View })
+      .mcpFor(full, by, [], 'Kampanja', { sessionId: 'hands-10', ...route });
+  const app = (v: View): string[] => v.tools.map((t) => t.name).filter((n) => n.startsWith('mcp__app__')).sort();
+  const MEMBER = 'stvorio-user-0b5e';
+
+  // The owner, and a team member the app verified (Stvorio copilot-team-host.ts) in its own chat room.
+  assert.deepEqual(app(mcpFor('owner', { copilot: true })), ['mcp__app__generate_video', 'mcp__app__list_canvas'], 'owner');
+  const member = mcpFor(MEMBER, { copilot: true, appMember: true });
+  assert.deepEqual(app(member), ['mcp__app__generate_video', 'mcp__app__list_canvas'], 'verified member in the app chat');
+  assert.equal(member.tools.some((t) => t.name.startsWith('mcp__blender__')), false, 'the member gets nothing else of the owner\'s');
+  assert.equal((await member.call('mcp__app__generate_video', {})).text, 'ran:mcp__app__generate_video');
+  await assert.rejects(member.call('mcp__blender__render', {}), /unknown MCP tool/);
+
+  // Everyone else: no app tool, no door to the room, and a call to one does not run.
+  const others: readonly (readonly [string, string | undefined, Record<string, unknown>])[] = [
+    ['the same person in a room the app did not verify (not a member)', MEMBER, { copilot: true, appMember: false }],
+    ['nobody identifiable (not signed in) in a room', undefined, { copilot: true }],
+    ['nobody identifiable (not signed in) claiming membership outside the room', undefined, { copilot: false, appMember: true }],
+    ['someone who is not the owner in an ordinary session', 'colleague', { copilot: false }],
+  ];
+  for (const [who, by, route] of others) {
+    const v = mcpFor(by, route);
+    assert.deepEqual(app(v), [], who);
+    await assert.rejects(v.call('mcp__app__generate_video', {}), /unknown MCP tool/, who);
+  }
+  assert.deepEqual(ran, ['mcp__app__generate_video'], 'only the verified member\'s call reached the app');
 });

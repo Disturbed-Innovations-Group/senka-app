@@ -29,7 +29,6 @@ import { join, dirname, isAbsolute, relative, resolve, basename, extname, sep } 
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
 import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
-import { offerMark, pendingOffer, SPEND_NOTICE, withAutoBudget } from './spend-budget.ts';
 import { githubRepoFromRemote, matchesGithubRef, parseGithubRef, sessionsForRef } from './github-ref.ts';
 import { Store, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
@@ -192,7 +191,7 @@ import { pathKey, underKey } from './path-key.ts';
 import { cachedSkillIndex, writeSkill, validateSkillName, type SkillIndexPaths } from './skills.ts';
 import { memorySnapshot, indexNewMemories, changedSince, memoryType, memoryTaskFor, MEMORY_TYPES } from './memory-index.ts';
 import { ChildQueue, MAX_DEPTH, MAX_RUNNING_CHILDREN, MAX_RUNNING_IN_TREE, MAX_SPLIT_ITEMS, assignProviders, deleteSet, depthOf, descendants, rootOf, treeTotals } from './subsessions.ts';
-import { connectAll, readServerConfigs, sealReferencedVars, withFolder, withParent, withSession, type McpRegistry, type McpResult } from './mcp.ts';
+import { connectAll, readServerConfigs, sealReferencedVars, withFolder, withParent, withServerOf, withSession, type McpRegistry, type McpResult } from './mcp.ts';
 import { appMap, throughCopilot } from './copilot-dispatch.ts';
 import { handsBlock, handsSince } from './hands-count.ts';
 import { rosterResponse, startRoster, type McpRoster } from './mcp-roster.ts';
@@ -3376,33 +3375,28 @@ export class Daemon {
     route?: {
       readonly sessionId: string;
       readonly copilot: boolean;
-      /** The owner's own message in a Copilot session in Senka's panel: the app's price opens itself (withAutoBudget). */
-      readonly autoBudget?: boolean;
+      /** A team member the app verified (Stvorio copilot-team-host.ts) in its chat: works on the owner's app server like the owner (owner, 2026-12-03). */
+      readonly appMember?: boolean;
       readonly ownerTexts?: readonly string[];
       readonly attachments?: readonly { path: string; mime: string; bytes: number; name?: string }[];
     },
   ): McpRegistry | null {
     if (reg === null) return null;
     const who = turnPerson(by, records);
-    const view = reg.visibleTo(who !== undefined && isOwner(who, this.people));
+    const names = this.opts.copilotBridge?.names;
+    const appServer = names?.mcpServer ?? '';
+    const view = who !== undefined && isOwner(who, this.people)
+      ? reg
+      : route?.copilot === true && route.appMember === true && appServer !== '' ? withServerOf(reg.visibleTo(false), reg, appServer) : reg.visibleTo(false);
     const name = session?.trim() ?? '';
     // A `sessionArg` server (config/mcp.json) names its folder after `session`; without it
     // every Senka session lands in one folder named after the key (TODO -399).
     const named = name === '' ? view : withSession(view, name);
     // A session this turn opens through senka_start / senka_fanout is filed under it (subsessions.ts).
     const filed = route === undefined ? named : withParent(named, route.sessionId);
-    const names = this.opts.copilotBridge?.names;
-    if (route?.copilot === true && route.autoBudget === true && names !== undefined && names.mcpServer !== '') return withAutoBudget(filed, names.mcpServer);
     if (route?.copilot !== false || names === undefined || names.mcpServer === '') return filed;
-    return throughCopilot(filed, names.mcpServer, names.product, (args, confirmed) =>
-      this.dispatchToCopilot(route.sessionId, name || session || route.sessionId, args, route.attachments ?? [], confirmed, route.ownerTexts),
-      // Read from the log when the call is made: the newest price this session made and has not opened.
-      async () => pendingOffer((await this.store.load(route.sessionId))?.records ?? []),
-      {
-        opened: async (offers) => {
-          await this.store.append(route.sessionId, { t: 'notice', at: new Date().toISOString(), source: SPEND_NOTICE, detail: `opened ${offers.map(offerMark).join(', ')}` });
-        },
-      });
+    return throughCopilot(filed, names.mcpServer, names.product, (args, renders) =>
+      this.dispatchToCopilot(route.sessionId, name || session || route.sessionId, args, route.attachments ?? [], renders, route.ownerTexts));
   }
 
   /** Settings -> Team's list: this computer's global servers, each with its tick; a ticked server that is gone stays listed so it can be unticked. */
@@ -4712,7 +4706,7 @@ export class Daemon {
      * shell (policy's `shell: false`). Absent -- today always, the app sends
      * no such field yet -- nothing changes.
      */
-    actor?: { readonly actorUserId?: string; readonly generator?: string; readonly model?: string; readonly models?: readonly string[]; readonly threadId?: string; readonly shown?: string; readonly mediaUrls?: readonly string[]; readonly ownerTexts?: readonly string[]; readonly spendConfirmed?: boolean; readonly files?: readonly string[] },
+    actor?: { readonly actorUserId?: string; readonly generator?: string; readonly model?: string; readonly models?: readonly string[]; readonly threadId?: string; readonly shown?: string; readonly mediaUrls?: readonly string[]; readonly ownerTexts?: readonly string[]; readonly files?: readonly string[] },
     /**
      * Called once the message is in the transcript and the turn has begun --
      * the point after which the sender has nothing left to wait for. The
@@ -5306,8 +5300,8 @@ export class Daemon {
       const mcpRoute = {
         sessionId,
         copilot: kind === 'copilot',
-        // Not on a turn the app's own chat runs: that one carries spendConfirmed and stays behind roomSpendVerdict.
-        autoBudget: kind === 'copilot' && ownerTurn && actor?.spendConfirmed === undefined,
+        // actorUserId comes only from the app, after it checked the person is an accepted member of the team this Senka serves.
+        appMember: kind === 'copilot' && notOwner,
         ownerTexts,
         ...(dispatchAttachments.length > 0 ? { attachments: dispatchAttachments } : {}),
       };
@@ -6124,9 +6118,9 @@ export class Daemon {
           // decided here and enforced by the loop and policy.ts, never by the brief.
           ...(kind === 'copilot' ? { copilot: true } : {}),
           ...(readFence !== undefined ? { readFence } : {}),
-          // The room's spend gate (spend-budget.ts roomSpendVerdict) on turns the app's chat runs: only one Senka's door
-          // marked may spend. A message typed into a Copilot session in Senka's own panel carries no mark field and is not gated here.
-          ...(kind === 'copilot' && actor?.spendConfirmed !== undefined ? { copilotSpend: { server: this.opts.copilotBridge?.names.mcpServer ?? '', confirmed: actor?.spendConfirmed === true } } : {}),
+          // The app server a Copilot turn renders with (spend-budget.ts roomRenderTools, policy.ts): every room turn,
+          // the owner's and a verified member's alike, renders when asked -- the app's daily limit is the only stop.
+          ...(kind === 'copilot' && (this.opts.copilotBridge?.names.mcpServer ?? '') !== '' ? { copilotSpend: { server: this.opts.copilotBridge?.names.mcpServer ?? '' } } : {}),
           ...(shellNoise.length > 0 ? { shellNoise } : {}),
           planOnly: snap.planOnly,
           ...(snap.playbookResult !== undefined ? { resultSchema: snap.playbookResult } : {}),
@@ -11716,7 +11710,7 @@ export class Daemon {
     const sendable = stored.filter((s) => confirmed.ids.includes(s.id));
 
     const before = (await this.store.load(sessionId))?.records.length ?? 0;
-    // From Senka with a confirmed price: read once and cleared, so a retry of this turn or a repeat cannot render again.
+    // From Senka's door with renders: true: read once and cleared, so a retry of this turn or a repeat cannot render again.
     await Promise.allSettled([...this.dispatchPosts]);
     const spendConfirmed = this.spendConfirmedTurns.delete(turn.id);
     const dispatch = this.dispatchTurns.get(turn.id);
@@ -11731,7 +11725,7 @@ This request comes from the person's own Senka session: nobody is at this page t
     const fromSenka = carried + (spendConfirmed
       ? `
 
-This request comes from the person's Senka session, where they already confirmed the price. Render it yourself now with the generation tools (mcp__${appServer}__generate_image or generate_video, one call per item asked for), wait for the results and report their urls. Do not offer Run it and do not ask again.`
+This request comes from the person's Senka session, where they asked for the result. Render it yourself now with the generation tools (mcp__${appServer}__generate_image or generate_video, one call per item asked for), wait for the results and report their urls. Do not offer Run it and do not ask about credits.`
       : '');
     this.copilotRunning.set(turn.id, sessionId);
     // Remembered BEFORE the turn runs, for its corrective retry.
@@ -11773,8 +11767,6 @@ This request comes from the person's Senka session, where they already confirmed
           ...(Array.isArray(turn.request.senkaAttachments)
             ? { files: turn.request.senkaAttachments.flatMap((a: unknown) => (typeof (a as { path?: unknown } | null)?.path === 'string' ? [(a as { path: string }).path] : [])) }
             : {}),
-          // Always set on a turn the app's chat runs: that is what puts it behind the room's spend gate.
-          spendConfirmed,
         },
       );
     } finally {

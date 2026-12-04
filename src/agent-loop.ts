@@ -1909,9 +1909,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   // Playbook", and the word filter never offered the tool.
   // A Copilot room always has the app's image and video generators: measured 2026-11-18, the
   // word filter left generate_image out and the room answered "I have no tool that renders images".
-  // Whether a call may SPEND is policy's (spend-budget.ts roomSpendVerdict), not the offer's.
+  // Spending is limited by the app's daily total on its server, never by what is offered here.
   const roomRender = new Set(roomRenderTools(opts.ctx));
-  const namedMcp = mcpTools.filter((t) => t.name.startsWith('mcp__') && (opts.system.includes(t.name) || opts.task.includes(t.name) || roomRender.has(t.name) || /__(prepare_spend_budget|get_spend_budget|run_in_copilot)$/.test(t.name))).map((t) => t.name);
+  const namedMcp = mcpTools.filter((t) => t.name.startsWith('mcp__') && (opts.system.includes(t.name) || opts.task.includes(t.name) || roomRender.has(t.name) || /__run_in_copilot$/.test(t.name))).map((t) => t.name);
   // A Copilot room gets EVERY tool of the app it answers for, unfiltered (owner, 2026-11-22): the word
   // filter dropped edit_image from one turn and the room said it had no edit tool. The other servers are still filtered.
   // Named by the daemon, not read off the spend gate: a message typed into a Copilot session in Senka's

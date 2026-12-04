@@ -761,6 +761,24 @@ export function withParent(view: McpRegistry, sessionId: string): McpRegistry {
  * Pin app tools that take a project ID to the Copilot room's own folder, including
  * older generate schemas that rely on the bridge to supply it.
  */
+/**
+ * What `member` sees plus one server of `full` -- a team member's turn in the app's chat gets
+ * the owner's app server (owner, 2026-12-03) and still none of the owner's other servers.
+ */
+export function withServerOf(member: McpRegistry, full: McpRegistry, server: string): McpRegistry {
+  const seen = (): Set<string> => new Set(member.tools.map((t) => t.name));
+  const isServer = (name: string): boolean => full.tools.some((t) => t.name === name && t.server === server);
+  return {
+    get tools() { const own = seen(); return [...member.tools, ...full.tools.filter((t) => t.server === server && !own.has(t.name))]; },
+    get connected() { return [...new Set([...member.connected, ...full.connected.filter((n) => n === server)])]; },
+    get failed() { return [...member.failed.filter((f) => f.name !== server), ...full.failed.filter((f) => f.name === server)]; },
+    call: (toolName, args) => (isServer(toolName) ? full.call(toolName, args) : member.call(toolName, args)),
+    retryFailed: (o) => full.retryFailed(o),
+    visibleTo: (owner) => (owner ? full : withServerOf(member, full, server)),
+    close: () => full.close(),
+  };
+}
+
 export function withFolder(view: McpRegistry, server: string, projectId: string, mayReadOther?: (id: string) => boolean): McpRegistry {
   const fills = (toolName: string): boolean => {
     const t = view.tools.find((x) => x.name === toolName);
