@@ -241,6 +241,13 @@ test('a changed turn is warned in time to deliver and can record finished plan s
   assert.match(stepBudgetNote(60, 59, true), /Call `done` NOW with what you have and what is still open/);
 });
 
+test('a turn with visual work not yet shown is told at wrap-up to keep steps for the pictures (session 465f101a)', () => {
+  // 2026-12-03: web/app.js and app.css changed; the first word about showing it came as done's refusal on step 60, so the turn ended "exhausted".
+  const visual = stepBudgetNote(60, 54, true, false, true);
+  assert.match(visual, /WRAP-UP: .*screen.*browser_screenshot.*view_media.*publish_page.*`visual`/s);
+  assert.doesNotMatch(stepBudgetNote(60, 54, true), /browser_screenshot/, 'work nobody can see is told nothing');
+});
+
 test('a maxSteps-only run (a delegate) is told its budget and warned before the end too', async () => {
   const ctx = await workspace();
   const systems: string[] = [];

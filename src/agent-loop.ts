@@ -964,7 +964,7 @@ export function inheritedPlanNote(plan: Plan): string {
  * unfinished fix, and ended "exhausted" with no answer at all. The first part
  * stays the same every step (prompt cache); warnings join as the budget runs down.
  */
-export function stepBudgetNote(limit: number, used: number, wrote: boolean, approvedExecution = false): string {
+export function stepBudgetNote(limit: number, used: number, wrote: boolean, approvedExecution = false, unshown = false): string {
   const left = Math.max(0, limit - used);
   const lines = [
     '',
@@ -982,6 +982,8 @@ export function stepBudgetNote(limit: number, used: number, wrote: boolean, appr
   // Keep the warning stable across these steps so Codex can resume its live process.
   if (wrote && left > 2 && left <= 6) {
     lines.push('WRAP-UP: At most 6 steps left. Prioritize any remaining verification and delivery. If commit and merge submission are part of this task, complete them before calling `done`. Do not start a new part of the work now (a new dependency, module or tool): it cannot be finished and proved in these steps, so name it as still open in `done`. Update your plan as each step finishes.');
+    // Session 465f101a (2026-12-03): changed web/app.js, heard of the visual proof only as done's refusal on its last step.
+    if (unshown) lines.push('This turn changed a screen, a scene or a picture and has not shown it yet, and `done` is refused until it is: keep 3 of these steps for it -- browser_screenshot with `save` (or a render into your downloads folder), view_media on it, publish_page with `gallery` -- then `done` with `visual`.');
   }
   if (left === 2) {
     lines.push('LAST STEPS: 2 steps left, this one included. If finished steps are still marked open, use this step to update the whole plan and reserve the final step for `done`. Otherwise call `done` now with what you have and what is still open.');
@@ -1710,6 +1712,10 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     const dirs = dl.dirs !== undefined ? await dl.dirs() : [await dl.dir()];
     return visualVerdict(visualWork, input, dirs, runStartedMs);
   };
+  /** Visual work done and no page published yet: told at wrap-up (stepBudgetNote). Same conditions as judgeVisual's early return. */
+  const unshown = (): boolean =>
+    opts.pages !== undefined && opts.ctx.downloads !== undefined && opts.ctx.planOnly !== true && opts.ctx.copilot !== true &&
+    (visualWork.screen.size > 0 || visualWork.scene || visualWork.app) && visualWork.pages.length === 0;
   /** The report and open steps of a run that ended without showing its visual work: never a plain "done". */
   const visualEnd = (report: string): { visual?: VisualVerdict; report?: string; openSteps?: readonly string[] } => ({
     ...(visualNow.visual || visualNow.noChange !== undefined ? { visual: visualNow } : {}),
@@ -2056,9 +2062,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       opts.replyLang,
       opts.fullAnswer !== true,
     ) + (opts.stepBudget !== undefined
-      ? stepBudgetNote(opts.stepBudget.limit, opts.stepBudget.used, wroteFiles, approvedExecution)
+      ? stepBudgetNote(opts.stepBudget.limit, opts.stepBudget.used, wroteFiles, approvedExecution, unshown())
       : Number.isFinite(maxSteps)
-        ? stepBudgetNote(maxSteps, step, wroteFiles, approvedExecution) // delegates and other maxSteps-only runs
+        ? stepBudgetNote(maxSteps, step, wroteFiles, approvedExecution, unshown()) // delegates and other maxSteps-only runs
         : '');
     onLastSteps = (opts.stepBudget !== undefined ? opts.stepBudget.limit - opts.stepBudget.used : maxSteps - step) <= 2;
     stoppedForBudget = false;
