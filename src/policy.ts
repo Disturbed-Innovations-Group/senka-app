@@ -533,8 +533,13 @@ const GIT_FORBIDDEN: readonly { readonly re: RegExp; readonly why: string }[] = 
   // are the read-only commands the orchestrator itself uses to plan and to prove
   // (`merge-base --is-ancestor` IS the proof). The trailing `(?![-\w])` keeps
   // them out; the lookahead keeps conflict resolution available.
+  // Only as git's SUBCOMMAND (after `git` and its global options such as
+  // `-C path`, `-c k=v`, `--no-pager`): matched as a bare word it refused
+  // `git add src/session-merge.ts` and grep patterns on 2026-12-04. Options whose
+  // value is a separate word are named (a generic "option + word" would refuse
+  // `git --no-pager add merge`); a quoted subcommand is still the subcommand.
   {
-    re: /\b(merge|pull|rebase)(?![-\w])(?!\s+--(abort|continue|quit|skip)(?![-\w]))/,
+    re: /\bgit(?:\.exe)?(?:\s+(?:(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))\s+(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:=\S+)?))*\s+(["']?)(?:merge|pull|rebase)\1(?![-\w])(?!\s+--(abort|continue|quit|skip)(?![-\w]))/,
     // Naming the alternative matters: a refusal with no way forward makes a
     // model try to route around it, which is the behaviour this gate exists to
     // prevent. submit_merge hands the branch to the same orchestrator.

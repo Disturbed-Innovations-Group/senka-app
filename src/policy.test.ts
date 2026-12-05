@@ -51,6 +51,42 @@ test('raw merge is denied, but resolving one is not', () => {
   assert.equal(decide(sh('git merge-base --is-ancestor a b'), ctx).kind, 'allow');
 });
 
+test('merge is refused only as git\'s subcommand, never as a word in a file name or message (2026-12-04)', () => {
+  for (const cmd of [
+    'git merge feat/x',
+    'git  merge feat/x',
+    'git -C ../repo merge feat/x',
+    'git -C "C:\\a b\\repo" merge feat/x',
+    'git -c user.name=x merge feat/x',
+    'git --no-pager pull origin development',
+    'git status && git merge feat/x',
+    'git log -1; git rebase main',
+    'echo x | git pull',
+    'git.exe merge feat/x',
+    'git --work-tree ../repo merge feat/x',
+    'git --namespace ns pull',
+    'git --git-dir ../r/.g rebase main',
+    'git --super-prefix p/ merge feat/x',
+    'git --config-env user.name=X merge feat/x',
+    'git --attr-source HEAD merge feat/x',
+    'git "merge" feat/x',
+    "git 'merge' feat/x",
+  ]) {
+    assert.equal(decide(sh(cmd), ctx).kind, 'deny', cmd);
+  }
+  for (const cmd of [
+    'git add merge-notes.md',
+    'git add src/session-merge.ts src/session-merge.test.ts',
+    'cat merge.ts',
+    'git commit -m "merge fix"',
+    'git log --merges --oneline -5',
+    'git merge-tree --write-tree a b',
+    'git --no-pager add merge',
+  ]) {
+    assert.equal(decide(sh(cmd), ctx).kind, 'allow', cmd);
+  }
+});
+
 test('the merge refusal says submit_merge is for development only, never production', () => {
   // 2026-10-28: refused on a promotion to main, a model sent its main-built ship branch to submit_merge.
   const d = decide(sh('git merge ship/x'), ctx);
