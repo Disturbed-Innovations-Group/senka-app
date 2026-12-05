@@ -1735,6 +1735,8 @@ export function mount(root, host) {
             above Copilot, closed by default like it, with a coloured count of
             the ones not opened yet. A row continues the session here.
           -->
+          <div class="fo-rail-stops-host" data-stops-host></div>
+
           <div class="fo-rail-copilot" data-parked-segment hidden>
             <button type="button" class="fo-rail-section fo-rail-copilot-head" data-act="parked-toggle"
                     aria-expanded="false" title="Sessions you set aside; still open, just out of the way">
@@ -6917,6 +6919,7 @@ export function mount(root, host) {
     if (typeof updateResume === 'function') updateResume();
 
     if (state.workspaceMode === 'creative') {
+      $('[data-stops-host]')?.replaceChildren();
       renderAppCopilot(box, state.status?.copilotSessions ?? [], drawRow);
       return;
     }
@@ -6948,7 +6951,9 @@ export function mount(root, host) {
       wrap.className = 'fo-rail-stops-wrap';
       wrap._key = 'rail-stops';
       wrap.append(b);
-      box.append(wrap);
+      // Pinned under the list, above Parked (owner, 2026-12-05); the unit tests have no host and keep it in the box.
+      const stopsHost = $('[data-stops-host]');
+      if (!stopsHost) box.append(wrap);
       // Hover (or keyboard focus) on the bar opens the list: click a row to open it, x clears it, Clear all clears every one.
       const menu = document.createElement('div');
       menu.className = 'fo-rail-stops-menu';
@@ -6979,6 +6984,8 @@ export function mount(root, host) {
       all.onclick = () => { for (const x of stops) state.stopsCleared.add(clearKey(x)); saveCleared(); renderSessions(); };
       menu.append(all);
       wrap.append(menu);
+      // A poll that changes nothing keeps the hovered node.
+      if (stopsHost && stopsHost.firstChild?.outerHTML !== wrap.outerHTML) stopsHost.replaceChildren(wrap);
       // Pinned open once clicked or typed in, so the pointer slipping off the edge does not close it; Esc or a click outside does.
       if (state.stopsMenuPinned) wrap.classList?.add('fo-rail-stops-pinned');
       wrap.onpointerdown = () => { if (!state.stopsMenuPinned) { state.stopsMenuPinned = true; wrap.classList?.add('fo-rail-stops-pinned'); } };
@@ -6998,7 +7005,7 @@ export function mount(root, host) {
           w?.classList.remove('fo-rail-stops-pinned');
         }, true);
       }
-    } else state.stopsMenuPinned = false;
+    } else { state.stopsMenuPinned = false; $('[data-stops-host]')?.replaceChildren(); }
 
     const app = state.status && Array.isArray(state.status.copilotSessions) ? state.status.copilotSessions : null;
     if (app !== null) renderWorkingCopilot(box, app);

@@ -4875,9 +4875,11 @@ button.fo-resume.fo-state:focus-visible {
 .fo-row-ask-bad { background: var(--fo-bad); border-color: var(--fo-bad); color: #fff; }
 .fo-row-ask-calm { background: transparent; color: var(--fo-warn); }
 /* How many sessions stopped and wait on the owner, on top of the rail whatever is filtered or folded. */
-.fo-rail-stops-wrap { margin: 0 0 6px; }
-.fo-rail-stops { display: block; width: 100%; margin: 0; padding: 6px 10px; border: 0; border-radius: 8px; background: var(--fo-warn); color: #111; font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
-.fo-rail-stops-menu { display: none; margin: 0; padding: 4px; border-radius: 8px; background: var(--fo-panel, #222); border: 1px solid var(--fo-line, #444); max-height: 50vh; overflow-y: auto; }
+.fo-rail-stops-host { padding: 0 8px; }
+.fo-rail-stops-wrap { position: relative; margin: 0; }
+.fo-rail-stops { display: block; width: 100%; margin: 0; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fo-warn); font: inherit; font-size: 12px; font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; opacity: .85; }
+.fo-rail-stops:hover { opacity: 1; background: rgba(255,255,255,.06); }
+.fo-rail-stops-menu { display: none; position: absolute; left: 0; right: 0; bottom: 100%; z-index: 20; margin: 0 0 2px; padding: 4px; border-radius: 8px; background: var(--fo-panel, #222); border: 1px solid var(--fo-line, #444); max-height: 50vh; overflow-y: auto; }
 /* Hover on the wrapper, which has no gap inside: bar and menu touch. */
 .fo-rail-stops-wrap:hover .fo-rail-stops-menu, .fo-rail-stops-wrap:focus-within .fo-rail-stops-menu { display: block; }
 .fo-rail-stops-item { display: flex; align-items: center; gap: 4px; }
