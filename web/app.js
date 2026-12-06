@@ -12356,7 +12356,8 @@ export function mount(root, host) {
       offered.push([tr('Open session page', 'Otvori stranicu sesije'), () => void openPlanDoc(false)]);
     }
     if (typeof o.plan === 'string' && o.plan.trim() !== '') offered.push([tr('Open Plan page', 'Otvori stranicu Plan'), () => void openPlanPage()]);
-    if (offered.length === 0) return;
+    const hasPlan = typeof o.plan === 'string' && o.plan.trim() !== '';
+    if (offered.length === 0 && !hasPlan) return;
     const row = document.createElement('div');
     row.className = 'fo-answer-pages';
     for (const [label, open] of offered) {
@@ -12368,6 +12369,25 @@ export function mount(root, host) {
       row.append(b);
     }
     box.append(row);
+    // Every plan answer ends with a one-tap "Run plan" (owner, 2026-12-05):
+    // no need to type it. Goes stale like any offer once the owner speaks.
+    if (hasPlan && box.querySelector('[data-action-btn]') === null) {
+      const run = document.createElement('div');
+      run.className = 'fo-actions';
+      const rb = document.createElement('button');
+      rb.type = 'button';
+      rb.className = 'fo-btn fo-action';
+      rb.dataset['actionBtn'] = '';
+      rb.textContent = tr('Run plan', 'Pokreni plan');
+      rb.onclick = () => {
+        rb.disabled = true;
+        rb.textContent = tr('Sent', 'Poslato');
+        input.value = 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.';
+        void send();
+      };
+      run.append(rb);
+      box.append(run);
+    }
   }
 
   /**

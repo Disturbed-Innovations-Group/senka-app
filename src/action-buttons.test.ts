@@ -9,17 +9,22 @@ import { sessionDocParts } from './plan-doc.ts';
 
 type Fn = (t: unknown) => { text: string; buttons: { label: string; send: string }[] };
 
-async function load(): Promise<Fn> {
-  const src = await readFile(join(process.cwd(), 'web', 'app.js'), 'utf8');
-  const head = src.indexOf('\nfunction actionButtons(');
-  assert.notEqual(head, -1);
+const app = (): Promise<string> => readFile(join(process.cwd(), 'web', 'app.js'), 'utf8');
+
+/** The source of one function of web/app.js, by its name. */
+function lift(src: string, name: string): string {
+  const head = src.indexOf(`function ${name}(`);
+  assert.notEqual(head, -1, `${name}() is no longer in web/app.js`);
   let depth = 0;
-  let end = head;
   for (let i = src.indexOf('{', head); i < src.length; i++) {
     if (src[i] === '{') depth++;
-    if (src[i] === '}' && --depth === 0) { end = i + 1; break; }
+    if (src[i] === '}' && --depth === 0) return src.slice(head, i + 1);
   }
-  return new Function(`${src.slice(head, end)}\nreturn actionButtons;`)() as Fn;
+  throw new Error(`${name}() has unbalanced braces`);
+}
+
+async function load(): Promise<Fn> {
+  return new Function(`${lift(await app(), 'actionButtons')}\nreturn actionButtons;`)() as Fn;
 }
 
 const mark = (l: string, s: string) => `<!-- senka:action ${JSON.stringify({ label: l, send: s })} -->`;
@@ -52,4 +57,91 @@ test('the Report and Plan pages never carry a marker', () => {
   ] as never);
   assert.ok(parts.report !== null && parts.report.includes('Uradi B.'));
   assert.ok(!JSON.stringify(parts).includes('senka:action'));
+});
+
+// ------------------------------------------------- "Pokreni plan" under every plan
+
+/** Enough DOM for appendSessionPages(): a tree, datasets, and the one selector it asks. */
+class El {
+  className = '';
+  type = '';
+  textContent = '';
+  disabled = false;
+  dataset: Record<string, string> = {};
+  children: El[] = [];
+  onclick: (() => void) | null = null;
+  append(...c: El[]) {
+    this.children.push(...c);
+  }
+  /** Every `[data-action-btn]` under this element, in order. */
+  offers(): El[] {
+    return this.children.flatMap((c) => [...('actionBtn' in c.dataset ? [c] : []), ...c.offers()]);
+  }
+  querySelector(sel: string): El | null {
+    assert.equal(sel, '[data-action-btn]');
+    return this.offers()[0] ?? null;
+  }
+  /** As a browser: a disabled button takes no click. */
+  click() {
+    if (!this.disabled) this.onclick?.();
+  }
+}
+
+/** appendSessionPages() out of web/app.js, with the page's composer stood in for. */
+async function sessionPages() {
+  const src = await app();
+  const sent: string[] = [];
+  const input = { value: '' };
+  const draw = new Function(
+    'document', 'tr', 'input', 'send', 'openPlanDoc', 'openPlanPage',
+    `${lift(src, 'appendSessionPages')}\nreturn appendSessionPages;`,
+  )({ createElement: () => new El() }, (_en: string, sr: string) => sr, input, () => void sent.push(input.value), () => {}, () => {}) as (
+    box: El,
+    outcome: { report?: string; plan?: string },
+  ) => void;
+  return { src, sent, draw };
+}
+
+test('a plan the model wrote no button for still ends with "Pokreni plan", and one tap sends it once (owner, 2026-12-05)', async () => {
+  const { src, sent, draw } = await sessionPages();
+  // The case that showed no button: the plan is in done's `plan`, the report carries no senka:action marker.
+  const box = new El();
+  draw(box, { report: 'Plan je ispod i na stranici Plan.', plan: '1. **Faza 1** — raspored.' });
+  const offers = box.offers();
+  assert.deepEqual(offers.map((b) => b.textContent), ['Pokreni plan']);
+  offers[0]!.click();
+  offers[0]!.click();
+  assert.deepEqual(sent, ['Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.'], 'a second tap sends nothing');
+  assert.equal(offers[0]!.disabled, true);
+  // Drawn by the one function both the live answer and a reopened session call.
+  assert.match(src, /appendSessionPages\(el, e\);/, 'the live answer');
+  assert.match(src, /appendSessionPages\(box, r\);/, 'a reopened session');
+  // And it goes stale like every offer once the owner speaks.
+  assert.ok(src.includes("if (kind === 'user') for (const o of log.querySelectorAll('[data-action-btn]')) o.disabled = true;"));
+  assert.match(answerShapeInstruction('sr'), /Senka itself draws a "Run plan" button under every plan, so never write one yourself/);
+});
+
+test('a plan whose answer already has the model\'s own button keeps that one alone', async () => {
+  const { draw } = await sessionPages();
+  const box = new El();
+  const own = new El();
+  own.dataset['actionBtn'] = '';
+  own.textContent = 'Uradi plan';
+  box.append(own);
+  draw(box, { report: 'Plan je ispod.', plan: '1. Faza 1' });
+  assert.deepEqual(box.offers().map((b) => b.textContent), ['Uradi plan']);
+});
+
+test('an answer that is not a plan gets no "Pokreni plan"', async () => {
+  const { draw } = await sessionPages();
+  for (const outcome of [{ report: 'Gotovo.' }, { report: 'Gotovo.', plan: '  ' }]) {
+    const box = new El();
+    draw(box, outcome);
+    assert.equal(box.children.length, 0, 'nothing is drawn under it');
+  }
+  // Its session-page button is as before, and no plan button beside it.
+  const box = new El();
+  draw(box, { report: '5. **Šta sledi:** Ništa.\n\nDokazi su na stranici sesije.' });
+  assert.deepEqual(box.children.flatMap((r) => r.children.map((b) => b.textContent)), ['Otvori stranicu sesije']);
+  assert.equal(box.offers().length, 0);
 });
