@@ -112,6 +112,32 @@ test('a step-capped turn whose last proof found no room in the check budget does
   assert.match(real.report, /The last proof FAILED\./, 'a real failure beside it is still a failure');
 });
 
+test('a done gate proof that found no room is not "fix this" and the unchanged done again is not a repeat (session 32c78d01)', async () => {
+  // 2026-12-05: eight proofs waited ~19 min each and ran nothing; the worker was told
+  // "Fix this and call done again", did exactly that, and was ended as "asked for the same thing 5 times".
+  const dir = await mkdtemp(join(tmpdir(), 'senka-proof-'));
+  await writeFile(
+    join(dir, 'probe.js'),
+    "console.log(`check-budget: waiting for 8 of 8 thread(s) -- behind pid ${process.pid}. Max 1137 s.\\nFAIL  no room in the check budget (nothing ran on this computer)\\n\\nPROOF FAIL\\n  - no room in this computer's check budget within the wait -- other checks hold it. Nothing ran on this computer, so this says nothing about the code; call done again when they end`);\nprocess.exit(1);\n",
+    'utf8',
+  );
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'probe', scripts: { proof: 'node probe.js' } }), 'utf8');
+  const told: string[] = [];
+  const out = await runAgentLoop({
+    provider: alwaysDone(),
+    ctx: { workDir: dir, scope: [] },
+    system: 's',
+    task: 'do it',
+    proveBeforeDone: true,
+    onEvent: (e: LoopEvent) => { if (e.type === 'result' && e.full !== undefined) told.push(e.full); },
+  });
+
+  assert.equal(out.status, 'failed');
+  assert.doesNotMatch(out.report, /same thing/);
+  assert.match(out.report, /could not run 3 times in a row: no room in this computer's check budget/);
+  assert.ok(told.length > 0 && told.every((t) => /^PROOF DID NOT RUN/.test(t) && !/Fix this/.test(t)), told.join('\n---\n'));
+});
+
 test('a model that repeats the SAME failing proof is not left running', async () => {
   /**
    * The one genuine endless loop this system has, measured 2026-09-22.

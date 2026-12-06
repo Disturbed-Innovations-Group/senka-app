@@ -1458,6 +1458,15 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
    */
   let lastProofFailure: string | null = null;
   let repeatedProofFailures = 0;
+  /**
+   * `done` gate proofs in a row that found no room in the check budget (proofFoundNoRoom):
+   * nothing ran, so the worker's unchanged `done` again is waiting for the computer, not
+   * circling (session 32c78d01, 2026-12-05: ended as "asked for the same thing" after 8
+   * proofs of ~19 min that never started). Own bound, ended as what it is.
+   */
+  let noRoomProofs = 0;
+  let doneFoundNoRoom = false;
+  const NO_ROOM_LIMIT = 3;
 
   /**
    * The last step's tool calls, and how many times they have repeated exactly.
@@ -2435,6 +2444,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           usage: tally,
         };
       }
+    } else if (signature === lastCallSignature && doneFoundNoRoom) {
+      // The same `done` after a proof that ran nothing: bounded by NO_ROOM_LIMIT at the gate.
+      liveWaits = 0;
     } else if (signature === lastCallSignature) {
       repeatedCalls++;
       liveWaits = 0;
@@ -2456,6 +2468,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         usage: tally,
       };
     }
+    doneFoundNoRoom = false;
 
     // Consecutive `delegate` calls of this step run concurrently (see the
     // delegate branch); keyed by call id and awaited in order, so results keep
@@ -3624,6 +3637,28 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             : await gateProof(proofRoot.dir);
         proved = verdict;
 
+        if (verdict.kind === 'fail' && proofFoundNoRoom(verdict)) {
+          // Ran nothing: not a failed run (stall), not a repeat -- the computer was busy.
+          const msg = proofMessage(verdict);
+          emit({ type: 'result', provider: opts.provider.id, detail: msg.slice(0, 300), callId: call.id, ok: false, full: msg });
+          messages.push({ role: 'tool', content: msg, toolCallId: call.id });
+          noRoomProofs++;
+          doneFoundNoRoom = true;
+          if (noRoomProofs >= NO_ROOM_LIMIT) {
+            return {
+              status: 'failed',
+              report:
+                `The proof could not run ${noRoomProofs} times in a row: no room in this computer's check budget -- other checks held it. ` +
+                `Nothing ran, so the work is not checked yet (not failed); continue when the computer is less busy.`,
+              proof: verdict,
+              messages,
+              steps: step + 1,
+              usage: tally,
+            };
+          }
+          continue;
+        }
+        noRoomProofs = 0;
         if (verdict.kind === 'fail') {
           const msg = proofMessage(verdict);
           // The most authoritative proof in the loop: it counts toward "failed

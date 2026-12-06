@@ -322,6 +322,15 @@ export function proofMessage(r: ProofResult): string {
       if (r.reused === true) return 'PROOF PASSED (not re-run: the full proof you ran in this turn already proves this exact tree). You may finish.';
       return `PROOF PASSED (${r.command}, ${Math.round(r.ms / 1000)}s). You may finish.`;
     case 'fail':
+      // Nothing ran (session 32c78d01, 2026-12-05): "Fix this" sent the worker to resubmit unchanged until the repeat guard ended it.
+      if (proofFoundNoRoom(r)) {
+        return [
+          "PROOF DID NOT RUN: no room in this computer's check budget -- other checks hold it.",
+          'This says nothing about your code: change nothing for it. Call done again with the same report and the proof is tried again.',
+          '',
+          r.output.trim(),
+        ].join('\n');
+      }
       return [
         `PROOF FAILED: ${r.command} exited ${r.exitCode}.`,
         'You are NOT done. Fix this and call done again -- the proof runs every time.',
