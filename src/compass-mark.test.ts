@@ -22,15 +22,18 @@ import { join } from 'node:path';
 const app = async () => (await readFile(join(process.cwd(), 'web', 'app.js'), 'utf8')).replace(/\r\n/g, '\n');
 const css = async () => (await readFile(join(process.cwd(), 'web', 'app.css'), 'utf8')).replace(/\r\n/g, '\n');
 
-test('no compass is put in the log under an answer any more', async () => {
+// Owner, 2026-12-05 (session templates): the compass is back under the answer,
+// folded to its route strip, and opens with a click.
+test('the compass sits under the answer, folded to its route strip', async () => {
   const src = await app();
-  assert.doesNotMatch(src, /fo-compass-inline/, 'the inline copy is gone');
+  assert.doesNotMatch(src, /fo-compass-inline/, 'the old inline copy is gone');
   const fn = src.slice(src.indexOf('function answerCompass('));
   const body = fn.slice(0, fn.indexOf('\n  }\n'));
-  assert.match(body, /const box = turnCompass\(e\);/, 'it still draws the compass (turnCompass places it behind the mark)');
-  assert.doesNotMatch(body, /\.append\(/, 'and appends nothing to the answer');
+  assert.match(body, /const box = turnCompass\(e\);/, 'it draws the compass');
+  assert.match(body, /document\.createElement\('details'\)/, 'inside a fold the owner opens with a click');
+  assert.match(body, /flow\.append\(sum, box\);\s*el\.append\(flow\);/, 'the rows go inside the fold, the fold under the answer');
   const turn = src.slice(src.indexOf('function turnCompass('), src.indexOf('async function reviewDiff('));
-  assert.match(turn, /placeCompass\(box\);/, 'its one home is the bar mark');
+  assert.doesNotMatch(turn, /placeCompass\(box\);/, 'no second copy behind the bar mark');
 });
 
 test('the bar mark is a compass glyph, not the flag', async () => {

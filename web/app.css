@@ -5464,3 +5464,79 @@ button.fo-resume.fo-state:focus-visible {
 /* A conversation copy (docs/PLAN-grananje-razgovora.md): its second row in the rewind menu, and the line saying where it starts. */
 .fo-rewind-copy { padding-left: 22px; opacity: .85; }
 .fo-copied { border-left: 3px solid var(--fo-line-strong); padding-left: 8px; white-space: pre-wrap; }
+
+/* ------------------------------------------------ session templates (owner, 2026-12-05)
+   One frame for every answer: a tone bar on the left, a header (who · status)
+   with a state chip that says it in a word, the body, and strips for media,
+   decisions and the route. The tone and chip come from renderOutcome
+   (outcomeChip); the plan card wears the same frame. */
+.fo-log > .fo-outcome, .fo-plan-card {
+  --fo-tone: var(--fo-faint);
+  position: relative;
+  background: var(--fo-panel); border-radius: var(--fo-r);
+  box-shadow: inset 3px 0 0 var(--fo-tone);
+  padding: 14px 18px 16px 20px;
+}
+.fo-log > .fo-outcome[data-tone="ok"] { --fo-tone: var(--fo-ok); }
+.fo-log > .fo-outcome[data-tone="warn"], .fo-plan-card { --fo-tone: var(--fo-warn); }
+.fo-log > .fo-outcome[data-tone="bad"] { --fo-tone: var(--fo-bad); }
+.fo-plan-card { box-shadow: inset 3px 0 0 var(--fo-accent); }
+.fo-log > .fo-outcome[data-chip]::after, .fo-plan-card[data-chip]::after {
+  content: attr(data-chip);
+  position: absolute; top: 12px; right: 14px;
+  font: 600 11px/1 var(--fo-sans); letter-spacing: .04em; text-transform: uppercase;
+  padding: 5px 9px; border-radius: 999px;
+  color: var(--fo-tone); background: color-mix(in srgb, var(--fo-tone) 13%, transparent);
+}
+.fo-log > .fo-outcome[data-chip] > .fo-who, .fo-log > .fo-outcome[data-chip] > .fo-name,
+.fo-plan-card[data-chip] > .fo-plan-card-head { padding-right: 170px; }
+.fo-log > .fo-outcome > .fo-who { text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
+/* Strips inside the frame: media, pages, the route -- each set apart by a hairline. */
+.fo-log > .fo-outcome > .fo-gallery, .fo-log > .fo-outcome > .fo-answer-pages {
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--fo-line);
+}
+.fo-log > .fo-outcome > .fo-gallery > .fo-gallery-head {
+  font: 600 11px/1.2 var(--fo-sans); letter-spacing: .07em; text-transform: uppercase; color: var(--fo-faint);
+}
+/* The decision strip: every button of the answer sits in a tinted band, never loose under the text. */
+.fo-log > .fo-outcome > .fo-actions, .fo-plan-card-actions {
+  margin-top: 12px; padding: 9px 10px; border-radius: var(--fo-r-sm); background: var(--fo-s2);
+}
+.fo-log > .fo-outcome > .fo-actions + .fo-actions { margin-top: 6px; }
+/* The route strip: the compass folded to branch -> development -> main -> live; a click opens its rows. */
+.fo-flow { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--fo-line); }
+.fo-flow-sum { list-style: none; display: flex; align-items: center; gap: 16px; cursor: pointer; border-radius: var(--fo-r-sm); }
+.fo-flow-sum::-webkit-details-marker { display: none; }
+.fo-flow-sum::after { content: "\25B8"; margin-left: auto; color: var(--fo-faint); }
+.fo-flow[open] > .fo-flow-sum::after { content: "\25BE"; }
+.fo-flow-sum:focus-visible { outline: 2px solid var(--fo-accent); outline-offset: 3px; }
+.fo-flow-kicker { flex: none; font: 600 11px/1 var(--fo-sans); letter-spacing: .07em; text-transform: uppercase; color: var(--fo-faint); }
+.fo-flow-path { display: flex; flex: 1; max-width: 480px; margin: 0; padding: 0; list-style: none; }
+.fo-flow-path li { flex: 1; position: relative; padding-top: 17px; font-size: 11.5px; line-height: 1.2; color: var(--fo-faint); }
+.fo-flow-path li::before { content: ""; position: absolute; top: 5px; left: 0; right: 0; height: 2px; background: var(--fo-s4); }
+.fo-flow-path li:last-child::before { right: calc(100% - 6px); }
+.fo-flow-path li::after { content: ""; position: absolute; top: 0; left: 0; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--fo-s4); background: var(--fo-panel); }
+.fo-flow-path li[data-s="done"] { color: var(--fo-ink); }
+.fo-flow-path li[data-s="done"]::before { background: var(--fo-ok); }
+.fo-flow-path li[data-s="done"]::after { background: var(--fo-ok); border-color: var(--fo-ok); }
+.fo-flow-path li[data-s="now"] { color: var(--fo-ink); font-weight: 600; }
+.fo-flow-path li[data-s="now"]::after { background: var(--fo-accent); border-color: var(--fo-accent); box-shadow: 0 0 0 3px var(--fo-accent-soft); }
+.fo-flow-path li[data-s="wait"] { color: var(--fo-warn); }
+.fo-flow-path li[data-s="wait"]::after { border-color: var(--fo-warn); }
+.fo-flow > .fo-compass { margin-top: 10px; background: var(--fo-s2); }
+/* Older answers fold to their header and first lines (FOLD_OLDER_TURNS); a click opens them. */
+.fo-log > .fo-outcome[data-fold] > .fo-who { cursor: pointer; }
+.fo-log > .fo-outcome[data-fold] > .fo-who::before { content: "\25BE  "; }
+.fo-log > .fo-outcome[data-fold="closed"] > .fo-who::before { content: "\25B8  "; }
+.fo-log > .fo-outcome[data-fold] > .fo-who:focus-visible { outline: 2px solid var(--fo-accent); outline-offset: 2px; }
+.fo-log > .fo-outcome[data-fold="closed"] { padding-bottom: 10px; }
+.fo-log > .fo-outcome[data-fold="closed"] > :not(.fo-name):not(.fo-who):not(.fo-bubble) { display: none; }
+.fo-log > .fo-outcome[data-fold="closed"] > .fo-bubble {
+  max-height: 3.3em; overflow: hidden; cursor: pointer;
+  -webkit-mask-image: linear-gradient(#000 35%, transparent); mask-image: linear-gradient(#000 35%, transparent);
+}
+@media (max-width: 560px) {
+  .fo-log > .fo-outcome[data-chip]::after, .fo-plan-card[data-chip]::after { top: 10px; right: 10px; padding: 4px 7px; font-size: 10px; }
+  .fo-log > .fo-outcome[data-chip] > .fo-who, .fo-log > .fo-outcome[data-chip] > .fo-name, .fo-plan-card[data-chip] > .fo-plan-card-head { padding-right: 120px; }
+  .fo-flow-sum { flex-wrap: wrap; gap: 8px; }
+}

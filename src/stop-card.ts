@@ -134,7 +134,7 @@ export function approvalCard(reason: string, exact: string, intent: string, lang
     // whether `TRUNCATE users` is in the command or only a word in a search.
     why: hit === null ? e.why : lang === 'en' ? `The command contains “${hit}”. ${e.why}` : `U komandi stoji „${hit}”. ${e.why}`,
     where: intent === NO_INTENT && lang === 'en' ? NO_INTENT_EN : intent,
-    ask: lang === 'en' ? 'Press “Approve” if it is fine, or “No, find another way”.' : 'Pritisni „Odobri” ako je u redu, ili „Ne, nađi drugi put”.',
+    ask: lang === 'en' ? 'Press “Approve” if it is fine; if not, write what to do instead.' : 'Pritisni „Odobri” ako je u redu; ako nije, napiši šta da radi umesto toga.',
     ifYes: e.ifYes,
     ifNo: e.ifNo,
     exact: clip(exact, 2000),

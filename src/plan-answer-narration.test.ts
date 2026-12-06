@@ -52,6 +52,7 @@ test('a short requested plan stays the final answer without earlier diagnostic n
     const appendMedia = () => {};
     const appendSessionPages = () => {};
     const answerCompass = () => {};
+    const paintChip = () => {};
     ${functionSource('withPlan')}
     ${functionSource('drawAnswer')}
     ${functionSource('renderOutcome')}

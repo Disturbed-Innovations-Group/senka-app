@@ -180,6 +180,50 @@ function enCount(n, one, many) {
  * app.css by its key (.fo-compass-row[data-key]): the owner asked for them in
  * colour, each its own, so a row is found at a glance (2026-10-08).
  */
+/**
+ * Session templates (owner, 2026-12-05). Older answers fold to their header
+ * when a new question starts -- Senka's choice, asked to decide; false keeps
+ * every answer open as before.
+ */
+const FOLD_OLDER_TURNS = true;
+
+/**
+ * The state chip in an answer's header, as [tone, English, Serbian]: what the
+ * old label said in small print ("· proven", "· NOT verified", "· 2 plan
+ * steps open"), said as a word. Pure, so a test can walk it.
+ */
+function outcomeChip(e, asked) {
+  const open = Array.isArray(e?.openSteps) ? e.openSteps.length : 0;
+  // A live outcome carries {kind}; a stored record the bare word.
+  const proof = e?.proof?.kind ?? e?.proof;
+  // Escaped: the Serbian half goes through tr() at the caller (team-ui.test.ts language guard).
+  if (asked || e?.pending) return ['warn', 'Waiting for you', '\u010Ceka tebe'];
+  if (e?.status === 'done') {
+    if (e?.proposal) return ['warn', 'Review', 'Pregledaj'];
+    if (open > 0) return ['warn', `${open} open`, `${open} otvoreno`];
+    if (proof === 'pass') return ['ok', 'Done · proven', 'Gotovo · dokazano'];
+    if (proof === 'unavailable') return ['warn', 'Not verified', 'Nije provereno'];
+    return ['ok', 'Done', 'Gotovo'];
+  }
+  if (['accepted', 'merge-landed'].includes(e?.status)) return ['ok', 'Done', 'Gotovo'];
+  if (['failed', 'interrupted', 'all_unavailable', 'no_eligible_worker', 'merge-failed', 'production-unconfirmed', 'rejected'].includes(e?.status)) {
+    return ['bad', 'Failed', 'Nije uspelo'];
+  }
+  return ['warn', 'Stopped', 'Stalo'];
+}
+
+/**
+ * The route strip's stops, from branchVerdict's `path` ({at, warn} or null):
+ * reached stops are done, the last reached is now, uncommitted work waits on
+ * the branch. Null (not measured) paints nothing rather than guess.
+ */
+function paintFlowPath(list, p) {
+  const stops = [...list.children];
+  for (const [i, li] of stops.entries()) {
+    li.dataset['s'] = p === null ? '' : i < p.at ? 'done' : i === p.at ? 'now' : i === 0 && p.warn ? 'wait' : '';
+  }
+}
+
 const COMPASS_ROWS = {
   WHERE: ['WHERE', '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>'],
   TURN: ['THIS TURN', '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'],
@@ -421,6 +465,14 @@ function branchVerdict(info, ctx) {
       if (stuck && !onTarget) open.push(lastMerge.state === 'failed' ? `merge into ${target} failed` : `merge into ${target} is waiting for you`);
       const measured = dirty !== null && (onTarget || ahead !== null);
       state = {
+        // The route strip under the answer (owner, 2026-12-05): the last stop
+        // reached on branch -> development -> main -> live, -1 when nothing is
+        // committed yet. Live is never claimed: git sees the branch, not the site.
+        path: !measured ? null
+          : dirty > 0 ? { at: -1, warn: true }
+            : onTarget ? { at: 1, warn: false }
+              : ahead > 0 ? { at: 0, warn: false }
+                : { at: shipped ? 2 : 1, warn: false },
         where: [folder === null ? head : `${head} · ${folder}`, `${saved}, ${landed}`],
         open: open.length > 0
           ? { text: open.join(' · '), warn: true }
@@ -3779,6 +3831,32 @@ export function mount(root, host) {
   }
 
   /**
+   * Older answers show only their header and first lines; a click opens any of
+   * them again (owner, 2026-12-05, left to Senka: "kako misliš da je
+   * najbolje"). Nothing is removed, only hidden by CSS ([data-fold]). An answer
+   * whose approval still waits stays open: its button must not be buried.
+   */
+  function foldOlderTurns(target) {
+    for (const el of target.querySelectorAll(':scope > .fo-outcome:not([data-fold])')) {
+      if (el.querySelector('[data-approval] button:not(:disabled)') !== null) continue;
+      el.dataset['fold'] = 'closed';
+      const head = el.querySelector(':scope > .fo-who');
+      if (head === null) continue;
+      head.tabIndex = 0;
+      head.setAttribute('role', 'button');
+      head.setAttribute('aria-expanded', 'false');
+      const toggle = () => {
+        el.dataset['fold'] = el.dataset['fold'] === 'closed' ? 'open' : 'closed';
+        head.setAttribute('aria-expanded', String(el.dataset['fold'] === 'open'));
+      };
+      head.onclick = toggle;
+      head.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); } };
+      // A closed answer opens with a click anywhere on what still shows.
+      el.querySelector(':scope > .fo-bubble')?.addEventListener('click', () => { if (el.dataset['fold'] === 'closed') toggle(); });
+    }
+  }
+
+  /**
    * The work card of the task in progress in `target`, or null.
    *
    * Walks back from the end over what a task writes between its tool steps --
@@ -3817,7 +3895,7 @@ export function mount(root, host) {
         const words = n.querySelector('.fo-bubble');
         if (words !== null) clampIfTall(words, words.textContent);
         // An old answer's compass belongs to the answer that replaces it.
-        for (const c of n.querySelectorAll('.fo-compass')) c.remove();
+        for (const c of n.querySelectorAll('.fo-flow, .fo-compass')) c.remove();
         body.append(n);
       }
       n = next;
@@ -4048,6 +4126,8 @@ export function mount(root, host) {
       // the same test as clearPlans. A message sent while the supervisor
       // reads joins the running turn: the head keeps saying REVIEW (soft).
       if (typeof phaseStart === 'function') phaseStart(typeof phaseReviewing === 'function' && phaseReviewing());
+      // Older answers fold to their header the moment a new question starts.
+      if (typeof foldOlderTurns === 'function' && FOLD_OLDER_TURNS) foldOlderTurns(target);
     }
 
     let acts = [];
@@ -4887,27 +4967,6 @@ export function mount(root, host) {
    * here any more: nothing is put in the log, and the message that asked for
    * this task has already cleared it.
    */
-  /**
-   * The compass behind the compass mark in the branch bar, not in the log.
-   *
-   * The same element turnCompass() builds; only its home changed. In the log
-   * it stood permanently under every answer -- measured under the newest one,
-   * it repeated what the bar above and the chat already said, and the owner
-   * asked for that panel to be reachable, not resident (2026-09-25).
-   *
-   * The newest turn owns the mark (replaceChildren, not append), so a
-   * replayed session ends holding the compass of the answer on screen rather
-   * than a stack of every one it ever drew.
-   */
-  function placeCompass(el) {
-    const hold = root.querySelector('[data-compass-hold]');
-    const mark = root.querySelector('[data-act="compass-info"]');
-    if (hold === null || mark === null) return;
-    hold.replaceChildren(el);
-    hold.hidden = false;
-    mark.hidden = false;
-  }
-
   /**
    * The mark belongs to one session.
    *
@@ -9520,6 +9579,7 @@ export function mount(root, host) {
         const waiting = pendingOf.get(r);
         const pending = waiting !== undefined && !granted.has(waiting.fingerprint) ? waiting : null;
         if (pending !== null) box.append(approvalActions(pending));
+        paintChip(box, pending === null ? r : { ...r, pending });
         // Only while it is still the last word: once the owner accepted or
         // sent something after it, the choice has been made.
         if (r.status === 'rejected') closeSentBack();
@@ -11251,7 +11311,9 @@ export function mount(root, host) {
     card.setAttribute('aria-label', 'Proposed plan');
     const head = document.createElement('div');
     head.className = 'fo-plan-card-head';
-    head.textContent = 'Plan · ' + steps.length + (steps.length === 1 ? ' step' : ' steps');
+    head.textContent = tr(`Plan · ${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`, `Plan · ${steps.length} ${steps.length === 1 ? 'korak' : 'koraka'}`);
+    // The template's header chip: a proposed plan waits for the owner.
+    card.dataset['chip'] = tr('Waiting for approval', 'Čeka odobrenje');
     const list = document.createElement('ol');
     list.className = 'fo-plan-card-list';
     for (const s of steps) {
@@ -11273,12 +11335,12 @@ export function mount(root, host) {
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'fo-side-link';
-    open.textContent = 'Open plan';
+    open.textContent = tr('Open plan', 'Otvori plan');
     open.onclick = () => void openPlanDoc(false);
     const accept = document.createElement('button');
     accept.type = 'button';
     accept.className = 'fo-side-accept';
-    accept.textContent = 'Accept plan';
+    accept.textContent = tr('Accept plan', 'Prihvati plan');
     accept.onclick = () => planAcceptBtn.onclick();
     bar.append(open, accept);
     card.append(head, list, bar);
@@ -11785,7 +11847,7 @@ export function mount(root, host) {
         const body = card.querySelector('.fo-work-body');
         for (const old of questionAnswers()) {
           old.classList.add('fo-folded');
-          for (const c of old.querySelectorAll('.fo-compass')) c.remove();
+          for (const c of old.querySelectorAll('.fo-flow, .fo-compass')) c.remove();
           body.append(old);
         }
       }
@@ -12138,8 +12200,36 @@ export function mount(root, host) {
    * while the one behind the mark stays at the bottom, always the present.
    * `el` is kept so the callers still name the answer the compass is of.
    */
+  /** The template's header chip and the tone of its left bar, live and replayed alike. */
+  function paintChip(el, e) {
+    const [tone, chipEn, chipSr] = outcomeChip(e, typeof e.report === 'string' && e.report.startsWith(ASK_MARK));
+    el.dataset['tone'] = tone;
+    el.dataset['chip'] = tr(chipEn, chipSr);
+  }
+
   function answerCompass(el, e) {
     const box = turnCompass(e);
+    // Under the answer, folded to its route strip; a click opens the rows
+    // (owner, 2026-12-05: "skupljen na traku puta, otvara se klikom").
+    const flow = document.createElement('details');
+    flow.className = 'fo-flow';
+    const sum = document.createElement('summary');
+    sum.className = 'fo-flow-sum';
+    const kicker = document.createElement('span');
+    kicker.className = 'fo-flow-kicker';
+    kicker.textContent = tr('Workflow', 'Tok rada');
+    const path = document.createElement('ol');
+    path.className = 'fo-flow-path';
+    path.dataset['flowPath'] = '';
+    path.dataset['born'] = replaying ? '0' : String(branchSeq);
+    for (const name of [tr('Branch', 'Grana'), 'Development', 'Main', tr('Live', 'Uživo')]) {
+      const li = document.createElement('li');
+      li.textContent = name;
+      path.append(li);
+    }
+    sum.append(kicker, path);
+    flow.append(sum, box);
+    el.append(flow);
     return box;
   }
 
@@ -12440,6 +12530,7 @@ export function mount(root, host) {
     const fv = failureView(`${e.provider} · ${e.status}${proofLabel}${openStepsLabel(e.openSteps)}`, withPlan(e.report, e.plan), e.status, e.brief);
     const el = drawAnswer(fv.label, fv.report, e.status, lastProse, e.reportWasStreamed);
     lastProse = null;
+    paintChip(el, e);
     appendFailureDetail(el, fv.detail);
     appendOpenSteps(el, e.openSteps);
     appendMedia(el, e.media);
@@ -12690,6 +12781,7 @@ export function mount(root, host) {
   function approvalActions(pending) {
     const box = document.createElement('div');
     box.className = 'fo-actions';
+    box.dataset['approval'] = '';
     const yes = document.createElement('button');
     yes.className = 'fo-btn fo-primary';
     const card = pending.card;
@@ -12764,23 +12856,8 @@ export function mount(root, host) {
       box.append(yes, why);
       return box;
     }
-    const no = document.createElement('button');
-    no.className = 'fo-btn';
-    no.textContent = tr('No, find another way', 'Ne, nađi drugi put');
-    // A refusal saves nothing: no approval is posted, the worker is told.
-    no.onclick = async () => {
-      yes.disabled = true;
-      no.disabled = true;
-      try {
-        await sayForOwner(tr(`Not approved: ${pending.reason}. Do the task without it, or say why it cannot be done.`, `Nije odobreno: ${pending.reason}. Uradi zadatak bez toga ili reci zašto ne može.`));
-        no.textContent = tr('Refused — the worker looks for another way', 'Odbijeno — radnik traži drugi put');
-      } catch (err) {
-        yes.disabled = false;
-        no.disabled = false;
-        turn('trace', '', `refusal not sent: ${err instanceof Error ? err.message : String(err)}`, 'fo-err');
-      }
-    };
-    box.append(stopCardEl(card), yes, no);
+    // Approve is the only button (owner, 2026-12-05: "Ne, samo Odobri"): a no is any message in the composer.
+    box.append(stopCardEl(card), yes);
     return box;
   }
 
@@ -12964,6 +13041,7 @@ export function mount(root, host) {
     // named and stops following the live facts.
     for (const old of log.querySelectorAll('[data-compass-open]')) old.remove();
     for (const old of log.querySelectorAll('[data-compass-where]')) delete old.dataset['compassWhere'];
+    for (const old of log.querySelectorAll('[data-flow-path]')) delete old.dataset['flowPath'];
     const box = document.createElement('div');
     box.className = 'fo-compass';
 
@@ -13092,9 +13170,7 @@ export function mount(root, host) {
     const tokenWord = e.tokens === 1 ? 'token' : 'tokens';
     say('TOKENS', Number.isFinite(e.tokens) ? `${e.tokens.toLocaleString('en-US')} ${tokenWord} so far in this session` : 'not measured');
 
-    // The panel's home is the compass mark's hold, not under the answer: the
-    // newest turn owns the mark, an older turn's panel goes with its place.
-    placeCompass(box);
+    // Its home is under the answer, inside the route strip (answerCompass).
     return box;
   }
 
@@ -14717,6 +14793,10 @@ export function mount(root, host) {
       const v = latest.querySelector('[data-compass-next-text]');
       if (v !== null) v.textContent = next.text;
     }
+
+    // The route strip: the newest answer's follows the branch, older ones keep theirs.
+    const flowPath = log.querySelector('[data-flow-path]');
+    if (flowPath !== null && state !== null && !stale(flowPath)) paintFlowPath(flowPath, state.path ?? null);
 
     // WHERE keeps the branch name it was drawn with until there are facts:
     // a name is better than an empty row.
@@ -18160,6 +18240,7 @@ export function mount(root, host) {
 
 // For the test, which has no DOM to mount into; see branchVerdict.
 mount.branchVerdict = branchVerdict;
+mount.outcomeChip = outcomeChip;
 mount.boundHost = boundHost;
 mount.shortBranch = shortBranch;
 mount.pickPinnedUser = pickPinnedUser;
