@@ -5425,6 +5425,32 @@ export function mount(root, host) {
   void renderComputers();
 
   /**
+   * "Connect <app>": the bridged app is named (status.copilotSetup) but its
+   * Copilot does not run yet. Opens Settings on the app's key -- the ONE form
+   * for it (settings-ui.js appKeySection), whichever way the person came in.
+   */
+  function appConnectHint(setup, product) {
+    const wrap = document.createElement('div');
+    wrap.className = 'fo-app-connect';
+    const p = document.createElement('p');
+    p.className = 'fo-hint';
+    p.textContent = setup.keySource
+      ? `${product} key saved; ${product} Copilot starts after Senka restarts.`
+      : `Connect ${product}: make an MCP key in your ${product} account and paste it in Settings.`;
+    wrap.append(p);
+    if (settings) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fo-btn';
+      b.dataset['act'] = 'app-key';
+      b.textContent = setup.keySource ? `${product} settings` : `Add ${product} key`;
+      b.onclick = () => openSettingsPanel(undefined, 'app-key');
+      wrap.append(b);
+    }
+    return wrap;
+  }
+
+  /**
    * The MCP card: the servers that run, each with an x that stops it (and
    * keeps it stopped across restarts), and every other one -- not running,
    * waiting for a login, stopped here -- offered in the search field, started
@@ -5457,7 +5483,35 @@ export function mount(root, host) {
       }
       void renderMcp();
     };
-    list.replaceChildren(...(on.length === 0
+    // The bridged app's server waiting for its key: a row of its own whose button opens
+    // Settings on that key (appKeySection), instead of a + that could only fail.
+    const setup = state.status?.copilotSetup;
+    const needsKey = (r) => Boolean(setup?.mcpServer) && r.name === setup.mcpServer && Array.isArray(r.missing) && r.missing.length > 0;
+    const keyRows = off.filter(needsKey).map((r) => {
+      const row = document.createElement('div');
+      row.className = 'fo-srv-row';
+      row.dataset['up'] = '0';
+      row.dataset['tone'] = 'warn';
+      row.title = `${r.name}: ${r.reason ?? 'needs a key'}`;
+      const dot = document.createElement('span');
+      dot.className = 'fo-sys-dot';
+      const name = document.createElement('span');
+      name.className = 'fo-srv-name';
+      name.textContent = r.name;
+      const det = document.createElement('span');
+      det.className = 'fo-srv-url';
+      det.textContent = 'needs your key';
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fo-btn fo-mcp-key';
+      b.dataset['act'] = 'mcp-app-key';
+      b.textContent = 'Add key';
+      b.title = `Open Settings on the ${state.status?.copilotProduct || r.name} MCP key`;
+      b.onclick = () => openSettingsPanel(undefined, 'app-key');
+      row.append(dot, name, det, ...(settings ? [b] : []));
+      return row;
+    });
+    list.replaceChildren(...keyRows, ...(on.length === 0 && keyRows.length > 0 ? [] : on.length === 0
       ? [Object.assign(document.createElement('p'), { className: 'fo-side-empty fo-srv-empty', textContent: 'None running. Start one below when a task needs it.' })]
       : on.map((r) => {
         const row = document.createElement('div');
@@ -5495,6 +5549,7 @@ export function mount(root, host) {
       if (!off.some((r) => r.name === name)) { pick.setCustomValidity('Pick a server from the list'); pick.reportValidity(); return; }
       pick.setCustomValidity('');
       pick.value = '';
+      if (settings && off.some((r) => r.name === name && needsKey(r))) { openSettingsPanel(undefined, 'app-key'); return; }
       void act('start', name);
     };
   }
@@ -5536,7 +5591,10 @@ export function mount(root, host) {
       });
     };
     if (Array.isArray(s.copilotSessions)) s.copilotSessions = reuse(state.status?.copilotSessions, s.copilotSessions, (x) => x.threadId);
+    // The MCP card draws the app's "Add key" row from this; the first status should not wait for its 15 s poll.
+    const setupChanged = JSON.stringify(state.status?.copilotSetup) !== JSON.stringify(s.copilotSetup);
     state.status = s;
+    if (setupChanged && typeof renderMcp === 'function' && $('[data-mcp]')) void renderMcp();
     state.lang = s.lang === 'sr' ? 'sr' : 'en';
     if (railPoll > (state.railPollApplied ?? 0)) {
       state.railPollApplied = railPoll;
@@ -7023,7 +7081,8 @@ export function mount(root, host) {
     const pseg = $('[data-parked-segment]');
     const pbox = $('[data-parked-sessions]');
     if (pseg && pbox) {
-      pseg.hidden = parkedRows.length === 0;
+      // Always there, like Playbooks (owner, 2026-12-05): an empty Parked says so when opened.
+      pseg.hidden = false;
       const popen = state.parkedOpen === true;
       const phead = $('[data-act="parked-toggle"]');
       const pcnt = $('[data-parked-count]');
@@ -7043,6 +7102,12 @@ export function mount(root, host) {
       if (popen) {
         const plimited = parkedRows.slice(0, SESSION_ROWS);
         for (const [index, s] of plimited.entries()) drawRow(pfresh, plimited, s, index);
+        if (plimited.length === 0) {
+          const p = document.createElement('p');
+          p.className = 'fo-hint';
+          p.textContent = 'Nothing parked. P on a session sets it aside here.';
+          pfresh.append(p);
+        }
       }
       keepUnchanged(pbox, pfresh);
     }
@@ -7076,6 +7141,9 @@ export function mount(root, host) {
       cseg.classList.toggle?.('fo-rail-copilot-open', open);
       cboxLive.hidden = !open;
       cbox.replaceChildren();
+      // The app is named but not connected yet: the way to connect comes first (owner, 2026-12-05).
+      const setup = state.status?.copilotSetup;
+      if (open && setup && !setup.bridge) cbox.append(appConnectHint(setup, product));
       // The app's own list (the daemon reads it through the bridge): the tabs and "+".
       // Without it -- no bridge yet, or an older daemon -- the local sessions below, as before.
       if (cnt && app !== null) cnt.textContent = String(app.filter((x) => x.access === 'mine' && x.status === 'active').length);
@@ -17071,11 +17139,13 @@ export function mount(root, host) {
     settingsBtn.onclick = () => state.settingsOpen ? state.settingsOpen.close() : openSettingsPanel();
   }
 
-  function openSettingsPanel(recovery) {
+  // `focus: 'app-key'`: straight to the bridged app's MCP key (the rail's MCP card and Copilot section).
+  function openSettingsPanel(recovery, focus) {
     if (!settings) throw new Error('Open Settings in the Senka app to access this account.');
     state.settingsOpen?.close();
     state.settingsOpen = settings.open(root, {
       recovery,
+      ...(focus ? { focus } : {}),
       // The panel's daemon-backed sections call through this, never a bare
       // fetch: only `host.api` carries the token, and in the editor webview
       // only it knows the daemon's origin.

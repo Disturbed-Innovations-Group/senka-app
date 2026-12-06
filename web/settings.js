@@ -324,6 +324,21 @@ export const SCHEMA = [
 
   {
     /**
+     * The app Senka is bridged to (config/copilot-bridge.json): its MCP key,
+     * the link to make one, and whether it is connected. ONE section, reached
+     * from the Accounts tab and from the rail (MCP card, Copilot section), so
+     * the two ways in can never grow two forms that drift apart.
+     * 'daemon': the key goes to the daemon's encrypted store, never here.
+     */
+    id: 'appkey',
+    title: 'App connection',
+    note: 'Connect your account in the app: make an MCP key there and paste it here. Encrypted on this machine and never shown again.',
+    scope: 'daemon',
+    items: [{ key: 'appKey', type: 'appkey' }],
+  },
+
+  {
+    /**
      * API keys: pick a provider, paste a key, Add.
      *
      * This was a card per model repeating every provider already listed under
@@ -476,7 +491,7 @@ export const SCHEMA = [
  * that promise true, and a convention is what makes it true until someone
  * forgets.
  */
-const DAEMON_OWNED = new Set(['secret', 'providers', 'profile', 'accounts', 'dictation', 'supervisor']);
+const DAEMON_OWNED = new Set(['secret', 'providers', 'profile', 'accounts', 'dictation', 'supervisor', 'appkey']);
 
 /** Whether a control's value belongs to the daemon rather than to this browser. */
 export function isDaemonOwned(item) {

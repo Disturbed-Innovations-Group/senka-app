@@ -5,6 +5,7 @@
   "url": "https://gkaphrfttecamzkjcxjy.supabase.co/functions/v1/copilot-agent-bridge",
   "key": "${STVORIO_MCP_KEY_PROD}",
   "label": "Senka (desktop)",
+  "keyPage": "https://www.stvorio.com/account",
   "pages": {
     "image": "https://www.stvorio.com/image-generator/{folder}",
     "video": "https://www.stvorio.com/video-generator/{folder}",

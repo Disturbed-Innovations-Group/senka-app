@@ -153,11 +153,13 @@ const S: Row[] = [
   { id: 'bbbbbbbb-2', title: 'two', at: at(8) },
 ];
 
-test('the Parked section sits above Shared in the page and is hidden while empty', async () => {
+test('the Parked section sits above Shared in the page and stays shown while empty, like Playbooks', async () => {
   const src = await readFile(APP, 'utf8');
   assert.ok(src.indexOf('data-parked-segment') < src.indexOf('data-shared-segment'));
-  const { get } = await rail(S);
-  assert.equal(get('[data-parked-segment]').hidden, true);
+  const { get } = await rail(S, { 'fo:test:parked-open': '1' });
+  assert.equal(get('[data-parked-segment]').hidden, false, 'shown with nothing parked (owner, 2026-12-05)');
+  assert.equal(get('[data-parked-count]').textContent, '0');
+  assert.match(get('[data-parked-sessions]').children.find((c) => c.className === 'fo-hint')?.textContent ?? '', /Nothing parked/);
 });
 
 test('park moves a session into Parked with a count; unpark brings it back', async () => {
@@ -175,7 +177,8 @@ test('park moves a session into Parked with a count; unpark brings it back', asy
 
   press(get('[data-parked-sessions]'), 'one');
   assert.deepEqual(names(get('[data-sessions]')), ['one', 'two']);
-  assert.equal(get('[data-parked-segment]').hidden, true, 'empty again');
+  assert.equal(get('[data-parked-segment]').hidden, false, 'empty again, and still shown');
+  assert.equal(get('[data-parked-count]').textContent, '0');
   assert.equal(stored['fo:test:parked'], '[]');
   assert.deepEqual(sent.at(-1), ['aaaaaaaa-1', false]);
 });

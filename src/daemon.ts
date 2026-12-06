@@ -81,6 +81,7 @@ import {
   mediaOf,
   resolveKeyName,
   resolveKeySource,
+  keySourceFor,
   useKeyLookup,
   useKnownSecrets,
   envSecretValues,
@@ -200,7 +201,7 @@ import { withDeadline, withDeadlineAbort, PREP_DEADLINE_MS } from './deadline.ts
 import { measureBranchFacts, branchFactsText, branchFactsUnmeasured } from './branch-facts.ts';
 import { measureShellNoise, noiseCache } from './shell-noise.ts';
 import { findBash } from './shell.ts';
-import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn } from './copilot-bridge.ts';
+import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn, type CopilotSetup } from './copilot-bridge.ts';
 import { PROMPT_PAGE_PREFIX, promptPageId, promptSend, refsFromTurn, versionsFromTurn } from './prompt-page.ts';
 import { copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
 import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs } from './downloads.ts';
@@ -667,6 +668,8 @@ export interface DaemonOptions {
   readonly roomKitDir?: string;
   /** Why the bridge was not started, when its config exists but cannot work. */
   readonly copilotBridgeProblem?: string;
+  /** The app the bridge config names, its key's NAME and where a key is made -- known with or without a key (Settings, rail). */
+  readonly copilotSetup?: CopilotSetup;
   /** Apps whose accounts may sign in to Senka Cloud (config/sign-in.json, sign-in-apps.ts). Absent: email and password only. */
   readonly signInApps?: readonly SignInApp[];
   /** The team chat the Senka window shows as a column (config/chat.json, chat-config.ts). Absent: no chat button. */
@@ -11480,6 +11483,18 @@ export class Daemon {
     await this.copilotPlacesWrite;
   }
 
+  /**
+   * How far connecting the app has got, for Settings and the rail: the key's
+   * NAME and where it was found (never its value), and whether the bridge runs.
+   * A key saved after startup reaches the MCP server at once; the bridge reads
+   * it on the next start, so `bridge: false` with a key means "restart".
+   */
+  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; keySource: 'store' | 'env' | null; bridge: boolean } {
+    const sealed = s.keyName === '' ? undefined : this.opts.mcpEnv?.[s.keyName];
+    const keySource = s.keyName === '' ? null : (keySourceFor(s.keyName) ?? (sealed !== undefined && sealed.trim() !== '' ? 'env' : null));
+    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), keySource, bridge: this.opts.copilotBridge !== undefined };
+  }
+
   /** The Copilot turn being answered, if any (CopilotBridge `inflight`). */
   private copilotInflightFile(): string {
     return join(this.opts.stateRoot, 'copilot-bridge-inflight.json');
@@ -15374,8 +15389,11 @@ This request comes from the person's Senka session, where they asked for the res
         // placeholder, which the panel would draw as a red "Laya down".
         ...(this.opts.layaShadow !== undefined && slow.snapshot.parts['laya'] !== 'pending' ? { laya: slow.laya } : {}),
         cost: this.ledger.summary(),
-        // The app the Copilot bridge answers for, named on the rail's Copilot section.
-        ...(this.opts.copilotBridge === undefined ? {} : { copilotProduct: this.opts.copilotBridge.names.product }),
+        // The app the Copilot bridge answers for, named on the rail's Copilot section --
+        // also before its key is set, so the section can say how to connect.
+        ...(this.opts.copilotBridge !== undefined ? { copilotProduct: this.opts.copilotBridge.names.product }
+          : this.opts.copilotSetup !== undefined ? { copilotProduct: this.opts.copilotSetup.product } : {}),
+        ...(this.opts.copilotSetup === undefined ? {} : { copilotSetup: this.copilotSetupStatus(this.opts.copilotSetup) }),
         ...(this.opts.copilotBridge?.pages === undefined ? {} : { copilotPages: this.opts.copilotBridge.pages }),
         // Whether the bridge reaches the app right now (Reporting window -> System).
         ...(this.copilot === null ? {} : { copilotLink: this.copilot.link() }),
@@ -17681,7 +17699,18 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   // Same for the Stvorio Copilot bridge's key.
   const bridgeConfigPath = join(HERE, '..', 'config', 'copilot-bridge.json');
   const bridgeEnv = await sealReferencedVars(bridgeConfigPath);
-  const bridge = await readBridgeConfig(bridgeConfigPath, { ...process.env, ...mcpEnv, ...bridgeEnv });
+  let bridge = await readBridgeConfig(bridgeConfigPath, { ...process.env, ...mcpEnv, ...bridgeEnv });
+  // A key typed in Settings lives in the encrypted store, not the environment (keys.ts):
+  // read once here, by its name, and it wins like everywhere else (providers.ts lookupKey),
+  // so the bridge and the app's MCP server never run on two different keys.
+  const bridgeKeyName = 'setup' in bridge ? (bridge.setup?.keyName ?? '') : '';
+  if (bridgeKeyName !== '') {
+    const store = new KeyStore(stateRoot);
+    await store.load();
+    const stored = store.get(bridgeKeyName);
+    if (stored !== null) bridge = await readBridgeConfig(bridgeConfigPath, { ...process.env, ...mcpEnv, ...bridgeEnv, [bridgeKeyName]: stored });
+    else if (store.reason() !== null) console.error(`copilot bridge: the credential store could not be read (${store.reason()})`);
+  }
   // Which repository has which preview, and how each is started.
   const previews = await loadPreviewSpecs(join(HERE, '..', 'config', 'previews.json'), home);
   // "Sign in with <app>" buttons on the Team tab. A broken file is said, not guessed around.
@@ -17729,9 +17758,11 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     mcpOwnConfigPath,
     mcpEnv,
     // Every server Claude Code knows (src/mcp-roster.ts); SENKA_MCP_ROSTER=0 goes back to the two files above.
-    ...(env('MCP_ROSTER') !== '0' ? { mcpRoster: startRoster(home, mcpOwnConfigPath, mcpEnv, join(stateRoot, 'mcp-stopped.json')) } : {}),
+    ...(env('MCP_ROSTER') !== '0' ? { mcpRoster: startRoster(home, mcpOwnConfigPath, mcpEnv, join(stateRoot, 'mcp-stopped.json'), lookupKey) } : {}),
     ...('config' in bridge ? { copilotBridge: bridge.config } : {}),
-    ...('problem' in bridge ? { copilotBridgeProblem: bridge.problem } : {}),
+    // A key not set yet is a step Settings offers (copilotSetup), not a startup fault.
+    ...('problem' in bridge && bridge.setup === undefined ? { copilotBridgeProblem: bridge.problem } : {}),
+    ...('setup' in bridge && bridge.setup !== undefined ? { copilotSetup: bridge.setup } : {}),
     signInApps: signIn.apps,
     ...(chat.chat !== null ? { chat: chat.chat } : {}),
     // Laya shadow log -- measures, never routes. Off with SENKA_LAYA_SHADOW=0.

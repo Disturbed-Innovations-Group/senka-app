@@ -48,6 +48,22 @@ export interface CopilotNames {
 const DEFAULT_NAMES: CopilotNames = { product: 'the app', mcpServer: '' };
 
 /**
+ * What connecting the app takes, known from the config even before a key is
+ * set: the panel names the app, the key's NAME (never a value) and the app's
+ * page where a person makes one, so an install without the key can still say
+ * how to connect instead of hiding the app.
+ */
+export interface CopilotSetup {
+  readonly product: string;
+  /** The `${VAR}` the bridge's key names; '' when the config holds no reference. */
+  readonly keyName: string;
+  /** The app's MCP server as Senka names it (config/mcp.json); '' when none. */
+  readonly mcpServer: string;
+  /** The app's page where an MCP key is created (https only). */
+  readonly keyPage?: string;
+}
+
+/**
  * Read config/copilot-bridge.json. Keys appear there only as ${VAR}; `env` is
  * the sealed map (sealReferencedVars) merged over process.env. Missing file ->
  * null (the bridge is off); anything present but unusable -> a reason, which
@@ -56,7 +72,7 @@ const DEFAULT_NAMES: CopilotNames = { product: 'the app', mcpServer: '' };
 export async function readBridgeConfig(
   path: string,
   env: Readonly<Record<string, string | undefined>>,
-): Promise<{ config: CopilotBridgeConfig } | { off: true } | { problem: string }> {
+): Promise<{ config: CopilotBridgeConfig; setup: CopilotSetup } | { off: true } | { problem: string; setup?: CopilotSetup }> {
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');
@@ -69,25 +85,38 @@ export async function readBridgeConfig(
   } catch (e) {
     return { problem: `${path} is not valid JSON (${e instanceof Error ? e.message : String(e)})` };
   }
-  const o = parsed as { enabled?: unknown; url?: unknown; key?: unknown; label?: unknown; product?: unknown; mcpServer?: unknown; pages?: unknown };
+  const o = parsed as { enabled?: unknown; url?: unknown; key?: unknown; label?: unknown; product?: unknown; mcpServer?: unknown; pages?: unknown; keyPage?: unknown };
   if (o.enabled === false) return { off: true };
+  const product = typeof o.product === 'string' && o.product.trim() !== '' ? o.product.trim().slice(0, 60) : DEFAULT_NAMES.product;
+  const mcpServer = typeof o.mcpServer === 'string' && /^[\w-]{1,60}$/.test(o.mcpServer) ? o.mcpServer : '';
+  const setup: CopilotSetup = {
+    product,
+    mcpServer,
+    keyName: typeof o.key === 'string' ? (/\$\{(\w+)/.exec(o.key)?.[1] ?? '') : '',
+    ...(typeof o.keyPage === 'string' && o.keyPage.startsWith('https://') ? { keyPage: o.keyPage } : {}),
+  };
   const missing: string[] = [];
   const url = typeof o.url === 'string' ? expandVars(o.url, env, missing) : '';
   const key = typeof o.key === 'string' ? expandVars(o.key, env, missing) : '';
-  if (missing.length > 0) return { problem: `Copilot bridge not started: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not set` };
+  if (missing.length > 0) {
+    const problem = `Copilot bridge not started: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not set`;
+    // Only the key itself missing is a step a person takes in Settings; anything else stays a startup fault.
+    return missing.every((n) => n === setup.keyName) ? { problem, setup } : { problem };
+  }
   if (!/^https:\/\//.test(url)) return { problem: `Copilot bridge not started: url must be https (${path})` };
   if (key === '') return { problem: `Copilot bridge not started: no key in ${path}` };
   const pages = Object.entries(typeof o.pages === 'object' && o.pages !== null ? o.pages : {})
     .filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].startsWith('https://') && e[1].includes('{folder}'));
   return {
+    setup,
     config: {
       url,
       ...(pages.length > 0 ? { pages: Object.fromEntries(pages) } : {}),
       headers: { Authorization: `Bearer ${key}` },
       label: typeof o.label === 'string' && o.label !== '' ? o.label.slice(0, 80) : 'Senka',
       names: {
-        product: typeof o.product === 'string' && o.product.trim() !== '' ? o.product.trim().slice(0, 60) : DEFAULT_NAMES.product,
-        mcpServer: typeof o.mcpServer === 'string' && /^[\w-]{1,60}$/.test(o.mcpServer) ? o.mcpServer : '',
+        product,
+        mcpServer,
       },
     },
   };

@@ -215,6 +215,7 @@ test('MCP shows active servers and keeps idle servers available to start', async
   await evaluate({
     $: (selector: string) => controls.get(selector),
     document: { createElement: element },
+    state: { status: {} },
     host: { api: async () => ({ enabled: true, scopes: [{ rows: [
       { name: 'ready', status: 'connected', tools: 5 },
       { name: 'unreal', status: 'idle', reason: 'not running' },

@@ -601,9 +601,9 @@ function stateBadge(state, words) {
   return b;
 }
 
-/** Tell every section on the panel that the stored keys changed. */
-function keysChanged() {
-  document.dispatchEvent(new CustomEvent('senka:keys-changed'));
+/** Tell every section on the panel that the stored keys changed; `detail.saved` names a key just saved. */
+function keysChanged(detail) {
+  document.dispatchEvent(new CustomEvent('senka:keys-changed', { detail: detail ?? {} }));
 }
 
 /**
@@ -612,12 +612,12 @@ function keysChanged() {
  * panel closed, so an open-and-close does not leave redraws running.
  */
 function onKeysChanged(owner, fn) {
-  const handler = () => {
+  const handler = (e) => {
     if (!owner.isConnected) {
       document.removeEventListener('senka:keys-changed', handler);
       return;
     }
-    fn();
+    fn(e?.detail ?? {});
   };
   document.addEventListener('senka:keys-changed', handler);
 }
@@ -1221,7 +1221,7 @@ function keyEditor(host, { names, who, source }) {
         return;
       }
       status.textContent = '';
-      keysChanged();
+      keysChanged({ saved: name });
     } catch (e) {
       status.textContent = String((e && e.message) || e);
       status.className = 'fo-set-help fo-err';
@@ -1256,6 +1256,102 @@ function keyEditor(host, { names, who, source }) {
   })();
 
   return part;
+}
+
+/**
+ * The bridged app's MCP key (status.copilotSetup, config/copilot-bridge.json):
+ * where to make one, the shared key editor above, and what saving it did.
+ *
+ * The ONLY place this key is typed. The rail's MCP card and Copilot section
+ * open Settings on it (openSettings `focus: 'app-key'`), so two ways in lead
+ * to one form. The key goes to the daemon's encrypted store like every key.
+ * Saving starts the app's MCP server at once; the Copilot bridge reads the
+ * key at start, so when it is not running yet Senka is asked to restart once
+ * nothing is running (the daemon's /api/restart waits for that itself).
+ */
+function appKeySection(host, status) {
+  const setup = status?.copilotSetup;
+  const product = status?.copilotProduct || 'the app';
+  const box = el('div', 'fo-set-sub');
+  box.dataset['appKey'] = '';
+  if (!setup || !setup.keyName) {
+    box.append(el('p', 'fo-set-help', `No key is configured for ${product} in this Senka.`));
+    return box;
+  }
+  let hasKey = Boolean(setup.keySource);
+  const state = el('p', 'fo-set-help');
+  const said = el('p', 'fo-set-help');
+  const steps = el('p', 'fo-set-help', `1. Open ${product}, go to Account, MCP access, and make a key.  2. Paste it below.`);
+  box.append(state, steps);
+  if (typeof setup.keyPage === 'string' && setup.keyPage.startsWith('https://')) {
+    const go = el('a', 'fo-btn', `Make a key on ${product}`);
+    go.href = setup.keyPage;
+    go.target = '_blank';
+    go.rel = 'noopener noreferrer';
+    if (typeof host.openExternal === 'function') go.onclick = (e) => { e.preventDefault(); void host.openExternal(setup.keyPage); };
+    box.append(go);
+  }
+  box.append(keyEditor(host, { names: [setup.keyName], who: `${product} MCP`, source: setup.keySource ?? null }), said);
+
+  /** The MCP server's own row: connected, or why not. */
+  const paintState = async () => {
+    if (!setup.mcpServer) return;
+    try {
+      const data = await host.api('/api/mcp');
+      const row = (data?.scopes?.[0]?.rows ?? []).find((r) => r.name === setup.mcpServer);
+      state.replaceChildren(
+        row?.status === 'connected'
+          ? stateBadge('ready', `${product} MCP connected`)
+          : stateBadge('no-key', hasKey ? `${product} MCP not connected` : 'Not connected'),
+      );
+      if (row && row.status !== 'connected' && row.reason && hasKey) state.append(' · ', el('span', 'fo-set-keydate', /\b(401|403)\b/.test(row.reason) ? `${product} did not accept the saved key` : row.reason));
+      const link = status?.copilotLink;
+      if (setup.bridge) state.append(' · ', el('span', 'fo-set-keydate', link?.state === 'up' ? `${product} Copilot connected` : link?.state === 'down' ? `${product} Copilot not connected: ${link.why ?? ''}` : `${product} Copilot starting`));
+    } catch (e) {
+      // The MCP list is the owner's: anyone else sees the form and the outcome of a save only.
+      const why = String((e && e.message) || e);
+      if (!/403|only the owner/.test(why)) state.replaceChildren(el('span', 'fo-err', `Connection state could not be read (${why}).`));
+    }
+  };
+
+  onKeysChanged(box, async (change) => {
+    // Only a save of THIS key connects; any other key change just redraws the state.
+    if (change.saved !== setup.keyName) return void paintState();
+    hasKey = true;
+    said.className = 'fo-set-help';
+    said.textContent = `Connecting ${product}…`;
+    try {
+      const r = setup.mcpServer ? await host.api('/api/mcp/start', { method: 'POST', body: JSON.stringify({ name: setup.mcpServer }) }) : null;
+      const row = r?.row;
+      const refused = row && row.status !== 'connected';
+      const mcp = !row ? '' : !refused
+        ? `${product} MCP is connected (${row.tools} tools).`
+        : /\b(401|403)\b/.test(row.reason ?? '')
+          ? `${product} did not accept this key. Check it in your ${product} account and paste it again.`
+          : `${product} MCP did not connect: ${row.reason ?? row.status}.`;
+      if (refused) said.className = 'fo-set-help fo-err';
+      let copilot = '';
+      // Restarted only for a key the app ACCEPTED: a refused or unchecked one would restart into the same failure.
+      if (!setup.bridge && !row) copilot = ` ${product} Copilot starts after Senka is restarted.`;
+      if (!setup.bridge && row?.status === 'connected') {
+        try {
+          const rs = await host.api('/api/restart', { method: 'POST' });
+          copilot = rs?.deferred
+            ? ` ${product} Copilot starts after Senka restarts, which it does by itself once nothing is running.`
+            : ` Senka is restarting to start ${product} Copilot; this window comes back in a moment.`;
+        } catch (e) {
+          copilot = ` ${product} Copilot starts after Senka is restarted (${String((e && e.message) || e)}).`;
+        }
+      }
+      said.textContent = (mcp + copilot).trim();
+    } catch (e) {
+      said.className = 'fo-set-help fo-err';
+      said.textContent = `${product} MCP did not start: ${String((e && e.message) || e)}`;
+    }
+    void paintState();
+  });
+  void paintState();
+  return box;
 }
 
 /**
@@ -3669,7 +3765,7 @@ const TABS = [
   {
     id: 'accounts',
     label: 'Accounts',
-    groups: ['accounts', 'keys', 'dictation'],
+    groups: ['accounts', 'appkey', 'keys', 'dictation'],
     folds: { accounts: 'Subscription', keys: 'API keys', dictation: 'API keys' },
     extras: [],
   },
@@ -3898,7 +3994,7 @@ function computersSection(host) {
   return box;
 }
 
-export function openSettings(root, { host, status, onApply, onClose, openSession, recovery }) {
+export function openSettings(root, { host, status, onApply, onClose, openSession, recovery, focus }) {
   // Required, and checked here rather than at the nine call sites. A missing
   // host must fail loudly at the seam: falling back to a bare `fetch` is
   // exactly the bug this file was fixed for, and it would come back silently
@@ -3956,24 +4052,15 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
         item.type === 'profile' ||
         item.type === 'accounts' ||
         item.type === 'dictation' ||
-        item.type === 'supervisor'
+        item.type === 'supervisor' ||
+        item.type === 'appkey'
       ) {
         const row = el('div', 'fo-set-row');
         if (item.label !== undefined) row.append(el('label', 'fo-set-label', item.label));
         if (item.help !== undefined) row.append(el('p', 'fo-set-help', item.help));
-        // 'secret' and 'providers' both draw the API-key section; models and
-        // their levels are on the accounts rows.
-        row.append(
-          item.type === 'profile'
-            ? profileSection(host)
-            : item.type === 'accounts'
-              ? accountsSection(host, status)
-              : item.type === 'dictation'
-                ? dictationSection(host, status)
-                : item.type === 'supervisor'
-                  ? supervisorSection(host)
-                  : keysSection(host, status, recovery?.account === 'key' ? recovery : undefined),
-        );
+        // 'secret' and 'providers' both draw the API-key section.
+        const own = { profile: profileSection, accounts: accountsSection, dictation: dictationSection, supervisor: supervisorSection, appkey: appKeySection }[item.type];
+        row.append(own ? own(host, status) : keysSection(host, status, recovery?.account === 'key' ? recovery : undefined));
         g.append(row);
         continue;
       }
@@ -4083,7 +4170,9 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
       // reason to fail: the rest of the panel still opens, and the missing
       // group is visible by its absence rather than by a blank dialog.
       if (group === undefined) continue;
-      const label = tab.folds?.[id];
+      // No app is bridged here (no config/copilot-bridge.json): nothing to connect.
+      if (id === 'appkey' && !status?.copilotSetup) continue;
+      const label = id === 'appkey' ? `${status.copilotProduct || 'App'} MCP` : tab.folds?.[id];
       if (label === undefined) {
         pane.append(buildGroup(group));
         continue;
@@ -4092,7 +4181,11 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
       let fold = folds.get(label);
       const g = buildGroup(group);
       if (fold === undefined) {
-        fold = accordionFold(`fo-set-${tab.id}`, label, recovery?.account === 'key' && tab.id === 'accounts' ? id === 'keys' : folds.size === 0);
+        fold = accordionFold(
+          `fo-set-${tab.id}`,
+          label,
+          recovery?.account === 'key' && tab.id === 'accounts' ? id === 'keys' : focus === 'app-key' && tab.id === 'accounts' ? id === 'appkey' : folds.size === 0,
+        );
         folds.set(label, fold);
         pane.append(fold);
         // The summary is the first group's heading.
@@ -4161,12 +4254,18 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
 
   if (tabs.length > 0) {
     panel.append(strip);
-    show(recovery?.account === 'cloud' ? 'team' : recovery?.account === 'key' ? 'accounts' : tabs[0].id);
+    show(recovery?.account === 'cloud' ? 'team' : recovery?.account === 'key' || focus === 'app-key' ? 'accounts' : tabs[0].id);
   }
 
   panel.append(body);
   scrim.append(panel);
   mountPoint.append(scrim);
+  // The rail's "add your key" lands on the field itself, ready to paste into.
+  if (focus === 'app-key') {
+    const target = panel.querySelector('[data-app-key]');
+    target?.scrollIntoView?.({ block: 'center' });
+    target?.querySelector('input:not([hidden])')?.focus();
+  }
 
   const dismiss = () => {
     scrim.remove();

@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { McpRoster, discover, preflight, repoKey, resolveEntry, rosterResponse, toolAllowed, type RosterEntry } from './mcp-roster.ts';
+import { McpRoster, discover, preflight, repoKey, resolveEntry, rosterResponse, toolAllowed, withStoredKeys, type RosterEntry } from './mcp-roster.ts';
 import { Daemon } from './daemon.ts';
 
 const SECRET = 'SECRET-VALUE-do-not-print-7f3a';
@@ -707,4 +707,17 @@ test('GET /api/mcp: owner gets the roster over HTTP; a non-owner is refused', as
     await close();
     await roster.close();
   }
+});
+
+test('a key pasted in Settings answers a ${VAR} by name, wins over the environment, and is never copied by a spread', () => {
+  const store: Record<string, string> = { APP_KEY: 'from-store' };
+  const env = withStoredKeys({ APP_KEY: 'from-env', OTHER: 'o' }, (n) => store[n] ?? null);
+  assert.equal(env['APP_KEY'], 'from-store');
+  assert.equal(env['OTHER'], 'o');
+  const entry: RosterEntry = { name: 'app', source: 'senka', origin: 'test', transport: 'http', ownerOnly: true, shadows: [], raw: { type: 'http', url: 'https://x.example/mcp', headers: { Authorization: 'Bearer ${ONLY_STORED}' } } };
+  assert.deepEqual(preflight(entry, withStoredKeys({}, () => null)), { skip: 'needs ONLY_STORED', missing: ['ONLY_STORED'] });
+  store['ONLY_STORED'] = 'k';
+  assert.deepEqual(preflight(entry, withStoredKeys({}, (n) => store[n] ?? null)), { start: true });
+  // A stdio child's environment is built by spreading: stored values must not ride along.
+  assert.equal({ ...withStoredKeys({}, (n) => store[n] ?? null) }['ONLY_STORED'], undefined);
 });

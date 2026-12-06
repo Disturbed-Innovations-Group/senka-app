@@ -830,12 +830,35 @@ export class McpRoster {
 }
 
 /**
+ * `${VAR}` names also answered by the credential store (a key pasted in
+ * Settings), the store winning like everywhere else (providers.ts lookupKey).
+ * Read by name only: spreading the result does not copy stored values, so a
+ * stdio server's child environment never receives them.
+ */
+export function withStoredKeys(
+  base: Readonly<Record<string, string | undefined>>,
+  stored?: (name: string) => string | null,
+): Readonly<Record<string, string | undefined>> {
+  if (stored === undefined) return base;
+  return new Proxy(base, {
+    get: (t, k) => (typeof k === 'string' ? (stored(k) ?? t[k]) : undefined),
+  });
+}
+
+/**
  * The daemon's roster: env read at connect time (process.env plus the values
  * sealed out of it for config/mcp.json), global servers started in the
  * background right away so the first turn finds them warm.
  */
-export function startRoster(home: string, ownConfigPath: string, sealed: Readonly<Record<string, string>>, parkedPath?: string): McpRoster {
-  const roster = new McpRoster({ home, ownConfigPath, env: () => ({ ...process.env, ...sealed }), ...(parkedPath !== undefined ? { parkedPath } : {}) });
+export function startRoster(
+  home: string,
+  ownConfigPath: string,
+  sealed: Readonly<Record<string, string>>,
+  parkedPath?: string,
+  stored?: (name: string) => string | null,
+): McpRoster {
+  const env = (): Readonly<Record<string, string | undefined>> => withStoredKeys({ ...process.env, ...sealed }, stored);
+  const roster = new McpRoster({ home, ownConfigPath, env, ...(parkedPath !== undefined ? { parkedPath } : {}) });
   roster.warm();
   return roster;
 }

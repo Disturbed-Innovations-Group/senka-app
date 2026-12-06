@@ -117,7 +117,7 @@ describe('Team tab: team skills and shared sessions', () => {
 
   it('teamSection receives openSession from openSettings', async () => {
     const src = await web('settings-ui.js');
-    assert.match(src, /export function openSettings\(root, \{ host, status, onApply, onClose, openSession, recovery \}\)/);
+    assert.match(src, /export function openSettings\(root, \{ host, status, onApply, onClose, openSession, recovery, focus \}\)/);
     assert.match(src, /return teamSection\(host, openSession, 'team', recovery\?\.account === 'cloud' \? recovery : undefined\);/);
     assert.match(src, /return teamSection\(host, openSession, 'skills'\);/);
   });

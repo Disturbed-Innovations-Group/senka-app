@@ -5281,7 +5281,9 @@ button.fo-resume.fo-state:focus-visible {
   .fo-rail-queue { padding-top: 0; }
   .fo-rail-foot { margin-top: 0; flex: none; }
   .fo-rail-split { margin: -4px 8px -4px; height: 8px; }
-  .fo-side { margin: 8px 8px 8px 8px; border-radius: 16px; border: none; background: var(--fo-s1); overflow: hidden; }
+  /* Scrolls when the cards are taller than the window: clipped, the Subscription card lost its
+     last lines -- Gemini and DeepSeek -- off the bottom with no way to reach them (owner, 2026-12-05). */
+  .fo-side { margin: 8px 8px 8px 8px; border-radius: 16px; border: none; background: var(--fo-s1); overflow: hidden auto; scrollbar-width: thin; }
   .fo-side-card, .fo-usage-row, .fo-plan-card { border-radius: 12px; }
   .fo-side-card { background: var(--fo-s2); padding: 8px 10px; }
 }
@@ -5370,6 +5372,12 @@ button.fo-resume.fo-state:focus-visible {
 .fo-mcp-plus { flex: none; width: 30px; height: 30px; border: 1px solid var(--fo-line); border-radius: 8px; font-size: 17px; color: var(--fo-ink); }
 .fo-mcp .fo-srv-row[data-tone="bad"] .fo-sys-dot { background: var(--fo-bad); }
 .fo-mcp .fo-srv-row[data-tone="warn"] .fo-sys-dot { background: var(--fo-warn); }
+/* The bridged app's server waiting for its key: the button is always shown, not on hover. */
+.fo-mcp-key { flex: none; padding: 3px 10px; font-size: calc(12px * var(--fo-scale, 1)); }
+/* Its words stay on hover (other rows swap theirs for the x), so the button does not jump from under the pointer. */
+.fo-mcp .fo-srv-row:has(.fo-mcp-key) .fo-srv-url { margin-left: auto; display: block; }
+.fo-app-connect { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 6px 12px 10px; }
+.fo-app-connect .fo-hint { margin: 0; }
 .fo-link .fo-sys-row { font-weight: 600; }
 /* System, MCP, Computers and Servers share one card; narrow panels can scroll its tabs. */
 .fo-sys-head[role="tablist"] { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }

@@ -843,6 +843,17 @@ test('readBridgeConfig: missing file is off; an unset key is a named problem; ht
   await writeFile(file, JSON.stringify({ url: 'https://x.example/fn', key: '${BRIDGE_KEY}' }), 'utf8');
   const unset = await readBridgeConfig(file, {});
   assert.ok('problem' in unset && /BRIDGE_KEY is not set/.test(unset.problem));
+  // Known before the key is set: the app's name and the key's NAME, for Settings and the rail.
+  await writeFile(file, JSON.stringify({ url: 'https://x.example/fn', key: '${BRIDGE_KEY}', product: 'Stvorio', mcpServer: 'stvorio', keyPage: 'https://x.example/account' }), 'utf8');
+  const named = await readBridgeConfig(file, {});
+  assert.deepEqual('problem' in named ? named.setup : null, { product: 'Stvorio', keyName: 'BRIDGE_KEY', mcpServer: 'stvorio', keyPage: 'https://x.example/account' });
+  const setUp = await readBridgeConfig(file, { BRIDGE_KEY: 'stv_mcp_x' });
+  assert.equal('config' in setUp ? setUp.setup.keyName : '', 'BRIDGE_KEY');
+  // Another unset name (here the url's) is a startup fault, not a key to paste: no setup.
+  await writeFile(file, JSON.stringify({ url: 'https://${BRIDGE_HOST}/fn', key: '${BRIDGE_KEY}' }), 'utf8');
+  const broken = await readBridgeConfig(file, {});
+  assert.ok('problem' in broken && broken.setup === undefined && /BRIDGE_HOST/.test(broken.problem));
+  await writeFile(file, JSON.stringify({ url: 'https://x.example/fn', key: '${BRIDGE_KEY}' }), 'utf8');
   const ok = await readBridgeConfig(file, { BRIDGE_KEY: 'stv_mcp_x' });
   assert.ok('config' in ok && ok.config.headers['Authorization'] === 'Bearer stv_mcp_x');
 

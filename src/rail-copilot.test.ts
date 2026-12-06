@@ -121,13 +121,14 @@ async function rail(sessions: Row[], stored: Record<string, string> = {}, status
     newSession: () => {},
     turn: () => {},
     host: {},
+    settings: null,
     SESSION_ROWS: 40,
     resumeSession: () => {},
     refreshStatus: async () => {},
   };
   const body =
     `${lift(src, 'shortCount')}\n${lift(src, 'filterSessions')}\n${lift(src, 'stateIcon')}\n${lift(src, 'groupCopilotSessions')}\n` +
-    `${lift(src, 'copilotTabOf')}\n${lift(src, 'renderWorkingCopilot')}\n${lift(src, 'renderAppCopilot')}\n${lift(src, 'copilotNewForm')}\n${lift(src, 'renderSessions')}\n` +
+    `${lift(src, 'copilotTabOf')}\n${lift(src, 'renderWorkingCopilot')}\n${lift(src, 'renderAppCopilot')}\n${lift(src, 'copilotNewForm')}\n${lift(src, 'appConnectHint')}\n${lift(src, 'renderSessions')}\n` +
     'renderSessions(); return renderSessions;';
   // eslint-disable-next-line no-new-func -- the point is to RUN the shipped code
   const run = new Function(...Object.keys(env), body) as (...a: unknown[]) => () => void;
@@ -194,6 +195,16 @@ test('no bridge and no Copilot session: the section stays out of the rail', asyn
   const { get } = await rail([{ id: 'aaaaaaaa-1', title: 'senka work', at: at(9) }]);
   assert.equal(get('[data-copilot-segment]').hidden, true);
   assert.deepEqual(names(get('[data-sessions]')), ['senka work']);
+});
+
+test('the app named but its key not set: the section shows, and opened it offers the key first', async () => {
+  const setup = { keyName: 'APP_MCP_KEY', mcpServer: 'app', keySource: null, bridge: false };
+  const { get } = await rail([{ id: 'aaaaaaaa-1', title: 'senka work', at: at(9) }], { 'fo:test:copilot-open': '1' }, { copilotProduct: 'Stvorio', copilotSetup: setup });
+  assert.equal(get('[data-copilot-segment]').hidden, false, 'shown before any key (owner, 2026-12-05)');
+  assert.equal(get('[data-copilot-label]').textContent, 'Stvorio Copilot');
+  const hint = get('[data-copilot-sessions]').children.find((c) => c.className === 'fo-app-connect');
+  assert.ok(hint, 'the way to connect is drawn');
+  assert.match(hint!.children[0]!.textContent, /Connect Stvorio/);
 });
 
 test('only Copilot sessions: the main list says it has none, the section still shows them', async () => {
