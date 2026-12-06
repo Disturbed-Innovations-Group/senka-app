@@ -3288,6 +3288,20 @@ div.fo-copilot-group::before { content: none; }
 .fo-viewer-btn:focus-visible { outline: 1px solid var(--fo-accent); outline-offset: 1px; }
 .fo-viewer-btn[hidden], .fo-viewer-count[hidden], .fo-viewer-pct[hidden] { display: none; }
 .fo-viewer-edit { color: var(--fo-accent); }
+.fo-viewer-btn { display: inline-flex; align-items: center; justify-content: center; }
+.fo-viewer-name, .fo-viewer-count { flex: 1; }
+.fo-viewer-count { text-align: right; }
+.fo-viewer-zoom { display: flex; align-items: center; gap: 6px; }
+.fo-viewer-zoom[hidden] { display: none; }
+/* Arrows beside the picture, close in the corner: over the stage, not in the bar. */
+.fo-viewer-side {
+  position: absolute; width: 40px; height: 40px; padding: 0; border-radius: 50%;
+  background: color-mix(in srgb, var(--fo-panel) 88%, transparent);
+  box-shadow: 0 2px 8px rgba(0,0,0,.35);
+}
+.fo-viewer-prev { left: 12px; top: calc(50% - 40px); }
+.fo-viewer-next { right: 12px; top: calc(50% - 40px); }
+.fo-viewer-x { right: 12px; top: 12px; width: 34px; height: 34px; }
 /* A video fills the stage whole, in its own proportions, with the browser's controls. */
 .fo-viewer-vid {
   position: absolute; inset: 16px;
@@ -3304,6 +3318,7 @@ div.fo-copilot-group::before { content: none; }
 @media (max-width: 640px) {
   .fo-viewer-bar { flex-wrap: wrap; row-gap: 8px; }
   .fo-viewer-name { flex-basis: 100%; }
+  .fo-viewer-side { width: 36px; height: 36px; }
   .fo-viewer-btn { min-width: 36px; height: 34px; }
   .fo-viewer-vid { inset: 0; width: 100%; height: 100%; border-radius: 0; }
 }

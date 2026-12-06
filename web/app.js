@@ -13446,25 +13446,37 @@ export function mount(root, host) {
     };
     const pct = document.createElement('span');
     pct.className = 'fo-viewer-pct';
-    const prev = btn('‹', 'Previous image (←)', () => step(-1));
-    const next = btn('›', 'Next image (→)', () => step(1));
+    // Line icons (currentColor) so the controls match the rest of the shell.
+    const icon = (b, d) => {
+      b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+      return b;
+    };
+    const prev = icon(btn('', 'Previous image (←)', () => step(-1)), '<path d="M15 5l-7 7 7 7"/>');
+    const next = icon(btn('', 'Next image (→)', () => step(1)), '<path d="M9 5l7 7-7 7"/>');
+    prev.classList.add('fo-viewer-side', 'fo-viewer-prev');
+    next.classList.add('fo-viewer-side', 'fo-viewer-next');
+    const closeBtn = icon(btn('', 'Close (Esc)', () => close()), '<path d="M6 6l12 12M18 6L6 18"/>');
+    closeBtn.classList.add('fo-viewer-side', 'fo-viewer-x');
     const count = document.createElement('span');
     count.className = 'fo-viewer-count';
     const zooms = [
-      btn('−', 'Zoom out (−)', () => zoomBy(1 / 1.25)),
+      icon(btn('', 'Zoom out (−)', () => zoomBy(1 / 1.25)), '<path d="M5 12h14"/>'),
       pct,
-      btn('+', 'Zoom in (+)', () => zoomBy(1.25)),
-      btn('Fit', 'Fit to window (0)', () => fit()),
+      icon(btn('', 'Zoom in (+)', () => zoomBy(1.25)), '<path d="M12 5v14M5 12h14"/>'),
+      icon(btn('', 'Fit to window (0)', () => fit()), '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
       btn('1:1', 'Actual size (1)', () => zoomTo(1)),
     ];
+    const zoomGroup = document.createElement('div');
+    zoomGroup.className = 'fo-viewer-zoom';
+    zoomGroup.append(...zooms);
     const edit = btn(tr('Change', 'Ispravi'), tr('Change this in the next message', 'Ispravi ovo u sledećoj poruci'), () => {
       const it = items[at];
       close();
       it?.edit?.();
     });
     edit.classList.add('fo-viewer-edit');
-    bar.append(name, prev, count, next, ...zooms, edit, btn('×', 'Close (Esc)', () => close()));
-    wrap.append(stage, bar);
+    bar.append(name, zoomGroup, count, edit);
+    wrap.append(stage, bar, prev, next, closeBtn);
     // Inside the shell, not beside it: every --fo-* colour is defined on
     // .fo-shell, and outside it the viewer had no background and bare buttons
     // (measured 2026-09-25 in the browser).
@@ -13538,7 +13550,7 @@ export function mount(root, host) {
       name.title = it.name || '';
       count.textContent = `${at + 1} / ${items.length}`;
       for (const el of [prev, count, next]) el.hidden = items.length < 2;
-      for (const el of zooms) el.hidden = video;
+      zoomGroup.hidden = video;
       edit.hidden = typeof it.edit !== 'function';
       fail.hidden = true;
       img.hidden = video;
