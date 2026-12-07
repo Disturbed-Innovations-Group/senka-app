@@ -1280,7 +1280,8 @@ function appKeySection(host, status) {
   }
   let hasKey = Boolean(setup.keySource);
   const state = el('p', 'fo-set-help');
-  const said = el('p', 'fo-set-help');
+  // What a save does, one line per step (owner, 2026-12-06: one long sentence did not say where it was).
+  const said = el('ol', 'fo-set-steps');
   const steps = el('p', 'fo-set-help', `1. Open ${product}, go to Account, MCP access, and make a key.  2. Paste it below.`);
   box.append(state, steps);
   if (typeof setup.keyPage === 'string' && setup.keyPage.startsWith('https://')) {
@@ -1310,7 +1311,9 @@ function appKeySection(host, status) {
     } catch (e) {
       // The MCP list is the owner's: anyone else sees the form and the outcome of a save only.
       const why = String((e && e.message) || e);
-      if (!/403|only the owner/.test(why)) state.replaceChildren(el('span', 'fo-err', `Connection state could not be read (${why}).`));
+      state.replaceChildren(/403|only the owner/.test(why)
+        ? el('span', 'fo-set-keydate', 'Only the owner of this computer sees the connection state.')
+        : el('span', 'fo-err', `Connection state could not be read (${why}).`));
     }
   };
 
@@ -1318,38 +1321,120 @@ function appKeySection(host, status) {
     // Only a save of THIS key connects; any other key change just redraws the state.
     if (change.saved !== setup.keyName) return void paintState();
     hasKey = true;
-    said.className = 'fo-set-help';
-    said.textContent = `Connecting ${product}…`;
-    try {
-      const r = setup.mcpServer ? await host.api('/api/mcp/start', { method: 'POST', body: JSON.stringify({ name: setup.mcpServer }) }) : null;
-      const row = r?.row;
-      const refused = row && row.status !== 'connected';
-      const mcp = !row ? '' : !refused
-        ? `${product} MCP is connected (${row.tools} tools).`
-        : /\b(401|403)\b/.test(row.reason ?? '')
-          ? `${product} did not accept this key. Check it in your ${product} account and paste it again.`
-          : `${product} MCP did not connect: ${row.reason ?? row.status}.`;
-      if (refused) said.className = 'fo-set-help fo-err';
-      let copilot = '';
-      // Restarted only for a key the app ACCEPTED: a refused or unchecked one would restart into the same failure.
-      if (!setup.bridge && !row) copilot = ` ${product} Copilot starts after Senka is restarted.`;
-      if (!setup.bridge && row?.status === 'connected') {
-        try {
-          const rs = await host.api('/api/restart', { method: 'POST' });
-          copilot = rs?.deferred
-            ? ` ${product} Copilot starts after Senka restarts, which it does by itself once nothing is running.`
-            : ` Senka is restarting to start ${product} Copilot; this window comes back in a moment.`;
-        } catch (e) {
-          copilot = ` ${product} Copilot starts after Senka is restarted (${String((e && e.message) || e)}).`;
-        }
-      }
-      said.textContent = (mcp + copilot).trim();
-    } catch (e) {
-      said.className = 'fo-set-help fo-err';
-      said.textContent = `${product} MCP did not start: ${String((e && e.message) || e)}`;
-    }
-    void paintState();
+    await connect();
   });
+
+  /** One step line: tone is 'run' (spinning), 'ok', 'bad' or 'wait'; `extra` are buttons beside it. */
+  const step = (tone, words, ...extra) => {
+    const li = el('li', 'fo-set-step');
+    li.dataset['tone'] = tone;
+    li.append(el('span', 'fo-set-stepmark'), el('span', 'fo-set-steptext', words), ...extra);
+    said.append(li);
+    return li;
+  };
+  const act = (label, fn) => {
+    const b = el('button', 'fo-btn fo-btn-quiet', label);
+    b.type = 'button';
+    b.onclick = () => { b.disabled = true; void fn(); };
+    return b;
+  };
+
+  /** Start the app's MCP with the saved key; then offer the restart its Copilot needs -- never restart by itself (owner, 2026-12-06). */
+  const connect = async () => {
+    said.replaceChildren();
+    step('ok', 'Key saved');
+    const going = step('run', `Connecting ${product}…`);
+    let row = null;
+    try {
+      row = setup.mcpServer ? (await host.api('/api/mcp/start', { method: 'POST', body: JSON.stringify({ name: setup.mcpServer }) }))?.row ?? null : null;
+    } catch (e) {
+      going.remove();
+      step('bad', `${product} MCP did not start: ${String((e && e.message) || e)}`, act('Try again', connect));
+      return void paintState();
+    }
+    going.remove();
+    if (row && row.status !== 'connected') {
+      step('bad', /\b(401|403)\b/.test(row.reason ?? '')
+        ? `${product} did not accept this key. Check it in your ${product} account and paste it again.`
+        : `${product} MCP did not connect: ${row.reason ?? row.status}`, act('Try again', connect));
+      return void paintState();
+    }
+    if (row) step('ok', `${product} MCP connected (${row.tools} tools)`);
+    if (setup.bridge) step('ok', `Done — ${product} is ready`);
+    else offerRestart();
+    void paintState();
+  };
+
+  /** The Copilot bridge reads the key at start: a restart starts it, on the owner's press only. */
+  const offerRestart = () => {
+    const li = step('wait', `Restart Senka to start ${product} Copilot`);
+    const go = act('Restart now', () => restart(li, go, false));
+    li.append(go);
+  };
+  const restart = async (li, btn, now) => {
+    let before = null;
+    try {
+      before = (await host.api('/api/status'))?.restart?.bootedAt ?? null;
+    } catch (e) {
+      // Read before the restart is asked for: a failure here is never the restart itself.
+      li.dataset['tone'] = 'bad';
+      li.append(el('span', 'fo-set-stepwhy', `Senka's state could not be read: ${String((e && e.message) || e)}`));
+      btn.disabled = false;
+      return;
+    }
+    try {
+      const rs = await host.api(`/api/restart${now ? '?now=1' : ''}`, { method: 'POST' });
+      if (rs?.deferred) {
+        // Waiting for running work: say for what, and let a second press cut through.
+        li.dataset['tone'] = 'wait';
+        li.querySelector('.fo-set-stepwhy')?.remove();
+        li.append(el('span', 'fo-set-stepwhy', `Restart waits for: ${(rs.waitingFor ?? []).join(', ')}. It goes by itself when that ends.`));
+        btn.textContent = 'Restart now anyway';
+        btn.disabled = false;
+        btn.onclick = () => { btn.disabled = true; void restart(li, btn, true); };
+        await waitForBoot(li, btn, before);
+        return;
+      }
+    } catch (e) {
+      // The daemon going down mid-answer is the restart itself; anything else is said.
+      if (!/fetch|network|Failed|ECONN/i.test(String((e && e.message) || e))) {
+        li.dataset['tone'] = 'bad';
+        li.append(el('span', 'fo-set-stepwhy', String((e && e.message) || e)));
+        btn.disabled = false;
+        return;
+      }
+    }
+    btn.remove();
+    li.dataset['tone'] = 'run';
+    li.firstChild.nextSibling.textContent = 'Senka is restarting…';
+    await waitForBoot(li, null, before);
+  };
+  /** Done only when /api/status answers from a NEW process (restart.bootedAt changed), never guessed. */
+  const waitForBoot = async (li, btn, before) => {
+    for (let i = 0; i < 300 && li.isConnected; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      let at = null;
+      try {
+        at = (await host.api('/api/status'))?.restart?.bootedAt ?? null;
+      } catch {
+        if (btn === null) li.firstChild.nextSibling.textContent = 'Senka is restarting…';
+        continue;
+      }
+      if (at !== null && before !== null && at !== before) {
+        btn?.remove();
+        li.querySelector('.fo-set-stepwhy')?.remove();
+        li.dataset['tone'] = 'ok';
+        li.firstChild.nextSibling.textContent = 'Senka restarted';
+        step('ok', `Done — ${product} Copilot starts now`);
+        return;
+      }
+    }
+    // Ten minutes and no new process: say so instead of spinning forever.
+    if (li.isConnected && btn === null) {
+      li.dataset['tone'] = 'bad';
+      li.firstChild.nextSibling.textContent = 'Senka did not come back within 10 minutes — check the Daemon tab';
+    }
+  };
   void paintState();
   return box;
 }
@@ -2081,12 +2166,17 @@ function teamSection(host, openSession, part = 'team', recovery) {
     b.type = 'button';
     b.onclick = async () => {
       b.disabled = true;
+      // The button says it is working, so a slow call does not read as a dead click.
+      const busy = `${b.textContent}…`;
+      const before = b.textContent;
+      b.textContent = busy;
       try {
         await onClick();
       } catch (e) {
         say(String((e && e.message) || e), true);
       } finally {
         b.disabled = false;
+        if (b.textContent === busy) b.textContent = before; // onClick may have relabelled it (the password toggle)
       }
     };
     return b;
@@ -2270,10 +2360,22 @@ function teamSection(host, openSession, part = 'team', recovery) {
 
     // The code (or the whole link) from whichever email was sent last.
     let door = null;
-    const codeBox = el('div', 'fo-set-keylist');
+    // Framed and focused when an email goes out, so it is plain that Senka now waits for that code.
+    const codeBox = el('div', 'fo-set-keylist fo-set-await');
     codeBox.hidden = true;
+    const waitLine = el('p', 'fo-set-keyname');
     const emailCode = input('Code from the email, or paste the whole sign-in link');
+    /** An email went out: say where and when, open the code field and put the cursor in it. */
+    const awaitCode = (d, sender) => {
+      door = d;
+      const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      waitLine.textContent = `Waiting for the code ${sender} emailed to ${email.value.trim()} at ${at}`;
+      codeBox.hidden = false;
+      emailCode.value = '';
+      emailCode.focus();
+    };
     codeBox.append(
+      waitLine,
       row(
         emailCode,
         button('Sign in', async () => {
@@ -2288,24 +2390,38 @@ function teamSection(host, openSession, part = 'team', recovery) {
       ),
     );
 
+    // One sender per door; "Send again" repeats the last one.
+    let lastSend = null;
     const doors = [];
     for (const a of Array.isArray(cloud && cloud.signInApps) ? cloud.signInApps : []) {
-      doors.push(
-        button(`Sign in with ${a.label}`, async () => {
-          await adopt(host.api('/api/cloud/app/code', postInit({ app: a.id, email: email.value })));
-          door = { app: a.id };
-          codeBox.hidden = false;
-          say(`${a.label} is sending you its sign-in email. Type its 6-digit code, or paste the whole sign-in link, below — you land on the same Senka account as with your email.`);
-        }),
-      );
+      const send = async () => {
+        await adopt(host.api('/api/cloud/app/code', postInit({ app: a.id, email: email.value })));
+        lastSend = send;
+        awaitCode({ app: a.id }, a.label);
+        say(`${a.label} sent its sign-in email. Type its 6-digit code, or paste the whole sign-in link — you land on the same Senka account as with your email.`);
+      };
+      doors.push(button(`Sign in with ${a.label}`, send));
     }
-    doors.push(
-      button('Email me a code', async () => {
-        await adopt(host.api('/api/cloud/code', postInit({ email: email.value })));
-        door = { app: null };
-        codeBox.hidden = false;
-        say('A sign-in email is on its way. Type its 6-digit code, or paste the whole sign-in link, below.');
-      }),
+    const sendOwn = async () => {
+      await adopt(host.api('/api/cloud/code', postInit({ email: email.value })));
+      lastSend = sendOwn;
+      awaitCode({ app: null }, 'Senka');
+      say('Sign-in email sent. Type its 6-digit code, or paste the whole sign-in link.');
+    };
+    doors.push(button('Email me a code', sendOwn));
+    codeBox.append(
+      row(
+        button('Send again', async () => {
+          if (lastSend !== null) await lastSend();
+        }),
+        button('Change email', async () => {
+          codeBox.hidden = true;
+          door = null;
+          say('');
+          email.focus();
+          email.select();
+        }),
+      ),
     );
     near = el('p', 'fo-set-help');
     body.append(row(...doors), near, codeBox);
@@ -2383,27 +2499,44 @@ function teamSection(host, openSession, part = 'team', recovery) {
       // Joining by email, said with the address it works for: an invite to
       // THIS email makes "Join team" appear here, no code (owner, 2026-10-22).
       const mine = cloud.email ?? 'your email';
-      body.append(el('p', 'fo-set-keyname', 'Join by email'));
-      body.append(el('p', 'fo-set-help', `You are not on a team yet, so Senka works locally on this computer, with your own subscriptions, and sends the team server nothing. Ask the team owner to invite ${mine} (Settings → Team → Invite by email). Then press Check for an invite and Join team appears here — no code needed. An email invite is accepted only by a sign-in with a code or link sent to that email (Email me a code, or an app sign-in button), not by a password.`));
-      body.append(row(button('Check for an invite', async () => {
-        await refresh();
-        if (emailInvited.length === 0) say(`No invite for ${mine} yet.`);
-      })));
-      body.append(el('p', 'fo-set-keyname', 'Or join with an invite code'));
+      body.append(el('p', 'fo-set-help', 'You are not on a team yet, so Senka works locally on this computer, with your own subscriptions, and sends the team server nothing. Join a team one of these two ways:'));
       const you = input('Your name, as the team sees it');
       body.append(row(you));
-      const code = input('Invite code');
-      body.append(row(code, button('Join', async () => {
-        await adopt(host.api('/api/cloud/join', postInit({ code: code.value, displayName: you.value })));
-        say('Joined.');
-        await refresh();
-      })));
+      // Two plain choices, each in its own framed box (owner, 2026-12-06: the code field was not seen).
+      const byEmail = el('div', 'fo-set-keylist fo-set-await');
+      byEmail.append(
+        el('p', 'fo-set-keyname', 'Join by email'),
+        el('p', 'fo-set-help', `Ask the team owner to invite ${mine} (Settings → Team → Invite by email), then press Check for an invite. Accepted only after a sign-in by a code or link sent to that email, not by a password.`),
+        row(button('Check for an invite', async () => {
+          await refresh();
+          if (emailInvited.length === 0) say(`No invite for ${mine} yet.`);
+        })),
+      );
+      const byCode = el('div', 'fo-set-keylist fo-set-await');
+      const code = input('Paste the invite code here');
+      byCode.append(
+        el('p', 'fo-set-keyname', 'Or join with an invite code'),
+        row(code, button('Join', async () => {
+          await adopt(host.api('/api/cloud/join', postInit({ code: code.value, displayName: you.value })));
+          say('Joined.');
+          await refresh();
+        })),
+      );
+      body.append(byEmail, byCode);
+      // Making a team is the rare way: folded under a button.
+      const makeBox = el('div', 'fo-set-keylist');
+      makeBox.hidden = true;
       const name = input('New team name');
-      body.append(row(name, button('Create team', async () => {
+      makeBox.append(row(name, button('Create team', async () => {
         await adopt(host.api('/api/cloud/team', postInit({ name: name.value, displayName: you.value })));
         say('Team created. You are its owner.');
         await refresh();
       })));
+      const makeToggle = button('Create a new team instead', async () => {
+        makeBox.hidden = !makeBox.hidden;
+        if (!makeBox.hidden) name.focus();
+      });
+      body.append(row(makeToggle), makeBox);
     }
     // Signed in, on no team: still a way out of this account on this computer.
     const me = el('div', 'fo-set-keyrow fo-set-me');

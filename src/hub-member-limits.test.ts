@@ -16,7 +16,7 @@ import { decideRun, type HubPolicy } from './hub-access.ts';
 import { hubClaudeLimits, hubCodexLimits, hubGeminiLimits, hubKimiLimits } from './hub-client.ts';
 import { Cloud, type SecretBox } from './cloud.ts';
 import { currentHubTarget, useCloudHub, type HubTarget } from './hub-protocol.ts';
-import { addPerson, startHub } from './hub.ts';
+import { addPerson, agyUsageWhy, startHub } from './hub.ts';
 import { PlanUsage } from './plan-usage.ts';
 import { availability, KNOWN_PROVIDERS } from './providers.ts';
 import { AvailabilityService } from './availability-service.ts';
@@ -190,4 +190,15 @@ test('a member whose team list failed once at sign-in picks the team again and r
     useCloudHub(null);
     if (savedUrl !== undefined) process.env['SENKA_HUB_URL'] = savedUrl;
   }
+});
+
+test("Gemini the hub could not read says the hub's reason, not 'reads it every 15 minutes'", async () => {
+  const why = agyUsageWhy({ timedOut: true, stdout: 'Your browser should open automatically. If not: https://accounts.google.com/o/oauth2/auth?x', stderr: '' });
+  assert.match(why, /not signed in to Google on the team's server/);
+  assert.match(agyUsageWhy({ timedOut: true, stdout: '', stderr: '' }), /did not answer on the team's server/);
+  const usage = new PlanUsage(join(mkdtempSync(join(tmpdir(), 'senka-gemini-why-')), 'no-codex-home'));
+  await usage.refreshGeminiHub(async () => ({ windows: {}, readAt: null, why }));
+  const row = usage.snapshot().rows.find((r) => r.provider === 'gemini')!;
+  assert.equal(row.windows.length, 0);
+  assert.equal(row.note, why);
 });

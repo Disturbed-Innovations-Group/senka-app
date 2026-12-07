@@ -71,6 +71,8 @@ function hubReadAt(text: string): number | null {
 export interface HubWindows {
   readonly windows: Record<string, StoredWindow>;
   readonly readAt: number | null;
+  /** The hub's reason its last read failed (hub.ts agyUsageWhy). */
+  readonly why?: string;
 }
 
 // `seven_day_overage_included` arrives only on a Fable run (measured 2026-10-11:
@@ -463,8 +465,8 @@ export class PlanUsage {
     this.geminiAt = now;
     try {
       const w = await run();
-      if (w === null) {
-        this.geminiNote = "the team's server has not read Gemini yet (it reads it every 15 minutes)";
+      if (w === null || Object.keys(w.windows).length === 0) {
+        this.geminiNote = w?.why ?? "the team's server has not read Gemini yet (it reads it every 15 minutes)";
         this.geminiAt = 0;
         return;
       }

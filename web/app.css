@@ -4177,6 +4177,22 @@ button.fo-resume.fo-state:focus-visible {
 .fo-set-keylist, .fo-set-provs { display: grid; gap: 6px; }
 /* The sign-in code box and the reset form wait hidden until their email is sent. */
 .fo-set-keylist[hidden] { display: none; }
+/* A box that waits for something the person must type (the emailed code, an invite code): framed so it is seen. */
+.fo-set-await { border: 1px solid var(--fo-accent-ring); background: var(--fo-accent-soft); border-radius: 8px; padding: 10px 12px; margin: 6px 0; }
+/* The MCP card's "needs your key" row, lit when + picked that server (app.js renderMcp). */
+.fo-srv-row.fo-mcp-flash { animation: fo-mcp-flash 1.6s ease-out 2; border-radius: 6px; }
+@keyframes fo-mcp-flash { 0%, 40% { box-shadow: 0 0 0 2px var(--fo-warn); background: color-mix(in srgb, var(--fo-warn) 18%, transparent); } 100% { box-shadow: 0 0 0 0 transparent; background: transparent; } }
+/* The app-key save, step by step (settings-ui.js appKeySection): a mark per line says where it is. */
+.fo-set-steps { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.fo-set-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fo-set-stepmark { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--fo-line); }
+.fo-set-step[data-tone="ok"] .fo-set-stepmark { background: var(--fo-ok, #6c6); }
+.fo-set-step[data-tone="bad"] { color: var(--fo-bad); }
+.fo-set-step[data-tone="bad"] .fo-set-stepmark { background: var(--fo-bad); }
+.fo-set-step[data-tone="wait"] .fo-set-stepmark { background: var(--fo-warn); }
+.fo-set-step[data-tone="run"] .fo-set-stepmark { background: var(--fo-accent); animation: fo-step-pulse 1s ease-in-out infinite; }
+.fo-set-stepwhy { flex-basis: 100%; padding-left: 18px; color: var(--fo-warn); font-size: .92em; }
+.fo-set-await .fo-set-text:focus { outline: 2px solid var(--fo-accent-ring); outline-offset: 1px; }
 .fo-set-keyrow, .fo-set-provrow {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 6px 8px; border-radius: 6px; border: 1px solid var(--fo-line);

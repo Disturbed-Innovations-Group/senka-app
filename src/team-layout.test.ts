@@ -157,3 +157,29 @@ describe('Sign out signs out this computer only', () => {
     assert.match(out, /'\/auth\/v1\/logout\?scope=local'/);
   });
 });
+
+describe('Waiting for a typed code is plain to see (owner, 2026-12-06)', () => {
+  it('an email sent opens the framed code box, says where and when, and puts the cursor in it; Send again and Change email beside it', async () => {
+    const signIn = slice(await team(), 'function drawSignIn()', 'function drawNoTeam()');
+    assert.match(signIn, /el\('div', 'fo-set-keylist fo-set-await'\)/);
+    const wait = slice(signIn, 'const awaitCode = ', 'codeBox.append(');
+    assert.match(wait, /codeBox\.hidden = false;/);
+    assert.match(wait, /emailCode\.focus\(\);/);
+    assert.match(wait, /Waiting for the code \$\{sender\} emailed to/);
+    assert.match(signIn, /awaitCode\(\{ app: a\.id \}, a\.label\)/);
+    assert.match(signIn, /awaitCode\(\{ app: null \}, 'Senka'\)/);
+    inOrder(signIn, ["button('Send again'", "button('Change email'"], 'drawSignIn()');
+    assert.match(await read('web', 'app.css'), /\.fo-set-await \{/);
+  });
+
+  it('not on a team: email and code are two framed choices, making a team is folded', async () => {
+    const noTeam = slice(await team(), 'function drawNoTeam()', 'async function drawPasskeys(');
+    inOrder(noTeam, ["'Join by email'", "'Or join with an invite code'", "'Create a new team instead'"], 'drawNoTeam()');
+    assert.match(noTeam, /makeBox\.hidden = true;/);
+  });
+
+  it('a button says it is working while its call runs', async () => {
+    const src = await team();
+    assert.match(src, /const busy = `\$\{b\.textContent\}…`;/);
+  });
+});

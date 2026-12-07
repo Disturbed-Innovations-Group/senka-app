@@ -5608,7 +5608,19 @@ export function mount(root, host) {
       if (!off.some((r) => r.name === name)) { pick.setCustomValidity('Pick a server from the list'); pick.reportValidity(); return; }
       pick.setCustomValidity('');
       pick.value = '';
-      if (settings && off.some((r) => r.name === name && needsKey(r))) { openSettingsPanel(undefined, 'app-key'); return; }
+      // No silent jump to Settings: the "needs your key" row above is lit and its Add key button takes the focus.
+      if (settings && off.some((r) => r.name === name && needsKey(r))) {
+        const keyBtn = list.querySelector('[data-act="mcp-app-key"]');
+        const keyRow = keyBtn?.closest('.fo-srv-row');
+        if (keyRow) {
+          keyRow.classList.remove('fo-mcp-flash');
+          void keyRow.offsetWidth;
+          keyRow.classList.add('fo-mcp-flash');
+          keyRow.scrollIntoView({ block: 'nearest' });
+          keyBtn.focus();
+        } else openSettingsPanel(undefined, 'app-key');
+        return;
+      }
       void act('start', name);
     };
   }

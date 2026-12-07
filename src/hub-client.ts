@@ -131,7 +131,11 @@ async function hubWindows(target: HubTarget, path: string): Promise<HubWindows |
     if (typeof v?.usedPercent === 'number' && typeof v.resetsAt === 'number') out[k] = { usedPercent: v.usedPercent, resetsAt: v.resetsAt };
   }
   // readAt: when the hub read it (its own poll or a run), so the card's age is the hub's, not this request's.
-  return Object.keys(out).length > 0 ? { windows: out, readAt: typeof r['readAt'] === 'number' ? r['readAt'] : null } : null;
+  const readAt = typeof r['readAt'] === 'number' ? r['readAt'] : null;
+  // why: the hub's reason its last read failed (hub.ts agyUsageWhy), kept with no figure too so the card can say it.
+  const why = typeof r['why'] === 'string' && r['why'] !== '' ? r['why'] : null;
+  if (Object.keys(out).length === 0 && why === null) return null;
+  return { windows: out, readAt, ...(why !== null ? { why } : {}) };
 }
 
 /** The hub's long-lived Claude sign-in as it reports it (hub.ts /hub/logins): when it ends, and how its check at the hub's start went. */

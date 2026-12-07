@@ -374,16 +374,24 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       .catch(fail('Kimi usage', key === null ? 'by the poll' : 'after a call'));
   };
 
+  /** Why the last Gemini read failed, sent with /hub/gemini-limits so a member's card says it; null after a good read. */
+  let geminiWhy: string | null = null;
   /** agy says its Gemini windows only when asked (`/usage`, no model turn): asked after each agy run, in the hub's agy profile. */
   const noteGemini = (key: string | null, home: string): Promise<boolean> => {
     const bin = commandCandidate('agy', env);
-    if (bin === null) return Promise.resolve(false);
+    if (bin === null) {
+      geminiWhy = "agy is not installed on the team's server";
+      return Promise.resolve(false);
+    }
     return runQuiet(bin.cmd, [...bin.pre, '-p', '/usage'], agyEnv('gemini-3.8-flash-high', home, env), 30_000)
       .then((r) => {
-        if (r.timedOut || r.error !== undefined || r.code !== 0) throw new Error(r.timedOut ? 'timed out' : (r.error ?? `exited ${String(r.code)}`));
-        const w = parseAgyUsage(r.stdout);
-        if (w === null) throw new Error(`unrecognised /usage output: ${JSON.stringify(r.stdout.slice(0, 160))}`);
+        const w = r.timedOut || r.error !== undefined || r.code !== 0 ? null : parseAgyUsage(r.stdout);
+        if (w === null) {
+          geminiWhy = agyUsageWhy(r);
+          throw new Error(r.timedOut ? 'timed out' : r.error ?? (r.code !== 0 ? `exited ${String(r.code)}` : `unrecognised /usage output: ${JSON.stringify(r.stdout.slice(0, 160))}`));
+        }
         ledger.observe('gemini', key, w);
+        geminiWhy = null;
         return true;
       })
       .catch(fail('Gemini usage', key === null ? 'by the poll' : 'after a run'));
@@ -910,7 +918,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         }
         if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'gemini');
       }
-      json(res, 200, { windows: w, readAt: ledger.readAt('gemini') });
+      json(res, 200, { windows: w, readAt: ledger.readAt('gemini'), ...(geminiWhy !== null ? { why: geminiWhy } : {}) });
       return;
     }
 
@@ -1360,4 +1368,18 @@ if (process.argv[1] !== undefined && resolve(fileURLToPath(import.meta.url)).toL
     console.error(`hub: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
   });
+}
+
+/**
+ * What a member's card says when the hub's `agy -p /usage` failed. Measured
+ * 2026-12-06: an agy never signed in waits for a Google sign-in in a browser
+ * the server does not have, so the read only timed out -- and the card said
+ * "reads it every 15 minutes" for days.
+ */
+export function agyUsageWhy(r: { readonly timedOut: boolean; readonly stdout: string; readonly stderr: string }): string {
+  if (/accounts\.google\.com|not signed in|not authenticated|authorization code/i.test(`${r.stdout}\n${r.stderr}`)) {
+    return "Gemini is not signed in to Google on the team's server -- tell the team owner";
+  }
+  if (r.timedOut) return "Gemini did not answer on the team's server (it may need a Google sign-in there) -- tell the team owner";
+  return "the team's server could not read Gemini -- tell the team owner";
 }

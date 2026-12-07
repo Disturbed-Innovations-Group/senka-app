@@ -405,6 +405,8 @@ export const SCRIPTED_HANDS_MS = 60_000;
  * side but does not collide with node's own codes.
  */
 const RESTART_EXIT_CODE = 75;
+/** When this daemon process started; /api/status says it so a page can see a restart finish. */
+const PROCESS_BOOTED_AT = Date.now();
 /** Longest a restart waits for MCP servers to be killed before exiting. */
 const MCP_CLOSE_GRACE_MS = 2_000;
 /** The background abandoned-worktree scan gives up after this; status then says it failed. */
@@ -15313,6 +15315,8 @@ This request comes from the person's Senka session, where they asked for the res
         // leaves the operator with no server and no page to fix it from.
         restart: {
           available: process.env['SENKA_SUPERVISED'] === 'runner',
+          // When this process started: a page that asked for a restart sees it change, and only then says "done" (settings-ui.js appKeySection).
+          bootedAt: PROCESS_BOOTED_AT,
           // A restart planned after a merge, and what it is waiting for.
           // Read failing is said in the list itself: it must not take the whole poll down.
           pending:
