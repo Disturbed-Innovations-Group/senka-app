@@ -193,9 +193,9 @@ Nothing in the skills is marked as measured by a controlled render yet.
 | HappyHorse | https://docs.modelstudio.console.alibabacloud.com/en/model-studio/video-generate-edit-model |
 | HeyGen | https://developers.heygen.com/avatar-iv · https://developers.heygen.com/avatar-iii · https://help.heygen.com/en/articles/11269603-heygen-avatar-iv-complete-guide |
 | OmniHuman 1.5, Kling 4.0 | No public official product/API document for the exact version was found on 2026-11-13; their cards deliberately use measured page limits and label house practice as such. |
-| Meshy | https://docs.meshy.ai/en/api/image-to-3d · https://docs.meshy.ai/en/api/multi-image-to-3d · https://docs.meshy.ai/en/api/retexture · https://docs.meshy.ai/en/api/changelog |
-| Tripo | https://developers.tripo3d.ai/en/docs |
-| Hunyuan 3D | https://intl.cloud.tencent.com/document/product/1284 |
+| Meshy | https://docs.meshy.ai/en/api/image-to-3d · https://docs.meshy.ai/en/api/multi-image-to-3d · https://docs.meshy.ai/en/api/retexture · https://docs.meshy.ai/en/api/changelog · https://docs.meshy.ai/api/pricing.md (7.5, T2.5, re-read 2026-12-08) |
+| Tripo | https://developers.tripo3d.ai/en/docs · https://developers.tripo3d.ai/en/docs/h35-model (H3.5 preview, read 2026-12-08) |
+| Hunyuan 3D | https://intl.cloud.tencent.com/document/product/1284 (3.0/3.1; Hy3D 3.6 is TokenHub-only and not on the page, checked 2026-12-08) |
 | Rodin, Seed Audio, storyboard wrappers | Exact behaviour and ids are checked against Stvorio's page contract; vendor-specific claims stay labelled separately in their family skills. |
 
 Not confirmed by any vendor page: prompting guidance specific to Kling 4.0, 2.5 and

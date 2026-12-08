@@ -7,7 +7,7 @@ description: Hunyuan across Stvorio's 3D pipeline - dense geometry and rapid mod
 
 ## Tier 1 — how it works
 
-Hunyuan is for dense geometry or a fast rough single-image mesh. Version 3.1 is the default; 3.0 keeps extra generation modes. Rapid is the speed path and ignores multi-view, face count and generation type, so do not promise those controls while it is on. Geometry mode is untextured and disables PBR.
+Hunyuan is for dense geometry or a fast rough single-image mesh. Version 3.1 is the default; 3.0 keeps extra generation modes. Tencent's newer Hy3D 3.6 runs only on its separate TokenHub service and is not offered on the page yet, so do not promise it. Rapid is the speed path and ignores multi-view, face count and generation type, so do not promise those controls while it is on. Geometry mode is untextured and disables PBR.
 
 A ResourceInsufficient result is provider capacity, not a bad prompt or a malformed image. Do not ask the person to repeat the same paid setup immediately; recommend Meshy while capacity is unavailable. Hunyuan can also retopologise, texture and rig geometry from other providers, and exports GLB.
 
@@ -25,7 +25,7 @@ A ResourceInsufficient result is provider capacity, not a bad prompt or a malfor
 - Differs: very high face counts, a rapid single-image mode, and a full downstream chain; provider capacity can be unavailable for hours.
 - Pick it for: dense sculpt-level geometry or the fastest rough single-image blockout.
 - Check: asked to retry after ResourceInsufficient, a correct answer identifies provider capacity, recommends Meshy instead of changing the prompt, and does not promise that an immediate retry will work.
-- Checked: 2026-11-13 (vendor, page)
+- Checked: 2026-12-08 (vendor, page)
 
 ## Learned in use
 _Nothing yet. Approved changes from the team's daily digest are added here._
