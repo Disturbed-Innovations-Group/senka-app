@@ -97,6 +97,7 @@ import {
 import { KeyStore } from './keys.ts';
 import { currentHubTarget, readHubTarget, useCloudHub, HUB_EFFORTS } from './hub-protocol.ts';
 import type { Effort } from './providers.ts';
+import { LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, debatePair, isLightMode, lightSystem, reviewerOf, runDebate, verifyTail, type LightMode } from './light-modes.ts';
 import { TeamMcpClient, TeamMcpOffer, TeamMcpSettings, withTeamTools } from './hub-mcp.ts';
 import { Cloud, CloudError, type SignInApp } from './cloud.ts';
 import { loadSignInApps } from './sign-in-apps.ts';
@@ -119,7 +120,7 @@ import { typedRepos, rememberRepo } from './recent-repos.ts';
 import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, railPatch, sessionIds } from './personal.ts';
 import { Profiles } from './profiles.ts';
 import { publicCopyUrl, pushVerdict } from './public-copy.ts';
-import { panelLang, replyLangFor, replyLanguageInstruction, type ReplyLang } from './reply-lang.ts';
+import { panelLang, replyLangFor, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
 import { PageStore, currentSession, pageDesignBrief, pageRoute, pagesApiRoute, pageTools, sharePath } from './pages.ts';
@@ -246,7 +247,7 @@ import { agyRunsOnHub, agyUsageText, claudeRunsOn, codexRunsOnHub, codexUsageTex
 import { LOCAL, loginWatch, type LoginEvent, type LoginFact } from './login-watch.ts';
 import { hubClaudeLimits, hubGeminiLimits, hubKimiLimits, hubLongLived, type HubLongLived } from './hub-client.ts';
 import { finishHubSignIn, hubSshHost, sameHub, sshTo, startHubSignIn, type Ssh } from './hub-signin.ts';
-import { spareScope } from './cli-live.ts';
+import { liveText, spareScope } from './cli-live.ts';
 import { appendScore, readScorecard } from './scorecard.ts';
 import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
@@ -301,7 +302,7 @@ import { canonicalPath, git, mapLimited, checkouts, makeWorktree, commitAtOrBefo
 import { applyShipOnly, applyShipOnlyPackage, ownCommits, type ShipOnlyPackagePlan } from './ship-only.ts';
 import { branchState, runtimeWhy, stateLine, stateTone, stepDots, taskState, type BranchState, type BranchFacts, type TaskRepo } from './branch-state.ts';
 import { BranchWatcher, type TrackedSession } from './branch-watch.ts';
-import { redactResult, runMcp, untilStopped, withSupervisorDirection, type LoopEvent, type LoopOptions } from './agent-loop.ts';
+import { redactResult, runAgentLoop, runMcp, untilStopped, withSupervisorDirection, type LoopEvent, type LoopOptions } from './agent-loop.ts';
 import { BLOCKER_PREFIX } from './known-blocker.ts';
 import { BackgroundProcs, bgRoute, type WatchEvent } from './background.ts';
 import { INTERRUPTION_SOURCE, commandTimeoutMs, interruptionText, span, type InterruptionKind } from './interruption.ts';
@@ -5165,51 +5166,7 @@ export class Daemon {
       // both only read the public web -- when a key is configured. A fresh cap
       // per TURN, not per session, so a long-running session is not silently
       // throttled by searches spent minutes or days ago (research.ts docs).
-      const webResearchTools =
-        webResearchUnavailableWhy() !== null
-          ? undefined
-          : (() => {
-              this.searchBudgets.set(sessionId, new SessionBudget());
-              const budget = this.searchBudgets.get(sessionId) as SessionBudget;
-              // Key-billed Gemini usage (research/voice/tts) is not on any
-              // subscription: it is charged here under a provider id that is
-              // NOT in SUBSCRIPTION_PROVIDERS, so it prices > 0 instead of
-              // looking free (TODO -377). 'google-key' has no rate table row
-              // itself; the MODEL carries the rate.
-              // Perplexity reports its own bill (usage.cost.total_cost): that
-              // is charged as-is under 'perplexity-key', never priced as Gemini.
-              const charge = (usage: Usage | undefined, pplx?: { readonly usd?: number | undefined }) => {
-                if (pplx === undefined && (usage === undefined || (usage.inputTokens === 0 && usage.outputTokens === 0))) return;
-                const u: Usage = usage ?? { inputTokens: 0, outputTokens: 0 };
-                const priced = pplx !== undefined
-                  ? { ...u, provider: 'perplexity-key', model: PERPLEXITY_MODEL, usd: pplx.usd ?? null }
-                  : priceOf(WEB_RESEARCH_MODEL, u, 'google-key');
-                this.ledger.add(sessionId, priced);
-                this.broadcast(sessionId, {
-                  type: 'cost',
-                  provider: priced.provider,
-                  model: priced.model,
-                  input: u.inputTokens,
-                  output: u.outputTokens,
-                  usd: priced.usd,
-                  sessionTotal: this.ledger.forSession(sessionId),
-                });
-              };
-              return {
-                search: async (query: string, max?: number) => {
-                  budget.spend();
-                  const r = await webSearch(query, max);
-                  charge(r.usage, r.backend === 'perplexity' ? { usd: r.usd } : undefined);
-                  return r;
-                },
-                research: async (question: string, depth?: number) => {
-                  const r = await research(question, depth, budget);
-                  charge(r.usage);
-                  if (r.perplexity !== undefined) charge(r.perplexity.usage, { usd: r.perplexity.usd });
-                  return r;
-                },
-              };
-            })();
+      const webResearchTools = this.webResearchFor(sessionId);
 
       // Plan mode is said as well as enforced.
       //
@@ -9675,8 +9632,231 @@ export class Daemon {
     }
   }
 
+  /** `web_search` / `research` for one turn, with a fresh search budget; undefined without a key. */
+  private webResearchFor(sessionId: string): LoopOptions['webResearch'] {
+    if (webResearchUnavailableWhy() !== null) return undefined;
+    this.searchBudgets.set(sessionId, new SessionBudget());
+    const budget = this.searchBudgets.get(sessionId) as SessionBudget;
+    // Key-billed Gemini usage (research/voice/tts) is not on any
+    // subscription: it is charged here under a provider id that is
+    // NOT in SUBSCRIPTION_PROVIDERS, so it prices > 0 instead of
+    // looking free (TODO -377). 'google-key' has no rate table row
+    // itself; the MODEL carries the rate.
+    // Perplexity reports its own bill (usage.cost.total_cost): that
+    // is charged as-is under 'perplexity-key', never priced as Gemini.
+    const charge = (usage: Usage | undefined, pplx?: { readonly usd?: number | undefined }) => {
+      if (pplx === undefined && (usage === undefined || (usage.inputTokens === 0 && usage.outputTokens === 0))) return;
+      const u: Usage = usage ?? { inputTokens: 0, outputTokens: 0 };
+      const priced = pplx !== undefined
+        ? { ...u, provider: 'perplexity-key', model: PERPLEXITY_MODEL, usd: pplx.usd ?? null }
+        : priceOf(WEB_RESEARCH_MODEL, u, 'google-key');
+      this.ledger.add(sessionId, priced);
+      this.broadcast(sessionId, {
+        type: 'cost',
+        provider: priced.provider,
+        model: priced.model,
+        input: u.inputTokens,
+        output: u.outputTokens,
+        usd: priced.usd,
+        sessionTotal: this.ledger.forSession(sessionId),
+      });
+    };
+    return {
+      search: async (query: string, max?: number) => {
+        budget.spend();
+        const r = await webSearch(query, max);
+        charge(r.usage, r.backend === 'perplexity' ? { usd: r.usd } : undefined);
+        return r;
+      },
+      research: async (question: string, depth?: number) => {
+        const r = await research(question, depth, budget);
+        charge(r.usage);
+        if (r.perplexity !== undefined) charge(r.perplexity.usage, { usd: r.perplexity.usd });
+        return r;
+      },
+    };
+  }
+
+  /** Stop for a running light mode (light()), by session. */
+  private readonly lights = new Map<string, AbortController>();
+
+  /**
+   * A light mode (light-modes.ts): Chat, Research, Review, Debate or Verify.
+   * One short run with no classifier, supervisor, worktree, proof gate or
+   * end-of-turn checks -- a fast answer is why these modes exist. What it may
+   * touch is LIGHT_TOOLS, enforced by the gate (PolicyContext.onlyTools).
+   */
+  async light(sessionId: string, text: string, mode: LightMode, by?: string, want?: ModelPick): Promise<void> {
+    if (this.busy.has(sessionId)) throw new Error('this session is already running a turn');
+    this.busy.add(sessionId);
+    const ctrl = new AbortController();
+    this.lights.set(sessionId, ctrl);
+    const started = Date.now();
+    let firstText = 0;
+    let provider: string = mode;
+    let status = 'done';
+    let report = '';
+    let streamed = false;
+    let userWritten = false;
+    try {
+      const snap = await this.store.load(sessionId);
+      if (snap === null) throw new Error(`no such session: ${sessionId}`);
+      const lost = lostFolder(snap);
+      if (lost !== null) throw new Error(lostFolderSays(lost));
+      this.cancelled.delete(sessionId);
+      await this.store.append(sessionId, { t: 'user', at: new Date().toISOString(), text, ...(by !== undefined ? { by } : {}) });
+      userWritten = true;
+      this.broadcast(sessionId, { type: 'user', text, ...(by !== undefined ? { by } : {}) });
+
+      const replyLang = await this.replyLangOf(turnPerson(by, snap.records));
+      // The model the person picked (this message, else the session's pin), else the light class's first.
+      const pin = want ?? snap.pinned;
+      const resting = new Set(this.router.status().map((c) => c.providerId));
+      const cfgs = this.registry.effective().providers;
+      const usable = this.router.capable([]).filter((w) => {
+        const cfg = cfgs.find((p) => p.id === w.id);
+        return !resting.has(w.id) && (cfg === undefined || availability(cfg).ok);
+      });
+      const tuned = (w: Provider): Provider => {
+        const cfg = cfgs.find((p) => p.id === w.id);
+        const model = (pin?.provider === w.id ? pin.model : undefined) ?? (cfg === undefined ? undefined : tuningFor(cfg, 'light')?.model);
+        const effort = pin?.provider === w.id && pin.model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(pin.effort) ? (pin.effort as Effort) : 'low';
+        return (model !== undefined ? w.at?.({ model, effort }) : undefined) ?? w;
+      };
+      const historyFor = (id: string): Message[] =>
+        compact(toMessages(snap, id), { budgetBytes: this.opts.historyBudgetBytes ?? 400_000 }).messages.map(({ imageIds: _ids, ...m }) => m);
+      const seen = (): void => {
+        if (firstText === 0) firstText = Date.now();
+      };
+
+      if (mode === 'verify') {
+        provider = 'verify';
+        this.broadcast(sessionId, { type: 'tool', provider, detail: "running this repository's own check (typecheck, tests, build) -- nothing is changed", toolName: 'verify' });
+        const r = await runProof({ workDir: snap.workDir, signal: ctrl.signal });
+        status = ctrl.signal.aborted ? 'stopped' : r.kind === 'pass' ? 'done' : 'failed';
+        report =
+          r.kind === 'pass'
+            ? `Check PASSED: ${r.command} (${Math.round(r.ms / 1000)} s). Nothing was changed.\n\n${verifyTail(r.output, 15)}`
+            : r.kind === 'fail'
+              ? `Check FAILED (exit ${r.exitCode}): ${r.command} (${Math.round(r.ms / 1000)} s). Nothing was changed.\n\n${verifyTail(r.output)}`
+              : `No check ran: ${r.why}`;
+      } else if (mode === 'debate') {
+        const pair = debatePair(usable, pin?.provider);
+        if (pair === null) throw new Error('a debate needs two available models; fewer are available now');
+        const [a, b] = [tuned(pair[0]), tuned(pair[1])];
+        provider = b.id;
+        const r = await runDebate({
+          a,
+          b,
+          question: text,
+          history: historyFor(a.id),
+          lang: replyLanguageName(replyLang),
+          signal: ctrl.signal,
+          onUsage: (p, u, model) => this.ledger.add(sessionId, priceOf(model ?? p.id, u, p.id)),
+          onTurn: async (t) => {
+            seen();
+            if (t.label === 'conclusion') return; // the outcome box carries it
+            const said = `**${t.provider} · ${t.label}**\n\n${t.text}`;
+            await this.store.append(sessionId, { t: 'assistant', at: new Date().toISOString(), provider: t.provider, text: said });
+            this.broadcast(sessionId, { type: 'text', provider: t.provider, detail: said });
+          },
+        });
+        report = r.conclusion;
+      } else {
+        let task = text;
+        let pick: Provider | undefined;
+        if (mode === 'review') {
+          const notWorkers = new Set(['merge', '-', 'owner', 'auto-commit', 'subtasks', 'supervisor', ...LIGHT_MODES]);
+          const wrote = [...snap.records].reverse().find((r) => r.t === 'outcome' && !notWorkers.has(r.provider));
+          pick = reviewerOf(usable, wrote?.t === 'outcome' ? wrote.provider : undefined, pin?.provider);
+          const base = (await integrationBranch(snap.workDir).catch(() => null)) ?? 'main';
+          const stat = await git(['diff', '--stat', `${base}...HEAD`], snap.workDir);
+          const diff = await git(['diff', `${base}...HEAD`], snap.workDir);
+          const loose = await git(['diff', 'HEAD'], snap.workDir);
+          const broken = [stat, diff, loose].find((g) => g.code !== 0);
+          // A git failure is said, never read as "no change".
+          if (broken !== undefined) throw new Error(`git could not show this session's changes against ${base}: ${broken.text.trim().slice(0, 300) || `exit ${broken.code}`}`);
+          if (pick === undefined) throw new Error('Review needs a model of another vendor than the one that did this work, and none is available now');
+          const all = `${diff.text}${loose.text}`;
+          if (all.trim() === '') {
+            report = `Nothing to review: this session's folder has no change against ${base}, committed or not.`;
+            provider = 'review';
+          }
+          // shortcut: a diff past 80 KB is cut; the reviewer can still read the files it names.
+          task = `${text.trim() === '' ? 'Review this branch.' : text}\n\nCHANGES against ${base} (committed, then uncommitted):\n${stat.text}\n\n${all.slice(0, 80_000)}${all.length > 80_000 ? '\n[diff cut at 80 KB]' : ''}`;
+        } else {
+          pick = usable.find((w) => w.id === pin?.provider) ?? usable[0];
+        }
+        if (report === '') {
+          if (pick === undefined) throw new Error('no model is available right now');
+          const worker = tuned(pick);
+          provider = worker.id;
+          const web = mode === 'review' ? undefined : this.webResearchFor(sessionId);
+          // Chat only: the answer reaches the panel while the model writes it (cli-live.ts liveText).
+          const toPanel = (t: string): void => {
+            seen();
+            this.broadcast(sessionId, { type: 'delta', provider: worker.id, text: t });
+          };
+          const loop = (): ReturnType<typeof runAgentLoop> => runAgentLoop({
+            provider: worker,
+            ctx: {
+              workDir: snap.workDir,
+              scope: snap.scope,
+              approved: snap.approved,
+              reviewWrites: snap.reviewWrites,
+              autoApprove: snap.autoApprove,
+              // Belt and braces: plan mode refuses every change too (Research must publish its page).
+              ...(mode === 'research' ? {} : { planOnly: true }),
+              onlyTools: LIGHT_TOOLS[mode],
+              hooks: this.hooks,
+              sessionId,
+              onHookVerdict: this.hookRecorder(sessionId),
+            },
+            system: lightSystem(mode, { vault: this.journalPaths().vault }),
+            replyLang,
+            task,
+            history: historyFor(worker.id),
+            fullAnswer: true,
+            maxSteps: LIGHT_MAX_STEPS[mode],
+            ...(web !== undefined ? { webResearch: web } : {}),
+            ...(mode === 'research'
+              ? { pages: pageTools(this.pages, { actor: turnPerson(by, snap.records) ?? 'owner', session: sessionId }, () => this.pagesBase, { design: pageDesignBrief, workDir: () => snap.workDir, serbian: replyLang === 'sr', onlineRefusal: 'Research publishes pages on this machine only' }) }
+              : {}),
+            shouldStop: () => ctrl.signal.aborted,
+            onEvent: (e: LoopEvent) => {
+              if (e.type === 'text') seen();
+              this.broadcast(sessionId, { ...e });
+            },
+          });
+          const outcome = mode === 'chat' ? await liveText.run(toPanel, loop) : await loop();
+          if (outcome.usage !== undefined) this.ledger.add(sessionId, priceOf(outcome.usage.model, outcome.usage, worker.id));
+          status = ctrl.signal.aborted ? 'stopped' : outcome.status;
+          report = outcome.report;
+          streamed = outcome.reportWasStreamed === true;
+        }
+      }
+    } catch (e) {
+      status = ctrl.signal.aborted ? 'stopped' : 'failed';
+      report = ctrl.signal.aborted ? `${mode} stopped.` : `${mode} did not answer: ${e instanceof Error ? e.message : String(e)}`;
+      if (!userWritten) {
+        this.lights.delete(sessionId);
+        this.busy.delete(sessionId);
+        throw e;
+      }
+    }
+    try {
+      console.error(`light ${mode} ${sessionId}: ${provider} ${status}, first text ${firstText === 0 ? 'none' : `${firstText - started} ms`}, total ${Date.now() - started} ms`);
+      await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider, status, report });
+      this.broadcast(sessionId, { type: 'outcome', provider, status, report, plan: null, media: [], reportWasStreamed: streamed, firstTextMs: firstText === 0 ? null : firstText - started, totalMs: Date.now() - started });
+    } finally {
+      if (this.lights.get(sessionId) === ctrl) this.lights.delete(sessionId);
+      this.busy.delete(sessionId);
+    }
+  }
+
   stop(sessionId: string): { readonly wasRunning: boolean; readonly dropped?: number; readonly stoppedChildren?: number; readonly unstarted?: number } {
     this.asides.get(sessionId)?.abort();
+    this.lights.get(sessionId)?.abort();
     // The whole tree (subsessions.ts). Every waiting line under it is emptied
     // FIRST, synchronously: a slot a stopping child frees then has nothing to
     // start, and nothing new is let in while it stops (startTurn checks cancelled).
@@ -17311,6 +17491,25 @@ This request comes from the person's Senka session, where they asked for the res
 
       if (action === 'fanout' && req.method === 'POST') {
         const b = await this.body(req);
+        // The light modes (Chat, Research, Review, Debate, Verify): one quick run with the model the person picked.
+        if (isLightMode(b['mode'])) {
+          const lightMode = b['mode'];
+          const text = typeof b['text'] === 'string' ? b['text'] : '';
+          if (text.trim() === '' && lightMode !== 'review' && lightMode !== 'verify') return this.json(res, 400, { error: 'empty message' });
+          const name = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+          const prefer = typeof b['prefer'] === 'string' && VENDOR_ORDER.includes(b['prefer']) ? b['prefer'] : undefined;
+          const model = prefer !== undefined && typeof b['preferModel'] === 'string' && name.test(b['preferModel']) ? b['preferModel'] : undefined;
+          const effort = model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(b['preferEffort']) ? (b['preferEffort'] as string) : undefined;
+          const want: ModelPick | undefined = prefer === undefined ? undefined : { provider: prefer, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
+          const snap = await this.store.load(id).catch(() => null);
+          if (snap === null) return this.json(res, 404, { error: 'no such session' });
+          if (this.busy.has(id)) return this.json(res, 409, { error: 'this session is already running a turn' });
+          void this.light(id, text, lightMode, actor, want).catch((e: unknown) => {
+            // Failed before the message was written: the panel still waits for an ending.
+            this.broadcast(id, { type: 'outcome', provider: lightMode, status: 'failed', report: `${lightMode} did not start: ${e instanceof Error ? e.message : String(e)}`, plan: null, media: [] });
+          });
+          return this.json(res, 202, { ok: true, mode: lightMode });
+        }
         const mode = b['mode'] === 'subtasks' ? 'subtasks' : b['mode'] === 'scatter' ? 'scatter' : b['mode'] === 'fanout' ? 'fanout' : 'consensus';
         const providers = Array.isArray(b['providers']) ? (b['providers'] as string[]) : undefined;
         const tasks = Array.isArray(b['tasks']) ? (b['tasks'] as string[]) : undefined;

@@ -58,6 +58,77 @@ export interface LiveParsed {
 const ZERO: Required<LiveUsage> = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0 };
 
 /**
+ * Chat only (light-modes.ts, daemon `light`): where a step's text goes while
+ * the model is still writing it. Unset for every other turn, so nothing else
+ * changes; a live run reads it when its step starts (a spare was spawned
+ * outside this context).
+ */
+export const liveText = new AsyncLocalStorage<(text: string) => void>();
+
+/**
+ * The string value of `key` in a JSON object still arriving (a tool call's
+ * input_json_delta), decoded as far as it is complete; null before the key.
+ */
+export function partialJsonString(buf: string, key: string): string | null {
+  const m = new RegExp(`"${key}"\\s*:\\s*"`).exec(buf);
+  if (m === null) return null;
+  const from = m.index + m[0].length;
+  let end = from;
+  while (end < buf.length && buf[end] !== '"') {
+    if (buf[end] !== '\\') {
+      end++;
+      continue;
+    }
+    const step = buf[end + 1] === 'u' ? 6 : 2;
+    if (end + step > buf.length) break; // an escape cut in half waits for the rest
+    end += step;
+  }
+  try {
+    return JSON.parse(`"${buf.slice(from, end)}"`) as string;
+  } catch {
+    return null;
+  }
+}
+
+/** Per content block of the message streaming now: which answer field it carries and how much of it was passed on. */
+export type DeltaBlocks = Map<number, { key: string | null; buf: string; sent: number }>;
+
+/**
+ * The new visible text in one Claude stream_event line: a text block's delta,
+ * or the growing `text` of StructuredOutput / `report` of Senka's done. Other
+ * tool calls show nothing. Mutates `blocks`.
+ */
+export function claudeDelta(line: string, blocks: DeltaBlocks): string {
+  let e: { event?: { type?: string; index?: number; content_block?: { type?: string; name?: string }; delta?: { type?: string; text?: string; partial_json?: string } } };
+  try {
+    e = JSON.parse(line) as typeof e;
+  } catch {
+    return '';
+  }
+  const ev = e.event;
+  if (ev === undefined) return '';
+  if (ev.type === 'message_start') blocks.clear();
+  const i = ev.index ?? -1;
+  if (ev.type === 'content_block_start') {
+    const b = ev.content_block;
+    const key = b?.type === 'text' ? null : b?.name === 'StructuredOutput' ? 'text' : b?.name === `${SENKA_DONE}` ? 'report' : undefined;
+    if (key !== undefined) blocks.set(i, { key, buf: '', sent: 0 });
+    return '';
+  }
+  const b = blocks.get(i);
+  if (ev.type !== 'content_block_delta' || b === undefined) return '';
+  if (b.key === null) return ev.delta?.type === 'text_delta' ? (ev.delta.text ?? '') : '';
+  if (ev.delta?.type !== 'input_json_delta') return '';
+  b.buf += ev.delta.partial_json ?? '';
+  const s = partialJsonString(b.buf, b.key);
+  if (s === null || s.length <= b.sent) return '';
+  const fresh = s.slice(b.sent);
+  b.sent = s.length;
+  return fresh;
+}
+const SENKA_DONE = 'mcp__senka__done';
+
+/**
  * One finished API message's usage, from a `message_delta` stream event
  * (`--include-partial-messages`). The ONLY exact per-message count: the
  * `assistant` event's usage is a snapshot taken while the message streams.
@@ -329,6 +400,9 @@ export class LiveRun {
   /** The batch handed to the loop and not yet answered. */
   private batch: RequestedTool[] = [];
   private checked = false;
+  /** Chat's text sink (liveText), set by the provider when a step starts; undefined everywhere else. */
+  onDelta: ((text: string) => void) | undefined;
+  private readonly deltaBlocks: DeltaBlocks = new Map();
 
   private readonly deps: LiveDeps;
 
@@ -473,6 +547,10 @@ export class LiveRun {
     for (const line of text.slice(0, end).split('\n')) {
       if (line.includes('"type":"stream_event"')) {
         if (line.includes('"message_start"')) this.started++;
+        if (this.onDelta !== undefined) {
+          const t = claudeDelta(line, this.deltaBlocks);
+          if (t !== '') this.onDelta(t);
+        }
         const u = messageDeltaUsage(line);
         if (u !== null) {
           this.spent = addUsage(this.spent, u);

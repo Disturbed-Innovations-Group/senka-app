@@ -208,6 +208,11 @@ export interface PolicyContext {
    */
   readonly copilot?: boolean;
   /**
+   * A light mode's allow-list (light-modes.ts LIGHT_TOOLS), set by the daemon: every
+   * other tool -- MCP ones included -- is refused, and the loop offers only these.
+   */
+  readonly onlyTools?: ReadonlySet<string>;
+  /**
    * A Copilot turn's spend gate, set by the daemon: calls that spend on `server` run only
    * when `confirmed` -- the turn came from Senka's door with a price the person confirmed.
    */
@@ -841,6 +846,11 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
         'Read whatever you need, then call done with what you propose to do and why. ' +
         'Nothing is applied until the person leaves plan mode.',
     };
+  }
+
+  // A light mode (Chat, Research, Review): its allow-list only, before any allow below.
+  if (ctx.onlyTools !== undefined && !ctx.onlyTools.has(call.tool)) {
+    return { kind: 'deny', reason: `${call.tool} is not offered in this mode: it only looks things up and answers, it changes nothing.` };
   }
 
   // A Copilot turn: its allow-list only (copilot-tools.ts), decided here like

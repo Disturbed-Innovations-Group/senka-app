@@ -2323,6 +2323,11 @@ export function mount(root, host) {
                   <button type="button" class="fo-btn" data-act="ask-all" title="Ask every available model the same question. Nobody writes anything.">Ask all</button>
                   <button type="button" class="fo-btn" data-act="fan-out" title="Give every available model the same task, each in its own git worktree. Nothing is merged.">Fan out</button>
                   <button type="button" class="fo-btn" data-act="scatter" title="Split the work into different tasks (one instruction, or one task per line); every available model takes the next task in its own worktree until all are done.">Scatter</button>
+                  <button type="button" class="fo-btn" data-act="light-chat" title="Chat with the model picked beside the box: fast answers, it may read files, Obsidian and the web, it changes nothing. Stays on for this session.">Chat</button>
+                  <button type="button" class="fo-btn" data-act="light-research" title="A report from the public web with numbered sources. Reads no file, changes nothing.">Research</button>
+                  <button type="button" class="fo-btn" data-act="light-review" title="A model of another vendor reads this session's changes against the integration branch and lists findings. Changes nothing.">Review</button>
+                  <button type="button" class="fo-btn" data-act="light-debate" title="Two models answer each other in turn, then one writes the conclusion. No tools, nothing changes.">Debate</button>
+                  <button type="button" class="fo-btn" data-act="light-verify" title="Runs only this repository's own check (typecheck, tests, build) and says what is green and red. Changes nothing.">Verify</button>
                   <button type="button" class="fo-btn" data-act="subtasks" title="When your message asks for the work to be done (e.g. 'podeli ovo i uradi'), it is split into subtasks under this session, on different models at once; their work comes back into this session's branch. Any other message is an ordinary turn.">Subtasks</button>
                 </div>
               </details>
@@ -8869,7 +8874,7 @@ export function mount(root, host) {
   async function openSession(id, opts = {}) {
     const seq = ++openSeq;
     // A sticky Scatter belongs to the session it was sent in.
-    if ((multiNext === 'scatter' || multiNext === 'subtasks') && multiFor !== null && id !== multiFor) setMultiNext(null);
+    if ((multiNext === 'scatter' || multiNext === 'subtasks' || multiNext === 'chat') && multiFor !== null && id !== multiFor) setMultiNext(null);
     try {
       await showSession(id, seq, opts);
     } catch (e) {
@@ -10569,7 +10574,24 @@ export function mount(root, host) {
           phaseStart(true);
         }
         return;
+      case 'delta': {
+        // Chat only: the answer while the model writes it, as plain text. The
+        // step's own text, a tool line or the outcome replaces it (dropDraft).
+        if (replaying) return;
+        const stick = atBottom();
+        if (chatDraft === null || !chatDraft.isConnected) {
+          working(false);
+          chatDraft = turn('assistant', e.provider, '', 'fo-draft', into);
+          chatDraft.querySelector('.fo-bubble').style.whiteSpace = 'pre-wrap';
+          chatDraft.dataset['text'] = '';
+        }
+        chatDraft.dataset['text'] += String(e.text ?? '');
+        chatDraft.querySelector('.fo-bubble').textContent = chatDraft.dataset['text'];
+        if (stick) pinLog();
+        return;
+      }
       case 'text': {
+        dropDraft();
         // The commit turn's own words are work, not a second answer.
         if (systemTurn === 'auto-commit' && into === null) return void turn('trace', '', e.detail, '', null, null, 'join');
         working(false);
@@ -10602,6 +10624,7 @@ export function mount(root, host) {
           if (e.callId) doneCalls.add(e.callId);
           return;
         }
+        dropDraft();
         if (e.toolName === 'publish_page' && e.callId && !replaying) pageCalls.add(e.callId);
         if (!replaying) openCall = { session: state.sessionId, name: e.toolName, since: Date.now(), callId: e.callId ?? null };
         return void turn('trace', '', tag + e.detail, '', into, null, true);
@@ -10910,6 +10933,7 @@ export function mount(root, host) {
       case 'proposal-resolved':
         return void turn('trace', '', `${e.accepted ? 'applied' : 'rejected'} ${e.path}${e.ok === false ? ` — ${e.detail}` : ''}`, e.ok === false ? 'fo-err' : '');
       case 'outcome':
+        dropDraft();
         delegating = 0;
         working(false);
         noteOutcomeOnCard(e);
@@ -11477,6 +11501,12 @@ export function mount(root, host) {
    * it back when its report is the same words. See `renderOutcome`.
    */
   let lastProse = null;
+  /** Chat's answer while it streams ('delta' events); never stored, gone once the real text arrives. */
+  let chatDraft = null;
+  const dropDraft = () => {
+    chatDraft?.remove();
+    chatDraft = null;
+  };
 
   function renderPlan(steps, into) {
     const list = Array.isArray(steps) ? steps : [];
@@ -14002,7 +14032,8 @@ export function mount(root, host) {
    * on deliberately: the turn is not over, and only 'fanout-done' ends it.
    */
   async function askAll(mode) {
-    const text = input.value.trim();
+    const light = LIGHT_MODES.includes(mode);
+    const text = input.value.trim() || (mode === 'review' ? 'Review this branch.' : mode === 'verify' ? 'Run the check.' : '');
     if (text === '' || state.busy) return;
 
     if (mode === 'fanout') {
@@ -14033,7 +14064,8 @@ export function mount(root, host) {
     try {
       await host.api(`/api/session/${id}/fanout`, {
         method: 'POST',
-        body: JSON.stringify({ text, mode }),
+        // A light mode runs on the model picked beside the box (empty = Auto).
+        body: JSON.stringify(light ? { text, mode, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value } : { text, mode }),
       });
     } catch (err) {
       working(false);
@@ -14481,6 +14513,8 @@ export function mount(root, host) {
    * multi i to je to"). Picking first and typing second is the order people
    * actually work in. Picking the selected verb again clears it.
    */
+  /** The Multi verbs that are one quick run on the picked model (daemon light(), light-modes.ts). */
+  const LIGHT_MODES = ['chat', 'research', 'review', 'debate', 'verify'];
   function pickMulti(mode) {
     setMultiNext(multiNext === mode ? null : mode);
     const menu = multiFace.closest('details');
@@ -14492,6 +14526,7 @@ export function mount(root, host) {
   $('[data-act="fan-out"]').onclick = () => pickMulti('fanout');
   $('[data-act="scatter"]').onclick = () => pickMulti('scatter');
   $('[data-act="subtasks"]').onclick = () => pickMulti('subtasks');
+  for (const m of LIGHT_MODES) $(`[data-act="light-${m}"]`).onclick = () => pickMulti(m);
 
   // ------------------------------------------------- Multi, armed by keyboard
 
@@ -14507,13 +14542,18 @@ export function mount(root, host) {
    * would bill every model for every message. The armed verb is on the Multi
    * face and in the composer's placeholder for as long as it is armed.
    */
-  const MULTI_CYCLE = [null, 'consensus', 'fanout', 'scatter', 'subtasks'];
-  const MULTI_LABEL = { consensus: 'Ask all', fanout: 'Fan out', scatter: 'Scatter', subtasks: 'Subtasks' };
+  const MULTI_CYCLE = [null, 'chat', 'consensus', 'fanout', 'scatter', 'subtasks', 'research', 'review', 'debate', 'verify'];
+  const MULTI_LABEL = { consensus: 'Ask all', fanout: 'Fan out', scatter: 'Scatter', subtasks: 'Subtasks', chat: 'Chat', research: 'Research', review: 'Review', debate: 'Debate', verify: 'Verify' };
   const MULTI_HINT = {
     consensus: 'Ask all: independent answers from every available model, then a comparison. Nobody writes anything, nobody votes.',
     fanout: 'Fan out: the same task to every available model, each in its own branch.',
     scatter: 'Scatter: one instruction (e.g. "do 20 to-do items") is split into tasks, or type one task per line. Every model takes the next task until all are done.',
     subtasks: 'Subtasks: say in your own words that the work should be done ("podeli ovo i uradi") and it becomes subtasks under this session, on different models at once.',
+    chat: 'Chat: talk with the picked model -- fast answers, it may look things up (files, Obsidian, web), it changes nothing.',
+    research: 'Research: a question answered from the web, with numbered sources.',
+    review: 'Review: Send (empty is fine) and a model of another vendor reviews this session\x27s changes.',
+    debate: 'Debate: a question two models argue in turns, then a conclusion.',
+    verify: 'Verify: Send (empty is fine) to run this repository\x27s check and see what is green and red.',
   };
   const multiFace = $('[data-multi-face]');
   const inputHint = input.getAttribute('placeholder') ?? '';
@@ -14535,15 +14575,16 @@ export function mount(root, host) {
     if (multiNext === null) return send();
     // Nothing to send yet, or a turn running: stay armed, as askAll would
     // refuse it anyway and the owner has not changed their mind.
-    if (input.value.trim() === '' || state.busy) return false;
+    if ((input.value.trim() === '' && multiNext !== 'review' && multiNext !== 'verify') || state.busy) return false;
     const mode = multiNext;
     // Scatter stays armed for this session (owner, 2026-10-23: the picked
     // mode must not fall back after one message); opening another session
     // disarms it (openSession). Ask all and Fan out stay one-shot -- see above.
     // Subtasks stays armed the same way: it splits only when the message asks for the work.
-    if (mode !== 'scatter' && mode !== 'subtasks') setMultiNext(null);
+    const sticky = mode === 'scatter' || mode === 'subtasks' || mode === 'chat';
+    if (!sticky) setMultiNext(null);
     await askAll(mode);
-    multiFor = mode === 'scatter' || mode === 'subtasks' ? state.sessionId : null;
+    multiFor = sticky ? state.sessionId : null;
     return true;
   }
 
@@ -14576,7 +14617,7 @@ export function mount(root, host) {
       run: () => setSide(shell.dataset['sideState'] !== 'open'),
     },
     {
-      keys: ['Shift', 'Tab'], label: 'Multi for the next message: off → Ask all → Fan out → Scatter', fields: 'composer',
+      keys: ['Shift', 'Tab'], label: 'Multi for the next message: off → Chat → Ask all → Fan out → Scatter → … → Verify', fields: 'composer',
       match: (ev) => ev.key === 'Tab' && ev.shiftKey,
       run: cycleMulti,
     },

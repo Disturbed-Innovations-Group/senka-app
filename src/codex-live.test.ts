@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CODEX_EXTRAS, codexLiveArgs, codexStream, parseCodexLive } from './codex-live.ts';
+import { CODEX_EXTRAS, codexAppArgs, codexAppStream, codexLiveArgs, codexStream, parseCodexApp, parseCodexLive } from './codex-live.ts';
 
 const started = '{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"senka","tool":"ping","arguments":{"q":"a"},"result":null,"error":null,"status":"in_progress"}}';
 const said = '{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"PELIKAN"}}';
@@ -51,4 +51,42 @@ test('the process gets Senka server, auto-approved calls, no extras and the prom
   // Without code_mode_host no MCP call can run (measured).
   assert.ok(!CODEX_EXTRAS.includes('code_mode_host'));
   assert.equal(a.at(-1), '-');
+});
+
+test('Chat on Codex: app-server keeps the same lockdown, and its stream reads like exec', () => {
+  const argv = codexAppArgs('low', { command: 'node', args: ['mcp.mjs'], env: { A: 'b' } }, 60_000);
+  assert.equal(argv[0], 'app-server');
+  assert.ok(argv.includes('shell_tool') && CODEX_EXTRAS.every((f) => argv.includes(f)), 'its own tools are off');
+  assert.ok(argv.includes('web_search="disabled"') && argv.includes('mcp_servers.senka.default_tools_approval_mode="approve"'));
+  const offered = new Set(['read']);
+  const line = (o: unknown): string => JSON.stringify(o);
+  const call = line({ method: 'item/started', params: { item: { type: 'mcpToolCall', server: 'senka', tool: 'read', arguments: { path: 'a' } } } });
+  assert.deepEqual(codexAppStream.assistant(call, offered, 'mcp__senka__'), { said: [], calls: [{ name: 'read', input: { path: 'a' } }] });
+  const said = line({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'Zdravo' } } });
+  assert.deepEqual(codexAppStream.assistant(said, offered, 'mcp__senka__'), { said: ['Zdravo'], calls: [] });
+  assert.equal(codexAppStream.isResult(line({ method: 'turn/completed', params: { turn: { status: 'completed' } } })), true);
+  const stdout = [
+    line({ method: 'thread/started', params: {} }),
+    line({ method: 'item/started', params: { item: { type: 'userMessage' } } }),
+    line({ method: 'item/agentMessage/delta', params: { delta: 'Zdr' } }),
+    said,
+    line({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 7, reasoningOutputTokens: 0 }, last: {} } } }),
+    line({ method: 'turn/completed', params: { turn: { status: 'completed' } } }),
+  ].join('\n');
+  const p = parseCodexApp(stdout, '', null, '', [], 'gpt-x');
+  assert.equal(p.text, 'Zdravo');
+  assert.deepEqual(p.usage, { inputTokens: 100, outputTokens: 7, cachedTokens: 40 });
+});
+
+test('Chat on Codex: its own tool, a failed turn or a refused request is never an answer', () => {
+  const line = (o: unknown): string => JSON.stringify(o);
+  const said = line({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'x' } } });
+  const own = [line({ method: 'item/started', params: { item: { type: 'commandExecution' } } }), said].join('\n');
+  assert.throws(() => parseCodexApp(own, '', null, '', [], 'm'), /own tool/);
+  const failed = line({ method: 'turn/completed', params: { turn: { status: 'failed', error: { message: 'usage limit reached' } } } });
+  assert.throws(() => parseCodexApp(failed, '', null, '', [], 'm'), /usage limit/);
+  assert.throws(() => parseCodexApp(line({ id: 1, error: { message: 'unknown model' } }), '', 0, '', [], 'm'), /unknown model/);
+  // A retried error is not the end; the answer after it stands.
+  const retried = [line({ method: 'error', params: { willRetry: true, error: { message: 'reconnecting' } } }), said].join('\n');
+  assert.equal(parseCodexApp(retried, '', null, '', [], 'm').text, 'x');
 });

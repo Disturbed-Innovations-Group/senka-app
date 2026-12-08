@@ -65,7 +65,7 @@ import { AGY_CAPTURE_SCRIPT, AgyRefused, agyInput, classifyAgy, cleanupAgyStep, 
 import { fileURLToPath } from 'node:url';
 import { planUsage } from './plan-usage.ts';
 import { withPonytail } from './ponytail.ts';
-import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, keepSpare, releaseParked, sparesWanted, takeSpare, type LiveDeps } from './cli-live.ts';
+import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, liveText, keepSpare, releaseParked, sparesWanted, takeSpare, type LiveDeps } from './cli-live.ts';
 import { HubChild, HubError, asChild, hubCodexLimits, hubTarget, runOnHub, startHubRun } from './hub-client.ts';
 import { HUB_MEDIA_MARK, HUB_REVOKED_MARK, HUB_TURN_REVOKED, HUB_WHY_LOGIN, HUB_WHY_REVOKED } from './hub-protocol.ts';
 import { LOCAL, loginWatch } from './login-watch.ts';
@@ -1295,7 +1295,9 @@ async function liveStep(
   // Ponytail goes in the stable part, so a spare started with it is still reused (ponytail.ts).
   const procSystem = withPonytail(split.stable);
   const turnPrompt = split.volatile === '' ? prompt : `${volatileContext(split.volatile)}\n\n${prompt}`;
+  const toChat = liveText.getStore();
   const drive = async (run: LiveRun, first: () => Promise<string | null>): Promise<Parsed | null> => {
+    run.onDelta = toChat;
     try {
       const cannot = await first();
       if (cannot !== null) {

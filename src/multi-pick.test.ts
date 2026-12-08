@@ -117,7 +117,7 @@ test('a sticky Scatter is disarmed by opening another session', async () => {
   // Not lift(): its `opts = {}` default closes the first brace pair at once.
   const at = src.indexOf('async function openSession(');
   const open = src.slice(at, at + 400);
-  assert.ok(open.includes("(multiNext === 'scatter' || multiNext === 'subtasks') && multiFor !== null && id !== multiFor) setMultiNext(null)"), 'openSession disarms a Scatter or Subtasks sent elsewhere');
+  assert.ok(open.includes("(multiNext === 'scatter' || multiNext === 'subtasks' || multiNext === 'chat') && multiFor !== null && id !== multiFor) setMultiNext(null)"), 'openSession disarms a Scatter, Subtasks or Chat sent elsewhere');
 });
 
 test('Send with nothing typed keeps the selection', async () => {
@@ -142,4 +142,18 @@ test('the menu offers a visible way back to the ordinary Multi', async () => {
   const src = await readFile(APP, 'utf8');
   assert.match(src, /data-act="multi-off"[^>]*>Multi \(normal\)</, 'the menu has a Multi (normal) item');
   assert.match(src, /\[data-act="multi-off"\]'\)\.onclick = \(\) => \{ setMultiNext\(null\)/, 'it clears the armed verb');
+});
+
+test('Chat stays armed after a send, like Scatter; Verify fires with nothing typed and then clears', async () => {
+  const r = await rig();
+  r.pickMulti('chat');
+  r.input.value = 'kako radi merge red?';
+  await r.sendFromComposer();
+  assert.deepEqual(r.asked, ['chat']);
+  assert.equal(r.armed(), 'chat', 'Chat is a mode for the session, not one message');
+  r.pickMulti('verify');
+  r.input.value = '';
+  await r.sendFromComposer();
+  assert.deepEqual(r.asked, ['chat', 'verify'], 'an empty Verify still runs the check');
+  assert.equal(r.armed(), null);
 });

@@ -17,7 +17,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KNOWN_PROVIDERS, createProvider } from './providers.ts';
 import { Router } from './router.ts';
-import { dropSpares, parkedCount, spareCount, spareScope } from './cli-live.ts';
+import { claudeDelta, dropSpares, parkedCount, partialJsonString, spareCount, spareScope, type DeltaBlocks } from './cli-live.ts';
 import { TOOLS } from './tools.ts';
 import { CACHE_BOUNDARY } from './cache-boundary.ts';
 
@@ -457,4 +457,32 @@ test('no spare is started outside a spare scope (ordinary sessions)', async () =
   });
   assert.equal(spareCount(), 0);
   assert.equal(seen.starts, 1);
+});
+
+test('Chat streaming: the growing answer field of a tool call decodes as far as it is complete', () => {
+  assert.equal(partialJsonString('{"tool_calls":[],"te', 'text'), null);
+  assert.equal(partialJsonString('{"text":"Beo', 'text'), 'Beo');
+  const bs = String.fromCharCode(92); // a backslash, spelled out so no escaping layer eats it
+  assert.equal(partialJsonString(`{"text":"a${bs}nb${bs}`, "text"), `a${String.fromCharCode(10)}b`, "an escape cut in half waits");
+  assert.equal(partialJsonString(`{"text":"${bs}u010`, "text"), "");
+  assert.equal(partialJsonString(`{"text":"${bs}u010d"}`, "text"), "č");
+  // A nested, escaped "text" inside another string is not the answer field.
+  assert.equal(partialJsonString(`{"tool_calls":[{"input_json":"{${bs}"text${bs}":${bs}"x`, "text"), null);
+});
+
+test('Chat streaming: text blocks and the StructuredOutput / done answer pass on, other tool calls do not', () => {
+  const ev = (event: unknown): string => JSON.stringify({ type: 'stream_event', event });
+  const blocks: DeltaBlocks = new Map();
+  const seen = (event: unknown): string => claudeDelta(ev(event), blocks);
+  seen({ type: 'message_start', message: {} });
+  seen({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+  assert.equal(seen({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Gledam. ' } }), 'Gledam. ');
+  seen({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', name: 'mcp__senka__read' } });
+  assert.equal(seen({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":"a.ts"}' } }), '');
+  seen({ type: 'message_start', message: {} });
+  seen({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', name: 'StructuredOutput' } });
+  const parts = ['{"te', 'xt":"Odg', 'ovor', ' je 4', '2.","tool_calls":[]}'].map((p) => seen({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: p } }));
+  assert.deepEqual(parts, ['', 'Odg', 'ovor', ' je 4', '2.']);
+  seen({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', name: 'mcp__senka__done' } });
+  assert.equal(seen({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"report":"Gotovo' } }), 'Gotovo');
 });

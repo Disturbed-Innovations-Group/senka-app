@@ -457,3 +457,108 @@ test('scatter spend reaches the ledger exactly once per task, retired and requeu
     await close();
   }
 });
+
+test('Chat over the route: the picked model answers, write is refused, the answer streams as delta events', async (t) => {
+  // The vendor ids carry real CLI configs; whether this machine's CLIs are signed in is not this test's question.
+  const { cliAvailability } = await import('./availability-service.ts');
+  t.mock.method(cliAvailability, 'snapshot', () => undefined);
+  const { access, mkdtemp: mkd } = await import('node:fs/promises');
+  const { liveText } = await import('./cli-live.ts');
+  const dir = await mkd(join(tmpdir(), 'senka-chat-route-'));
+  const target = join(dir, 'made-by-chat.txt');
+  const picked: string[] = [];
+  let offered: string[] = [];
+  let secondSaw = '';
+  let calls = 0;
+  const claude: Provider = {
+    id: 'claude',
+    capabilities: ['shell', 'write'],
+    at(t) {
+      picked.push(t.model);
+      return claude;
+    },
+    async send(messages, tools): Promise<Turn> {
+      calls++;
+      if (calls === 1) {
+        offered = tools.map((t) => t.name);
+        return { text: '', toolCalls: [{ id: 'w1', name: 'write', input: { path: target, content: 'x' } }], stop: 'tools' };
+      }
+      secondSaw = JSON.stringify(messages);
+      // What a live CLI does in Chat (cli-live.ts liveText): pass the text on while it is written.
+      liveText.getStore()?.('Odgovor ');
+      liveText.getStore()?.('stiže.');
+      return { text: 'Odgovor stiže.', toolCalls: [], stop: 'end' };
+    },
+  };
+  const { base, close } = await boot([claude, says('gpt', 'never asked')]);
+  try {
+    const s = await fetch(`${base}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'chat', workDir: dir }) });
+    const id = ((await s.json()) as { id: string }).id;
+    const deltas: string[] = [];
+    let outcome: Record<string, unknown> | null = null;
+    // Aborted at the end: a cancelled reader alone leaves the socket open and the server waits about a minute to close.
+    const sse = new AbortController();
+    const stream = await fetch(`${base}/api/session/${id}/events`, { signal: sse.signal });
+    const reader = stream.body!.getReader();
+    const reading = (async () => {
+      const dec = new TextDecoder();
+      let buf = '';
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && outcome === null) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          const e = JSON.parse(line.slice(6)) as Record<string, unknown>;
+          if (e['type'] === 'delta') deltas.push(String(e['text']));
+          if (e['type'] === 'outcome') outcome = e;
+        }
+      }
+    })();
+    const r = await fetch(`${base}/api/session/${id}/fanout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'napiši fajl', mode: 'chat', prefer: 'claude', preferModel: 'model-x' }),
+    });
+    assert.equal(r.status, 202);
+    await reading;
+    sse.abort();
+
+    const o = outcome as Record<string, unknown> | null;
+    assert.ok(o !== null, 'the run ended on the stream');
+    assert.equal(o['status'], 'done', String(o['report']));
+    assert.equal(o['provider'], 'claude');
+    assert.match(String(o['report']), /Odgovor stiže/);
+    assert.ok(picked.includes('model-x'), `the composer's model reached the loop (${picked.join(', ')})`);
+    assert.ok(!offered.includes('write') && !offered.includes('bash') && offered.includes('read'), `Chat offers reading only (${offered.join(', ')})`);
+    assert.match(secondSaw, /not offered in this mode/, 'the model was told write is refused');
+    await assert.rejects(access(target), 'no file was written');
+    assert.deepEqual(deltas, ['Odgovor ', 'stiže.'], 'the answer reached the panel in parts');
+  } finally {
+    await close();
+  }
+});
+
+test('an ordinary turn gets no Chat text sink', async () => {
+  const { liveText } = await import('./cli-live.ts');
+  let sink: unknown = 'unset';
+  const p: Provider = {
+    id: 'a',
+    capabilities: ['shell', 'write'],
+    async send(): Promise<Turn> {
+      sink = liveText.getStore();
+      return { text: 'ok', toolCalls: [], stop: 'end' };
+    },
+  };
+  const { daemon, base, close } = await boot([p]);
+  try {
+    const id = await newSession(base);
+    await daemon.send(id, 'hello');
+    assert.equal(sink, undefined);
+  } finally {
+    await close();
+  }
+});

@@ -47,6 +47,8 @@ export interface ProofOptions {
   readonly timeoutMs?: number;
   /** Extra environment for the proof (e.g. CI=1 so vitest never writes snapshots). */
   readonly env?: Readonly<Record<string, string>>;
+  /** Stop: the whole process tree is killed, as on a timeout, and the run says it was stopped. */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -247,8 +249,10 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
     child.stderr.on('data', take);
 
     let timedOut = false;
-    const timer = setTimeout(() => {
+    const end = (why: string): void => {
+      if (timedOut) return;
       timedOut = true;
+      clearTimeout(timer);
       // The TREE, not the child: child.kill() ended only powershell.exe and
       // left npm and node --test running, still loading the machine the next
       // proof in line was about to use (supervisor finding, 2026-10-03). The
@@ -266,11 +270,14 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
             kind: 'fail',
             command: display,
             exitCode: -1,
-            output: `${output}\n\nTIMED OUT after ${opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms${belowNormalNote()}; ${kill}`,
+            output: `${output}\n\n${why}; ${kill}`,
             ms: Date.now() - started,
           });
         });
-    }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    };
+    const timer = setTimeout(() => end(`TIMED OUT after ${opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms${belowNormalNote()}`), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (opts.signal?.aborted === true) end('STOPPED before it ran');
+    else opts.signal?.addEventListener('abort', () => end('STOPPED by the person'), { once: true });
 
     child.on('error', (e) => {
       clearTimeout(timer);

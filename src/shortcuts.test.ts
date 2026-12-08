@@ -98,7 +98,7 @@ test('Enter and Send go through the armed Multi verb; sending disarms it', async
   const fn = lift(src, 'sendFromComposer');
   assert.match(fn, /if \(multiNext === null\) return send\(\);/, 'unarmed is the ordinary turn');
   assert.ok(fn.indexOf('setMultiNext(null)') < fn.indexOf('askAll(mode)'), 'one-shot: disarmed before it fires');
-  assert.match(src, /const MULTI_CYCLE = \[null, 'consensus', 'fanout', 'scatter', 'subtasks'];/, 'the cycle comes back to off');
+  assert.match(src, /const MULTI_CYCLE = \[null, 'chat', 'consensus', 'fanout', 'scatter', 'subtasks', 'research', 'review', 'debate', 'verify'];/, 'the cycle comes back to off');
 });
 
 test('the icon sits in the rail foot beside the gear and the plan panel can be minimized', async () => {

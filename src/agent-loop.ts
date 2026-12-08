@@ -1827,7 +1827,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   // offered only its allow-list (copilot-tools.ts): no shell, no writes, no
   // git, no delegate -- by code, not by the brief. Measured 2026-10-08: one
   // Copilot session grew to 77 bash calls and 600k-token turns.
-  const base: readonly ToolDefinition[] = opts.ctx.copilot === true ? everyBase.filter((t) => copilotToolAllowed(t.name)) : everyBase;
+  const only = opts.ctx.onlyTools;
+  const base: readonly ToolDefinition[] = (opts.ctx.copilot === true ? everyBase.filter((t) => copilotToolAllowed(t.name)) : everyBase)
+    .filter((t) => only === undefined || only.has(t.name));
 
   /**
    * Send the run back to its plan, if it has open steps and the budget allows.
@@ -1934,7 +1936,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   const roomServer = opts.offerServer ?? (opts.ctx.copilot === true ? (opts.ctx.copilotSpend?.server ?? '') : '');
   const roomApp = roomServer === '' ? [] : mcpTools.filter((t) => t.name.startsWith(`mcp__${roomServer}__`));
   const picked = selectTools(base, roomApp.length === 0 ? mcpTools : mcpTools.filter((t) => !roomApp.includes(t)), opts.task, 12, MAX_MCP_TOOL_BYTES, [...namedMcp, ...previousMcp]);
-  const allTools = [...picked.tools, ...roomApp];
+  const allTools = [...picked.tools, ...roomApp].filter((t) => only === undefined || only.has(t.name));
   if (picked.withheld > 0) {
     emit({
       type: 'tool',
@@ -2537,6 +2539,14 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       const unparsed = call.input['__parse_error'];
       if (typeof unparsed === 'string') {
         const err = malformedArgsMessage(call.name, unparsed);
+        emit({ type: 'result', provider: opts.provider.id, detail: err.slice(0, 300), callId: call.id, ok: false, full: err });
+        messages.push({ role: 'tool', content: err, toolCallId: call.id });
+        continue;
+      }
+
+      // A light mode runs only its allow-list, whatever arrives (policy.ts says the same).
+      if (only !== undefined && !only.has(call.name)) {
+        const err = `ERROR: Refused by policy: ${call.name} is not offered in this mode -- it only looks things up and answers, it changes nothing.`;
         emit({ type: 'result', provider: opts.provider.id, detail: err.slice(0, 300), callId: call.id, ok: false, full: err });
         messages.push({ role: 'tool', content: err, toolCallId: call.id });
         continue;
