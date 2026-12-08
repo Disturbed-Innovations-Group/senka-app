@@ -90,7 +90,7 @@ test('the storyboard renderer list profiles Seedream 5.5 without promising trans
  */
 const OFFERED: Readonly<Record<'image' | 'video' | 'model' | 'audio' | 'storyboard', readonly string[]>> = {
   image: [
-    'google/gemini-nano-banana-2.1', 'google/gemini-3-pro-image-preview', 'google/gemini-3.1-flash-image-preview', 'google/gemini-3.1-flash-lite-image',
+    'google/gemini-nano-banana-3', 'google/gemini-nano-banana-2.1', 'google/gemini-3-pro-image-preview', 'google/gemini-3.1-flash-image-preview', 'google/gemini-3.1-flash-lite-image',
     'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2', 'gpt-image-2-high',
     'seedream-5.5', 'seedream-5.0-pro', 'seedream-5.0-flash', 'seedream-5.0-lite', 'flux-3', 'flux-2-pro', 'flux-1.1-standard',
   ],

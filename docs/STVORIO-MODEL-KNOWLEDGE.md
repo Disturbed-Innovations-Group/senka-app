@@ -19,11 +19,11 @@ A Copilot turn loads core, the open generator's skill and the family skills the 
 
 ## Families and their version cards
 
-Image (5 family skills, 21 cards; 17 offered):
+Image (5 family skills, 22 cards; 18 offered):
 
 | Family skill | Version cards |
 |---|---|
-| `stvorio-image-nano-banana` | `google/gemini-nano-banana-2.1`, `google/gemini-3.1-flash-image-preview`, `google/gemini-3-pro-image-preview`, `google/gemini-3.1-flash-lite-image`, `google/gemini-2.5-flash-image` (retired) |
+| `stvorio-image-nano-banana` | `google/gemini-nano-banana-3`, `google/gemini-nano-banana-2.1`, `google/gemini-3.1-flash-image-preview`, `google/gemini-3-pro-image-preview`, `google/gemini-3.1-flash-lite-image`, `google/gemini-2.5-flash-image` (retired) |
 | `stvorio-image-gpt-image` | `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2`, `gpt-image-2-high` |
 | `stvorio-image-flux` | `flux-3`, `flux-2-pro`, `flux-1.1-standard` |
 | `stvorio-image-seedream` | `seedream-5.5`, `seedream-5.0-pro`, `seedream-5.0-lite`, `seedream-5.0-flash`, `seedream-4.5` (retired), `seedream-4-0-250828` (retired) |
@@ -178,7 +178,7 @@ Nothing in the skills is marked as measured by a controlled render yet.
 
 | Family | Vendor documentation used |
 |---|---|
-| Nano Banana | https://ai.google.dev/gemini-api/docs/image-generation · https://ai.google.dev/gemini-api/docs/changelog |
+| Nano Banana | https://ai.google.dev/gemini-api/docs/image-generation · https://ai.google.dev/gemini-api/docs/changelog · https://aistudio.google.com/docs/models/gemini-nano-banana-3 (3, read 2026-12-08) |
 | GPT Image | https://developers.openai.com/api/docs/guides/image-generation · https://developers.openai.com/cookbook/examples/multimodal/image-gen-models-prompting-guide · https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst · https://developers.openai.com/api/docs/models/gpt-image-2.6-flare |
 | Flux (image) | https://docs.bfl.ai/guides/prompting_guide_flux2 · https://docs.bfl.ai/guides/prompting_unified_basics · https://docs.bfl.ai/guides/prompting_editing_multi_reference |
 | Seedream | https://ai.byteplus.com/ark/region:ap-southeast-1/docs/seedream-5-5 (5.5, read 2026-11-15) · https://docs.byteplus.com/en/docs/modelark/seedream-5-0-pro-editing-guide · https://ai.byteplus.com/ark/region:ap-southeast-1/docs/seedream-5-0-pro · https://ai.byteplus.com/ark/region:ap-southeast-1/docs/image-generation-tutorial |

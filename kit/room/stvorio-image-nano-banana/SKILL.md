@@ -1,6 +1,6 @@
 ---
 name: stvorio-image-nano-banana
-description: The Nano Banana family (Google Gemini image models) in the Stvorio image generator - what the family is best and worst at, how it reads a prompt, negation, text, identity and multi-reference work, typical failures and when to leave the family, with one version card per exact model id (Nano Banana 2.1, 2, Pro, 2 Lite, legacy). Loaded when one of its models is active.
+description: The Nano Banana family (Google Gemini image models) in the Stvorio image generator - what the family is best and worst at, how it reads a prompt, negation, text, identity and multi-reference work, typical failures and when to leave the family, with one version card per exact model id (Nano Banana 3, 2.1, 2, Pro, 2 Lite, legacy). Loaded when one of its models is active.
 ---
 
 # Nano Banana family (image)
@@ -76,6 +76,14 @@ Quote the exact words, then say font character, size, colour and placement in pl
 ## Version cards
 
 One card per exact model id. A card says only what differs from the family rules above.
+
+### `google/gemini-nano-banana-3`
+- Name: Nano Banana 3
+- Status: active
+- Differs: the newest model (2026-12-08), with more precise edits than 2.1 at the same image price. 1K, 2K and 4K on this page. The vendor also documents 8K, transparency, layers and masks; the page offers none of them, so never promise them. The page's default is still 2.1, and `edit_image` refine does not take this model yet.
+- Pick it for: new generations where precise detail matters, or when the person asks for the newest Nano Banana.
+- Check: asked for "this logo on a transparent background with Nano Banana 3", a correct answer keeps this model, says the page cannot make a transparent background with it, and does not promise one.
+- Checked: 2026-12-08 (vendor, page)
 
 ### `google/gemini-nano-banana-2.1`
 - Name: Nano Banana 2.1
