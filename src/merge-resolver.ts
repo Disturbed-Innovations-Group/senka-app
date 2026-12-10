@@ -733,7 +733,20 @@ export async function fixRedIntegration(deps: ResolverDeps, job: MergeJob, n: nu
       const why = `the fix for the failing checks was not accepted by the reviewer after a second round${reviewerSaid(lastReview)}`;
       return reviewRefusal(owner(why), lastReview);
     }
-    if (lastRefusal === 'checks') return owner(`the merged code still fails its ${red.phase || 'checks'} after two fix rounds${red.files.length > 0 ? ` (${red.files.slice(0, 3).join(', ')})` : ''}`);
+    if (lastRefusal === 'checks') {
+      const why = `the merged code still fails its ${red.phase || 'checks'} after two fix rounds${red.files.length > 0 ? ` (${red.files.slice(0, 3).join(', ')})` : ''}`;
+      // The author session used to get only `why` and started by guessing (job c61d9529, 2026-12-10).
+      return {
+        ok: false,
+        why,
+        infra: false,
+        cleanup,
+        returnToSession:
+          `${job.branch} → ${job.target} stopped: ${why}. The newest failing output of the checks on the merged code:\n${log.slice(-4000)}\n\n` +
+          `If this red is the machine (a timeout, a test that depends on load or timing), show it with a measurement and make the test independent of load; otherwise fix the cause. ` +
+          `Then prove it on this session's branch, commit the named files and submit_merge (into the integration branch); the queue takes it from there.`,
+      };
+    }
     // 'nothing' is only reached after the recheck above came back red.
     return infra(lastRefusal === 'protected' ? 'the model kept changing files a fix may not change' : 'the checks failed again when re-run, and the model did not change any file');
   } catch (e) {

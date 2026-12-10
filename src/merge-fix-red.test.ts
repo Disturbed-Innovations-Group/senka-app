@@ -330,3 +330,24 @@ test('what a model left that still fails goes to the next vendor with the failin
   assert.equal(n, 2, 'bounded: no third model');
   await res2.cleanup();
 });
+
+// Job c61d9529 (2026-12-10, Cellos): two rounds edited code, the checks stayed
+// red, and the author session was sent "still fails its proof" with not one
+// line of what failed -- its worker had to start by guessing.
+test('still red after two edited rounds: the author session gets the newest failing output, not only the verdict', async () => {
+  const r = await repo();
+  let proofs = 0;
+  const d = deps(r, [], [
+    async (dir) => (await writeFile(join(dir, 'src', 'app.ts'), 'export const a = 10;\n'), 'round 1'),
+    async (dir) => (await writeFile(join(dir, 'src', 'app.ts'), 'export const a = 20;\n'), 'round 2'),
+  ], { proof: async () => ({ ok: false, why: 'exit 4', output: `FAIL run ${++proofs}: spin did not reach 1 s before the 2 s clock` }) });
+  const res = await fixRedIntegration(d, job(r), 11, RED);
+  assert.equal(res.ok, false, 'the guard still stops: red code never lands');
+  assert.ok(!res.ok && !res.infra);
+  assert.match(!res.ok ? res.why : '', /still fails its proof after two fix rounds/);
+  const back = !res.ok ? res.returnToSession ?? '' : '';
+  assert.match(back, /FAIL run 3: spin did not reach/, 'the newest output, not the first');
+  assert.match(back, /feat\/x → main/);
+  assert.match(back, /machine/, 'the author is told a load-dependent red is to be measured, not "fixed" blindly');
+  await res.cleanup();
+});

@@ -1257,8 +1257,15 @@ export function stopShape(job: Pick<MergeJob, 'branch' | 'reason' | 'words'>): s
 export function repeatedStop(jobs: readonly MergeJob[], job: MergeJob): MergeJob | null {
   if (job.state !== 'failed' && job.state !== 'needs-owner') return null;
   const shape = stopShape(job);
-  return jobs.find((j) => j.id !== job.id && j.sessionId !== job.sessionId && (j.state === 'failed' || j.state === 'needs-owner') && stopShape(j) === shape) ?? null;
+  const at = Date.parse(job.updatedAt);
+  // A dismissed stop is closed, and one from weeks ago shares only the sentence
+  // (b3459eb1 and c61d9529: 19 days and two repositories apart, 2026-12-10).
+  const live = (j: MergeJob) => j.dismissed === undefined && !(Math.abs(at - Date.parse(j.updatedAt)) > REPEAT_WINDOW_MS);
+  return jobs.find((j) => j.id !== job.id && j.sessionId !== job.sessionId && (j.state === 'failed' || j.state === 'needs-owner') && live(j) && stopShape(j) === shape) ?? null;
 }
+
+/** How far apart two stops may be to count as one cause. */
+const REPEAT_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * What a changed merge job sets off (plan faza 2). The phone rings only for

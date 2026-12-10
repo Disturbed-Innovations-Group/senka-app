@@ -1087,6 +1087,20 @@ test('the same stop in two sessions is a repeat; one session or a different caus
   assert.equal(repeatedStop([a, { ...b, state: 'merged' as const }], { ...b, state: 'merged' as const }), null);
 });
 
+// Jobs b3459eb1 (Senka, 2026-11-21, dismissed the next morning) and c61d9529
+// (Cellos, 2026-12-10) were read as "one cause in Senka's code": the only thing
+// they shared was the generic sentence, 19 days and two repositories apart.
+test('a stop the owner already dismissed, or one from weeks ago, is not a twin', () => {
+  const base = { repo: 'r', root: 'r', where: 'r', title: 't', tip: 'a', words: '', attempt: 0, target: 'development', state: 'failed' as const };
+  const why = 'returned to the author session: the merged code still fails its proof after two fix rounds';
+  const old = { ...base, id: 'b3459eb1', sessionId: 's1', branch: 'feat/panel-polish', reason: why, at: '2026-11-21T23:36:39.972Z', updatedAt: '2026-11-22T00:51:24.915Z' };
+  const now = { ...base, id: 'c61d9529', sessionId: 's2', branch: 'wip/session-104a8563', reason: why, at: '2026-12-10T14:36:48.296Z', updatedAt: '2026-12-10T15:13:46.419Z' };
+  assert.equal(repeatedStop([old, now], now), null, 'nineteen days apart is not one cause');
+  const recent = { ...old, updatedAt: '2026-12-10T09:00:00.000Z' };
+  assert.equal(repeatedStop([recent, now], now)?.id, 'b3459eb1', 'the same stop the same week is still a repeat');
+  assert.equal(repeatedStop([{ ...recent, dismissed: '2026-12-10T10:00:00.000Z' }, now], now), null, 'a stop the owner dismissed is closed');
+});
+
 test('a merge job rings the phone only when it lands; a repeated stop opens its permanent fix with no click', () => {
   const at = '2026-11-16T10:00:00.000Z';
   const base = { repo: 'r', root: 'r', where: 'r', title: 't', tip: 'a', words: '', at, updatedAt: at, attempt: 0, target: 'development' };
