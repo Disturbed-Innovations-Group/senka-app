@@ -7075,20 +7075,21 @@ export function mount(root, host) {
       b.type = 'button';
       b.className = 'fo-rail-stops';
       b.textContent = `${stops.length} stopped — waiting on you`;
-      // One press, one stop: the first that is not already on screen.
-      b.onclick = () => void openSession((stops.find((x) => x.s.id !== state.sessionId) ?? stops[0]).s.id);
-      // One wrapper holds bar and menu, and hover is on IT: the menu used to open on
-      // `bar:hover + menu`, and the 4 px margin between them was hovered by neither, so
-      // crossing it closed the menu (owner, 2026-11-21). Keyed, so a poll that changes
-      // nothing keeps the hovered node instead of swapping in a fresh one.
       const wrap = document.createElement('div');
       wrap.className = 'fo-rail-stops-wrap';
       wrap._key = 'rail-stops';
       wrap.append(b);
+      const setStopsOpen = (wrapper, button, open) => {
+        state.stopsMenuPinned = open;
+        wrapper.classList?.toggle('fo-rail-stops-pinned', open);
+        button.setAttribute('aria-expanded', String(open));
+      };
+      setStopsOpen(wrap, b, Boolean(state.stopsMenuPinned));
+      b.onclick = () => setStopsOpen(wrap, b, !state.stopsMenuPinned);
       // Pinned under the list, above Parked (owner, 2026-12-05); the unit tests have no host and keep it in the box.
       const stopsHost = $('[data-stops-host]');
       if (!stopsHost) box.append(wrap);
-      // Hover (or keyboard focus) on the bar opens the list: click a row to open it, x clears it, Clear all clears every one.
+      // A click on the bar opens the list: click a row to open it, x clears it, Clear all clears every one.
       const menu = document.createElement('div');
       menu.className = 'fo-rail-stops-menu';
       for (const x of stops) {
@@ -7118,25 +7119,19 @@ export function mount(root, host) {
       all.onclick = () => { for (const x of stops) state.stopsCleared.add(clearKey(x)); saveCleared(); renderSessions(); };
       menu.append(all);
       wrap.append(menu);
-      // A poll that changes nothing keeps the hovered node.
-      if (stopsHost && stopsHost.firstChild?.outerHTML !== wrap.outerHTML) stopsHost.replaceChildren(wrap);
-      // Pinned open once clicked or typed in, so the pointer slipping off the edge does not close it; Esc or a click outside does.
-      if (state.stopsMenuPinned) wrap.classList?.add('fo-rail-stops-pinned');
-      wrap.onpointerdown = () => { if (!state.stopsMenuPinned) { state.stopsMenuPinned = true; wrap.classList?.add('fo-rail-stops-pinned'); } };
       wrap.onkeydown = (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (ev.key !== 'Escape' || !state.stopsMenuPinned) return;
         ev.stopPropagation();
-        state.stopsMenuPinned = false;
-        wrap.classList?.remove('fo-rail-stops-pinned');
-        document.activeElement?.blur?.();
+        setStopsOpen(wrap, b, false);
+        b.focus();
       };
+      // Keep focus in the list when an unchanged poll renders it again.
+      if (stopsHost && stopsHost.firstChild?.outerHTML !== wrap.outerHTML) stopsHost.replaceChildren(wrap);
       if (!state.stopsPinWatch && typeof document.addEventListener === 'function') {
         state.stopsPinWatch = true;
         document.addEventListener('pointerdown', (ev) => {
-          const w = document.querySelector?.('.fo-rail-stops-wrap');
-          if (!state.stopsMenuPinned || (w && w.contains(ev.target))) return;
-          state.stopsMenuPinned = false;
-          w?.classList.remove('fo-rail-stops-pinned');
+          const w = document.querySelector('.fo-rail-stops-wrap');
+          if (state.stopsMenuPinned && w && !w.contains(ev.target)) setStopsOpen(w, w.firstElementChild, false);
         }, true);
       }
     } else { state.stopsMenuPinned = false; $('[data-stops-host]')?.replaceChildren(); }

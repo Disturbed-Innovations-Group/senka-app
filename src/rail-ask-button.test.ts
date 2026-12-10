@@ -101,10 +101,15 @@ test('Approve/Answer button opens the session on click and is gone once the sess
   render();
   assert.equal(asks().length, 0, 'the turn ended since the poll: not quiet any more');
 
-  // The bar opens the stop, and a row marked done is dismissed.
+  // The bar opens the LIST on a click (not hover, owner 2026-12-09); a row in it opens the stop; a row marked done is dismissed.
   session.state = 'attention'; session.stop = 'failed';
   render();
   stopsBar()[0]!.onclick();
+  assert.equal((state as any).stopsMenuPinned, true, 'a click opens the list');
+  assert.deepEqual(opened, ['s1'], 'the bar itself opens no session');
+  stopsBar()[0]!.onclick();
+  assert.equal((state as any).stopsMenuPinned, false, 'a second click closes it');
+  all(box).find(e => e.className === 'fo-rail-stops-open')!.onclick();
   assert.deepEqual(opened, ['s1', 's1']);
   session.done = true;
   render();

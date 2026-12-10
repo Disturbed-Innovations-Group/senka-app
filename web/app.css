@@ -4911,8 +4911,7 @@ button.fo-resume.fo-state:focus-visible {
 .fo-rail-stops { display: block; width: 100%; margin: 0; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fo-warn); font: inherit; font-size: 12px; font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; opacity: .85; }
 .fo-rail-stops:hover { opacity: 1; background: rgba(255,255,255,.06); }
 .fo-rail-stops-menu { display: none; position: absolute; left: 0; right: 0; bottom: 100%; z-index: 20; margin: 0 0 2px; padding: 4px; border-radius: 8px; background: var(--fo-panel, #222); border: 1px solid var(--fo-line, #444); max-height: 50vh; overflow-y: auto; }
-/* Hover on the wrapper, which has no gap inside: bar and menu touch. */
-.fo-rail-stops-wrap:hover .fo-rail-stops-menu, .fo-rail-stops-wrap:focus-within .fo-rail-stops-menu { display: block; }
+/* Opened only by a click on the bar (.fo-rail-stops-pinned, app.js), never on hover (owner, 2026-12-09). */
 .fo-rail-stops-item { display: flex; align-items: center; gap: 4px; }
 .fo-rail-stops-open { flex: 1; min-width: 0; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fo-ink); font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fo-rail-stops-clear, .fo-rail-stops-all { border: 0; border-radius: 6px; background: transparent; color: var(--fo-ink); font: inherit; cursor: pointer; opacity: .7; }
