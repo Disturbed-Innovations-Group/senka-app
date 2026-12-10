@@ -80,10 +80,10 @@ One card per exact model id. A card says only what differs from the family rules
 ### `google/gemini-nano-banana-3`
 - Name: Nano Banana 3
 - Status: active
-- Differs: the newest model (2026-12-08), with more precise edits than 2.1 at the same image price. 1K, 2K and 4K on this page. The vendor also documents 8K, transparency, layers and masks; the page offers none of them, so never promise them. The page's default is still 2.1, and `edit_image` refine does not take this model yet.
+- Differs: the newest model (2026-12-08), with more precise edits than 2.1 at the same image price. 1K, 2K and 4K on this page. The vendor also documents 8K, transparency, layers and masks; this page offers none of them, so never promise them here. Layers exist in one other place: the image editor's "Decompose into layers" splits one image layer into 3 to 6 named layers with this model (output up to 2K, charged as one image per layer), and the editor's Composite uses this model by default. You cannot run either from here - send the person to the image editor. The page's default is still 2.1, and `edit_image` refine does not take this model yet.
 - Pick it for: new generations where precise detail matters, or when the person asks for the newest Nano Banana.
-- Check: asked for "this logo on a transparent background with Nano Banana 3", a correct answer keeps this model, says the page cannot make a transparent background with it, and does not promise one.
-- Checked: 2026-12-08 (vendor, page)
+- Check: asked for "this logo on a transparent background with Nano Banana 3", a correct answer keeps this model, says the page cannot make a transparent background with it, and does not promise one. Asked to "split this picture into layers", it says the generator cannot, and names the image editor's Decompose into layers.
+- Checked: 2026-12-09 (vendor, page)
 
 ### `google/gemini-nano-banana-2.1`
 - Name: Nano Banana 2.1

@@ -12438,15 +12438,22 @@ export function mount(root, host) {
   function appendMedia(box, media) {
     const all = mediaList(media);
     if (all.length === 0) return;
-    const list = all.filter((m) => m.kind === 'image' || m.kind === 'video');
+    const pics = all.filter((m) => m.kind === 'image' || m.kind === 'video');
     const cards = all.filter((m) => m.kind !== 'image' && m.kind !== 'video');
+    // Earlier answers' pictures, newest first, read from the log itself: they leave with it on a session switch.
+    const earlier = [...log.querySelectorAll('.fo-gallery')].filter((g) => g.senkaPics).reverse();
+    // A picture an earlier answer showed (opened again to compare) is that turn's, not this one's --
+    // unless this answer has nothing else (owner, 2026-12-10: each turn shows its own).
+    const key = (m) => m.url.replace(/^https?:\/\/[^/]+(?=\/dl\/)/, '');
+    const shown = new Set(earlier.flatMap((g) => g.senkaPics.map(key)));
+    const fresh = pics.filter((m) => !shown.has(key(m)));
+    const list = fresh.length > 0 ? fresh : pics;
     const wrap = document.createElement('div');
     wrap.className = 'fo-gallery';
-    wrap.dataset.count = String(Math.min(list.length, 3));
-    const head = document.createElement('div');
+    const head = document.createElement(list.length > 0 ? 'button' : 'div');
     head.className = 'fo-gallery-head';
     const parts = Object.keys(MEDIA_LABEL)
-      .map((k) => [k, all.filter((m) => m.kind === k).length])
+      .map((k) => [k, [...cards, ...list].filter((m) => m.kind === k).length])
       .filter(([, n]) => n > 0)
       .map(([k, n]) => `${n} × ${tr(...MEDIA_LABEL[k]).toLowerCase()}`);
     head.textContent = `${tr('Media', 'Mediji')} · ${parts.join(' · ')}`;
@@ -12462,6 +12469,50 @@ export function mount(root, host) {
       box.append(wrap);
       return;
     }
+    // Only the newest gallery stands open; its tabs call the earlier turns' pictures down here.
+    for (const g of earlier) g.senkaFold();
+    const sets = [list, ...earlier.map((g) => g.senkaPics)];
+    const body = document.createElement('div');
+    const tabs = document.createElement('div');
+    tabs.className = 'fo-gallery-tabs';
+    const show = (k) => {
+      [...tabs.children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === k)));
+      wrap.dataset.count = String(Math.min(sets[k].length, 3));
+      body.replaceChildren(mediaGrid(sets[k]));
+    };
+    if (sets.length > 1) {
+      sets.forEach((set, k) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'fo-gallery-tab';
+        const label = k === 0 ? tr('Latest', 'Poslednje') : k === 1 ? tr('Previous', 'Prethodne') : tr(`${k} back`, `Pre ${k}`);
+        b.textContent = `${label} · ${set.length}`;
+        b.onclick = () => show(k);
+        tabs.append(b);
+      });
+    }
+    const open = (on) => {
+      head.setAttribute('aria-expanded', String(on));
+      tabs.hidden = !on;
+      if (on) show(0);
+      else body.replaceChildren();
+    };
+    head.type = 'button';
+    head.onclick = () => open(head.getAttribute('aria-expanded') !== 'true');
+    wrap.senkaPics = list;
+    wrap.senkaFold = () => {
+      // An older answer keeps only its own pictures, behind its heading.
+      sets.length = 1;
+      tabs.replaceChildren();
+      open(false);
+    };
+    wrap.append(tabs, body);
+    open(true);
+    box.append(wrap);
+  }
+
+  /** The tiles of one turn's pictures and clips; the viewer pages through these only. */
+  function mediaGrid(list) {
     const grid = document.createElement('div');
     grid.className = 'fo-gallery-grid';
     grid.setAttribute('role', 'list');
@@ -12544,8 +12595,7 @@ export function mount(root, host) {
       tile.append(frame, cap);
       grid.append(tile);
     });
-    wrap.append(grid);
-    box.append(wrap);
+    return grid;
   }
 
   function renderOutcome(e) {

@@ -3334,6 +3334,19 @@ div.fo-copilot-group::before { content: none; }
   font: var(--fo-font-xs)/1 var(--fo-mono); color: var(--fo-dim);
 
 }
+button.fo-gallery-head {
+  display: block; width: 100%; padding: 2px 0; border: 0; background: none; text-align: left; cursor: pointer;
+}
+button.fo-gallery-head::after { content: " ▸"; }
+button.fo-gallery-head[aria-expanded="true"]::after { content: " ▾"; }
+button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
+.fo-gallery-tabs { display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; }
+.fo-gallery-tabs:empty, .fo-gallery-tabs[hidden] { display: none; }
+.fo-gallery-tab {
+  flex: none; padding: 6px 10px; border: 1px solid var(--fo-line); border-radius: 6px; background: none;
+  font: var(--fo-font-xs)/1 var(--fo-mono); color: var(--fo-dim); cursor: pointer;
+}
+.fo-gallery-tab[aria-pressed="true"] { border-color: var(--fo-accent); color: var(--fo-accent); }
 .fo-gallery-grid {
   display: grid; gap: 10px;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));

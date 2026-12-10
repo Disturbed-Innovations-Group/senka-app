@@ -82,6 +82,8 @@ test('the report draws the gallery live and on replay, drops what it cannot draw
   assert.match(src, /el\.preload = 'metadata';/, 'a video tile never loads the whole file');
   assert.match(src, /el\.addEventListener\('error', \(\) => \{\r?\n\s*tile\.classList\.remove\('fo-tile-loading'\);\r?\n\s*tile\.classList\.add\('fo-tile-failed'\);/, 'a file that fails says so on its tile');
   assert.match(src, /viewable\(frame, \(\) => openViewer\(items, i\)\)/, 'a tile opens the viewer');
+  assert.match(src, /const list = fresh\.length > 0 \? fresh : pics;/, 'a turn shows its own pictures, not the ones an earlier answer showed');
+  assert.match(src, /for \(const g of earlier\) g\.senkaFold\(\);/, 'only the newest gallery stands open');
   assert.match(src, /edit: \(\) => editMedia\(m\)/, 'the viewer\'s Change carries the chosen file');
   assert.match(src, /if \(video && k !== 'Escape'/, 'Escape still closes over a video');
   assert.match(src, /vid\.pause\(\);\r?\n\s*vid\.removeAttribute\('src'\);\r?\n\s*vid\.load\(\);/, 'closing stops the video');

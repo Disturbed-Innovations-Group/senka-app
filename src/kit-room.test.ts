@@ -98,6 +98,8 @@ const OFFERED: Readonly<Record<'image' | 'video' | 'model' | 'audio' | 'storyboa
     'luma-ray', 'runway-gen4-turbo', 'runway-act-two', 'kling-4.0', 'kling-3.0-omni', 'kling-3.0-pro', 'kling-2.6-pro', 'kling-2.5-pro',
     'veo-3.1-generate', 'veo-3.1-fast', 'gemini-omni-1.1-flash', 'flux-3-video',
     'seedance-2.5', 'seedance-2.0-pro', 'seedance-2.0-fast', 'seedance-2.0-mini', 'ltx-2-5-pro', 'ltx-2-5-fast', 'happyhorse-1.1', 'happyhorse-1.0-pro',
+    // Magi-2 (Sand AI via Atlas): in the picker for platform admins only, 2026-12-08.
+    'magi-2',
     // The audio-driven avatars: chosen in their own panel, not in the picker.
     'omnihuman-1.5', 'heygen-avatar-iv-photo', 'heygen-avatar-iii-photo',
   ],

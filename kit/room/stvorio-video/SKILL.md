@@ -1,6 +1,6 @@
 ---
 name: stvorio-video
-description: The Stvorio video generator - every video model's real limits side by side (durations, aspect ratios, quality tiers, audio, start/end frame), which model family to pick for what (SeeDance, Kling, Veo, Gemini Omni, FLUX, Luma, Runway, LTX, HappyHorse, audio-driven avatars), the shot rules and reference tags that hold for all of them, structured motion, and the failure modes that waste renders. How one family reads a prompt is in that family's own skill. Applies whenever the person is in the video generator.
+description: The Stvorio video generator - every video model's real limits side by side (durations, aspect ratios, quality tiers, audio, start/end frame), which model family to pick for what (SeeDance, Kling, Veo, Gemini Omni, FLUX, Luma, Runway, LTX, HappyHorse, Magi, audio-driven avatars), the shot rules and reference tags that hold for all of them, structured motion, and the failure modes that waste renders. How one family reads a prompt is in that family's own skill. Applies whenever the person is in the video generator.
 ---
 
 # Stvorio Video
@@ -39,6 +39,7 @@ The page decides on its own when you switch models (`set_model`): it moves quali
 | `ltx-2-5-fast` | start+end (an end frame needs a start frame) | yes | 6-20 even seconds at 720p or 1080p and 24 or 25 fps; otherwise 6, 8, 10 | 16:9 9:16 1:1 3:2 2:3 | 720p 1080p 1440p 4K | 5000 |
 | `happyhorse-1.1` | start only | yes | 3-15, every second | 16:9 9:16 1:1 4:3 3:4 5:4 4:5 21:9 9:21 | 480p 720p 1080p | 2500 |
 | `happyhorse-1.0-pro` | start only | no | 3-15, every second | 16:9 9:16 1:1 4:3 3:4 | 720p 1080p | 2500 |
+| `magi-2` (admins only) | start+end (an end frame needs a start frame) | always on | 5-30, every second | 16:9 9:16 21:9 4:3 3:4 1:1 (a first frame sets the shape) | 1080p | 15000 |
 | `omnihuman-1.5` | one photo + audio | from the audio | audio decides, max 60 | 9:16 16:9 1:1 | 720p 1080p | no prompt |
 | `heygen-avatar-iv-photo` | one photo + audio or script | from the audio | audio decides | 9:16 16:9 1:1 4:3 3:4 | 720p 1080p | no prompt |
 

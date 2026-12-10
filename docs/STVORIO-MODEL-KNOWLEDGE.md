@@ -29,7 +29,7 @@ Image (5 family skills, 22 cards; 18 offered):
 | `stvorio-image-seedream` | `seedream-5.5`, `seedream-5.0-pro`, `seedream-5.0-lite`, `seedream-5.0-flash`, `seedream-4.5` (retired), `seedream-4-0-250828` (retired) |
 | `stvorio-image-reve` | `reve-2.0` (retired: the whole family left the page on 2026-10-29) |
 
-Video (11 family skills, 26 cards; 23 offered, 3 of them avatar models chosen in their own panel):
+Video (12 family skills, 27 cards; 24 offered, 3 of them avatar models chosen in their own panel):
 
 | Family skill | Version cards |
 |---|---|
@@ -42,6 +42,7 @@ Video (11 family skills, 26 cards; 23 offered, 3 of them avatar models chosen in
 | `stvorio-video-runway` | `runway-gen4-turbo`, `runway-act-two` |
 | `stvorio-video-ltx` | `ltx-2-5-pro`, `ltx-2-5-fast`, `ltx-2-pro` (retired), `ltx-2-fast` (retired) |
 | `stvorio-video-happyhorse` | `happyhorse-1.1`, `happyhorse-1.0-pro`, `happyhorse-1.0-std` (hidden) |
+| `stvorio-video-magi` | `magi-2` (platform admins only, 2026-12-08) |
 | `stvorio-video-omnihuman` | `omnihuman-1.5` |
 | `stvorio-video-heygen` | `heygen-avatar-iv-photo`, `heygen-avatar-iii-photo` |
 
@@ -189,6 +190,7 @@ Nothing in the skills is marked as measured by a controlled render yet.
 | FLUX video | BFL documentation (docs.bfl.ai) for lengths, audio, keyframes, draft and continue; no prompt guide for the video model was found |
 | Luma | https://lumalabs.ai/learning-hub/ray3-faqs · https://lumalabs.ai/learning-hub/dream-machine-guide-ray2 |
 | LTX | https://docs.ltx.io/models/ltx-2-5 · https://docs.ltx.io/api-documentation/implementation-guides/prompting-guide |
+| Magi (Sand AI, via Atlas Cloud) | https://www.atlascloud.ai/models/sand-ai/magi-2/text-to-video · .../image-to-video · .../reference-to-video (read 2026-12-07) |
 | Runway | https://help.runwayml.com/hc/en-us/articles/46974685288467-Creating-with-Gen-4-5 · https://help.runwayml.com/hc/en-us/articles/48324313115155-Image-to-Video-Prompting-Guide · https://help.runwayml.com/hc/en-us/articles/42311337895827-Performance-Capture-with-Act-Two |
 | HappyHorse | https://docs.modelstudio.console.alibabacloud.com/en/model-studio/video-generate-edit-model |
 | HeyGen | https://developers.heygen.com/avatar-iv · https://developers.heygen.com/avatar-iii · https://help.heygen.com/en/articles/11269603-heygen-avatar-iv-complete-guide |
