@@ -1120,6 +1120,15 @@ export function resumeRoute(text: string, records: readonly {
     const floor = escalate(last.klass);
     return { text, floor, continuing: true, reason: `step limit resume: at least ${floor}, continuing ${last.klass}` };
   }
+  // The question window's answers (web/app.js answerText) carry on the turn that asked them.
+  // Session 1da75dcb (2026-12-15): "Da, instaliraj Visual Studio i kreni" after a hard turn was judged
+  // standard on its own words, and the Unreal build it started ended at the 60-step cap.
+  if (/^My answers to your questions?:/.test(text) && last?.t === 'outcome') {
+    const prior = records.findLast((r) => r.t === 'route');
+    if (knownClass(prior?.klass)) {
+      return { text, floor: prior.klass, reason: `answers resume: at least ${prior.klass}, the class of the turn that asked` };
+    }
+  }
   return { text };
 }
 

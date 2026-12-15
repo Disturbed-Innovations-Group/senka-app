@@ -58,6 +58,28 @@ test('a restart resume keeps the class and the request of the turn it cut off', 
   assert.equal(again.text, 'Rearrange the rail, the header and the right panel');
 });
 
+test('answers from the question window keep the class of the turn that asked them', async () => {
+  const { resumeRoute } = await import('./daemon.ts');
+  const { stepCapFor } = await import('./classify.ts');
+  // Session 1da75dcb (2026-12-15): a hard turn asked "start phase 1 (install Visual Studio, build the Unreal probe)?";
+  // the answer "Da, ... kreni" was judged standard on its own words and the build ended at 60 steps.
+  const answers = 'My answers to your questions:\n\n1. Koji lik?\n   Answer: B\n\n2. Da krenem sa fazom 1?\n   Answer: Da, instaliraj Visual Studio i kreni';
+  const records = [
+    { t: 'user', text: 'Napravi Senki MetaHuman lik u Unrealu' },
+    { t: 'route', klass: 'hard' },
+    { t: 'outcome', status: 'done' },
+  ];
+  const r = resumeRoute(answers, records);
+  assert.equal(r.floor, 'hard');
+  assert.equal(stepCapFor(r.floor!), undefined);
+  assert.equal(r.text, answers);
+  assert.match(r.reason!, /answers resume/);
+  assert.equal(resumeRoute(answers.replace('questions', 'question'), records).floor, 'hard');
+  // Answers typed after a newer message are not replies to that turn; ordinary words inherit nothing.
+  assert.equal(resumeRoute(answers, [...records, { t: 'user', text: 'something else' }]).floor, undefined);
+  assert.deepEqual(resumeRoute('Da, kreni', records), { text: 'Da, kreni' });
+});
+
 test('Nastavi escalates only the exhausted turn; a new request inherits no floor', async () => {
   const { resumeRoute } = await import('./daemon.ts');
   const { stepCapFor } = await import('./classify.ts');
