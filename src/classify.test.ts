@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, pickProvider, layaDecide, riskFloor } from './classify.ts';
+import { classify, pickProvider, layaDecide, riskFloor, runsPlan } from './classify.ts';
 
 const ALL = ['claude', 'gpt', 'gemini', 'kimi', 'deepseek'];
 
@@ -45,6 +45,17 @@ test('the risk floor names only real consequences, not "allowed" or "why"', () =
   assert.equal(riskFloor('obriši podatke starih korisnika')?.klass, 'hard');
   assert.equal(riskFloor('ikonica za modele koji su mu dozvoljeni'), null);
   assert.equal(riskFloor('zašto Fable radi na ovom zadatku'), null);
+});
+
+test('a request to carry out a plan is told apart from asking for one', () => {
+  // Session 6a79f608 (2026-12-15): judged standard, capped at 60 steps, stopped with 10 phases open.
+  assert.equal(runsPlan('Izbaci korak sa antivirusom iz plana završne provere i izvedi ostatak plana do kraja.'), true);
+  assert.equal(runsPlan('nastavi plan'), true);
+  assert.equal(runsPlan('Implement the rest of the plan'), true);
+  assert.equal(runsPlan('napravi plan za migraciju'), false);
+  assert.equal(runsPlan('predloži plan za novi ekran'), false);
+  assert.equal(runsPlan('write a plan for the merge queue'), false);
+  assert.equal(runsPlan('izvedi testove za planer'), false);
 });
 
 test('no signal lands on standard, not light', () => {

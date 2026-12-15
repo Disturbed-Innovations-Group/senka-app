@@ -556,6 +556,21 @@ function agyDepth(effort: Effort): 'low' | 'medium' | 'high' {
   return effort === 'low' || effort === 'medium' ? effort : 'high';
 }
 
+/**
+ * The owner asks to carry out a plan (a whole list of phases), not to answer one
+ * message. Such a turn gets no step cap: session 6a79f608 (2026-12-15), "izvedi
+ * ostatak plana do kraja", was judged standard and stopped at 60 steps with
+ * 10 phases open while it was still writing code.
+ */
+const RUNS_PLAN = [
+  /(?<![\p{L}])(?:izvedi|izvrši|izvrsi|sprovedi|odradi|nastavi|završi|zavrsi|primeni|implementiraj)(?:\s+[\p{L}\d]+){0,5}?\s+plan(?:a|u|om)?(?![\p{L}])/iu,
+  /\b(?:carry out|execute|implement|finish|continue)(?:\s+\w+){0,5}?\s+plan\b/i,
+];
+
+export function runsPlan(request: string): boolean {
+  return RUNS_PLAN.some((re) => re.test(request));
+}
+
 /** Bounds for ordinary turns only; callers exclude Copilot and supervisor repairs. */
 export function stepCapFor(klass: TaskClass): number | undefined {
   return klass === 'light' ? 20 : klass === 'standard' ? 60 : undefined;

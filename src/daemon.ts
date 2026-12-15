@@ -271,7 +271,7 @@ import { appendScore, readScorecard } from './scorecard.ts';
 import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
 import { toLatin } from './latin.ts';
-import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, type Rung, type TaskClass } from './classify.ts';
+import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, runsPlan, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, type Rung, type TaskClass } from './classify.ts';
 import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
 import { openPermanentFix as openPermanentFixWith, type PermanentFixDeps, type PermanentFixResult } from './permanent-fix.ts';
 import type { Plan } from './plan.ts';
@@ -6124,7 +6124,8 @@ export class Daemon {
       // Only a pick made from here on moves this turn; the one it started with is already applied.
       this.pickMidTurn.delete(sessionId);
       const klassNow = finalKlass;
-      const stepCap = kind === undefined && fixRound === undefined && finalKlass !== undefined ? stepCapFor(finalKlass) : undefined;
+      // A plan carried out (approved, or asked for in the owner's words) runs to the end: no step cap.
+      const stepCap = kind === undefined && fixRound === undefined && finalKlass !== undefined && execution === null && !runsPlan(text) ? stepCapFor(finalKlass) : undefined;
       const deepSeekStandardSteps = stepCap !== undefined && klassNow === 'light' && snap.planOnly !== true ? stepCapFor('standard') : undefined;
       const result = await spareScope.run(kind === 'copilot', async () => this.router.run({
         providerPlace: (id) => {
