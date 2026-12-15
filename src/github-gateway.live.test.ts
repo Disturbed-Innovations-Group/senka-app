@@ -213,7 +213,7 @@ describe('@senka on a PR, through the served gateway and the real board', { skip
     assert.ok(job !== null, 'the worker claims the pr_review job');
     assert.equal(job.jobId, first.body['job']);
 
-    const gateway = (route: 'source' | 'comment', body: Record<string, unknown>) => worker.invoke<Record<string, unknown>>(`github-gateway/${route}`, body);
+    const gateway = (route: string, body: Record<string, unknown>) => worker.invoke<Record<string, unknown>>(route, body);
     const r = await runReview(job.payload, { jobId: job.jobId, attemptId: job.attemptId }, [fakeModel('kimi'), fakeModel('deepseek')], gateway);
     assert.equal(r.ok, true, JSON.stringify(r.result));
     assert.equal(gh.comments.length, 1);
@@ -221,14 +221,14 @@ describe('@senka on a PR, through the served gateway and the real board', { skip
     assert.ok(gh.comments[0]!.body.includes(`<!-- senka-job:${job.jobId} -->`));
 
     // The same attempt asking to post again finds its comment: no twin.
-    const twice = await gateway('comment', { job_id: job.jobId, attempt_id: job.attemptId, review: 'again', reviewed_sha: gh.headSha });
+    const twice = await gateway('github-gateway/comment', { job_id: job.jobId, attempt_id: job.attemptId, review: 'again', reviewed_sha: gh.headSha });
     assert.equal(twice['already'], true);
     assert.equal(gh.comments.length, 1);
 
     // Even when GitHub's list does not show it yet (lag), the board's claim
     // remembers it was posted: the comment list is emptied, still no twin.
     const shown = gh.comments.splice(0);
-    const lagged = await gateway('comment', { job_id: job.jobId, attempt_id: job.attemptId, review: 'again', reviewed_sha: gh.headSha });
+    const lagged = await gateway('github-gateway/comment', { job_id: job.jobId, attempt_id: job.attemptId, review: 'again', reviewed_sha: gh.headSha });
     assert.equal(lagged['already'], true, 'the board recorded the post');
     assert.equal(gh.comments.length, 0);
     gh.comments.push(...shown);

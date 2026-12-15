@@ -151,7 +151,7 @@ test('a fast proof takes ONE place in the check budget for its typecheck and its
   const budget = { SENKA_CHECK_DIR: state, SENKA_CHECK_POOL: `senka-proof-test-${process.pid}`, SENKA_CHECK_WAIT_SEC: '3' };
   let holder: ReturnType<typeof spawn> | undefined;
   try {
-    await fixture(dir, 'node -e 0', ['check-budget.ps1']);
+    const git = await fixture(dir, 'node -e 0', ['check-budget.ps1']);
     await writeFile(join(dir, 'src', 'a.ts'), 'export const a = 2; // touched\n', 'utf8');
 
     const ok = proof(dir, 'affected', budget);
@@ -162,9 +162,25 @@ test('a fast proof takes ONE place in the check budget for its typecheck and its
     assert.equal(events.length, 1);
     assert.deepEqual([events[0]?.['kind'], events[0]?.['scope'], events[0]?.['files'], events[0]?.['ok'], events[0]?.['threads']], ['check', 'fast', 1, true, 2]);
 
+    // The same code again: nothing runs, whatever the folder's git state -- here it was committed in between.
+    git('add', '-A');
+    git('commit', '-qm', 'touched');
+    const same = proof(dir, 'affected', budget);
+    assert.equal(same.code, 0, same.out);
+    assert.match(same.out, /SAME\s+exactly this code already passed/);
+    assert.doesNotMatch(same.out, /RUN\s+npm run|thread\(s\) taken/);
+    const token = JSON.parse(await readFile(join(dir, '.proof-green'), 'utf8')) as { stages: string[] };
+    assert.ok(!token.stages.includes('npm run test'), 'the token never says the suite ran in this proof');
+    // A merge's proof runs whole, remembered or not.
+    const merge = proof(dir, 'affected', budget, { PROOF_FULL: '1', SENKA_PROOF_SPLIT: '0' });
+    assert.equal(merge.code, 0, merge.out);
+    assert.match(merge.out, /RUN\s+npm run typecheck/);
+    // One changed letter is new code.
+    await writeFile(join(dir, 'src', 'a.ts'), 'export const a = 2; // touched!\n', 'utf8');
+
     // Another check holds the whole budget: this proof does not start a single stage.
     const file = join(state, 'hold.ps1');
-    await writeFile(file, `. '${join(here, 'scripts', 'check-budget.ps1')}'\n$t = Enter-CheckBudget -Threads 0 -NoCap -What 'holder'\nWrite-Host "HELD $script:CheckBudgetOutcome"\nStart-Sleep -Seconds 120\n`, 'utf8');
+    await writeFile(file, `. '${join(here, 'scripts', 'check-budget.ps1')}'\n$t = Enter-CheckBudget -Threads 0 -NoCap -What 'holder'\nWrite-Host "HELD $script:CheckBudgetOutcome"\nStart-Sleep -Seconds 900\n`, 'utf8');
     const env: NodeJS.ProcessEnv = { ...process.env, ...budget };
     for (const k of ['NODE_TEST_CONTEXT', 'PROOF_TEST_SLOT_HELD', 'VITEST', 'PROOF_DEADLINE_UTC']) delete env[k];
     holder = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -174,7 +190,10 @@ test('a fast proof takes ONE place in the check budget for its typecheck and its
     assert.match(said, /HELD acquired/, `the holder did not take the budget: ${said}`);
 
     const none = proof(dir, 'affected', budget);
-    assert.equal(none.code, 1, none.out);
+    assert.equal(none.code, 75, none.out); // not 1: nothing was found wrong
+    const mergeNone = proof(dir, 'affected', budget, { PROOF_FULL: '1', SENKA_PROOF_SPLIT: '0' });
+    assert.equal(mergeNone.code, 75, mergeNone.out);
+    assert.doesNotMatch(mergeNone.out, /RUN\s+npm run typecheck/, "a merge's proof does not run outside the line either");
     assert.match(none.out, /no room in this computer's check budget/);
     assert.doesNotMatch(none.out, /RUN\s+npm run typecheck/, 'nothing ran outside the budget');
     await assert.rejects(readFile(join(dir, '.proof-green'), 'utf8'), 'no token for a proof that did not run');

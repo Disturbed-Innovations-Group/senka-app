@@ -22,6 +22,6 @@ serveWorker(parentPort, async (raw) => {
   }
   return engine.prepare(input);
 }, (raw) => {
-  const { memoryDir } = raw as { memoryDir: string };
+  const { memoryDir } = raw as { memoryDir?: string };
   engine?.invalidate(memoryDir);
 });

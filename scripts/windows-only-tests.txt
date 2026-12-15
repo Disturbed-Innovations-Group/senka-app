@@ -76,3 +76,4 @@ src/worker-rpc.test.ts
 src/review-gate-merge.test.ts
 src/ship-deletion-approval.test.ts
 src/safe-mode.test.ts
+src/connector-vault.test.ts

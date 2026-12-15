@@ -49,6 +49,7 @@ test('a short requested plan stays the final answer without earlier diagnostic n
     const openStepsLabel = () => '';
     const appendFailureDetail = () => {};
     const appendOpenSteps = () => {};
+    const appendApps = () => {};
     const appendMedia = () => {};
     const appendSessionPages = () => {};
     const answerCompass = () => {};

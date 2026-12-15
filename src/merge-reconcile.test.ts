@@ -192,8 +192,8 @@ test('the daemon sweeps after every landing, and clears its clock at close', asy
   const { fileURLToPath } = await import('node:url');
   const src = (await readFile(join(dirname(fileURLToPath(import.meta.url)), 'daemon.ts'), 'utf8')).replace(/\r\n/g, '\n');
   assert.match(src, /if \(\(job\.state === 'merged' \|\| job\.state === 'already-merged'\) && fresh\) this\.sweepStoppedMerges\(job\.repo\);/);
-  // The same slow clock also runs the two-hour ship fuse (shipFuseTick).
-  assert.match(src, /if \(this\.opts\.sweepStoppedMerges !== false\) \{\n\s*this\.sweepStoppedMerges\(\);\n\s*this\.staleMergeTimer = setInterval\(\(\) => \{\n\s*this\.sweepStoppedMerges\(\);\n\s*void this\.track\(\(\) => this\.shipFuseTick\(\)\);\n\s*\}, 10 \* 60_000\);\n\s*this\.staleMergeTimer\.unref\(\);/);
+  // The same slow clock also runs the two-hour ship fuse (shipFuseTick) and the look at computers that refuse checks (workerTroubleTick).
+  assert.match(src, /if \(this\.opts\.sweepStoppedMerges !== false\) \{\n\s*this\.sweepStoppedMerges\(\);\n\s*this\.staleMergeTimer = setInterval\(\(\) => \{\n\s*this\.sweepStoppedMerges\(\);\n\s*void this\.track\(\(\) => this\.shipFuseTick\(\)\);\n\s*void this\.track\(\(\) => this\.workerTroubleTick\(\)\);\n\s*\}, 10 \* 60_000\);\n\s*this\.staleMergeTimer\.unref\(\);/);
   assert.match(src, /clearInterval\(this\.staleMergeTimer\);/);
   assert.match(src, /await this\.merges\.reconcileStopped\(repo\)/);
 });

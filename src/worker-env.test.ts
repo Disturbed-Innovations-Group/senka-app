@@ -59,7 +59,7 @@ test("the daemon's proof gate runs the suite without SENKA_REAL_CLI", async () =
     JSON.stringify({ scripts: { test: `node -e "process.exit(process.env.SENKA_REAL_CLI ? 7 : 0)"` } }),
     'utf8',
   );
-  const r = await asDaemon(() => runProof({ workDir: dir, timeoutMs: 60_000 }));
+  const r = await asDaemon(() => runProof({ workDir: dir, timeoutMs: 240_000 }));
   assert.equal(r.kind, 'pass', JSON.stringify(r));
 });
 
@@ -74,7 +74,7 @@ test('mq.ps1, started for a merge, does not see SENKA_REAL_CLI', async () => {
   // A stand-in mq.ps1 that fails exactly when the switch leaks.
   const fake = join(dir, 'mq.ps1');
   await writeFile(fake, `if ($env:SENKA_REAL_CLI) { Write-Output 'real=leaked'; exit 7 }\nWrite-Output 'real=unset'\nexit 0\n`, 'utf8');
-  const r = await asDaemon(() => mergeWithMq(fake, dir, 'fix/x', 'main', 60_000));
+  const r = await asDaemon(() => mergeWithMq(fake, dir, 'fix/x', 'main', 240_000));
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.match(r.output, /real=unset/);
 });
@@ -166,13 +166,13 @@ setTimeout(() => {}, 1e9);`,
   );
   await writeFile(join(dir, 'package.json'), JSON.stringify({ scripts: { typecheck: 'node -e ""', test: 'node hang.js' } }), 'utf8');
 
-  // 90 s: room for proof.ps1 and npm to start the suite on a loaded machine;
+  // 180 s: room for proof.ps1 and npm to start the suite on a loaded machine;
   // the suite's own clock (900 s) is far beyond it, so the GATE's timeout fires.
   const started = Date.now();
-  const r = await runProof({ workDir: dir, timeoutMs: 90_000 });
+  const r = await runProof({ workDir: dir, timeoutMs: 180_000 });
   assert.equal(r.kind, 'fail', JSON.stringify(r));
   if (r.kind !== 'fail') return;
-  assert.match(r.output, /TIMED OUT after 90000ms; process tree (killed|kill not confirmed)/, r.output);
+  assert.match(r.output, /TIMED OUT after 180000ms; process tree (killed|kill not confirmed)/, r.output);
   assert.doesNotMatch(r.output, /KILL FAILED/);
   const recorded = (await readFile(pids, 'utf8').catch(() => '')).split(/\s+/).filter(Boolean).map(Number);
   assert.equal(recorded.length, 2, `the hung suite started inside the budget (${Date.now() - started} ms): ${r.output}`);

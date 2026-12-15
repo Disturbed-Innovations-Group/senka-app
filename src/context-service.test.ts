@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, basename, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -16,7 +16,10 @@ import { Store } from './state.ts';
 import { Playbooks } from './playbooks.ts';
 import { typedRepos } from './recent-repos.ts';
 import { PANEL_WARNING } from './daemon.ts';
-import type { WorkerRpc } from './worker-rpc.ts';
+import { LateError, type WorkerRpc } from './worker-rpc.ts';
+import { findDoc, recallText } from './owner-tools.ts';
+import { MemoryStore } from './memory-store.ts';
+import { createHash } from 'node:crypto';
 
 async function fixture() {
   // The system temp folder, never this checkout: a nested repository appearing
@@ -179,6 +182,48 @@ test('context service: memory invalidation is ordered before the next request', 
     const next = await service.prepare(f.input);
     assert.match(next.system, /deployment finding NEW/);
     assert.equal(next.recallSet?.memories[0]?.body, 'New recall body.\n');
+  } finally { await service.close(); await f.cleanup(); }
+});
+
+test('Memory Settings clears fallback and prevents late recall of archived content', async () => {
+  const f = await fixture();
+  const service = new ContextService();
+  const manager = new MemoryStore(f.input.options.stateRoot, () => service.invalidate(), (dir) => dir === f.memoryDir);
+  const id = createHash('sha256').update('finding.md').digest('hex');
+  const version = createHash('sha256').update(await readFile(f.memoryFile)).digest('hex');
+  const rpc = (service as unknown as { rpc: WorkerRpc }).rpc;
+  const original = rpc.request.bind(rpc);
+  try {
+    const old = await service.prepare(f.input);
+    assert.match(old.system, /deployment finding old/);
+    const found = findDoc(old.recallSet?.memories ?? [], 'finding');
+    assert.ok('doc' in found);
+    assert.match(recallText(found.doc), /Recall body old/);
+
+    let finishOld!: () => void;
+    rpc.request = async (_input, _until, late) => {
+      finishOld = () => late?.onLate?.(old);
+      throw new LateError('test worker is still building');
+    };
+    await service.prepare(f.input);
+    await manager.access(f.memoryDir, false, id, { kind: 'archive', version });
+    finishOld();
+    rpc.request = async () => { throw new Error('test worker did not respond'); };
+    const fallback = await service.prepare(f.input);
+    assert.doesNotMatch(fallback.system, /deployment finding old/);
+    assert.ok('error' in findDoc(fallback.recallSet?.memories ?? [], 'finding'));
+
+    rpc.request = original;
+    const archived = await service.prepare(f.input);
+    assert.doesNotMatch(archived.system, /deployment finding old/);
+    assert.ok('error' in findDoc(archived.recallSet?.memories ?? [], 'finding'));
+    const record = await manager.access(f.memoryDir, true, id);
+    assert.ok('entry' in record && record.entry !== undefined);
+    await manager.access(f.memoryDir, true, id, { kind: 'restore', version: record.entry.version });
+    const restored = await service.prepare(f.input);
+    const restoredDoc = findDoc(restored.recallSet?.memories ?? [], 'finding');
+    assert.ok('doc' in restoredDoc);
+    assert.equal(recallText(restoredDoc.doc), recallText(found.doc));
   } finally { await service.close(); await f.cleanup(); }
 });
 

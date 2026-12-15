@@ -34,9 +34,10 @@ function when(iso) {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
-async function call(path, auth, method, body) {
+async function call(path, auth, method, body, signal) {
   const res = await fetch(path, {
     method: method || 'GET',
+    signal,
     headers: { ...auth, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
@@ -69,6 +70,95 @@ function openLink(label, url) {
   return a;
 }
 
+/** A page opened with its model: the reader allows the calls here, outside the page, and the page asks over a message channel. */
+function openPageWithModel(page, auth) {
+  const dialog = el('dialog', 'width:min(980px,calc(100% - 24px));padding:12px;border:1px solid var(--fo-line);border-radius:var(--fo-r);background:var(--fo-raised);color:var(--fo-ink)');
+  const header = el('div', 'display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px');
+  const allow = el('button', BTN, 'Allow model calls');
+  allow.type = 'button';
+  const close = el('button', BTN, 'Close');
+  close.type = 'button';
+  const status = el('span', DIM, 'Calls use your own team quota: up to 20 per page and 100 per member in 24 hours.');
+  status.setAttribute('role', 'status');
+  header.append(el('strong', '', page.title), allow, close, status);
+  const frame = el('iframe', 'display:block;width:100%;height:min(72vh,800px);border:0;background:white');
+  frame.title = page.title;
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-downloads');
+  if (typeof page.frameHtml === 'string') {
+    frame.srcdoc = page.frameHtml;
+  } else {
+    const address = new URL(page.share, location.origin);
+    address.pathname = `/p/${encodeURIComponent(page.id)}/v${page.version}`;
+    frame.src = address.href;
+  }
+  dialog.append(header, frame);
+
+  const endpoint = page.onlineSlug
+    ? `/api/pages/online/${encodeURIComponent(page.onlineSlug)}/model`
+    : `/api/pages/${encodeURIComponent(page.id)}/model`;
+  let grant = '';
+  // A reload of the frame may be another page: the approval was for the one before.
+  let generation = 0;
+  let pending = false;
+  let controller = new AbortController();
+  function invalidate() {
+    generation++;
+    grant = '';
+    allow.disabled = false;
+    controller.abort();
+    controller = new AbortController();
+  }
+  frame.addEventListener('load', invalidate);
+  close.onclick = () => dialog.close();
+  allow.onclick = async () => {
+    const opened = generation;
+    allow.disabled = true;
+    try {
+      const approved = await call(`${endpoint}/grant`, auth, 'POST', { version: page.version });
+      if (opened !== generation) return;
+      grant = approved.grant;
+      status.textContent = 'Allowed for this visit. The page can ask the model now.';
+    } catch (e) {
+      if (opened !== generation) return;
+      allow.disabled = false;
+      status.textContent = e.message;
+    }
+  };
+  async function onMessage(event) {
+    const input = event.data;
+    const port = event.ports[0];
+    if (event.source !== frame.contentWindow || event.origin !== 'null' || !port) return;
+    if (input?.id !== page.id || input.kind !== 'senka.page.ask-model.v1' || typeof input.text !== 'string') return;
+    const opened = generation;
+    const answer = (value) => {
+      if (opened === generation) port.postMessage(value);
+      port.close();
+    };
+    if (!grant || pending || input.text.length > 2000) {
+      answer({ error: !grant ? 'Allow model calls in the Senka window first.' : pending ? 'The model is already answering.' : 'The question is too long.' });
+      return;
+    }
+    pending = true;
+    try {
+      const reply = await call(`${endpoint}/ask`, auth, 'POST', { grant, version: page.version, request: crypto.randomUUID(), text: input.text }, controller.signal);
+      answer({ text: reply.text });
+    } catch (e) {
+      if (opened === generation) status.textContent = e.message;
+      answer({ error: e.message });
+    } finally {
+      pending = false;
+    }
+  }
+  dialog.addEventListener('close', () => {
+    invalidate();
+    window.removeEventListener('message', onMessage);
+    dialog.remove();
+  }, { once: true });
+  window.addEventListener('message', onMessage);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function liveNote(r) {
   return r.live ? 'online' : `stored, the site has not picked it up yet${r.deployError ? ` (${r.deployError})` : ''}`;
 }
@@ -95,7 +185,10 @@ function openList(auth) {
   const onlineHead = el('strong', 'display:block;font-size:14px;margin:20px 0 8px', 'Online -- team web host');
   const onlineStatus = el('div', 'color:var(--fo-dim, #858585);margin-bottom:8px', 'Loading...');
   const onlineList = el('div', 'display:flex;flex-direction:column;gap:8px');
-  card.append(head, status, list, bookmarksHead, bookmarksList, onlineHead, onlineStatus, onlineList);
+  const chatsHead = el('strong', 'display:block;font-size:14px;margin:20px 0 8px', 'Public conversation links');
+  const chatsStatus = el('div', 'color:var(--fo-dim, #858585);margin-bottom:8px', 'Loading...');
+  const chatsList = el('div', 'display:flex;flex-direction:column;gap:8px');
+  card.append(head, status, list, chatsHead, chatsStatus, chatsList, bookmarksHead, bookmarksList, onlineHead, onlineStatus, onlineList);
   scrim.append(card);
   document.body.append(scrim);
 
@@ -112,6 +205,43 @@ function openList(auth) {
     if (e.key === 'Escape') done();
   };
   document.addEventListener('keydown', onKey);
+
+  // Made from a session's share button (src/public-link.ts); turned off from here too.
+  const loadChats = async () => {
+    chatsList.replaceChildren();
+    try {
+      const { links, problems } = await call('/api/public-links', auth);
+      chatsStatus.textContent =
+        (links.length === 0 ? 'None.' : `${links.length} link${links.length === 1 ? '' : 's'}`) + (problems?.length ? ` -- unreadable: ${problems.join('; ')}` : '');
+      for (const l of links) {
+        const row = el('div', ROW);
+        const info = el('div', 'flex:1;min-width:200px');
+        const ends = l.turningOff ? 'being turned off, the web host has not dropped it yet' : l.expired ? 'ended' : l.expiresAt ? `until ${when(l.expiresAt)}` : 'until turned off';
+        info.append(el('div', TITLE, l.sessionTitle || l.session), el('div', DIM, `${ends}${l.online ? ' -- online' : ' -- local'} -- ${when(l.updatedAt)}`));
+        const url = new URL(l.share, location.origin).toString();
+        row.append(info, openLink('Open', url), copyButton('Copy local link', url));
+        if (l.online) row.append(copyButton('Copy online link', l.online.url));
+        const off = el('button', BTN, 'Turn off');
+        off.type = 'button';
+        off.onclick = async () => {
+          if (!window.confirm('Turn this public link off? Whoever has it can no longer open it.')) return;
+          off.disabled = true;
+          try {
+            await call(`/api/session/${encodeURIComponent(l.session)}/public-link`, auth, 'DELETE');
+            await loadChats();
+          } catch (e) {
+            chatsStatus.textContent = String(e.message || e);
+            off.disabled = false;
+          }
+        };
+        row.append(off);
+        chatsList.append(row);
+      }
+    } catch (e) {
+      chatsStatus.textContent = String(e.message || e);
+    }
+  };
+  void loadChats();
 
   const loadOnline = async () => {
     onlineList.replaceChildren();
@@ -145,9 +275,26 @@ function openList(auth) {
         const row = el('div', ROW);
         const info = el('div', 'flex:1 1 240px;min-width:0');
         info.append(el('div', TITLE, p.title));
-        const who = [p.by_name, p.model].filter(Boolean).join(' · ');
+        const withModel = typeof p.model === 'string' && p.model.startsWith('[page-model]');
+        const who = [p.by_name, withModel ? p.model.slice('[page-model]'.length).trim() : p.model].filter(Boolean).join(' · ');
         info.append(el('div', DIM, `v${p.version} · ${when(p.updated_at)}${who ? ` · ${who}` : ''}${p.live === false ? ' · not live yet' : ''}`));
         row.append(info, openLink('Open', p.url), copyButton('Copy link', p.url));
+        if (withModel && p.live === true) {
+          const model = el('button', BTN, 'Open with model');
+          model.type = 'button';
+          model.onclick = async () => {
+            model.disabled = true;
+            try {
+              const c = await call(`/api/pages/online/${encodeURIComponent(p.slug)}/model/content`, auth, 'POST', {});
+              openPageWithModel({ id: c.page, onlineSlug: p.slug, title: p.title, version: c.version, frameHtml: c.html }, auth);
+            } catch (e) {
+              onlineStatus.textContent = `Not opened: ${e.message}`;
+            } finally {
+              model.disabled = false;
+            }
+          };
+          row.append(model);
+        }
         if (p.can_remove) {
           const off = el('button', BTN + ';color:var(--fo-danger, #f48771)', 'Take offline');
           off.type = 'button';
@@ -209,7 +356,44 @@ function openList(auth) {
           info.append(el('div', DIM, `Online: v${on.localVersion}${stale ? ' (older than this page)' : ''}${on.live ? '' : ' -- not live yet'}`));
         }
         const url = new URL(p.share, location.origin).toString();
-        row.append(info, openLink('Open', url), copyButton('Copy share link', url));
+        const appUrl = new URL(p.share + (p.share.includes('?') ? '&' : '?') + 'app=1', location.origin).toString();
+        row.append(info, openLink('Open', url), openLink('Open as app', appUrl), copyButton('Copy share link', url));
+        // A part the owner marked on the page itself (the page's script reports
+        // it): the instruction goes to the session that published the page,
+        // which then publishes a new version changing only that part.
+        if (p.selection) {
+          const box = el('div', 'flex:1 1 100%;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--fo-line, #3c3c3c);padding-top:8px');
+          box.append(el('div', DIM, `Marked part${p.selection.version ? ` (v${p.selection.version})` : ''} -- the publishing session applies your instruction:`));
+          // Model-written text: textContent only, never innerHTML.
+          box.append(el('div', 'font-size:13px;border-left:3px solid var(--fo-line, #3c3c3c);padding:2px 8px;white-space:pre-wrap;word-break:break-word', p.selection.quote));
+          const form = el('form', 'display:flex;gap:6px');
+          const input = el('input', 'flex:1;font:inherit;font-size:13px;padding:3px 8px;border-radius:var(--fo-r, 6px);border:1px solid var(--fo-line, #3c3c3c);background:transparent;color:inherit');
+          input.type = 'text';
+          input.maxLength = 4000;
+          input.placeholder = 'What should change in the marked part?';
+          input.setAttribute('aria-label', 'Instruction for the marked part');
+          const go = el('button', BTN, 'Send edit');
+          go.type = 'submit';
+          form.append(input, go);
+          form.onsubmit = async (e) => {
+            e.preventDefault();
+            const instruction = input.value.trim();
+            if (instruction === '') return;
+            go.disabled = true;
+            go.textContent = 'Sending...';
+            try {
+              await call(`/api/pages/${encodeURIComponent(p.id)}/edit`, auth, 'POST', { instruction, at: p.selection.at });
+              await load();
+              status.textContent = `Edit for "${p.title}" sent to the session that published it -- the new version appears there.`;
+            } catch (err) {
+              go.disabled = false;
+              go.textContent = 'Send edit';
+              status.textContent = `Edit not sent: ${err.message}`;
+            }
+          };
+          box.append(form);
+          row.append(box);
+        }
         if (on) row.append(openLink('Open online', on.url), copyButton('Copy online link', on.url));
         const label = on ? 'Update online' : 'Publish online';
         const pub = el('button', BTN, label);
@@ -231,6 +415,42 @@ function openList(auth) {
             status.textContent = `Not published online: ${e.message}`;
           }
         };
+        const copy = el('button', BTN, 'Make a copy');
+        copy.type = 'button';
+        copy.title = 'Your own page from this one: its own link, the original stays as it is';
+        copy.onclick = async () => {
+          copy.disabled = true;
+          try {
+            const r = await call(`/api/pages/${encodeURIComponent(p.id)}/copy`, auth, 'POST', {});
+            await load();
+            status.textContent = `Copied: "${r.title}" is your own page now.`;
+          } catch (e) {
+            copy.disabled = false;
+            status.textContent = `Not copied: ${e.message}`;
+          }
+        };
+        row.append(copy);
+        if (p.modelEnabled) {
+          const open = el('button', BTN, 'Open with model');
+          open.type = 'button';
+          open.onclick = () => openPageWithModel(p, auth);
+          row.append(open);
+        }
+        const model = el('button', BTN, p.modelEnabled ? 'Turn model off' : 'Turn model on');
+        model.type = 'button';
+        model.title = 'Let this version of the page ask a model, on the quota of whoever reads it and only after they allow it';
+        model.onclick = async () => {
+          model.disabled = true;
+          try {
+            await call(`/api/pages/${encodeURIComponent(p.id)}/model/enable`, auth, 'POST', { version: p.version, enabled: !p.modelEnabled });
+            await load();
+            if (on) status.textContent = 'The online copy follows once you press "Update online".';
+          } catch (e) {
+            model.disabled = false;
+            status.textContent = `Not changed: ${e.message}`;
+          }
+        };
+        row.append(model);
         const del = el('button', BTN + ';color:var(--fo-danger, #f48771)', 'Delete');
         del.type = 'button';
         del.onclick = async () => {
@@ -271,6 +491,8 @@ export function setupPages(token) {
   b.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     + '<path d="M8 3h7l4 4v11a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"></path><path d="M15 3v4h4"></path><path d="M9.5 12h6M9.5 15.5h4"></path></svg>';
   b.onclick = () => openList(auth);
+  // The side panel's marked-part badge (web/app.js) opens this same list.
+  document.addEventListener('senka:open-pages', () => openList(auth));
   const gear = foot.querySelector('[data-act="settings"]');
   foot.insertBefore(b, gear);
 }

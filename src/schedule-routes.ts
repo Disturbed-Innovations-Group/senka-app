@@ -10,7 +10,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isOwner, type Person } from './auth.ts';
-import { MovedToCloudError, validateNew, type Schedule, type Schedules } from './schedule.ts';
+import { MovedToCloudError, ScheduleLimitError, validateNew, MAX_FIRES_PER_HOUR, type NewSchedule, type RoutinePin, type Schedule, type Schedules } from './schedule.ts';
 import { moveToCloud, releaseMoved, resumeGuarded, type CloudScheduleApi } from './cloud-schedules.ts';
 
 export interface ScheduleRouteDeps {
@@ -27,6 +27,12 @@ export interface ScheduleRouteDeps {
   readonly json: (res: ServerResponse, status: number, value: unknown) => undefined;
   /** Schedules that run in the cloud (PLAN-cloud F6), as the signed-in owner. */
   readonly cloudSchedules?: CloudScheduleApi;
+  /** A schedule naming a skill becomes a routine: checked, its Playbook form filled, pinned (daemon.ts). */
+  readonly prepareRoutine: (value: NewSchedule, rawParams: unknown) => Promise<{ ok: true; value: NewSchedule } | { ok: false; error: string }>;
+  /** Null when this routine may run as approved; otherwise why not. */
+  readonly routineBlock: (s: Schedule) => Promise<string | null>;
+  /** The routine's skill/Playbook hashes as they are now, for the owner's approval. */
+  readonly currentPin: (s: Schedule) => Promise<{ ok: true; pin: RoutinePin } | { ok: false; error: string }>;
 }
 
 /**
@@ -139,8 +145,18 @@ export async function scheduleRoute(path: string, req: IncomingMessage, res: Ser
       d.json(res, 400, { ok: false, error: v.error });
       return true;
     }
-    const added = await d.schedules.add(v.value);
-    d.json(res, 200, { ok: true, schedule: added });
+    const r = await d.prepareRoutine(v.value, b['params']);
+    if (!r.ok) {
+      d.json(res, 400, { ok: false, error: r.error });
+      return true;
+    }
+    try {
+      const added = await d.schedules.add(r.value);
+      d.json(res, 200, { ok: true, schedule: added });
+    } catch (e) {
+      if (!(e instanceof ScheduleLimitError)) throw e;
+      d.json(res, 400, { ok: false, error: e.message });
+    }
     return true;
   }
   if (path.startsWith('/api/schedules/') && (req.method === 'PATCH' || req.method === 'DELETE' || req.method === 'POST')) {
@@ -176,6 +192,10 @@ export async function scheduleRoute(path: string, req: IncomingMessage, res: Ser
           d.json(res, 409, { ok: false, error: e.message });
           return true;
         }
+        if (e instanceof ScheduleLimitError) {
+          d.json(res, 400, { ok: false, error: e.message });
+          return true;
+        }
         throw e;
       }
       d.json(res, s === null ? 404 : 200, s === null ? { ok: false, error: `no schedule with id ${id}` } : { ok: true, schedule: s });
@@ -197,8 +217,41 @@ export async function scheduleRoute(path: string, req: IncomingMessage, res: Ser
         d.json(res, 409, { ok: false, error: 'the previous run of this schedule is still going' });
         return true;
       }
+      // Test on an approved routine needs no new approval (owner, 2026-12-05);
+      // a changed skill or Playbook does, and the panel offers it.
+      const block = await d.routineBlock(s);
+      if (block !== null) {
+        d.json(res, 409, { ok: false, needsApproval: true, error: block });
+        return true;
+      }
+      if ((await d.schedules.firesInLastHour()) >= MAX_FIRES_PER_HOUR) {
+        d.json(res, 429, { ok: false, error: `${MAX_FIRES_PER_HOUR} runs in the last hour already; try again later` });
+        return true;
+      }
       d.fireNow(s);
       d.json(res, 200, { ok: true, started: true });
+      return true;
+    }
+    // POST /api/schedules/:id/approve -- the owner approves the routine's skill/Playbook as they are now.
+    // A route only, never a model op: a worker must not approve its own change.
+    if (req.method === 'POST' && sub === 'approve') {
+      const s = await d.schedules.get(id);
+      if (s === null || s.skill === undefined) {
+        d.json(res, 404, { ok: false, error: `no routine with id ${id}` });
+        return true;
+      }
+      const cur = await d.currentPin(s);
+      if (!cur.ok) {
+        d.json(res, 400, { ok: false, error: cur.error });
+        return true;
+      }
+      try {
+        const approved = await d.schedules.approve(id, cur.pin);
+        d.json(res, approved === null ? 404 : 200, approved === null ? { ok: false, error: `no routine with id ${id}` } : { ok: true, schedule: approved });
+      } catch (e) {
+        if (!(e instanceof MovedToCloudError) && !(e instanceof ScheduleLimitError)) throw e;
+        d.json(res, 409, { ok: false, error: e.message });
+      }
       return true;
     }
     d.json(res, 404, { ok: false, error: 'no such route' });

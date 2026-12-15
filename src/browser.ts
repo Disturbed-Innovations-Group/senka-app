@@ -63,7 +63,8 @@ const CONSOLE_KEEP = 300;
 export type BrowserFound = { readonly exe: string } | { readonly why: string };
 
 /**
- * Chrome, then Edge, at the standard Windows paths. `SENKA_BROWSER` overrides;
+ * Chrome, then Edge, at the standard Windows paths, or Chromium and Chrome
+ * at the standard Linux paths. `SENKA_BROWSER` overrides;
  * when it is set and wrong that is REPORTED, never quietly replaced by another
  * browser the owner did not name.
  */
@@ -86,6 +87,12 @@ export function findBrowser(
   for (const t of tails) {
     for (const r of roots) {
       const p = join(r, ...t);
+      tried.push(p);
+      if (exists(p)) return { exe: p };
+    }
+  }
+  if (process.platform === 'linux') {
+    for (const p of ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']) {
       tried.push(p);
       if (exists(p)) return { exe: p };
     }
@@ -251,7 +258,7 @@ export function formatElement(e: SnapshotElement): string {
  * cut first, and whatever was cut is SAID -- a snapshot that silently ends
  * reads as "that is the whole page".
  */
-export function formatSnapshot(d: SnapshotData, max = OUTPUT_CAP): string {
+export function formatSnapshot(d: SnapshotData, max = OUTPUT_CAP, tool = 'browser'): string {
   const head = `Page: ${d.title === '' ? '(no title)' : d.title}\nURL: ${d.url}\n`;
   const text = d.text
     .split('\n')
@@ -276,12 +283,12 @@ export function formatSnapshot(d: SnapshotData, max = OUTPUT_CAP): string {
   const textOut = text.length <= textBudget ? text : `${text.slice(0, textBudget)}…`;
   if (textOut.length < text.length) notes.push(`page text cut: ${textBudget} of ${text.length} characters shown`);
   if (elemOut.length < lines.length) notes.push(`elements cut: ${elemOut.length} of ${lines.length} numbered elements shown`);
-  if (d.total > d.elements.length) notes.push(`${d.total - d.elements.length} more interactive elements were not numbered (limit reached) -- scroll or use a selector`);
+  if (d.total > d.elements.length) notes.push(`${d.total - d.elements.length} more interactive elements were not numbered (limit reached) -- ${tool === 'browser' ? 'scroll or use a selector' : 'only numbered elements can be used'}`);
 
   const elemHead =
     d.elements.length === 0
       ? 'Interactive elements: none'
-      : `Interactive elements (${d.elements.length}; use the number as ref in browser_click / browser_type):`;
+      : `Interactive elements (${d.elements.length}; use the number as ref in ${tool}_click / ${tool}_type):`;
   return (
     `${head}\n${textOut === '' ? '(no visible text)' : textOut}\n\n${elemHead}\n${elemOut.join('\n')}` +
     (notes.length > 0 ? `\n\n[TRUNCATED: ${notes.join('; ')}]` : '')
@@ -525,7 +532,7 @@ export function parseKey(spec: string): KeyPress | { error: string } {
 
 // ------------------------------------------------------------ one browser
 
-const livePids = new Map<number, string>();
+const livePids = new Map<number, string | undefined>();
 let exitHookInstalled = false;
 
 /** The daemon exiting any way at all takes its browsers with it. Synchronous: 'exit' allows nothing else. */
@@ -540,6 +547,7 @@ function installExitHook(): void {
       } catch {
         // Best effort at exit: there is no one left to report to.
       }
+      if (dir === undefined) continue;
       try {
         rmSync(dir, { recursive: true, force: true });
       } catch {
@@ -585,6 +593,10 @@ export interface InstanceOptions {
   readonly exe: string;
   /** Folder the temp profile goes under. */
   readonly root: string;
+  /** Saved profile directory, reserved by the caller for one live browser at a time. */
+  readonly persistentProfileDir?: string;
+  /** If supplied, Chromium gets this environment in place of the parent's. */
+  readonly childEnv?: NodeJS.ProcessEnv;
   /** Asked per request: may pages reach loopback / the LAN? */
   readonly privateNetwork: () => boolean;
   /** Ports refused on every host (the daemon's own). */
@@ -608,7 +620,7 @@ export class BrowserInstance {
   private targetId = '';
   private mainFrame = '';
   private devtoolsPort = -1;
-  private profile = '';
+  private tempProfile: string | undefined;
   private exited: string | null = null;
   /** Alive but unusable (a dialog that would not close). Kept apart from `exited`, which close() reads as "nothing left to kill". */
   private broken: string | null = null;
@@ -632,12 +644,19 @@ export class BrowserInstance {
 
   async launch(): Promise<void> {
     installExitHook();
-    this.profile = join(this.o.root, `p-${randomUUID()}`);
-    await mkdir(this.profile, { recursive: true });
+    const profile = this.o.persistentProfileDir ?? join(this.o.root, `p-${randomUUID()}`);
+    if (this.o.persistentProfileDir === undefined) this.tempProfile = profile;
+    await mkdir(profile, { recursive: true });
+    if (this.o.persistentProfileDir !== undefined) {
+      // The port file can point at a DevTools endpoint from a previous launch.
+      for (const file of ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort']) {
+        await rm(join(profile, file), { force: true });
+      }
+    }
     const args = [
       '--headless=new',
       '--remote-debugging-port=0',
-      `--user-data-dir=${this.profile}`,
+      `--user-data-dir=${profile}`,
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-extensions',
@@ -650,7 +669,7 @@ export class BrowserInstance {
       '--window-size=1280,800',
       'about:blank',
     ];
-    const proc = spawn(this.o.exe, args, { stdio: 'ignore', windowsHide: true, shell: false });
+    const proc = spawn(this.o.exe, args, { stdio: 'ignore', windowsHide: true, shell: false, env: this.o.childEnv });
     this.proc = proc;
     let spawnError: string | null = null;
     proc.on('error', (e) => (spawnError = `could not start ${this.o.exe}: ${e.message}`));
@@ -658,10 +677,10 @@ export class BrowserInstance {
       this.exited = `the browser process exited (code ${String(code)})`;
       if (proc.pid !== undefined) livePids.delete(proc.pid);
     });
-    if (proc.pid !== undefined) livePids.set(proc.pid, this.profile);
+    if (proc.pid !== undefined) livePids.set(proc.pid, this.tempProfile);
 
     // The DevTools port is chosen by the browser (port 0) and written here.
-    const portFile = join(this.profile, 'DevToolsActivePort');
+    const portFile = join(profile, 'DevToolsActivePort');
     const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
     let wsUrl = '';
     while (Date.now() < deadline) {
@@ -741,10 +760,9 @@ export class BrowserInstance {
     this.cdp?.close();
     if (pid !== undefined) livePids.delete(pid);
     this.exited ??= 'closed';
-    if (this.profile !== '') {
-      // The browser's own temp profile -- created by launch(), never anything else.
-      await rm(this.profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch((e: unknown) =>
-        console.error(`browser: temp profile ${this.profile} not removed: ${String(e)}`),
+    if (this.tempProfile !== undefined) {
+      await rm(this.tempProfile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch((e: unknown) =>
+        console.error(`browser: temp profile ${this.tempProfile} not removed: ${String(e)}`),
       );
     }
   }

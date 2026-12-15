@@ -7,8 +7,7 @@
     { "name": "medium", "maxFiles": 110, "threads": 4 },
     { "name": "large", "threads": 8 }
   ],
-  "maxWaitSec": 1800,
-  "starveSec": 120,
+  "firstInLineMaxSec": 3600,
   "concurrencyWithoutBudget": 6,
   "secondsPerFile": { "win32": 24, "linux": 3 },
   "shareMinFiles": 8,

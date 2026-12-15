@@ -17,10 +17,8 @@ export function isLightMode(m: unknown): m is LightMode {
   return typeof m === 'string' && (LIGHT_MODES as readonly string[]).includes(m);
 }
 
-/** The only tools each looping mode is offered and may run. Debate and Verify run no tool at all. */
-export const LIGHT_TOOLS: { readonly [K in 'chat' | 'research' | 'review']: ReadonlySet<string> } = {
-  // Reads the repository, the Obsidian vault (a folder on disk) and the web. Nothing that writes or runs.
-  chat: new Set(['read', 'read_many', 'list', 'grep', 'glob', 'fetch', 'view_media', 'web_search', 'research', 'done']),
+/** The only tools each looping mode is offered and may run. Chat, Debate and Verify run no tool at all. */
+export const LIGHT_TOOLS: { readonly [K in 'research' | 'review']: ReadonlySet<string> } = {
   // The web only, and a page to put the report with its sources on.
   research: new Set(['web_search', 'research', 'fetch', 'publish_page', 'page_design', 'done']),
   // The diff is in the task; the reviewer may open the files around it.
@@ -28,22 +26,20 @@ export const LIGHT_TOOLS: { readonly [K in 'chat' | 'research' | 'review']: Read
 };
 
 /** Steps a looping mode may take: a lookup or three, never an investigation. */
-export const LIGHT_MAX_STEPS = { chat: 8, research: 14, review: 12 } as const;
+export const LIGHT_MAX_STEPS = { research: 14, review: 12 } as const;
 
 const NO_CHANGE =
   'You change nothing: writing, editing, the shell, git, merges and delegates are not offered, and the system refuses them if called.';
 
-export function lightSystem(mode: 'chat' | 'research' | 'review', o: { readonly vault: string | null; readonly lang?: string }): string {
+export function lightSystem(mode: 'chat' | 'research' | 'review', o: { readonly lang?: string } = {}): string {
   const lang = `Answer in ${o.lang ?? 'the language the person wrote in'}.`;
   if (mode === 'chat') {
     return [
+      // One call to the model, no tools and no loop (owner, 2026-12-13: Chat must answer like ChatGPT on the web).
       'CHAT MODE. You are talking with the person, like a chat assistant -- not working on a task.',
       'Answer fast and directly, in plain prose. No plan, no step list, no five-point report, no "next steps" unless asked.',
-      'You may look things up when the answer needs it: read and search the files of this session\'s folder (Senka\'s code and its history)' +
-        (o.vault !== null ? `, search the owner's Obsidian vault at ${o.vault} (grep / glob / read there: Projects/<name>/Decisions, Incidents, the daily notes)` : '') +
-        ', and search the web. Usually zero to three calls, then answer.',
-      NO_CHANGE,
-      'If the person wants something built or changed, say what you would do; they switch Chat off to have it done.',
+      'You have no tools here: answer from the conversation so far and what you know. If the answer needs a look at files or the web, say so in one sentence.',
+      'Work may be running in this session at the same time. You are not its worker: do not continue it. If the person wants something built or changed, say that they switch Chat off to have it done.',
       lang,
     ].join('\n');
   }

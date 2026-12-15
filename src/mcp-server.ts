@@ -35,6 +35,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sessionState, isTurnNote, type SessionState, type AttentionKind } from './session-state.ts';
 import { settledRemote } from './peer-process.ts';
 import { connSocket } from './http2-compat.ts';
+import { parseChain } from './handoff.ts';
 
 /** Newest first. The first is what we answer when a client asks for one we do not know. */
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
@@ -281,6 +282,20 @@ export const TOOLS: readonly ToolSpec[] = [
         title: { type: 'string' },
       },
       required: ['prompt'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'senka_handoff',
+    title: 'Hand work from one worker to the next',
+    description: 'Inside a Senka session, run 2 to 4 workers in a fixed order. Each receives the prior worker\'s report; the final report is sent to the owner for approval without merging.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string' },
+        steps: { type: 'array', items: { type: 'object', properties: { role: { type: 'string' }, instruction: { type: 'string' } }, required: ['role', 'instruction'], additionalProperties: false } },
+      },
+      required: ['goal', 'steps'],
       additionalProperties: false,
     },
   },
@@ -536,6 +551,17 @@ export async function callTool(b: McpBackend, name: string, args: Record<string,
       const refused = b.startTurn(id, prompt, provider);
       if (refused !== null) throw new ToolError(`session ${id} was opened but the turn did not start: ${refused}`);
       return { session: id, state: 'running', by: b.actor };
+    }
+
+    case 'senka_handoff': {
+      // `parent` is the calling session, set by the daemon (mcp.ts withParent), never by the model.
+      const from = optString(args, 'parent');
+      if (from === undefined || !/^[A-Za-z0-9_-]{1,80}$/.test(from)) throw new ToolError('senka_handoff works only from inside a Senka session');
+      const parsed = parseChain({ goal: args['goal'], steps: args['steps'] });
+      if (!parsed.ok) throw new ToolError(parsed.error);
+      const a = await b.route('POST', `/api/session/${from}/handoff`, parsed.chain);
+      if (a.status !== 200) throw routeError('the handoff did not start', a);
+      return a.body as Record<string, unknown>;
     }
 
     case 'senka_subtasks': {

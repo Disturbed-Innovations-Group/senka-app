@@ -109,12 +109,23 @@ describe('moveToCloud', () => {
   });
 
   it('a spec with no exact cloud form is refused BEFORE anything is paused', async () => {
-    const { schedules, dir, id } = await store('*/5 * * * *');
+    const { schedules, dir, id } = await store('0 9 1 * *');
     let called = false;
     const r = await moveToCloud(schedules, { list: none, create: async () => ((called = true), 'x') }, id);
     assert.ok(!r.ok && r.status === 400);
     assert.equal(called, false);
     assert.equal((await onDisk(dir, id)).enabled, true);
+  });
+
+  it('a schedule that watches for a change is refused BEFORE anything is paused: it runs on this PC only', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cloud-sched-'));
+    const schedules = new Schedules(dir);
+    const s = await schedules.add({ name: 'Watch main', spec: 'every 5m', prompt: 'Say what changed', repo: dir, createdBy: 'owner', watch: { kind: 'url', target: 'https://example.com/' } });
+    let called = false;
+    const r = await moveToCloud(schedules, { list: none, create: async () => ((called = true), 'x') }, s.id);
+    assert.ok(!r.ok && r.status === 400 && /runs on this PC only/.test(r.error));
+    assert.equal(called, false);
+    assert.equal((await onDisk(dir, s.id)).enabled, true);
   });
 
   it('a paused schedule moves PAUSED, and stays paused here if the move fails', async () => {

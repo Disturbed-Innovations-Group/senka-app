@@ -7,6 +7,7 @@ import { PREP_DEADLINE_MS } from './deadline.ts';
 import { roomOf, roomRules } from './copilot-room.ts';
 import type { KnowledgePaths, ContextPack } from './knowledge.ts';
 import type { SkillIndexPaths, SkillIndex } from './skills.ts';
+import type { KnowledgeExcerpt } from './project-knowledge.ts';
 
 export interface ContextOptions {
   readonly stateRoot: string;
@@ -48,6 +49,7 @@ export interface ContextInput {
   readonly text: string;
   readonly system: string;
   readonly firstTurn: boolean;
+  readonly projectKnowledge?: boolean;
   /**
    * Set by the daemon for a Copilot turn (send's `kind: 'copilot'`): the turn
    * runs in the Stvorio room and is built from the room alone, never from the
@@ -68,6 +70,8 @@ export interface ContextResult {
     readonly skills: readonly { name: string; body: string }[];
   };
   readonly skillError?: string;
+  readonly projectExcerpts?: readonly KnowledgeExcerpt[];
+  readonly projectKnowledgeWarning?: string;
 }
 
 // Knowledge + top/rules + skill index, and the three existing courtesy waits.
@@ -104,6 +108,7 @@ export class ContextService {
    * deploy command, and the fallback without them sends a worker out blind.
    */
   private readonly lastGood = new Map<string, { result: ContextResult; at: number }>();
+  private memoryRevision = 0;
   /** A session's build that outlived its turn: settles true with a result, false without. */
   private readonly stillBuilding = new Map<string, Promise<boolean>>();
 
@@ -130,10 +135,11 @@ export class ContextService {
     // A Stvorio room turn always has something to load: the room's rules and
     // the kit's skills, whether or not this Senka has a knowledge folder.
     // A Playbook session still has its live brief to read (PLAN-playbooks §3).
-    if (input.copilot === undefined && input.options.knowledge === undefined && input.options.skills === undefined && input.snap.playbookId === undefined) {
+    if (input.copilot === undefined && input.projectKnowledge !== true && input.options.knowledge === undefined && input.options.skills === undefined && input.snap.playbookId === undefined) {
       return { system: input.system, context: null, skillIndex: null };
     }
     const key = contextKey(input.snap);
+    const revision = this.memoryRevision;
     const until = deadline ?? Date.now() + (this.lastGood.has(key) ? CONTEXT_DEADLINE_MS : CONTEXT_COLD_DEADLINE_MS);
 
     // This session's build from an earlier turn is still running: wait for IT,
@@ -158,15 +164,19 @@ export class ContextService {
     const done = new Promise<boolean>((r) => (ended = r));
     const late = {
       until: lateUntil,
-      onLate: (v: unknown) => { this.remember(key, v as ContextResult, input.firstTurn); ended(true); },
+      onLate: (v: unknown) => {
+        if (revision === this.memoryRevision) this.remember(key, v as ContextResult, input.firstTurn);
+        ended(revision === this.memoryRevision);
+      },
       onGiveUp: () => ended(false),
     };
     try {
       const result = await this.rpc.request<ContextResult>(input, until, late);
+      if (revision !== this.memoryRevision) return this.fallback(input, key, new Error('memory changed while context was prepared'));
       this.remember(key, result, input.firstTurn);
       return result;
     } catch (e) {
-      if (e instanceof LateError) {
+      if (e instanceof LateError && revision === this.memoryRevision) {
         this.stillBuilding.set(key, done);
         void done.then(() => { if (this.stillBuilding.get(key) === done) this.stillBuilding.delete(key); });
       }
@@ -218,7 +228,9 @@ export class ContextService {
     // A first turn's prompt ends with its "# Session start" notice; replayed on
     // a later turn it would tell the model the session just began. The pack's
     // own `system` is the prompt before that notice was added.
-    const kept = firstTurn ? { ...result, system: result.context.system } : result;
+    // Project files are turn-specific and may have been removed since this build.
+    const { projectExcerpts: _excerpts, projectKnowledgeWarning: _warning, ...cacheable } = result;
+    const kept = firstTurn ? { ...cacheable, system: result.context.system } : cacheable;
     // Newest last, so the oldest session falls out first.
     this.lastGood.delete(key);
     this.lastGood.set(key, { result: kept, at: Date.now() });
@@ -228,7 +240,15 @@ export class ContextService {
     }
   }
 
-  invalidate(memoryDir: string): void { this.rpc.notify({ memoryDir }); }
+  invalidate(memoryDir?: string): void {
+    if (memoryDir === undefined) {
+      // Settings writes can change what every pending context is allowed to recall.
+      this.memoryRevision++;
+      this.lastGood.clear();
+      this.stillBuilding.clear();
+    }
+    this.rpc.notify({ memoryDir });
+  }
   close(): Promise<void> { return this.rpc.close(); }
 }
 

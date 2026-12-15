@@ -12,16 +12,16 @@ import type { PanelLang } from './reply-lang.ts';
 export const SUMMARY_MAX = 160;
 
 /** The kinds of news the phone can be told, each with its own switch in Settings. */
-export const PUSH_KINDS = ['done', 'landed', 'shipped'] as const;
+export const PUSH_KINDS = ['done', 'landed', 'shipped', 'morning'] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
 export type PushPrefs = Readonly<Record<PushKind, boolean>>;
-export const DEFAULT_PUSH_PREFS: PushPrefs = { done: true, landed: true, shipped: true };
+export const DEFAULT_PUSH_PREFS: PushPrefs = { done: true, landed: true, shipped: true, morning: true };
 
 /** A stored or submitted value, with every missing or foreign key at its default. */
 export function parsePrefs(raw: unknown): PushPrefs {
   const o = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
   const pick = (k: PushKind): boolean => (typeof o[k] === 'boolean' ? (o[k] as boolean) : DEFAULT_PUSH_PREFS[k]);
-  return { done: pick('done'), landed: pick('landed'), shipped: pick('shipped') };
+  return { done: pick('done'), landed: pick('landed'), shipped: pick('shipped'), morning: pick('morning') };
 }
 
 export type PushWord =
@@ -34,6 +34,7 @@ export type PushWord =
   | 'done'
   | 'landed'
   | 'shipped'
+  | 'morning'
   | 'merge-stopped'
   | 'merge-failed'
   | 'unmeasured'
@@ -50,6 +51,7 @@ export const PUSH_WORDS: Readonly<Record<PanelLang, Readonly<Record<PushWord, st
     done: 'Senka: posao je gotov',
     landed: 'Senka: spojeno u',
     shipped: 'Senka: ship it uspeo',
+    morning: 'Senka: jutarnji pregled',
     'merge-stopped': 'Spajanje čeka tebe',
     'merge-failed': 'Spajanje nije uspelo',
     unmeasured: 'Senka ne može da izmeri produkciju',
@@ -65,6 +67,7 @@ export const PUSH_WORDS: Readonly<Record<PanelLang, Readonly<Record<PushWord, st
     done: 'Senka: the work is done',
     landed: 'Senka: merged into',
     shipped: 'Senka: ship it succeeded',
+    morning: 'Senka: morning brief',
     'merge-stopped': 'Merge is waiting for you',
     'merge-failed': 'Merge failed',
     unmeasured: 'Senka cannot measure production',

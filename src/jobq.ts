@@ -29,6 +29,7 @@ import { access, mkdtemp, readdir, readFile, rename, rm as removePath, stat, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { workerEnv } from './proc.ts';
+import { limitWork, newWaitFile } from './proof-wait.ts';
 import { gitBin } from './git-bin.ts';
 
 /**
@@ -501,6 +502,8 @@ export async function mergeThroughOrchestrator(
   timeoutMs?: number,
   /** `-Force` on the merge: re-run the integration check that already went red on these exact inputs (a flaky test). */
   force = false,
+  /** Where the checks write how long they waited their turn; that time is added to every limit here. */
+  waitFile: string = newWaitFile(),
 ): Promise<MergeResult> {
   if (branch.trim() === '' || /\s/.test(branch)) return { ok: false, exitCode: 40, output: `not a branch name: "${branch}"` };
   if (target !== undefined && (target.trim() === '' || /\s/.test(target))) {
@@ -523,7 +526,7 @@ export async function mergeThroughOrchestrator(
   }
   const req = await runPwsh(['-File', mqScript, 'request', '-Branch', branch, ...tail], branchDir, 5 * 60_000);
   if (req.code !== 0) return { ok: false, exitCode: req.code, output: `request: ${req.text.trim()}` };
-  const m = await runPwsh(['-File', mqScript, 'merge', '-Branch', branch, ...tail, ...(force ? ['-Force'] : [])], branchDir, timeoutMs ?? (await orchestratedMergeMs(branchDir)));
+  const m = await runPwsh(['-File', mqScript, 'merge', '-Branch', branch, ...tail, ...(force ? ['-Force'] : [])], branchDir, timeoutMs ?? (await orchestratedMergeMs(branchDir)), undefined, waitFile);
   const output = `${req.text.trim()}\n${m.text.trim()}`.trim();
   return m.code === 0 ? { ok: true, output } : { ok: false, exitCode: m.code, output };
 }
@@ -598,7 +601,7 @@ const ACCEPTED = /^Primljeno: \S+/m;
  * ship-it read here as a 60 s timeout). The process is left running, not killed
  * -- it may still be starting that worker.
  */
-function runPwsh(args: readonly string[], cwd: string, timeoutMs: number, accepted?: RegExp): Promise<{ code: number; text: string }> {
+function runPwsh(args: readonly string[], cwd: string, timeoutMs: number, accepted?: RegExp, waitFile?: string): Promise<{ code: number; text: string }> {
   return new Promise((resolve) => {
     const child = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...args], {
       cwd,
@@ -612,10 +615,10 @@ function runPwsh(args: readonly string[], cwd: string, timeoutMs: number, accept
       // SENKA_MQ_DIRECT: ~/.claude/bin/mq.ps1 hands every `merge` to THIS queue
       // (one door, 2026-10-07). When Senka herself lands a merge through it, it
       // must run there -- without the mark it would come straight back here.
-      env: { ...workerEnv(), SENKA_MQ_DIRECT: '1' },
+      env: { ...workerEnv(), SENKA_MQ_DIRECT: '1', ...(waitFile !== undefined ? { PROOF_WAIT_FILE: waitFile } : {}) },
     });
     let text = '';
-    let timer = setTimeout(() => {
+    const late = (): void => {
       child.kill();
       // Killed from outside, the script's own cleanup never ran: say what it
       // may have left, or the next merge's "lock held" / "folder exists" reads
@@ -626,23 +629,25 @@ function runPwsh(args: readonly string[], cwd: string, timeoutMs: number, accept
           ? `${text}\n[timed out after ${timeoutMs}ms before the queue answered "Primljeno" -- check the queue list before submitting again]`
           : `${text}\n[timed out after ${timeoutMs}ms -- the merge lock (.git/merge-orchestrator/lock) and a <repo>-wt/mq-<target> folder may be left behind]`,
       });
-    }, timeoutMs);
+    };
+    let cancel = limitWork(timeoutMs, waitFile ?? newWaitFile(), late);
     const onData = (d: Buffer): void => {
       const seen = accepted?.test(text) === true;
       text += d.toString('utf8');
       if (!seen && accepted?.test(text) === true) {
-        clearTimeout(timer);
-        timer = setTimeout(() => resolve({ code: 0, text }), AFTER_ACCEPTED_MS);
+        cancel();
+        const t = setTimeout(() => resolve({ code: 0, text }), AFTER_ACCEPTED_MS);
+        cancel = () => clearTimeout(t);
       }
     };
 
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
-    child.on('error', (e) => { clearTimeout(timer); resolve({ code: 127, text: `${text}\n${e.message}` }); });
+    child.on('error', (e) => { cancel(); resolve({ code: 127, text: `${text}\n${e.message}` }); });
     // No exit code means a signal ended it. That is a failure, never 0: every
     // caller reads 0 as "merged".
     child.on('close', (code, signal) => {
-      clearTimeout(timer);
+      cancel();
       resolve(code === null ? { code: 1, text: `${text}\n[ended by ${signal ?? 'a signal'}, no exit code]` } : { code, text });
     });
   });

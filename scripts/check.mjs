@@ -26,7 +26,7 @@
 // Exit code: 0 green, 1 red, 2 a broken call (never a smaller run), 75 no
 // room in the budget (nothing ran).
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -233,18 +233,64 @@ export function remoteScript(percent, listB64, slot = 0) {
 }
 
 /**
- * The computer the owner enabled for checks, or null: the owner's other PC
- * first, then the server, then the Linux box on this PC (it uses this PC's
- * processors, so it comes last). A turned-off computer is never asked.
+ * The computers the owner enabled for checks, in the order they are asked: the
+ * owner's other PC first, then the server, then the Linux box on this PC (it
+ * uses this PC's processors, so it comes last). A turned-off one is never asked.
  */
-export function pickWorker(cfg) {
+export function pickWorkers(cfg) {
   const order = { pc: 0, server: 1, 'linux-box': 2 };
   const on = (Array.isArray(cfg.workers) ? cfg.workers : []).filter((w) => {
     if (w?.enabled !== true || typeof w.ssh !== 'string' || w.ssh === '') return false;
     return !Array.isArray(w.roles) || w.roles.includes('checks') || w.roles.includes('session-checks');
   });
-  on.sort((a, b) => (order[a.kind] ?? 0) - (order[b.kind] ?? 0));
-  return on[0] ?? null;
+  return on.sort((a, b) => (order[a.kind] ?? 0) - (order[b.kind] ?? 0));
+}
+
+/** The first of them, or null. */
+export function pickWorker(cfg) {
+  return pickWorkers(cfg)[0] ?? null;
+}
+
+const workerName = (w) => String(w.label || w.name || w.ssh);
+
+/**
+ * Offers the part to each computer in turn until one takes it: the second PC,
+ * then the server -- only when all of them refused does it run here. Every
+ * answer is noted (`note`), so a computer that keeps refusing is told to the
+ * owner instead of quietly leaving its work to this one (2026-12-14: two weeks).
+ */
+export async function offerPart(workers, start, note, deadline, now = Date.now) {
+  const why = [];
+  for (const w of workers) {
+    // Less than a minute left cannot hold a round trip and a test: run it here.
+    const left = Math.floor((deadline - now()) / 1000);
+    if (left < 60) {
+      why.push(`no time left to ask ${workerName(w)}`);
+      break;
+    }
+    const r = await start(w, left).catch((e) => ({ ok: false, why: `the client failed: ${e.message}` }));
+    note(w, r);
+    if (r.ok) return { ...r, worker: w };
+    console.log(`check: ${workerName(w)} did not take its part (${r.why})`);
+    why.push(`${workerName(w)}: ${r.why}`);
+  }
+  return { ok: false, why: why.join('; ') };
+}
+
+/** One line in the budget's event log (check-budget.ps1 Write-CheckEvent keeps the same file): what a computer answered when offered a part. */
+export function noteWorker(w, r, files, env = process.env) {
+  const event = { at: new Date().toISOString(), kind: 'worker', worker: String(w.id ?? w.ssh), name: workerName(w), ok: r.ok, files, pid: process.pid, ...(r.ok ? { ms: r.ms } : { why: String(r.why).slice(0, 300), busy: /busy|stayed taken/.test(r.why) }) };
+  for (let i = 0; i < 5; i++) {
+    try {
+      mkdirSync(budgetRoot(env), { recursive: true });
+      appendFileSync(join(budgetRoot(env), 'events.jsonl'), `${JSON.stringify(event)}\n`, 'utf8');
+      return;
+    } catch (e) {
+      // Another check is appending right now; the last failure is said.
+      if (i === 4) console.error(`check: what ${workerName(w)} answered was not recorded (${e.message})`);
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80);
+    }
+  }
 }
 
 /**
@@ -508,7 +554,8 @@ async function main() {
 
   // ---- the split: what must stay here, what may go to the second computer
   let pinned = new Set(files);
-  const worker = pickWorker(cfg);
+  const workers = pickWorkers(cfg);
+  const worker = workers[0] ?? null;
   if (worker !== null) {
     try {
       const win = new Set(windowsOnly(ROOT));
@@ -518,8 +565,8 @@ async function main() {
       console.error(`check: cannot tell which tests need this computer (${e.message}) -- all run here`);
     }
   }
-  const places = worker?.kind === 'server' ? serverPlaces(worker) : null;
-  const workerPct = places !== null ? places[0].pct : positive(worker?.cpuPercent) ?? positive(cfg.workerCpuPercent) ?? 75;
+  const pctOf = (w) => (w?.kind === 'server' ? serverPlaces(w)[0].pct : positive(w?.cpuPercent) ?? positive(cfg.workerCpuPercent) ?? 75);
+  const workerPct = pctOf(worker);
   const workerThreads = Math.max(1, Math.floor(((positive(worker?.threads) ?? 16) * workerPct) / 100));
   const linuxMs = (f) => (store.linux?.[f]?.ms > 0 ? store.linux[f].ms : perFile('linux'));
   const hereMs = (f) => (store[platform]?.[f]?.ms > 0 ? store[platform][f].ms : perFile(platform));
@@ -529,7 +576,7 @@ async function main() {
     remote: worker === null ? null : { threads: workerThreads, ms: linuxMs, startMs: REMOTE_START_MS },
     minFiles: positive(cfg.shareMinFiles) ?? 8,
   });
-  const name = worker === null ? '' : String(worker.label || worker.name || worker.ssh);
+  const name = worker === null ? '' : workerName(worker);
   if (plan.remote.length > 0) console.log(`check: ${plan.local.length} file(s) here on ${threads} thread(s), ${plan.remote.length} on ${name} (${workerThreads} of its threads, ${workerPct}%) -- ${files.length} in all`);
   else console.log(`check: ${said}`);
 
@@ -562,29 +609,36 @@ async function main() {
   let remoteRun = null;
   if (plan.remote.length > 0) {
     const stageSec = positive(process.env.SENKA_PROOF_STAGE_SEC) ?? 900;
-    const base = {
-      root: ROOT,
-      ssh: worker.ssh,
-      port: positive(worker.port) ?? positive(cfg.workerPort) ?? 8080,
-      machine: typeof worker.machine === 'string' ? worker.machine : '',
-      commandB64: Buffer.from(remoteScript(workerPct, encodeList(plan.remote)), 'utf8').toString('base64'),
-      // Its own limit, inside this stage's: a part that hangs there must leave time to run it here.
-      timeoutSec: Math.max(60, Math.min(600, Math.floor(stageSec / 2))),
-      // The whole suite waits longer for the other computer: here its Linux part takes half an hour.
-      waitBusySec: opts.all ? (positive(cfg.workerWaitFullSec) ?? 600) : (positive(cfg.workerWaitSec) ?? 60),
+    const list = encodeList(plan.remote);
+    // One limit for all of them together, inside this stage's: a part that hangs there must leave time to run it here.
+    const limitSec = Math.max(60, Math.min(600, Math.floor(stageSec / 2)));
+    // The whole suite waits longer for the other computer: here its Linux part takes half an hour.
+    const waitBusySec = opts.all ? (positive(cfg.workerWaitFullSec) ?? 600) : (positive(cfg.workerWaitSec) ?? 60);
+    const start = async (w, leftSec) => {
+      const base = {
+        root: ROOT,
+        ssh: w.ssh,
+        port: positive(w.port) ?? positive(cfg.workerPort) ?? 8080,
+        machine: typeof w.machine === 'string' ? w.machine : '',
+        commandB64: Buffer.from(remoteScript(pctOf(w), list), 'utf8').toString('base64'),
+        timeoutSec: Math.min(limitSec, leftSec),
+        waitBusySec,
+      };
+      const r = await (w.kind === 'server' ? runOnServer(base, serverPlaces(w), list) : runOnWorker(base));
+      // The Node this repository needs is not there: no verdict, like a computer that did not answer.
+      const noNode = r.ok ? r.lines.find((l) => l.startsWith('CHECK-NO-NODE ')) : undefined;
+      return noNode === undefined ? r : { ok: false, why: noNode.slice('CHECK-NO-NODE '.length) };
     };
-    remoteRun = (places === null ? runOnWorker(base) : runOnServer(base, places, encodeList(plan.remote))).catch((e) => ({ ok: false, why: `the client failed: ${e.message}` }));
+    // Never later than one computer alone could answer (its wait and its run): asking a second one adds no time.
+    remoteRun = offerPart(workers, start, (w, r) => noteWorker(w, r, plan.remote.length), Date.now() + (limitSec + waitBusySec) * 1000);
   }
   if (plan.local.length > 0) takeHere(plan.local, await runHere(plan.local, threads, 'here', temp.dir));
   let again = [];
   if (remoteRun !== null) {
-    let r = await remoteRun;
-    // The Node this repository needs is not there: no verdict, like a computer that did not answer.
-    const noNode = r.ok ? r.lines.find((l) => l.startsWith('CHECK-NO-NODE ')) : undefined;
-    if (noNode !== undefined) r = { ok: false, why: noNode.slice('CHECK-NO-NODE '.length) };
+    const r = await remoteRun;
     if (!r.ok) {
       // Never a verdict on the code: that part runs here instead.
-      console.log(`check: ${name} did not take its part (${r.why}) -- running those ${plan.remote.length} file(s) here`);
+      console.log(`check: no other computer took the part (${r.why}) -- running those ${plan.remote.length} file(s) here`);
       again = plan.remote;
     } else {
       let theirs = null;

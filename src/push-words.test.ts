@@ -27,5 +27,11 @@ test('one card per session and a deep link into it', () => {
 
 test('prefs default to on and ignore foreign values', () => {
   assert.deepEqual(parsePrefs(undefined), DEFAULT_PUSH_PREFS);
-  assert.deepEqual(parsePrefs({ done: false, landed: 'no', x: 1 }), { done: false, landed: true, shipped: true });
+  assert.deepEqual(parsePrefs({ done: false, landed: 'no', x: 1 }), { done: false, landed: true, shipped: true, morning: true });
+});
+
+test('morning kind defaults to on and can be turned off', () => {
+  assert.equal(parsePrefs({ morning: false }).morning, false);
+  assert.equal(parsePrefs({ morning: undefined }).morning, true);
+  assert.equal(parsePrefs({}).morning, true);
 });

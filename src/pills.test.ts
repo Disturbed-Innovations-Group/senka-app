@@ -103,7 +103,7 @@ test('both shortcuts QUEUE rather than doing the work themselves', async () => {
   // orchestrator is driven request-then-merge from the branch's folder.
   assert.doesNotMatch(routes, /submitMerge\(/);
   // `force` carries a promotion's one rerun past mq's kept red verdict.
-  assert.match(daemon, /await mergeThroughOrchestrator\(this\.opts\.mqScriptPath, job\.where, branch, target, undefined, force\)/);
+  assert.match(daemon, /await mergeThroughOrchestrator\(this\.opts\.mqScriptPath, job\.where, branch, target, undefined, force, mergeWaitFile\(job\.id\)\)/);
   // The target always travels with it (2026-09-26): without it mq.ps1 merges
   // into whatever the folder it runs in holds.
   assert.match(daemon, /await mergeWithMq\(this\.opts\.mqScriptPath, into \?\? where, branch, target, undefined, force\)/);
@@ -175,4 +175,16 @@ test('a submitted job id is required, never assumed', async () => {
   const calls = jobq.match(/return readJobId\(text\)/g) ?? [];
   assert.equal(calls.length, 2, `both submitters use it; found ${calls.length}`);
   assert.match(jobq, /submitted but no job id/, 'and a missing id is reported');
+});
+
+test('preview and meeting recording are two wordless icons, named on hover in both languages', async () => {
+  const app = await read('web', 'app.js');
+  const at = app.indexOf('data-act="pill-preview"');
+  const pair = app.slice(at, app.indexOf('</div>', at));
+  assert.match(pair, /data-meet="start" hidden/, 'the recorder sits right beside preview');
+  assert.equal(pair.includes('fo-step-long'), false, 'no words on either');
+  assert.ok(app.includes("tr('Record a meeting: transcript and summary', 'Snimi sastanak: zapis i sažetak')"));
+  assert.ok(app.includes("tr('Open the preview in the browser', 'Otvori preview u browseru')"));
+  const meeting = await read('web', 'meeting.js');
+  assert.match(meeting, /startBtn.hidden = false;/, 'shown only where recording is wired');
 });

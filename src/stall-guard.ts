@@ -139,6 +139,8 @@ export interface StallLimits {
   readonly failureFail: number;
   /** A shell command killed at its time limit, the same way: no nudge first (no-prompt.ts). */
   readonly timeoutFail: number;
+  /** The same, by DIFFERENT commands (commandKind): a slow machine, not one stuck command. */
+  readonly timeoutAnyFail: number;
   readonly quietSteps: number;
   readonly quietMs: number;
   readonly quietAgainSteps: number;
@@ -150,6 +152,7 @@ export const STALL_LIMITS: StallLimits = {
   failureNudge: 5,
   failureFail: 8,
   timeoutFail: 2,
+  timeoutAnyFail: 4,
   quietSteps: 40,
   quietMs: 20 * 60_000,
   quietAgainSteps: 120,
@@ -157,6 +160,29 @@ export const STALL_LIMITS: StallLimits = {
 
 /** The bash tool's own words for a command killed at its limit (proc.ts killedMessage); bg_wait says "s", not "ms". */
 const TIMED_OUT = /^(?:ERROR:\s*)?timed out after \d+ ms/;
+
+/** Segments that only set the scene: never what a command hung on. */
+const SCENERY = /^(?:$|[#"')\]}]|(?:cd|date|echo|printf|export|set|true|for|case|done|fi|esac|test|\[)(?=\s|$))/;
+
+/**
+ * The first program a shell command really runs (`grep`, `ls`, `powershell`):
+ * what makes two commands killed at their limit the SAME command again. `cd`,
+ * `date`, `echo`, assignments and loop words before it are set aside.
+ * shortcut: names the first program, not the one that hung; a chain is judged
+ * by its opening. Read the hung process from the killed tree if that misjudges.
+ */
+export function commandKind(cmd: string): string {
+  for (const part of cmd.split(/&&|\|\||\$\(|[;|\n]/)) {
+    const seg = part
+      .trim()
+      .replace(/^(?:(?:do|then|else|if|while|until|time|!)\s+)+/, '')
+      .replace(/^(?:\w+=(?:"[^"]*"|'[^']*'|\S*)\s*)+/, '')
+      .replace(/^timeout\s+(?:-k\s+\S+\s+|-\S+\s+)*\S+\s+/, '');
+    if (SCENERY.test(seg)) continue;
+    return (seg.split(/\s+/)[0] ?? '').replace(/^.*[\\/]/, '').replace(/\.(exe|cmd)$/i, '').toLowerCase();
+  }
+  return '';
+}
 
 /** The sentence every nudge ends with: one concrete way out, never "try harder". */
 const WAY_OUT =
@@ -363,7 +389,7 @@ export class StallGuard {
       searched: boolean;
     }
   >();
-  private readonly shapes = new Map<string, { count: number; nudged: boolean; sample: string; timeout: boolean }>();
+  private readonly shapes = new Map<string, { count: number; nudged: boolean; sample: string; timeout: boolean; kinds: Map<string, number> }>();
   private stepsQuiet = 0;
   private quietSince: number;
   private failuresQuiet = 0;
@@ -437,12 +463,13 @@ export class StallGuard {
     this.failedRuns.add(key);
   }
 
-  /** One tool result. Only failures are counted. */
-  onResult(ok: boolean, text: string): void {
+  /** One tool result, with the shell command behind it when there was one. Only failures are counted. */
+  onResult(ok: boolean, text: string, command = ''): void {
     if (ok) return;
     this.failuresQuiet++;
     const shape = failureShape(text, this.noise);
     if (shape === '') return;
+    const kind = commandKind(command);
     const known = this.shapes.get(shape);
     if (known === undefined) {
       // The same two lines the shape is made of, as they first read.
@@ -452,9 +479,10 @@ export class StallGuard {
         .filter((l) => l !== '' && !this.noise.includes(l))
         .slice(0, 2)
         .join(' / ');
-      this.shapes.set(shape, { count: 1, nudged: false, sample: said.length > 240 ? `${said.slice(0, 240)}...` : said, timeout: TIMED_OUT.test(text) });
+      this.shapes.set(shape, { count: 1, nudged: false, sample: said.length > 240 ? `${said.slice(0, 240)}...` : said, timeout: TIMED_OUT.test(text), kinds: new Map([[kind, 1]]) });
     } else {
       known.count++;
+      known.kinds.set(kind, (known.kinds.get(kind) ?? 0) + 1);
     }
   }
 
@@ -547,13 +575,15 @@ export class StallGuard {
 
     for (const s of this.shapes.values()) {
       // Not disarmed by `blind`: a command killed at its limit landed nothing, measured or not.
-      if (s.timeout && s.count >= L.timeoutFail) {
+      // The shape alone is not the same command: a killed one is headed by the first line it printed, so any two
+      // that open with `date` share it (ba919010: a `find` and an `ls`, 76 min apart, on a machine at 100% CPU).
+      if (s.timeout && (Math.max(...s.kinds.values()) >= L.timeoutFail || s.count >= L.timeoutAnyFail)) {
         return {
           fail:
-            // Counted by the error's shape, not the command: two different commands can be behind it (b73b4511: two whole-disk grep -r).
+            // One kind, not one command: two different trees can be behind it (b73b4511: two whole-disk grep -r).
             `Ended by the stall check: commands ran into their time limit ${s.count} times with no durable change in between -- ` +
             `each was waiting for something that never came (typed input such as a password, a server) or walking a tree too big to finish ` +
-            `(grep -r over node_modules or many repo copies); another such call would end the same way: ${s.sample}`,
+            `(grep -r over node_modules or many repo copies), or the machine was too busy to finish it; another such call would end the same way: ${s.sample}`,
         };
       }
       if (s.count >= L.failureFail && !this.blind) {

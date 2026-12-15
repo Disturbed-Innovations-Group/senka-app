@@ -11,10 +11,11 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  BrowserInstance,
   BrowserManager,
   BROWSER_TOOLS,
   findBrowser,
@@ -26,7 +27,7 @@ import {
   type SnapshotData,
 } from './browser.ts';
 import { decide, type PolicyContext } from './policy.ts';
-import { browserUrlVerdict, BROWSER_TOOL_NAMES, BROWSER_READ_TOOLS } from './browser-policy.ts';
+import { browserUrlVerdict, decideBrowser, BROWSER_TOOL_NAMES, BROWSER_READ_TOOLS } from './browser-policy.ts';
 
 // ------------------------------------------------------------------ pure
 
@@ -41,6 +42,41 @@ test('findBrowser: Chrome first, then Edge; SENKA_BROWSER wins and is never sile
   assert.deepEqual(findBrowser({ ...env, SENKA_BROWSER: 'D:\\b.exe' }, (p) => p === 'D:\\b.exe' || p === chrome), { exe: 'D:\\b.exe' });
   const wrong = findBrowser({ ...env, SENKA_BROWSER: 'D:\\missing.exe' }, (p) => p === chrome);
   assert.ok('why' in wrong && wrong.why.includes('D:\\missing.exe'), 'a wrong override is reported, not replaced by Chrome');
+});
+
+test('findBrowser: standard Linux paths after SENKA_BROWSER', (t) => {
+  t.mock.property(process, 'platform', 'linux');
+  const paths = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
+  for (const exe of paths) {
+    assert.deepEqual(findBrowser({}, (p) => p === exe), { exe });
+  }
+  assert.deepEqual(findBrowser({}, (p) => paths.includes(p)), { exe: '/usr/bin/chromium' });
+  assert.deepEqual(findBrowser({ SENKA_BROWSER: '/custom/chrome' }, () => true), { exe: '/custom/chrome' });
+});
+
+test('persistent browser profile clears stale locks before launch and survives close', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-browser-profile-test-'));
+  const profile = join(root, 'saved');
+  const browser = new BrowserInstance({
+    exe: join(root, 'missing-chromium'),
+    root,
+    persistentProfileDir: profile,
+    privateNetwork: () => false,
+    blockedPorts: () => [],
+  });
+  try {
+    await mkdir(profile);
+    const files = ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort', 'Preferences'];
+    await Promise.all(files.map((file) => writeFile(join(profile, file), 'saved')));
+    await assert.rejects(browser.launch(), /could not start/);
+    assert.deepEqual(await readdir(profile), ['Preferences']);
+    assert.deepEqual(await readdir(root), ['saved']);
+    await browser.close();
+    assert.equal(await readFile(join(profile, 'Preferences'), 'utf8'), 'saved');
+  } finally {
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('formatSnapshot: numbered elements with role, label, value, state and href', () => {
@@ -96,6 +132,15 @@ test('policy: every browser tool has an explicit decision in normal mode', () =>
     assert.equal(decide({ tool: t.name, input }, ctx()).kind, 'allow', `${t.name} runs without asking (fresh profile)`);
   }
   assert.equal(decide({ tool: 'browser_teleport', input: {} }, ctx()).kind, 'deny', 'an unknown browser_ name is refused');
+});
+
+test('policy: cloud persistent mode refuses eval and private URLs even for the owner', () => {
+  assert.equal(decideBrowser('browser_eval', { js: '1' }, true).kind, 'allow');
+  assert.equal(decideBrowser('browser_eval', { js: '1' }, true, 'cloud_persistent').kind, 'deny');
+  const input = { url: 'http://127.0.0.1/' };
+  assert.equal(decideBrowser('browser_open', input, true).kind, 'allow');
+  assert.equal(decideBrowser('browser_open', input, true, 'cloud_persistent').kind, 'deny');
+  assert.equal(decideBrowser('browser_open', { url: 'https://example.com/' }, true, 'cloud_persistent').kind, 'allow');
 });
 
 test('policy: plan mode allows only open/snapshot/screenshot/console', () => {

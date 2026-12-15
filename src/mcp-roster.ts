@@ -39,6 +39,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import { McpClient, parseServerEntry, type McpRegistry, type McpResult, type McpServerConfig, type McpTool } from './mcp.ts';
+import { argGuardViolation, readCatalog, type ArgGuards, type ConnectorRuntime } from './connectors.ts';
 
 /** Where a server was found, strongest first. */
 export type RosterSource = 'senka' | 'repo' | 'project' | 'home' | 'plugin' | 'user';
@@ -75,6 +76,11 @@ export interface RosterEntry {
   readonly skip?: string;
   /** Weaker sources that also named this server and lost. */
   readonly shadows: readonly RosterSource[];
+  /** A one-click connector: in-memory only, never serialised. The headers come from the vault by name. */
+  readonly connector?: {
+    readonly authHeaders: (force?: boolean) => Promise<Readonly<Record<string, string>>>;
+    readonly argGuards?: ArgGuards;
+  };
 }
 
 export interface Discovery {
@@ -90,6 +96,10 @@ export interface DiscoverOptions {
   readonly ownConfigPath: string;
   /** The session's repository (main checkout). Absent: global sources only. */
   readonly repo?: string | undefined;
+  /** config/connectors.json -- the one-click app catalog. Absent: no connectors. */
+  readonly connectorsPath?: string | undefined;
+  /** The connected+enabled connectors, keyed by app id; presence is what turns a catalog entry on. */
+  readonly connectors?: ReadonlyMap<string, ConnectorRuntime> | undefined;
 }
 
 type Json = Record<string, unknown>;
@@ -355,6 +365,42 @@ export async function discover(opts: DiscoverOptions): Promise<Discovery> {
       shadows,
     });
   }
+
+  // --- one-click connectors (config/connectors.json) ------------------------
+  // A catalog entry appears ONLY while its app is connected and enabled; the
+  // auth headers ride in memory on the entry and are never written anywhere.
+  if (opts.connectorsPath !== undefined) {
+    const cr = await readCatalog(opts.connectorsPath);
+    if (!cr.ok) {
+      problems.push(cr.error);
+    } else {
+      for (const def of cr.catalog.connectors) {
+        const runtime = opts.connectors?.get(def.id);
+        if (runtime === undefined) continue;
+        if (entries.some((e) => e.name === def.id)) {
+          // The owner has a real MCP server under the same name: the explicit
+          // config wins; the connector would only shadow it.
+          problems.push(`${opts.connectorsPath}: ${def.id}: the name is already taken by another server, so the connector is not added`);
+          continue;
+        }
+        entries.push({
+          name: def.id,
+          source: 'senka',
+          origin: opts.connectorsPath,
+          raw: { type: 'http', url: def.url, ownerOnly: true },
+          transport: 'http',
+          ownerOnly: true,
+          allowTools: def.allowTools,
+          ...(def.denyTools !== undefined && def.denyTools.length > 0 ? { denyTools: def.denyTools } : {}),
+          connector: {
+            authHeaders: runtime.authHeaders,
+            ...(def.argGuards !== undefined ? { argGuards: def.argGuards } : {}),
+          },
+          shadows: [],
+        });
+      }
+    }
+  }
   return { entries, problems };
 }
 
@@ -386,7 +432,11 @@ export function resolveEntry(
   const full = entry.pluginRoot !== undefined ? { ...env, CLAUDE_PLUGIN_ROOT: entry.pluginRoot } : env;
   const cfg = parseServerEntry(entry.name, entry.raw, full);
   if (cfg === null) return { skip: 'nothing to start (no command or url)' };
-  const out = { ...cfg, ...(entry.ownerOnly ? { ownerOnly: true } : {}) };
+  const out = {
+    ...cfg,
+    ...(entry.ownerOnly ? { ownerOnly: true } : {}),
+    ...(entry.connector !== undefined ? { tokenProvider: entry.connector.authHeaders, connector: true } : {}),
+  };
   if (platform === 'win32' && out.transport === 'stdio' && out.command !== undefined) {
     const c = out.command;
     const bare = !/[\\/]/.test(c) && !/\.(exe|com)$/i.test(c) && !/^cmd$/i.test(c);
@@ -424,6 +474,8 @@ interface Conn {
   starting?: McpClient;
   /** A skip that is a login Senka cannot do: shown, not red, retried at the longest interval. */
   needsLogin?: boolean;
+  /** A one-click connector: a login failure is "Reconnect in Settings", not "Senka cannot". */
+  connector?: boolean;
   /** A local (loopback) server nothing listens at: grey "not running", not a red failure. */
   notRunning?: boolean;
   /** Tail of the call queue of a `serial` server; shared by every session, as the vendor's rate limit is. */
@@ -467,6 +519,10 @@ export interface RosterOptions {
   readonly log?: (line: string) => void;
   /** Where the servers stopped from the panel are kept, so they stay stopped across restarts. */
   readonly parkedPath?: string;
+  /** config/connectors.json -- the one-click app catalog. Absent: no connectors. */
+  readonly connectorsPath?: string;
+  /** The connected+enabled connectors, read at discovery time. */
+  readonly connectorEntries?: () => Promise<ReadonlyMap<string, ConnectorRuntime>>;
 }
 
 const PARKED_WHY = 'stopped from the panel';
@@ -514,7 +570,16 @@ export class McpRoster {
     if (hit !== undefined && Date.now() - hit.at < (this.opts.discoveryTtlMs ?? 30_000)) return hit.d;
     let p = this.finding.get(k);
     if (p === undefined) {
-      p = discover({ home: this.opts.home, ownConfigPath: this.opts.ownConfigPath, ...(k !== '' ? { repo } : {}) })
+      p = (async () => {
+        const connectors = this.opts.connectorEntries !== undefined ? await this.opts.connectorEntries() : undefined;
+        return discover({
+          home: this.opts.home,
+          ownConfigPath: this.opts.ownConfigPath,
+          ...(k !== '' ? { repo } : {}),
+          ...(this.opts.connectorsPath !== undefined ? { connectorsPath: this.opts.connectorsPath } : {}),
+          ...(connectors !== undefined ? { connectors } : {}),
+        });
+      })()
         .then((d) => {
           this.found.set(k, { at: Date.now(), d });
           for (const pr of d.problems) this.log(`mcp roster: ${pr}`);
@@ -550,7 +615,13 @@ export class McpRoster {
     c.needsLogin = login;
     c.notRunning = notRunning;
     c.state = login || notRunning ? 'skipped' : 'failed';
-    c.why = login ? `needs a login Senka cannot perform (${why})` : notRunning ? `not running (${why})` : why;
+    c.why = login
+      ? c.connector === true
+        ? `login expired -- click Reconnect in Settings → Apps (${why})`
+        : `needs a login Senka cannot perform (${why})`
+      : notRunning
+        ? `not running (${why})`
+        : why;
     const wait = login || notRunning ? Math.min(this.opts.maxBackoffMs ?? MAX_BACKOFF_MS, MAX_BACKOFF_MS) : this.backoff(c.failures);
     c.nextTry = Date.now() + wait;
     this.log(`mcp roster: ${c.name} ${login ? 'needs login' : notRunning ? 'not running' : 'failed'} (${why}); next try in ${Math.round(wait / 1000)}s`);
@@ -559,6 +630,7 @@ export class McpRoster {
   /** Start (or retry, when due) the connection behind an entry. Never awaited by callers that must not block. */
   private kick(e: RosterEntry, creative = false): Conn {
     const c = this.connFor(e);
+    c.connector = e.connector !== undefined;
     if (this.closed || c.inFlight !== undefined) return c;
     // Before the creative gate, so stopping a creative-only server closes it in any mode.
     if (this.parked.has(e.name)) {
@@ -609,7 +681,10 @@ export class McpRoster {
           return;
         }
         c.client = client;
-        c.tools = tools;
+        c.tools = tools.map((t) => {
+          const note = e.connector?.argGuards?.[t.bareName]?.note;
+          return note === undefined ? t : { ...t, description: `${note} ${t.description}` };
+        });
         c.state = 'connected';
         c.failures = 0;
         delete c.why;
@@ -708,6 +783,11 @@ export class McpRoster {
           if (t === undefined) continue;
           const client = o.conn.client;
           if (client === undefined) throw new Error(`${o.entry.name} is not connected`);
+          const guard = o.entry.connector?.argGuards;
+          if (guard !== undefined) {
+            const violation = argGuardViolation(guard, t.bareName, args);
+            if (violation !== null) throw new Error(`${o.entry.name}: ${violation}`);
+          }
           const run = (): Promise<McpResult> => client.callTool(t.bareName, args, msOf(o.entry, 'callTimeoutMs'));
           // `serial: true` -- one call at a time to this server, across sessions.
           // Measured 2026-10-30: two parallel Perplexity calls got 429 on 4 of 4
@@ -805,6 +885,23 @@ export class McpRoster {
     return row;
   }
 
+  /** A connector was connected or disconnected: read the list again and drop the connectors' connections. */
+  async rediscover(): Promise<void> {
+    this.found.clear();
+    this.finding.clear();
+    for (const [key, c] of this.conns) {
+      if (c.connector !== true) continue;
+      this.conns.delete(key);
+      try {
+        await Promise.all([c.client?.close(), c.starting?.close()]);
+      } catch (e) {
+        this.log(`mcp roster: ${c.name} did not close cleanly (${String(e)})`);
+      }
+      delete c.client;
+      c.tools = [];
+    }
+  }
+
   /** Repositories whose sessions have asked for a registry. */
   repos(): readonly string[] {
     return [...this.seen.values()];
@@ -856,9 +953,17 @@ export function startRoster(
   sealed: Readonly<Record<string, string>>,
   parkedPath?: string,
   stored?: (name: string) => string | null,
+  connectorsPath?: string,
+  connectorEntries?: () => Promise<ReadonlyMap<string, ConnectorRuntime>>,
 ): McpRoster {
-  const env = (): Readonly<Record<string, string | undefined>> => withStoredKeys({ ...process.env, ...sealed }, stored);
-  const roster = new McpRoster({ home, ownConfigPath, env, ...(parkedPath !== undefined ? { parkedPath } : {}) });
+  const roster = new McpRoster({
+    home,
+    ownConfigPath,
+    env: () => withStoredKeys({ ...process.env, ...sealed }, stored),
+    ...(parkedPath !== undefined ? { parkedPath } : {}),
+    ...(connectorsPath !== undefined ? { connectorsPath } : {}),
+    ...(connectorEntries !== undefined ? { connectorEntries } : {}),
+  });
   roster.warm();
   return roster;
 }

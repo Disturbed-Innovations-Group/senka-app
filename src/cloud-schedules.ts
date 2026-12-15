@@ -126,6 +126,8 @@ export async function moveToCloud(
 ): Promise<MoveResult> {
   const s: Schedule | null = await schedules.get(id);
   if (s === null) return { ok: false, status: 404, error: `no schedule with id ${id}` };
+  // The cloud has neither this PC's files nor its git, and an `ask` job cannot take a snapshot.
+  if (s.watch !== undefined) return { ok: false, status: 400, error: `cannot move "${s.name}": a schedule that watches for a change runs on this PC only` };
   const spec = cloudSpecOf(s.spec);
   if (!spec.ok) return { ok: false, status: 400, error: `cannot move "${s.name}": ${spec.why}` };
   if (s.prompt.trim() === '') return { ok: false, status: 400, error: `cannot move "${s.name}": it has no prompt to ask` };

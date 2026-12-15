@@ -260,6 +260,12 @@ test('schedule: autoApprove covers it -- the effect is fully reversible (pause/d
   }
 });
 
+test('a routine run (autoApprove on, as in the rail) still asks before deleting rows -- no special branch for routines', () => {
+  const routineRun: PolicyContext = { ...ctx, autoApprove: true };
+  assert.equal(decide(sh('psql -c "DELETE FROM assets"'), routineRun).kind, 'ask');
+  assert.equal(decide(sh('git status'), routineRun).kind, 'allow');
+});
+
 test('schedule: an unknown op is denied, never silently allowed or asked', () => {
   assert.equal(decide(scheduleCall('launch-the-missiles'), ctx).kind, 'deny');
 });

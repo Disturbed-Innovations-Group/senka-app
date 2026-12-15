@@ -31,6 +31,15 @@ import type { Attachment } from './providers.ts';
 export interface McpResult {
   readonly text: string;
   readonly images: readonly Attachment[];
+  /** A widget declared by the tool, with its isolated HTML and result data. */
+  readonly app?: McpApp;
+}
+
+/** A self-contained MCP App resource safe for the browser to render in an iframe. */
+export interface McpApp {
+  readonly uri: string;
+  readonly html: string;
+  readonly data: unknown;
 }
 
 export interface McpServerConfig {
@@ -61,6 +70,14 @@ export interface McpServerConfig {
    * `failed` with this reason.
    */
   readonly broken?: string;
+  /**
+   * A one-click connector (Gmail, Drive, Calendar, Notion): supplies fresh
+   * `Authorization` headers per request. `true` asks it to force a refresh
+   * instead of reusing a cached access token -- used on HTTP 401.
+   */
+  readonly tokenProvider?: (force?: boolean) => Promise<Readonly<Record<string, string>>>;
+  /** True for a connector server: its tools are owner-only by construction and never offered to the team. */
+  readonly connector?: boolean;
 }
 
 const VAR_REF = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
@@ -135,6 +152,10 @@ export interface McpTool extends ToolDefinition {
   readonly bareName: string;
   /** From the server's `sessionArg` config flag. */
   readonly sessionArg?: boolean;
+  /** MCP Apps convention: the resource the host renders for this tool result. */
+  readonly appUri?: string;
+  /** From a one-click connector: never offered to the team, whatever the team settings say. */
+  readonly connector?: boolean;
 }
 
 interface RpcResponse {
@@ -329,10 +350,11 @@ export class McpClient {
     return this.sendStdio(method, params, timeoutMs);
   }
 
-  private async sendHttp(method: string, params: unknown, timeoutMs: number, notify = false): Promise<unknown> {
+  private async sendHttp(method: string, params: unknown, timeoutMs: number, notify = false, retried = false): Promise<unknown> {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeoutMs);
     try {
+      const auth = this.config.tokenProvider !== undefined ? await this.config.tokenProvider(retried) : undefined;
       const res = await fetch(this.config.url ?? '', {
         method: 'POST',
         headers: {
@@ -340,10 +362,16 @@ export class McpClient {
           accept: 'application/json, text/event-stream',
           ...(this.httpSessionId !== null ? { 'mcp-session-id': this.httpSessionId } : {}),
           ...(this.config.headers ?? {}),
+          ...(auth ?? {}),
         },
         body: JSON.stringify(notify ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', id: this.nextId++, method, params }),
         signal: ctl.signal,
       });
+      // A connector whose cached access token was revoked or expired before the
+      // refresh window: force one refresh and try once more, then say HTTP 401.
+      if (res.status === 401 && this.config.tokenProvider !== undefined && !retried) {
+        return this.sendHttp(method, params, timeoutMs, notify, true);
+      }
       if (!res.ok) throw new Error(`${this.config.name}: HTTP ${res.status}`);
       const sid = res.headers.get('mcp-session-id');
       if (sid !== null && sid !== '') this.httpSessionId = sid;
@@ -465,7 +493,9 @@ export class McpClient {
       await this.sendHttp('notifications/initialized', {}, timeoutMs, true);
     }
 
-    const listed = (await this.send('tools/list', {}, timeoutMs)) as { tools?: { name: string; description?: string; inputSchema?: Record<string, unknown> }[] };
+    const listed = (await this.send('tools/list', {}, timeoutMs)) as {
+      tools?: { name: string; description?: string; inputSchema?: Record<string, unknown>; _meta?: { ui?: { resourceUri?: unknown } } }[];
+    };
 
     this.tools = (listed.tools ?? []).map((t) => ({
       // Prefixed so two servers cannot collide on a common name like "search".
@@ -473,6 +503,8 @@ export class McpClient {
       bareName: t.name,
       server: this.config.name,
       ...(this.config.sessionArg === true ? { sessionArg: true } : {}),
+      ...(typeof t._meta?.ui?.resourceUri === 'string' && t._meta.ui.resourceUri.startsWith('ui://') ? { appUri: t._meta.ui.resourceUri } : {}),
+      ...(this.config.connector === true ? { connector: true } : {}),
       description: t.description ?? '',
       parameters: t.inputSchema ?? { type: 'object', properties: {} },
     }));
@@ -484,6 +516,7 @@ export class McpClient {
     const result = (await this.send('tools/call', { name: bareName, arguments: args }, timeoutMs)) as {
       content?: { type: string; text?: string; data?: string; mimeType?: string }[];
       isError?: boolean;
+      structuredContent?: unknown;
     };
 
     const blocks = result.content ?? [];
@@ -509,7 +542,26 @@ export class McpClient {
     // Surfacing it as a thrown error keeps "the call returned" from being read
     // as "the tool worked".
     if (result.isError === true) throw new Error(text === '' ? 'tool reported an error' : text);
-    return { text, images };
+    const tool = this.tools.find((t) => t.bareName === bareName);
+    const app = tool?.appUri === undefined ? undefined : await this.readApp(tool.appUri, result.structuredContent ?? blocks).catch((e: unknown) => {
+      // The tool itself succeeded; a missing widget must not turn its result into an error.
+      console.error(`${this.config.name}: MCP App ${tool.appUri} not read, result shown as text -- ${String(e)}`);
+      return undefined;
+    });
+    return { text, images, ...(app === undefined ? {} : { app }) };
+  }
+
+  private async readApp(uri: string, data: unknown): Promise<McpApp | undefined> {
+    const resource = (await this.send('resources/read', { uri }, 20_000)) as {
+      contents?: { uri?: unknown; mimeType?: unknown; text?: unknown }[];
+    };
+    const item = resource.contents?.find((x) => x.uri === uri);
+    if (item === undefined || typeof item.text !== 'string' || item.text.length > 262_144) return undefined;
+    if (item.mimeType !== 'text/html;profile=mcp-app') return undefined;
+    // A tool result is already JSON, but do not persist or inject an unbounded
+    // structured payload merely because its companion UI is small.
+    if (JSON.stringify(data).length > 262_144) return undefined;
+    return { uri, html: item.text, data };
   }
 
   private rejectAll(why: string): void {
@@ -744,7 +796,7 @@ export function withSession(view: McpRegistry, session: string): McpRegistry {
 export function withParent(view: McpRegistry, sessionId: string): McpRegistry {
   const spawns = (toolName: string): boolean => {
     const t = view.tools.find((x) => x.name === toolName);
-    return t !== undefined && t.server === 'senka' && (t.bareName === 'senka_start' || t.bareName === 'senka_fanout' || t.bareName === 'senka_subtasks');
+    return t !== undefined && t.server === 'senka' && (t.bareName === 'senka_start' || t.bareName === 'senka_fanout' || t.bareName === 'senka_subtasks' || t.bareName === 'senka_handoff');
   };
   return {
     get tools() { return view.tools; },

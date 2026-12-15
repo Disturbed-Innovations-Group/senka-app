@@ -17,6 +17,7 @@
  */
 
 import { isPrivateHost } from './net-private.ts';
+import { cloudBrowserRefusal } from './cloud-browser-policy.ts';
 
 /** Every browser tool, by name. Anything else starting `browser_` is refused. */
 export const BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -83,11 +84,19 @@ export function decideBrowser(
   tool: string,
   input: Readonly<Record<string, unknown>>,
   privateNetwork: boolean,
+  mode: 'desktop' | 'cloud_persistent' = 'desktop',
 ): BrowserDecision {
   if (!BROWSER_TOOL_NAMES.has(tool)) return { kind: 'deny', reason: `no such browser tool: ${tool}` };
+  if (mode === 'cloud_persistent' && tool === 'browser_eval') {
+    return { kind: 'deny', reason: 'browser_eval is refused in cloud persistent mode to protect saved logins' };
+  }
   if (tool === 'browser_open') {
     const url = input['url'];
     if (typeof url !== 'string' || url.trim() === '') return { kind: 'deny', reason: 'browser_open needs a url' };
+    if (mode === 'cloud_persistent') {
+      const reason = cloudBrowserRefusal(url.trim(), []);
+      return reason === null ? { kind: 'allow' } : { kind: 'deny', reason };
+    }
     const v = browserUrlVerdict(url.trim(), privateNetwork);
     return v.ok ? { kind: 'allow' } : { kind: 'deny', reason: v.reason };
   }

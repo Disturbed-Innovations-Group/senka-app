@@ -115,15 +115,67 @@ describe('PageStore', () => {
     assert.equal(a.version.n, 1);
     assert.match(a.meta.id, /^plan-[0-9a-f]{6}$/);
     assert.ok(Buffer.from(a.meta.token, 'base64url').length >= 16, 'share token has at least 128 bits');
-    const b = await store.publish({ title: 'Plan 2', html: '<p>v2</p>', id: a.meta.id }, { actor: 'Ana', session: 's-2' });
+    const b = await store.publish({ title: 'Plan 2', html: '<p>v2</p>', id: a.meta.id }, { actor: 'Korisnik', session: 's-2', owner: true });
     assert.equal(b.version.n, 2);
     assert.equal(b.meta.token, a.meta.token, 'the share link survives a new version');
     assert.equal(b.meta.title, 'Plan 2');
     assert.deepEqual(b.meta.createdBy, { actor: 'owner', session: 's-1' });
-    assert.equal(b.meta.versions[1]?.by, 'Ana');
+    assert.equal(b.meta.versions[1]?.by, 'Korisnik');
     assert.match((await store.html(a.meta.id, 1))?.html ?? '', /<h1>v1<\/h1>/);
     assert.equal((await store.html(a.meta.id))?.html, '<p>v2</p>');
     assert.equal(await store.html(a.meta.id, 3), null);
+  });
+
+  it("only a page's author adds versions; the owner and Senka may write any page", async () => {
+    const store = new PageStore(join(await temp(), 'pages'));
+    const mine = await store.publish({ title: 'Owner', html: '<p>1</p>' }, owner);
+    await assert.rejects(store.publish({ title: 'Mine now', html: '<p>x</p>', id: mine.meta.id }, { actor: 'Ana' }), (e: Error & { status?: number }) => e.status === 403 && /copy_page/.test(e.message));
+    assert.equal((await store.meta(mine.meta.id))?.versions.length, 1, 'nothing was written');
+    const ana = await store.publish({ title: 'Ana', html: '<p>1</p>' }, { actor: 'Ana' });
+    assert.equal((await store.publish({ title: 'Ana', html: '<p>2</p>', id: ana.meta.id }, { actor: 'Ana' })).version.n, 2);
+    await assert.rejects(store.publish({ title: 'B', html: '<p>x</p>', id: ana.meta.id }, { actor: 'Boris' }), /belongs to Ana/);
+    assert.equal((await store.publish({ title: 'Ana', html: '<p>3</p>', id: ana.meta.id }, { actor: 'senka' })).version.n, 3);
+    assert.equal((await store.publish({ title: 'Ana', html: '<p>4</p>', id: ana.meta.id }, { actor: 'Korisnik', owner: true })).version.n, 4);
+  });
+
+  it('a copy is a separate page: new id and token, the copier as author, no history, no online link, no data unless asked', async () => {
+    const dir = await temp();
+    const work = join(dir, 'work');
+    await mkdir(work, { recursive: true });
+    await writeFile(join(work, 'model.glb'), 'glb-bytes');
+    const store = new PageStore(join(dir, 'pages'));
+    const src = await store.publish({ title: 'Poll', html: '<p>v1</p>', data: { votes: 3 } }, owner);
+    await store.publish({ title: 'Poll', html: '<p>v2 <a href="senka-file:model.glb">m</a></p>', id: src.meta.id, files: ['model.glb'] }, owner, work);
+    await store.setOnline(src.meta.id, { slug: 'poll-x', url: 'https://example.test/poll-x', version: 1, localVersion: 2, at: 'now', live: true });
+
+    const c = await store.copy(src.meta.id, { actor: 'Ana', session: 's-ana' });
+    assert.notEqual(c.meta.id, src.meta.id);
+    assert.notEqual(c.meta.token, src.meta.token);
+    assert.equal(c.meta.title, 'Poll (copy)');
+    assert.deepEqual(c.meta.createdBy, { actor: 'Ana', session: 's-ana' });
+    assert.equal(c.meta.versions.length, 1);
+    assert.equal(c.meta.versions[0]?.by, 'Ana');
+    assert.equal(c.meta.online, undefined, 'the original\'s online link is not inherited');
+    assert.equal((await store.html(c.meta.id))?.html, (await store.html(src.meta.id))?.html, 'the latest version');
+    assert.deepEqual((await store.data(c.meta.id)).data, {}, 'viewers\' data stays behind by default');
+    assert.equal(JSON.stringify(c.meta).includes(src.meta.token), false);
+
+    // Changing the copy leaves the original alone; the copier may write the copy.
+    await store.publish({ title: 'Poll (copy)', html: '<p>mine</p>', id: c.meta.id }, { actor: 'Ana' });
+    await store.change(c.meta.id, { action: 'set', key: 'votes', value: 99 });
+    assert.equal((await store.data(src.meta.id)).data['votes'], 3);
+    assert.equal((await store.meta(src.meta.id))?.versions.length, 2);
+
+    // Files are the copy's own: still there after the original is deleted.
+    await store.remove(src.meta.id);
+    const f = await store.file(c.meta.id, 'model.glb');
+    assert.equal(await readFile(f?.path ?? '', 'utf8'), 'glb-bytes');
+
+    const withData = await store.publish({ title: 'D', html: '<p>d</p>', data: { a: 1 } }, owner);
+    const cd = await store.copy(withData.meta.id, { actor: 'Ana' }, { title: 'Mine', withData: true });
+    assert.equal(cd.meta.title, 'Mine');
+    assert.deepEqual((await store.data(cd.meta.id)).data, { a: 1 });
+    await assert.rejects(store.copy('no-such-page', { actor: 'Ana' }), (e: Error & { status?: number }) => e.status === 404);
   });
 
   it('two concurrent publishes of one id become two versions, not two v2s', async () => {
@@ -330,6 +382,18 @@ describe('serving pages', () => {
     }
     assert.equal((await fetch(`${base}/p/${meta.id}/v9`)).status, 404);
     assert.equal((await fetch(`${base}/p/no-such`)).status, 404);
+
+    const mfRes = await fetch(`${base}/p/${meta.id}/manifest.webmanifest?t=${encodeURIComponent(meta.token)}`, { headers: { origin: 'null' } });
+    assert.equal(mfRes.status, 200);
+    assert.equal(mfRes.headers.get('content-security-policy'), "sandbox; default-src 'none'");
+    assert.equal(mfRes.headers.get('content-type'), 'application/manifest+json; charset=utf-8');
+    const mf = (await mfRes.json()) as { id: string; name: string; display: string; start_url: string; scope: string };
+    assert.equal(mf.id, `/p/${meta.id}`);
+    assert.equal(mf.name, 'Report');
+    assert.equal(mf.display, 'standalone');
+    assert.equal(mf.scope, `/p/${meta.id}`);
+    assert.equal(mf.start_url, `/p/${meta.id}?t=${encodeURIComponent(meta.token)}`);
+    assert.equal((await fetch(`${base}/p/${meta.id}/manifest.webmanifest?t=wrong`, { headers: { origin: 'null' } })).status, 404);
   });
 
   it('a page carries files from the work folder: downloaded by its token only, never a path out of the folder', async () => {
@@ -443,6 +507,20 @@ describe('serving pages', () => {
     assert.equal(pre.headers.get('access-control-allow-origin'), 'null');
   });
 
+  it('POST /api/pages/<id>/copy makes a new page and answers its share link; an unknown page is 404', async () => {
+    const { base, store } = await boot();
+    const { meta } = await store.publish({ title: 'Src', html: '<p>s</p>' }, owner);
+    const r = await fetch(`${base}/api/pages/${meta.id}/copy`, { method: 'POST', body: '{}' });
+    assert.equal(r.status, 200);
+    const j = (await r.json()) as { id: string; share: string };
+    const copy = await store.meta(j.id);
+    assert.notEqual(j.id, meta.id);
+    assert.equal(j.share, `/p/${j.id}?t=${encodeURIComponent(copy?.token ?? '')}`);
+    const served = await (await fetch(`${base}${j.share}`)).text();
+    assert.equal(served.includes(meta.token), false, 'the served copy carries only its own token');
+    assert.equal((await fetch(`${base}/api/pages/no-such/copy`, { method: 'POST', body: '{}' })).status, 404);
+  });
+
   it('owner deletes from the API; the page and its data are gone', async () => {
     const { base, store } = await boot();
     const { meta } = await store.publish({ title: 'Gone', html: '<p>x</p>' }, owner);
@@ -483,5 +561,96 @@ describe('serving pages', () => {
     const byOwner = await fetch(`${base}/api/pages/${meta.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${mine}` } });
     assert.equal(byOwner.status, 200);
     assert.equal(await store.meta(meta.id), null);
+  });
+});
+
+// ----------------------------------------------------------- marked-part edit
+
+describe('marked-part edit', () => {
+  it('select records the mark (token only), the list shows it, a republish keeps it', async () => {
+    const { base, store } = await boot();
+    const { meta } = await store.publish({ title: 'Doc', html: '<main><p>first</p><p>second</p></main>' }, { actor: 'owner', session: 's-pub' });
+    const selUrl = `${base}/p/${meta.id}/select?t=${encodeURIComponent(meta.token)}`;
+    const post = (u: string, body: unknown, origin = 'null') =>
+      fetch(u, { method: 'POST', headers: { 'content-type': 'text/plain', origin }, body: JSON.stringify(body) });
+
+    // Only the page's own token writes a mark; a wrong one is a 404, like the data API.
+    assert.equal((await post(`${base}/p/${meta.id}/select`, { quote: 'first' })).status, 404);
+    assert.equal((await post(`${selUrl}`, { quote: 'first' })).status, 200);
+    assert.equal((await post(selUrl, { quote: '' })).status, 400, 'an empty quote is refused');
+
+    const m1 = await store.meta(meta.id);
+    assert.equal(m1?.selection?.quote, 'first');
+    assert.equal(m1?.selection?.version, null);
+    assert.equal(m1?.versions.length, 1, 'a mark changes no version');
+    assert.equal(m1?.token, meta.token, 'a mark touches neither token nor versions');
+
+    // The panel's list carries the mark (quoted short) for the badge and the form.
+    const list = (await (await fetch(`${base}/api/pages`)).json()) as { pages: { id: string; selection?: { quote: string } }[] };
+    assert.equal(list.pages.find((p) => p.id === meta.id)?.selection?.quote, 'first');
+
+    // An unrelated republish keeps the mark waiting for its edit.
+    await store.publish({ title: 'Doc', html: '<main><p>first</p><p>second</p><p>third</p></main>', id: meta.id }, { actor: 'owner', session: 's-pub' });
+    assert.equal((await store.meta(meta.id))?.selection?.quote, 'first');
+
+    // The edit: session s-pub does not exist in this daemon, so the answer is
+    // a clear refusal -- never a silently opened new session -- and the mark stays.
+    const r = await fetch(`${base}/api/pages/${meta.id}/edit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: 'make first bold' }),
+    });
+    assert.equal(r.status, 409);
+    const rb = (await r.json()) as { gone?: boolean; error: string };
+    assert.equal(rb.gone, true);
+    assert.match(rb.error, /no longer exists/);
+    assert.equal((await store.meta(meta.id))?.selection?.quote, 'first', 'a failed delivery keeps the mark');
+    assert.equal((await store.meta(meta.id))?.versions.length, 2, 'a failed edit writes no version');
+  });
+
+  it('edit without a mark is a 409, without a publishing session too, and non-owner is 403', async (t) => {
+    const { base, store } = await boot();
+    const loose = await store.publish({ title: 'Loose', html: '<p>x</p>' }, { actor: 'owner' });
+    const edit = (id: string, body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${base}/api/pages/${id}/edit`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+    assert.equal((await edit(loose.meta.id, { instruction: 'change it' })).status, 409, 'no mark');
+    const selUrl = `${base}/p/${loose.meta.id}/select?t=${encodeURIComponent(loose.meta.token)}`;
+    await fetch(selUrl, { method: 'POST', headers: { 'content-type': 'text/plain', origin: 'null' }, body: JSON.stringify({ quote: 'x' }) });
+    const noSession = await edit(loose.meta.id, { instruction: 'change it' });
+    assert.equal(noSession.status, 409, 'no session published it');
+    assert.match(((await noSession.json()) as { error: string }).error, /no session published/);
+    const otherMark = await edit(loose.meta.id, { instruction: 'change it', at: '2026-01-01T00:00:00.000Z' });
+    assert.match(((await otherMark.json()) as { error: string }).error, /changed since you saw it/, 'a mark reported after the owner looked is not the one he meant');
+    assert.equal((await edit(loose.meta.id, { instruction: '' })).status, 400, 'an empty instruction is refused');
+    assert.equal((await edit('no-such-page', { instruction: 'x' })).status, 404);
+
+    const lan = lanAddress();
+    if (lan === undefined) {
+      t.skip('no non-loopback IPv4 address on this machine');
+      return;
+    }
+    // A colleague may open the page but not send its edit: only the owner may.
+    const stateRoot = await temp();
+    await invite(stateRoot, 'Korisnik');
+    const colleague = await invite(stateRoot, 'Ana');
+    await markOwner(stateRoot, 'Korisnik');
+    const { base: lanBase, store: lanStore } = await bootAt(stateRoot, { bind: lan, token: 'shared-tok' });
+    const { meta } = await lanStore.publish({ title: 'Team', html: '<p>team</p>' }, { actor: 'Ana', session: 's-ana' });
+    const asAna = { authorization: `Bearer ${colleague}`, 'content-type': 'application/json' };
+    const r = await fetch(`${lanBase}/api/pages/${meta.id}/edit`, { method: 'POST', headers: asAna, body: JSON.stringify({ instruction: 'x' }) });
+    assert.equal(r.status, 403, 'a non-owner cannot send a marked-part edit');
+  });
+
+  it('the served page carries the mark reporter, and a mark never matches script text', async () => {
+    const { base, store } = await boot();
+    const { meta } = await store.publish({ title: 'Reporter', html: '<p>visible</p>' }, owner);
+    const page = await (await fetch(`${base}/p/${meta.id}`)).text();
+    assert.ok(page.includes('/select?t='), 'the injected client knows the select endpoint');
+    assert.ok(page.includes('getSelection'), 'the injected client reports marks');
+    assert.equal(page.includes('senkaPage mark'), true);
+    // The stored version is untouched by the injection.
+    const stored = await store.html(meta.id);
+    assert.ok(!stored?.html.includes('getSelection'));
   });
 });

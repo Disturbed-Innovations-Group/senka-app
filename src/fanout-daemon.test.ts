@@ -458,7 +458,7 @@ test('scatter spend reaches the ledger exactly once per task, retired and requeu
   }
 });
 
-test('Chat over the route: the picked model answers, write is refused, the answer streams as delta events', async (t) => {
+test('Chat over the route: one call to the picked model with no tools, and the answer streams as delta events', async (t) => {
   // The vendor ids carry real CLI configs; whether this machine's CLIs are signed in is not this test's question.
   const { cliAvailability } = await import('./availability-service.ts');
   t.mock.method(cliAvailability, 'snapshot', () => undefined);
@@ -467,8 +467,7 @@ test('Chat over the route: the picked model answers, write is refused, the answe
   const dir = await mkd(join(tmpdir(), 'senka-chat-route-'));
   const target = join(dir, 'made-by-chat.txt');
   const picked: string[] = [];
-  let offered: string[] = [];
-  let secondSaw = '';
+  let offered = -1;
   let calls = 0;
   const claude: Provider = {
     id: 'claude',
@@ -477,17 +476,14 @@ test('Chat over the route: the picked model answers, write is refused, the answe
       picked.push(t.model);
       return claude;
     },
-    async send(messages, tools): Promise<Turn> {
+    async send(_messages, tools): Promise<Turn> {
       calls++;
-      if (calls === 1) {
-        offered = tools.map((t) => t.name);
-        return { text: '', toolCalls: [{ id: 'w1', name: 'write', input: { path: target, content: 'x' } }], stop: 'tools' };
-      }
-      secondSaw = JSON.stringify(messages);
+      offered = tools.length;
       // What a live CLI does in Chat (cli-live.ts liveText): pass the text on while it is written.
       liveText.getStore()?.('Odgovor ');
       liveText.getStore()?.('stiže.');
-      return { text: 'Odgovor stiže.', toolCalls: [], stop: 'end' };
+      // A tool call nobody offered: Chat has no loop, so nothing may run it.
+      return { text: 'Odgovor stiže.', toolCalls: [{ id: 'w1', name: 'write', input: { path: target, content: 'x' } }], stop: 'tools' };
     },
   };
   const { base, close } = await boot([claude, says('gpt', 'never asked')]);
@@ -532,9 +528,9 @@ test('Chat over the route: the picked model answers, write is refused, the answe
     assert.equal(o['status'], 'done', String(o['report']));
     assert.equal(o['provider'], 'claude');
     assert.match(String(o['report']), /Odgovor stiže/);
-    assert.ok(picked.includes('model-x'), `the composer's model reached the loop (${picked.join(', ')})`);
-    assert.ok(!offered.includes('write') && !offered.includes('bash') && offered.includes('read'), `Chat offers reading only (${offered.join(', ')})`);
-    assert.match(secondSaw, /not offered in this mode/, 'the model was told write is refused');
+    assert.ok(picked.includes('model-x'), `the composer's model reached the call (${picked.join(', ')})`);
+    assert.equal(calls, 1, 'one call to the model, no agent step');
+    assert.equal(offered, 0, 'no tool is offered');
     await assert.rejects(access(target), 'no file was written');
     assert.deepEqual(deltas, ['Odgovor ', 'stiže.'], 'the answer reached the panel in parts');
   } finally {

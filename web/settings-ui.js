@@ -3875,6 +3875,262 @@ function cloudSection(host) {
  * every group turns out to be absent is not rendered at all, so a daemon that
  * reports no `reach` does not leave an empty tab behind.
  */
+function memorySection(host, sessionId) {
+  const box = el('div', 'fo-set-group fo-memory');
+  const button = (label, tone = 'fo-btn-quiet') => {
+    const b = el('button', 'fo-btn ' + tone, label);
+    b.type = 'button';
+    return b;
+  };
+  const project = el('select', 'fo-set-select');
+  const search = el('input', 'fo-set-text');
+  search.type = 'search';
+  search.placeholder = 'Search memories';
+  search.setAttribute('aria-label', 'Search memories by name or description');
+  const archive = button('Archive');
+  archive.setAttribute('aria-pressed', 'false');
+  const filter = el('div', 'fo-memory-tools');
+  filter.append(project, search, archive);
+  project.setAttribute('aria-label', 'Project or Copilot product');
+  filter.hidden = true;
+  const msg = el('p', 'fo-set-note');
+  msg.setAttribute('role', 'status');
+  const recoveryNotice = el('p', 'fo-set-note');
+  recoveryNotice.setAttribute('role', 'status');
+  const writeError = el('p', 'fo-set-note fo-err');
+  writeError.setAttribute('role', 'alert');
+  const connect = button('Enter owner token');
+  connect.hidden = true;
+  connect.onclick = () => host.requestAccessToken?.();
+  const list = el('ul', 'fo-memory-list');
+  const detail = el('div', 'fo-set-sub fo-memory-detail');
+  detail.hidden = true;
+  const dialog = el('dialog', 'fo-memory-dialog');
+  dialog.setAttribute('aria-label', 'Archive memory');
+  const question = el('p');
+  const dialogMessage = el('p', 'fo-set-note');
+  dialogMessage.setAttribute('role', 'status');
+  const cancel = button('Cancel');
+  cancel.autofocus = true;
+  const confirm = button('Move to archive', '');
+  const dialogActions = el('div', 'fo-memory-actions');
+  dialogActions.append(cancel, confirm);
+  dialog.append(el('h3', 'fo-set-title', 'Archive memory'), question, dialogMessage, dialogActions);
+  box.append(filter, msg, recoveryNotice, writeError, connect, detail, list, dialog);
+
+  const base = '/api/memories';
+  let entries = [];
+  let archived = false;
+  let listRequest = 0;
+  let detailRequest = 0;
+  let loaded = false;
+  let loading = false;
+  const URLFor = (id, action) => {
+    const params = new URLSearchParams();
+    if (sessionId) params.set('session', sessionId);
+    if (project.value) params.set('scope', project.value);
+    if (archived) params.set('archived', '1');
+    return base + (id ? '/' + id : '') + (action ? '/' + action : '') + '?' + params;
+  };
+  const failure = (err) => {
+    msg.textContent = err.message;
+    connect.hidden = err.status !== 401 || typeof host.requestAccessToken !== 'function';
+  };
+  const action = (url, method, values) => host.api(url, { method, body: JSON.stringify(values) });
+
+  function clearDetail() {
+    detailRequest++;
+    detail.hidden = true;
+    detail.replaceChildren();
+  }
+
+  function drawList() {
+    const term = search.value.trim().toLowerCase();
+    list.replaceChildren();
+    const matches = entries.filter((e) => (e.name + '\n' + e.description).toLowerCase().includes(term));
+    for (const entry of matches) {
+      const li = el('li');
+      const b = el('button', 'fo-memory-entry');
+      b.type = 'button';
+      b.append(el('strong', undefined, entry.name));
+      if (entry.description) b.append(el('span', 'fo-set-note', entry.description));
+      if (entry.type || entry.reason) b.append(el('span', 'fo-set-note', entry.reason || entry.type));
+      b.onclick = () => void openEntry(entry.id);
+      li.append(b);
+      list.append(li);
+    }
+    return matches.length;
+  }
+
+  function drawMatches(missing = false) {
+    msg.textContent = drawList() > 0 ? '' : missing ? 'This project has no memory folder yet.'
+      : entries.length > 0 ? 'No memories match your search.' : archived ? 'The archive is empty.' : 'There are no active memories.';
+  }
+
+  async function readList({ drop = true, keepMessage = false } = {}) {
+    const request = ++listRequest;
+    if (drop) clearDetail();
+    recoveryNotice.textContent = '';
+    entries = [];
+    drawList();
+    if (!keepMessage) msg.textContent = 'Loading memories…';
+    try {
+      const data = await host.api(URLFor());
+      if (request !== listRequest) return;
+      entries = data.entries;
+      recoveryNotice.textContent = data.warning ?? '';
+      if (keepMessage) drawList();
+      else drawMatches(data.missing);
+    } catch (e) {
+      if (request === listRequest) failure(e);
+    }
+  }
+
+  function askArchive(entry, endpoint, archivePath, after) {
+    question.textContent = 'Move “' + entry.name + '” to the local archive? Senka will stop using it for '
+      + project.selectedOptions[0].textContent + '. You can restore it from the archive.';
+    dialogMessage.textContent = '';
+    confirm.onclick = async () => {
+      confirm.disabled = cancel.disabled = true;
+      try {
+        const { confirmation } = await action(endpoint, 'POST', { version: entry.version });
+        await action(archivePath, 'POST', { version: entry.version, confirmation });
+        dialog.close();
+        await after('Memory moved to the archive.');
+      } catch (e) {
+        dialogMessage.textContent = e.message;
+      } finally {
+        confirm.disabled = cancel.disabled = false;
+      }
+    };
+    dialog.showModal();
+    cancel.focus();
+  }
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = (e) => { if (confirm.disabled) e.preventDefault(); };
+  dialog.onkeydown = (e) => { if (e.key === 'Escape') e.stopPropagation(); };
+
+  async function openEntry(id) {
+    const request = ++detailRequest;
+    const endpoint = URLFor(id);
+    detail.hidden = false;
+    detail.replaceChildren(el('p', 'fo-set-note', 'Opening memory…'));
+    try {
+      const { entry, warning } = await host.api(endpoint);
+      if (request !== detailRequest) return;
+      recoveryNotice.textContent = warning ?? '';
+      const scopeName = project.selectedOptions[0].textContent;
+      const heading = el('h3', 'fo-set-title', entry.name);
+      heading.tabIndex = -1;
+      const note = el('p', 'fo-set-note', entry.masked ? 'Credential-like text is hidden. This memory is read-only.'
+        : entry.reason || (!archived && !entry.editable ? 'This memory is read-only.' : ''));
+      note.hidden = note.textContent === '';
+      const description = el('input', 'fo-set-text');
+      description.setAttribute('aria-label', 'Description');
+      description.maxLength = 1000;
+      description.value = entry.description;
+      const body = el('textarea', 'fo-set-text');
+      body.setAttribute('aria-label', 'Memory text');
+      body.rows = 6;
+      body.value = entry.body;
+      body.spellcheck = false;
+      description.readOnly = body.readOnly = archived || !entry.editable || warning !== undefined;
+      const notice = el('p', 'fo-set-note');
+      notice.setAttribute('role', 'status');
+      const reload = button('Load saved version');
+      reload.hidden = true;
+      reload.onclick = () => void openEntry(id);
+      const actions = el('div', 'fo-memory-actions');
+
+      async function finish(text) {
+        if (request !== detailRequest) return;
+        msg.textContent = text;
+        await readList({ keepMessage: true });
+        search.focus();
+      }
+
+      async function save(method, path, values, success, control) {
+        control.disabled = true;
+        writeError.textContent = '';
+        try {
+          await action(path, method, { version: entry.version, ...values });
+          await finish(success);
+        } catch (e) {
+          if (request === detailRequest) {
+            notice.textContent = e.message;
+            reload.hidden = e.status !== 409;
+          } else {
+            writeError.textContent = 'The change to “' + entry.name + '” in ' + scopeName + ' could not be saved. ' + e.message;
+          }
+        } finally {
+          control.disabled = false;
+        }
+      }
+
+      if (warning === undefined && archived) {
+        const restore = button('Restore', '');
+        const path = URLFor(id, 'restore');
+        restore.onclick = () => void save('POST', path, {}, 'Memory restored.', restore);
+        actions.append(restore);
+      } else if (warning === undefined) {
+        if (entry.editable) {
+          const apply = button('Save', '');
+          apply.onclick = () => void save('PATCH', endpoint, { description: description.value, body: body.value }, 'Memory saved.', apply);
+          actions.append(apply);
+        }
+        const remove = button('Move to archive');
+        remove.onclick = () => askArchive(entry, URLFor(id, 'archive-intent'), URLFor(id, 'archive'), finish);
+        actions.append(remove);
+      }
+      actions.append(reload);
+      const descriptionLabel = el('label', undefined, 'Description');
+      descriptionLabel.append(description);
+      const bodyLabel = el('label', undefined, 'Memory text');
+      bodyLabel.append(body);
+      detail.replaceChildren(heading, note, descriptionLabel, bodyLabel, notice, actions);
+      heading.focus();
+    } catch (e) {
+      if (request === detailRequest) {
+        clearDetail();
+        failure(e);
+      }
+    }
+  }
+
+  project.onchange = () => void readList();
+  archive.onclick = () => {
+    archived = !archived;
+    archive.textContent = archived ? 'Active memories' : 'Archive';
+    archive.setAttribute('aria-pressed', String(archived));
+    void readList();
+  };
+  search.oninput = () => { if (loaded && entries.length > 0) drawMatches(); };
+  box.addEventListener('fo-show-memory', async () => {
+    if (loaded) { void readList({ drop: false }); return; }
+    if (loading) return;
+    loading = true;
+    msg.textContent = 'Loading projects…';
+    try {
+      const { scopes, preferred } = await host.api(URLFor());
+      if (scopes.length === 0) {
+        msg.textContent = 'There are no projects or Copilot products with a memory location.';
+        return;
+      }
+      for (const scope of scopes) {
+        const option = el('option', undefined, scope.label);
+        option.value = scope.id;
+        project.append(option);
+      }
+      if (preferred) project.value = preferred;
+      filter.hidden = false;
+      loaded = true;
+      await readList();
+    } catch (e) { failure(e); }
+    finally { loading = false; }
+  });
+  return box;
+}
+
 const TABS = [
   // Profile first, and on its own: it is who you are rather than how the thing
   // is set up, and it is the one tab someone opens the panel specifically to
@@ -3902,12 +4158,17 @@ const TABS = [
     folds: { accounts: 'Subscription', keys: 'API keys', dictation: 'API keys' },
     extras: [],
   },
+  // Connected apps (Gmail, Drive, Calendar, Notion), beside Accounts: these
+  // are also "as whom" but reached with one click instead of a key (owner,
+  // 2026-12-07). Owner only -- the cards never appear for a teammate.
+  { id: 'apps', label: 'Apps', groups: [], extras: ['apps'] },
   // The balance splitter sits with the token figures (owner, 2026-10-01).
   { id: 'spend', label: 'Spend', groups: ['cost', 'history'], extras: ['balance'] },
   // Beside Spend: this machine's cost is there, the team's is here.
   { id: 'team', label: 'Team', groups: [], extras: ['team'] },
   // Its own tab beside Team (owner, 2026-10-20): the team's skills and yours.
   { id: 'skills', label: 'Skills', groups: [], extras: ['skills'] },
+  { id: 'memory', label: 'Memory', groups: [], extras: ['memory'] },
   // Beside Team, its own tab (owner, 2026-10-06): the cloud worker, the job
   // board, results coming back and cloud schedules, in one place.
   { id: 'cloud', label: 'Cloud', groups: [], extras: ['cloud'] },
@@ -3915,6 +4176,112 @@ const TABS = [
   { id: 'computers', label: 'Computers', groups: [], extras: ['computers'] },
   { id: 'daemon', label: 'Daemon', groups: [], extras: ['reach', 'schedules', 'facts', 'boundaries'] },
 ];
+
+/**
+ * One-click connectors (config/connectors.json): Gmail, Drive, Calendar and
+ * Notion, on the owner's account and for the owner only. Connect opens the
+ * provider in the system browser and the daemon finishes the OAuth round trip
+ * on its loopback URL; this section only draws the list and fires the POSTs.
+ * The daemon answers with the daemon's own `error` string (host.api throws it),
+ * so what shows here is what the owner must fix, never a status code.
+ */
+function appsSection(host) {
+  const box = el('div', 'fo-set-group');
+  box.append(el('h3', 'fo-set-title', 'Apps'));
+  box.append(
+    el(
+      'p',
+      'fo-set-note',
+      'Apps Senka reaches with one click, as you and for you only -- never shared with the team. ' +
+        'Connect opens the provider in your browser; once connected, the app appears in the MCP roster ' +
+        'with a strict allowlist (for example Gmail reads and drafts, but never sends or deletes).',
+    ),
+  );
+  const body = el('div', 'fo-set-sub');
+  const msg = el('p', 'fo-set-help');
+  box.append(body, msg);
+
+  const say = (text, bad = false) => {
+    msg.textContent = text;
+    msg.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
+  };
+
+  const paint = (data) => {
+    body.replaceChildren();
+    const cards = Array.isArray(data.cards) ? data.cards : [];
+    if (cards.length === 0) {
+      body.append(el('p', 'fo-set-note', 'No apps are configured on this machine.'));
+      return;
+    }
+    for (const c of cards) {
+      const row = el('div', 'fo-dict-row');
+      const name = el('span', 'fo-set-help', `${c.icon ?? ''} ${c.name ?? c.id}`);
+      const since = String(c.connectedAt ?? '').slice(0, 10);
+      const desc = el(
+        'span',
+        'fo-set-help',
+        c.connected === true
+          ? `Connected${c.account ? ` as ${c.account}` : ''}${since ? ` since ${since}` : ''} -- ${c.access} (${c.tools} tools)${c.warning ? `. ${c.warning}` : ''}`
+          : c.expired === true
+            ? `Login expired -- ${c.access}`
+            : `${c.access} -- ${c.description}`,
+      );
+      row.append(name, desc);
+      if (c.connected === true) {
+        const off = el('button', 'fo-btn', 'Disconnect');
+        off.type = 'button';
+        off.onclick = () => {
+          off.disabled = true;
+          say(`Disconnecting ${c.name}…`);
+          host.api(`/api/connectors/${encodeURIComponent(c.id)}/disconnect`, { method: 'POST' })
+            .then((r) => {
+              say(r.warning ?? `${c.name} disconnected.`, r.warning !== undefined);
+              refresh();
+            })
+            .catch((e) => {
+              off.disabled = false;
+              say(e instanceof Error ? e.message : String(e), true);
+            });
+        };
+        row.append(off);
+      } else {
+        const on = el('button', 'fo-btn', c.expired === true ? 'Reconnect' : 'Connect');
+        on.type = 'button';
+        on.onclick = () => {
+          on.disabled = true;
+          say(`Connecting ${c.name}…`);
+          host.api(`/api/connectors/${encodeURIComponent(c.id)}/connect`, { method: 'POST' })
+            .then((r) => {
+              if (r.alreadyConnected === true) {
+                say(`${c.name} is connected.`);
+                refresh();
+              } else {
+                on.disabled = false;
+                say(`A browser window opened for ${c.name} on the computer Senka runs on -- approve it there, then press Refresh.`);
+                const again = el('button', 'fo-btn', 'Refresh');
+                again.type = 'button';
+                again.onclick = refresh;
+                msg.append(' ', again);
+              }
+            })
+            .catch((e) => {
+              on.disabled = false;
+              say(e instanceof Error ? e.message : String(e), true);
+            });
+        };
+        row.append(on);
+      }
+      body.append(row);
+    }
+  };
+
+  const refresh = () => {
+    host.api('/api/connectors').then(paint).catch((e) => say(e instanceof Error ? e.message : String(e), true));
+  };
+  refresh();
+  return box;
+}
+
 
 /**
  * The computers checks run on (src/computers.ts): this one, and the ones
@@ -4031,6 +4398,7 @@ function computersSection(host) {
         ? `${c.name} (${c.os}): ${c.threads} threads, ${c.memoryGb} GB, answers as "${c.machine}", Node ${c.node || 'unknown'}; checked ${new Date(c.checkedAt).toLocaleString()}.`
         : `${c.name} (${c.os})${c.ip ? ` at ${c.ip}` : ''}: not checked yet.`;
       there.append(el('p', 'fo-set-help', facts));
+      if (c.trouble) there.append(el('p', 'fo-set-help fo-err', `It has refused every check since ${new Date(c.trouble.since).toLocaleString()} (${c.trouble.refused} so far): ${c.trouble.why}`));
       if (c.node && major(c.node) !== major(me.node)) {
         there.append(el('p', 'fo-set-help', `Its Node is ${c.node}, this computer's ${me.node}: a test can behave differently there.`));
       }
@@ -4246,9 +4614,11 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
     // the editor panel passes none and the section says where to find it.
     if (name === 'team') return teamSection(host, openSession, 'team', recovery?.account === 'cloud' ? recovery : undefined);
     if (name === 'skills') return teamSection(host, openSession, 'skills');
+    if (name === 'memory') return memorySection(host, root.senkaSessionId);
     if (name === 'balance') return balanceSection(host, status);
     if (name === 'cloud') return cloudSection(host);
     if (name === 'computers') return computersSection(host);
+    if (name === 'apps') return appsSection(host);
     // The guided first entry (web/onboarding.js). Only the browser page loads
     // that module; in the editor panel the hook is absent, and so is this row.
     if (name === 'intro') {
@@ -4364,6 +4734,7 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
     // Sections built once, when the panel opens, redraw on being shown
     // (cloudSection listens): their facts age while another tab is up.
     window.dispatchEvent(new CustomEvent('fo-settings-tab', { detail: id }));
+    if (id === 'memory') body.querySelector('.fo-memory')?.dispatchEvent(new Event('fo-show-memory'));
   };
 
   for (const t of tabs) {

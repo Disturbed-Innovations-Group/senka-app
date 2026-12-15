@@ -21,6 +21,8 @@
 
 import { resolve, relative, isAbsolute, sep, join } from 'node:path';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { mayAttachTo, riskyAction, type ChromeSettings } from './chrome-attach-policy.ts';
 import type { HookConfig, HookVerdict } from './hooks.ts';
 import type { ResultSchema } from './playbook-result.ts';
 import type { CheckpointSink } from './checkpoints.ts';
@@ -323,6 +325,13 @@ export interface PolicyContext {
    * Owner turns only; absent means no. Owned by the daemon, like every field.
    */
   readonly browserPrivateNetwork?: boolean;
+  /** The live tab and last snapshot, supplied by Chrome dispatch, never by tool arguments. */
+  readonly chrome?: {
+    readonly settings: ChromeSettings;
+    readonly url?: string;
+    readonly ref?: { readonly text: string; readonly fieldType: string; readonly href?: string; readonly submits: boolean };
+    readonly approval?: string;
+  };
 }
 
 /**
@@ -378,6 +387,8 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'browser_snapshot',
   'browser_screenshot',
   'browser_console',
+  'chrome_tabs',
+  'chrome_snapshot',
 ]);
 
 /**
@@ -503,6 +514,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   // written beside it is covered the day it appears, not the day it leaks.
   /(^|[\s"'\\/])state[\\/]keys[^\s"']*/i,
   /keys\.enc\.json/i,
+  // Project references enter the model through the daemon's scoped loader.
+  /(^|[\s"'\\/])project-knowledge\.store([\\/]|$|[\s"'])/i,
   // The Web Push signing key (push.ts). A worker holding it could send the
   // owner's phone notifications that look like Senka's own.
   /(^|[\s"'\\/])state[\\/]push([\\/]|$|[\s"'])/i,
@@ -938,6 +951,33 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
 
   // --- the built-in browser (browser-policy.ts) --------------------------
   if (call.tool.startsWith('browser_')) return decideBrowser(call.tool, call.input, ctx.browserPrivateNetwork === true);
+
+  if (call.tool.startsWith('chrome_')) {
+    const chrome = ctx.chrome;
+    if (ctx.shell === false || ctx.copilot === true || chrome === undefined) {
+      return { kind: 'deny', reason: 'attached Chrome is available only in the owner’s sessions when configured' };
+    }
+    const { allow } = chrome.settings;
+    if (call.tool === 'chrome_tabs') return { kind: 'allow' };
+    if (call.tool === 'chrome_navigate' && (typeof call.input['url'] !== 'string' || !mayAttachTo(call.input['url'], allow))) {
+      return { kind: 'deny', reason: 'destination is outside the sites the owner allowed' };
+    }
+    if (chrome.url === undefined || !mayAttachTo(chrome.url, allow)) {
+      return { kind: 'deny', reason: 'the tab is outside the sites the owner allowed' };
+    }
+    if (call.tool === 'chrome_snapshot' || call.tool === 'chrome_navigate') return { kind: 'allow' };
+    if (call.tool !== 'chrome_click' && call.tool !== 'chrome_type') return { kind: 'deny', reason: 'unknown attached Chrome tool' };
+    if (chrome.ref === undefined || chrome.approval === undefined) return { kind: 'deny', reason: 'take a fresh Chrome snapshot and use one of its refs' };
+    if (call.tool === 'chrome_click' && chrome.ref.href !== undefined && !mayAttachTo(chrome.ref.href, allow)) {
+      return { kind: 'deny', reason: 'the link leads outside the sites the owner allowed' };
+    }
+    const reason = call.tool === 'chrome_type'
+      ? riskyAction('type', chrome.ref)
+      : riskyAction('click', chrome.ref) ?? (chrome.ref.submits ? riskyAction('submit') : null);
+    if (reason === null) return { kind: 'allow' };
+    const fp = 'chrome:' + createHash('sha256').update(chrome.approval).update(fingerprint(call)).digest('hex');
+    return ctx.approved?.has(fp) === true ? { kind: 'allow' } : { kind: 'ask', reason, fingerprint: fp };
+  }
 
   // An MCP tool from someone else's process is still a tool. Its arguments are
   // named by that server, so the common spellings are all checked: a server

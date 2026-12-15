@@ -65,7 +65,7 @@ import { AGY_CAPTURE_SCRIPT, AgyRefused, agyInput, classifyAgy, cleanupAgyStep, 
 import { fileURLToPath } from 'node:url';
 import { planUsage } from './plan-usage.ts';
 import { withPonytail } from './ponytail.ts';
-import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, liveText, keepSpare, releaseParked, sparesWanted, takeSpare, type LiveDeps } from './cli-live.ts';
+import { claudeDelta, type DeltaBlocks, LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, liveText, keepSpare, releaseParked, sparesWanted, takeSpare, type LiveDeps } from './cli-live.ts';
 import { HubChild, HubError, asChild, hubCodexLimits, hubTarget, runOnHub, startHubRun } from './hub-client.ts';
 import { HUB_MEDIA_MARK, HUB_REVOKED_MARK, HUB_TURN_REVOKED, HUB_WHY_LOGIN, HUB_WHY_REVOKED } from './hub-protocol.ts';
 import { LOCAL, loginWatch } from './login-watch.ts';
@@ -1542,6 +1542,8 @@ async function step(
     }
   }
   const bin = await checkedCommand(kind, availability);
+  // Chat (cli-live.ts liveText): the answer is passed on while it is written.
+  const toChat = kind === 'claude' ? liveText.getStore() : undefined;
 
   let scratch: string;
   try {
@@ -1578,7 +1580,7 @@ async function step(
       } catch (e) {
         throw new ProviderFailure({ kind: 'transient', status: 500 }, `claude CLI: could not write the system prompt or the tool server config: ${String(e)}`);
       }
-      args = claudeArgs(model, effort, systemFile, mcpArgs);
+      args = [...claudeArgs(model, effort, systemFile, mcpArgs), ...(toChat !== undefined ? ['--include-partial-messages'] : [])];
     } else {
       const schemaFile = join(scratch, 'answer.schema.json');
       // One file per image, in the order renderPrompt numbers them. Written as
@@ -1601,7 +1603,7 @@ async function step(
     // codex has no system-prompt flag: the instructions lead the prompt instead.
     const input = kind === 'codex' ? codexInput(system, offersTools, prompt) : claudeStdin(prompt, images);
 
-    const { code, stdout, stderr } = await runChild(kind, bin, args, scratch, childEnv(model), input, timeoutMs, signal);
+    const { code, stdout, stderr } = await runChild(kind, bin, args, scratch, childEnv(model), input, timeoutMs, signal, undefined, toChat === undefined ? undefined : chatLines(toChat));
     try {
       let recorded: string | undefined;
       if (callsFile !== undefined) {
@@ -1742,6 +1744,20 @@ export async function removeScratch(scratch: string): Promise<void> {
   }
 }
 
+/** Reads Claude's stdout as it arrives and hands each new piece of the answer to `to`. */
+function chatLines(to: (text: string) => void): (chunk: string) => void {
+  const blocks: DeltaBlocks = new Map();
+  let partial = '';
+  return (chunk) => {
+    const lines = (partial + chunk).split('\n');
+    partial = lines.pop() ?? '';
+    for (const line of lines) {
+      const text = line.includes('"type":"stream_event"') ? claudeDelta(line, blocks) : '';
+      if (text !== '') to(text);
+    }
+  };
+}
+
 /** Spawn one CLI step, feed it `input`, and collect its output -- killing its whole tree on timeout. */
 function runChild(
   kind: CliKind,
@@ -1754,6 +1770,7 @@ function runChild(
   signal?: AbortSignal,
   /** Kept up to date with stdout as it arrives, so a caller still has it when the step is killed. */
   seen?: { stdout: string },
+  onOut?: (chunk: string) => void,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     // Stop pressed before the step even started: nothing to spawn.
@@ -1824,6 +1841,7 @@ function runChild(
     p.stdout.on('data', (d: string) => {
       out += d;
       if (seen !== undefined) seen.stdout = out;
+      onOut?.(d);
     });
     p.stderr.on('data', (d: string) => (err += d));
     p.on('error', (e: NodeJS.ErrnoException) => {

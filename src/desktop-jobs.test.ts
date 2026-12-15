@@ -62,7 +62,7 @@ describe('DesktopJobs', () => {
     const claude = model('claude');
     const r = await jobs(board, { providers: [claude, model('kimi')] }).once();
     assert.equal(r?.kind, 'finished');
-    assert.deepEqual([...board.kinds], ['ask', 'pr_review']);
+    assert.deepEqual([...board.kinds], ['ask', 'pr_review', 'chat_reply']);
     assert.equal(board.finished[0]?.ok, true);
     assert.ok(claude.offered.length > 0 && claude.offered.every((t) => t.length === 0), 'no tool was offered to any call');
   });

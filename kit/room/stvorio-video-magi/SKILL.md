@@ -71,7 +71,7 @@ Example: `At blue hour a red fox pauses on a fallen birch in a misty forest, the
 
 - **vendor**: the three modes, 5 to 30 s, the six aspect ratios, image-to-video without an aspect ratio, the prompt limit of 15,000 characters, the "subject, motion, camera and sound" prompt and the fox example are from the Atlas Cloud model pages for sand-ai/magi-2 (text, image and reference to video), read on 2026-12-07.
 - **measured**: one 5 s text-to-video render on 2026-12-07 came back as 1920x1080, 25 fps, with sound, after 114 s.
-- **page**: text, first/last frame and references (the SeeDance reference panel: images, clips, audio, Elements as sheet images) are offered since 2026-12-08; a frame beside references sends the frame only and says so; the model is shown to platform admins only until the provider account is topped up.
+- **page**: text, first/last frame and references (the SeeDance reference panel: images, clips, audio, Elements as sheet images) are offered since 2026-12-08; a frame beside references sends the frame only and says so; open to every account (picker, server and MCP) since 2026-12-10.
 - **house**: the failure table and the leave-the-family list are the team's own and are not vendor-confirmed.
 
 ## Version cards
@@ -81,7 +81,7 @@ One card per exact model id. A card says only what differs from the family rules
 ### `magi-2`
 - Name: Magi-2
 - Status: active
-- Differs: the only Magi model. 5 to 30 s in whole seconds; 16:9, 9:16, 21:9, 4:3, 3:4, 1:1 from text or references; 1080p only; sound always on; prompt up to 15,000 characters; references 10 images, 5 clips, 5 audio. Shown to platform admins only for now.
+- Differs: the only Magi model. 5 to 30 s in whole seconds; 16:9, 9:16, 21:9, 4:3, 3:4, 1:1 from text or references; 1080p only; sound always on; prompt up to 15,000 characters; references 10 images, 5 clips, 5 audio. Open to every account since 2026-12-10.
 - Pick it for: one unbroken take longer than 15 s with sound, from text, a first frame, or references.
 - Check: asked for "a 25 second take of a train crossing a snowy valley, in 4K", a correct answer keeps this model at 25 s, says Magi-2 renders only 1080p and offers another family for 4K, writes the beats of the take in time order with the sound named, and sets the length in its control, not in the prompt.
 - Checked: 2026-12-08 (vendor, page)

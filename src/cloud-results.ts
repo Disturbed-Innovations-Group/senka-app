@@ -26,7 +26,7 @@ import { githubLinkFromOutput } from './github-ref.ts';
 import { unavailableReason } from './team-skills.ts';
 
 /** The job kinds that have a result worth a session. */
-export const RESULT_KINDS: ReadonlySet<string> = new Set(['ask', 'pr_review']);
+export const RESULT_KINDS: ReadonlySet<string> = new Set(['ask', 'pr_review', 'chat_reply']);
 /** The end states a job can reach; every one is reported, not only success. */
 const ENDED: ReadonlySet<string> = new Set(['done', 'failed', 'expired', 'cancelled']);
 const PAGE = 200;
@@ -97,6 +97,14 @@ export function resultRecords(row: InboxRow, at: string): { title: string; recor
     asked = `Review ${target}${p['requested_by'] ? ` (asked by ${text(p['requested_by'], 80)} on GitHub)` : ''}`;
     const url = text(r['comment_url'], 500);
     answer = [url !== '' ? `Posted on the PR: ${url}` : '', comparison].filter((s) => s !== '').join('\n\n');
+  } else if (row.kind === 'chat_reply') {
+    // A Slack mention: the answer never went to the channel (the owner's
+    // decision), so THIS session is where it is read.
+    const q = text(p['text'], 4000);
+    const chan = text(p['channel'], 80);
+    title = `${where}💬 ${q.split('\n')[0]!.slice(0, 60) || 'Slack message'}`;
+    asked = `Slack${chan !== '' ? ` ${chan}` : ''}: ${q}`;
+    answer = text(r['answer_text'], 20_000);
   } else {
     const q = text(p['question'], 4000);
     const schedule = text(p['schedule'], 80);

@@ -47,6 +47,8 @@ import { TRANSCRIPTION_KEY_NAMES, TRANSCRIPTION_MODEL } from './voice.ts';
 import { HubAuth, looksLikeJwt, type HubCloud } from './hub-auth.ts';
 import { CLAUDE_TOKEN_ENV, claudeLogin, claudeToken, codexLogin, deadLogin, hubLogins, longLivedClaude } from './hub-logins.ts';
 import { McpRelay, readOffer } from './hub-mcp.ts';
+import { PageModelQuota } from './page-model-quota.ts';
+import { PAGE_MODEL_MAX_BODY, PAGE_MODEL_SYSTEM, pageModelRequest } from './page-model.ts';
 
 /** A string as it stands inside a JSON string: agy's stdin and output are JSON lines (agyInput, stream-json). */
 const jsonText = (s: string): string => JSON.stringify(s).slice(1, -1);
@@ -213,13 +215,13 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-function readBody(req: IncomingMessage): Promise<unknown> {
+function readBody(req: IncomingMessage, maxBytes = MAX_BODY): Promise<unknown> {
   return new Promise((ok, bad) => {
     let size = 0;
     const parts: Buffer[] = [];
     req.on('data', (d: Buffer) => {
       size += d.length;
-      if (size > MAX_BODY) {
+      if (size > maxBytes) {
         bad(new Error('body too large'));
         req.destroy();
         return;
@@ -323,6 +325,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
 
   /** Who used how much of each subscription (hub-budget.ts), kept beside the config. */
   const ledger = new BudgetLedger(join(dirname(o.configFile), 'hub-budget.json'), log);
+  const pageModelQuota = new PageModelQuota(join(dirname(o.configFile), 'page-model-quota.json'));
   const ledgerKey = (run: { cloudUser: string | undefined; who: string }): string => run.cloudUser ?? run.who;
 
   /**
@@ -919,6 +922,82 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         if (mine.policy.role !== 'owner') w = shareWindows(mine.policy, ledger, 'gemini');
       }
       json(res, 200, { windows: w, readAt: ledger.readAt('gemini'), ...(geminiWhy !== null ? { why: geminiWhy } : {}) });
+      return;
+    }
+
+    // A page's own question to a model (page-model-route.ts): one short Kimi call on the reader's own share, no tools.
+    if (req.method === 'POST' && path === '/hub/page-model') {
+      if (cloudUser === undefined || auth === null) {
+        json(res, 403, { error: 'A current Senka Cloud team sign-in is required.' });
+        return;
+      }
+      const input = pageModelRequest(await readBody(req, PAGE_MODEL_MAX_BODY).catch(() => null));
+      if (input === null) {
+        json(res, 400, { error: 'The model request is invalid or too long.' });
+        return;
+      }
+      const member = await auth.policy(cloudUser.userId, cloudUser.token);
+      if (!member.ok) {
+        json(res, member.status, { error: member.error });
+        return;
+      }
+      const model = 'kimi-for-coding';
+      const access = decideKeyCall(member.policy, 'kimi', model);
+      const budget = decideBudget(member.policy, ledger, 'kimi');
+      if (!access.ok || !budget.ok) {
+        json(res, 403, { error: !access.ok ? access.error : !budget.ok ? budget.error : '' });
+        return;
+      }
+      const target = proxyTarget('kimi', '/chat/completions', 'POST', env);
+      if (typeof target === 'string' || target.key === null) {
+        json(res, 503, { error: 'The team page model is unavailable.' });
+        return;
+      }
+      const key = target.key;
+      if (res.destroyed) return;
+      const charge = await pageModelQuota.reserve(input.page, cloudUser.userId, input.request);
+      if (!charge.ok) {
+        json(res, 429, { error: charge.reason });
+        return;
+      }
+      const stop = new AbortController();
+      const abort = () => stop.abort();
+      res.once('close', abort);
+      let started = false;
+      try {
+        if (res.destroyed) return;
+        started = true;
+        const upstream = await fetch(target.url(key), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...target.headers(key) },
+          body: JSON.stringify({
+            model,
+            max_tokens: 512,
+            messages: [{ role: 'system', content: PAGE_MODEL_SYSTEM }, { role: 'user', content: input.text }],
+          }),
+          redirect: 'error',
+          signal: AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]),
+        });
+        if (!upstream.ok) {
+          log(`hub: page model upstream refused: HTTP ${upstream.status}`);
+          await upstream.body?.cancel();
+          json(res, 502, { error: 'The team page model refused the request.' });
+          return;
+        }
+        const answer = (await upstream.json() as { choices?: { message?: { content?: unknown } }[] }).choices?.[0]?.message?.content;
+        if (typeof answer !== 'string' || answer.trim() === '') {
+          json(res, 502, { error: 'The team page model returned no text.' });
+          return;
+        }
+        json(res, 200, { text: answer.split(key).join('[redacted]') });
+      } catch (e) {
+        log(`hub: page model call failed: ${(e as Error).name}`);
+        json(res, 502, { error: 'The team page model did not finish.' });
+      } finally {
+        res.off('close', abort);
+        if (started) await noteKimi(cloudUser.userId, key);
+        await charge.finish().catch((error: unknown) => log(`hub: page model reservation could not be closed: ${(error as Error).name}`));
+      }
       return;
     }
 

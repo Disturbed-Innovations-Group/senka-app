@@ -53,7 +53,7 @@ function gateway(source: PrSource | Error, comment: Record<string, unknown> | Er
   const calls: { route: string; body: Record<string, unknown> }[] = [];
   const g: Gateway = async (route, body) => {
     calls.push({ route, body });
-    const v = route === 'source' ? source : comment;
+    const v = route === 'github-gateway/source' ? source : comment;
     if (v instanceof Error) throw v;
     return v as Record<string, unknown>;
   };
@@ -69,10 +69,10 @@ describe('runReview', () => {
     const { g, calls } = gateway(src());
     const r = await runReview({ repo: 'owner/repo', pr: 7 }, ids, [a, b], g);
     assert.equal(r.ok, true);
-    assert.deepEqual(calls[0], { route: 'source', body: { job_id: 'job-1', attempt_id: 'att-1' } });
+    assert.deepEqual(calls[0], { route: 'github-gateway/source', body: { job_id: 'job-1', attempt_id: 'att-1' } });
     for (const s of [...a.seen, ...b.seen]) assert.deepEqual(s.tools, []);
     assert.equal(a.seen[0]?.system, REVIEW_SYSTEM);
-    const posted = calls.filter((c) => c.route === 'comment');
+    const posted = calls.filter((c) => c.route === 'github-gateway/comment');
     assert.equal(posted.length, 1);
     assert.equal(posted[0]!.body['reviewed_sha'], SHA);
     assert.match(String(posted[0]!.body['review']), /Reviewed commit `abcdef1`.*kimi \(kimi-m\).*deepseek \(deepseek-m\)/);
@@ -98,7 +98,7 @@ describe('runReview', () => {
     const { g, calls } = gateway(src({ truncated: true, diff_chars: 500_000 }));
     await runReview({}, ids, [a], g);
     assert.match(a.seen[0]!.messages[0]!.content, /ONLY THE FIRST/);
-    assert.match(String(calls.find((c) => c.route === 'comment')?.body['review']), /Only the first .* of 500000/);
+    assert.match(String(calls.find((c) => c.route === 'github-gateway/comment')?.body['review']), /Only the first .* of 500000/);
   });
 
   it('files the review did not see are named to the models and on the PR', async () => {
@@ -106,7 +106,7 @@ describe('runReview', () => {
     const { g, calls } = gateway(src({ truncated: true, diff_chars: 500_000, omitted_files: ['huge.sql', 'c.sql'], omitted_count: 2 }));
     await runReview({}, ids, [a], g);
     assert.match(a.seen[0]!.messages[0]!.content, /Files NOT shown at all.*huge\.sql, c\.sql/);
-    assert.match(String(calls.find((c) => c.route === 'comment')?.body['review']), /Not reviewed: huge\.sql, c\.sql/);
+    assert.match(String(calls.find((c) => c.route === 'github-gateway/comment')?.body['review']), /Not reviewed: huge\.sql, c\.sql/);
   });
 
   it('the PR cannot be read: a failed job with the reason, and no model is paid for', async () => {
@@ -124,7 +124,7 @@ describe('runReview', () => {
     const { g, calls } = gateway(src());
     const r = await runReview({}, ids, [down], g);
     assert.equal(r.ok, false);
-    assert.match(String(calls.find((c) => c.route === 'comment')?.body['review']), /No model could review commit `abcdef1`: kimi — HTTP 503/);
+    assert.match(String(calls.find((c) => c.route === 'github-gateway/comment')?.body['review']), /No model could review commit `abcdef1`: kimi — HTTP 503/);
   });
 
   it('no model in this container at all: runReview does not throw, and the PR hears why', async () => {
@@ -132,7 +132,7 @@ describe('runReview', () => {
     const r = await runReview({}, ids, [], g);
     assert.equal(r.ok, false);
     assert.match(String(r.result['error']), /could not review: no model is available/);
-    assert.match(String(calls.find((c) => c.route === 'comment')?.body['review']), /No review of commit `abcdef1`: no model is available/);
+    assert.match(String(calls.find((c) => c.route === 'github-gateway/comment')?.body['review']), /No review of commit `abcdef1`: no model is available/);
   });
 
   it('a rerun whose earlier attempt already posted says the PR shows the EARLIER review', async () => {

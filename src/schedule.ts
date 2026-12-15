@@ -25,6 +25,9 @@
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { watchTargetError } from './schedule-watch.ts';
+import { validateSkillName } from './skills.ts';
+import { redactSecretsOnly } from './share-redact.ts';
 
 // --------------------------------------------------------------- spec
 
@@ -218,7 +221,70 @@ export interface Schedule {
    * same account is back (TODO -273).
    */
   readonly cloudUserId?: string;
+  /** A routine: the skill whose instructions every run follows (docs: rutina iz posla urađenog jednom). */
+  readonly skill?: string;
+  /** A routine's Playbook (folder, brief, form); it must pin `skill`. */
+  readonly playbookId?: string;
+  /** The Playbook form's values, filled once when the routine was made -- nobody fills a form at 8 a.m. */
+  readonly params?: Readonly<Record<string, string>>;
+  /** What the owner approved: content hashes. A run whose skill or Playbook hashes differ does not start. */
+  readonly pin?: RoutinePin;
+  /** Failed runs in a row; at MAX_FAIL_STREAK the schedule pauses itself. */
+  readonly failStreak?: number;
+  /** Why it paused itself, when it did. */
+  readonly pausedReason?: 'failures' | 'changed';
+  /** The last RUNS_KEPT runs, oldest first. */
+  readonly runs?: readonly RunRecord[];
+  /** When set, each due tick first takes a snapshot of this source and wakes a model only on a change (schedule-watch.ts). */
+  readonly watch?: ScheduleWatch;
+  /** The last snapshot seen; absent until the first tick writes it without waking anyone. Persisted, so a restart neither loses nor fakes a change. */
+  readonly baseline?: WatchBaseline;
 }
+
+export type WatchKind = 'file' | 'url' | 'command';
+
+export interface ScheduleWatch {
+  readonly kind: WatchKind;
+  /** A file path (relative to the repo or absolute), an http(s) address, or a read-only command line. */
+  readonly target: string;
+}
+
+export interface WatchBaseline {
+  /** sha256 of the WHOLE snapshot: a change past the stored sample still counts. */
+  readonly hash: string;
+  /** The start of the snapshot, for the prompt of the next change. */
+  readonly sample: string;
+  readonly at: string;
+}
+
+export interface RoutinePin {
+  readonly skillSha: string;
+  readonly playbookSha?: string;
+}
+
+export interface RunRecord {
+  readonly at: string;
+  readonly sessionId: string;
+  readonly outcome: Outcome;
+  /** Started by the owner's Test (run now), not by the clock. */
+  readonly test?: true;
+}
+
+/** Over the cap: refused, never queued. */
+export class ScheduleLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ScheduleLimitError';
+  }
+}
+
+/** The owner's limits (2026-12-05): every run spends model usage nobody is watching. */
+export const MIN_INTERVAL_MS = 15 * 60_000;
+export const MAX_SCHEDULES = 20;
+export const MAX_FIRES_PER_HOUR = 30;
+export const MAX_FAIL_STREAK = 3;
+export const RUNS_KEPT = 20;
+const HOUR_MS = 3_600_000;
 
 /** Resuming a schedule whose cloud copy still runs. */
 export class MovedToCloudError extends Error {
@@ -248,9 +314,17 @@ export interface NewSchedule {
   readonly repo: string;
   readonly provider?: string;
   readonly createdBy: string;
+  readonly watch?: ScheduleWatch;
+  readonly skill?: string;
+  readonly playbookId?: string;
+  /** Set by the daemon from the Playbook form, never taken from a request as-is. */
+  readonly params?: Readonly<Record<string, string>>;
+  /** Set by the daemon from the files on disk, never taken from a request. */
+  readonly pin?: RoutinePin;
 }
 
 const MAX_NAME = 80;
+const MAX_WATCH_TARGET = 1000;
 const MAX_PROMPT = 4000;
 /** An `at` this far in the past is still accepted: "at <now>" typed a few seconds late means "now", and fires on the next tick. */
 const AT_PAST_GRACE_MS = 60_000;
@@ -272,6 +346,17 @@ export function validateNew(
   if (prompt === '') return { ok: false, error: 'a prompt is needed -- what should the session be told to do?' };
   if (prompt.length > MAX_PROMPT) return { ok: false, error: `prompt is too long (${MAX_PROMPT} max)` };
   if (repo === '') return { ok: false, error: 'a repo (working directory) is needed' };
+  if (redactSecretsOnly(prompt).redactedCount > 0) {
+    return { ok: false, error: 'the prompt carries a secret value; name it by reference (e.g. the env variable name), never the value' };
+  }
+  let skill: string | undefined;
+  if (typeof input.skill === 'string' && input.skill.trim() !== '') {
+    const v = validateSkillName(input.skill);
+    if (!v.ok) return { ok: false, error: v.error };
+    skill = v.name;
+  }
+  const playbookId = typeof input.playbookId === 'string' && input.playbookId.trim() !== '' ? input.playbookId.trim() : undefined;
+  if (playbookId !== undefined && skill === undefined) return { ok: false, error: 'a routine with a Playbook needs the skill that Playbook pins' };
   let parsed: Spec;
   try {
     parsed = parseSpec(spec, now);
@@ -291,11 +376,80 @@ export function validateNew(
       return { ok: false, error: `"${spec}" is in the past (${at.toISOString()}); a one-shot must be in the future` };
     }
   }
-  return { ok: true, value: { name, spec, prompt, repo, createdBy, ...(provider !== undefined ? { provider } : {}) } };
+  let watch: ScheduleWatch | undefined;
+  if (input.watch !== undefined && input.watch !== null) {
+    const w = input.watch as Partial<Record<keyof ScheduleWatch, unknown>>;
+    const kind = w.kind;
+    const target = typeof w.target === 'string' ? w.target.trim() : '';
+    if (kind !== 'file' && kind !== 'url' && kind !== 'command') return { ok: false, error: 'watch.kind must be "file", "url" or "command"' };
+    if (target === '') return { ok: false, error: 'watch.target is needed: the file, the address or the command to check' };
+    if (target.length > MAX_WATCH_TARGET) return { ok: false, error: `watch.target is too long (${MAX_WATCH_TARGET} max)` };
+    // A one-shot would only ever write its baseline and never compare anything.
+    if (parsed.kind === 'at' || parsed.kind === 'in') return { ok: false, error: 'a watch needs a repeating spec (cron or "every"), not a one-shot' };
+    if (parsed.kind === 'every' && parsed.ms < 2 * 60_000) return { ok: false, error: 'a watch checks at most every 2 minutes ("every 2m" or more)' };
+    const bad = watchTargetError({ kind, target });
+    if (bad !== null) return { ok: false, error: bad };
+    watch = { kind, target };
+  }
+  return {
+    ok: true,
+    value: {
+      name, spec, prompt, repo, createdBy,
+      ...(provider !== undefined ? { provider } : {}),
+      ...(skill !== undefined ? { skill } : {}),
+      ...(playbookId !== undefined ? { playbookId } : {}),
+      ...(watch !== undefined ? { watch } : {}),
+    },
+  };
+}
+
+/**
+ * Why this spec runs too often for the owner's 15-minute floor, or null.
+ * A cron line is checked over a year of its own minutes (the same scan
+ * nextRun does), so "0,5 8 * * *" or a crowd in one month is caught too.
+ */
+export function intervalError(spec: Spec, from: Date = new Date()): string | null {
+  const msg = `"${spec.raw}" runs more often than every ${MIN_INTERVAL_MS / 60_000} minutes; widen it`;
+  if (spec.kind === 'at' || spec.kind === 'in') return null;
+  if (spec.kind === 'every') return spec.ms < MIN_INTERVAL_MS ? msg : null;
+  const t = new Date(from.getTime());
+  t.setSeconds(0, 0);
+  let prev = -Infinity;
+  for (let i = 0; i < MAX_CRON_SEARCH_MINUTES; i++) {
+    if (
+      fieldMatches(spec.min, t.getMinutes()) &&
+      fieldMatches(spec.hour, t.getHours()) &&
+      fieldMatches(spec.dom, t.getDate()) &&
+      fieldMatches(spec.mon, t.getMonth() + 1) &&
+      fieldMatches(spec.dow, t.getDay())
+    ) {
+      if (t.getTime() - prev < MIN_INTERVAL_MS) return msg;
+      prev = t.getTime();
+    }
+    t.setTime(t.getTime() + 60_000);
+  }
+  return null;
+}
+
+/** Running again, or a throw that leaves it as it was. */
+function resumed(s: Schedule, now: Date): Schedule {
+  // Every path that resumes (the panel, the route, the model's tool) ends
+  // here, so this is where a moved schedule is kept from running twice.
+  if (s.cloudId !== undefined) throw new MovedToCloudError(s.name);
+  // Re-anchored from now, not left at whatever went stale while paused --
+  // otherwise a schedule paused for a week wakes up believing it missed a
+  // week of runs.
+  const spec = parseSpec(s.spec, now);
+  const tooOften = s.watch === undefined ? intervalError(spec, now) : null;
+  if (tooOften !== null) throw new ScheduleLimitError(tooOften);
+  const { pausedReason: _why, ...rest } = s;
+  return { ...rest, enabled: true, failStreak: 0, nextRunAt: nextRun(spec, now).toISOString() };
 }
 
 interface FileShape {
   readonly schedules: readonly Schedule[];
+  /** When runs started in the last hour (MAX_FIRES_PER_HOUR); on disk so a restart does not reset it. */
+  readonly fires?: readonly string[];
 }
 
 /**
@@ -353,11 +507,15 @@ export class Schedules {
   }
 
   private async readAll(): Promise<Schedule[]> {
+    return (await this.readShape()).schedules;
+  }
+
+  private async readShape(): Promise<{ schedules: Schedule[]; fires: string[] }> {
     let text: string;
     try {
       text = await readFile(this.file(), 'utf8');
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { schedules: [], fires: [] };
       throw new Error(`schedules.json unreadable: ${String(e)}`);
     }
     let parsed: unknown;
@@ -372,13 +530,15 @@ export class Schedules {
     if (shape === null || typeof shape !== 'object' || !Array.isArray(shape.schedules)) {
       throw new Error('schedules.json has no "schedules" array');
     }
-    return [...shape.schedules];
+    const fires = Array.isArray(shape.fires) ? shape.fires.filter((f): f is string => typeof f === 'string') : [];
+    return { schedules: [...shape.schedules], fires };
   }
 
-  private async writeAll(list: readonly Schedule[]): Promise<void> {
+  /** `fires` is passed every time: a write that dropped it would reset the hourly cap. */
+  private async writeAll(list: readonly Schedule[], fires: readonly string[]): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const tmp = join(this.dir, `schedules.json.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
-    const body: FileShape = { schedules: list };
+    const body: FileShape = { schedules: list, ...(fires.length > 0 ? { fires } : {}) };
     await writeFile(tmp, JSON.stringify(body, null, 2), 'utf8');
     await renameWithRetry(tmp, this.file());
   }
@@ -387,12 +547,20 @@ export class Schedules {
     return this.readAll();
   }
 
+  /** How many runs started in the hour before `now` (what claim() counts against MAX_FIRES_PER_HOUR). */
+  async firesInLastHour(now: Date = new Date()): Promise<number> {
+    return (await this.readShape()).fires.filter((f) => now.getTime() - new Date(f).getTime() < HOUR_MS).length;
+  }
+
   async get(id: string): Promise<Schedule | null> {
     return (await this.readAll()).find((s) => s.id === id) ?? null;
   }
 
   async add(input: NewSchedule, now: Date = new Date()): Promise<Schedule> {
     const spec = parseSpec(input.spec, now);
+    // A watch's check wakes no model unless the source changed; its own 2-minute floor is in validateNew.
+    const tooOften = input.watch === undefined ? intervalError(spec, now) : null;
+    if (tooOften !== null) throw new ScheduleLimitError(tooOften);
     const sched: Schedule = {
       id: randomUUID(),
       name: input.name,
@@ -400,37 +568,44 @@ export class Schedules {
       prompt: input.prompt,
       repo: input.repo,
       ...(input.provider !== undefined ? { provider: input.provider } : {}),
+      ...(input.watch !== undefined ? { watch: input.watch } : {}),
+      ...(input.skill !== undefined ? { skill: input.skill } : {}),
+      ...(input.playbookId !== undefined ? { playbookId: input.playbookId } : {}),
+      ...(input.params !== undefined ? { params: input.params } : {}),
+      ...(input.pin !== undefined ? { pin: input.pin } : {}),
       enabled: true,
       createdBy: input.createdBy,
       createdAt: now.toISOString(),
       nextRunAt: nextRun(spec, now).toISOString(),
     };
     return this.locked(async () => {
-      const list = await this.readAll();
+      const { schedules: list, fires } = await this.readShape();
+      if (list.length >= MAX_SCHEDULES) throw new ScheduleLimitError(`at most ${MAX_SCHEDULES} schedules; remove one first`);
       list.push(sched);
-      await this.writeAll(list);
+      await this.writeAll(list, fires);
       return sched;
     });
   }
 
   async remove(id: string): Promise<boolean> {
     return this.locked(async () => {
-      const list = await this.readAll();
+      const { schedules: list, fires } = await this.readShape();
       const next = list.filter((s) => s.id !== id);
       if (next.length === list.length) return false;
-      await this.writeAll(next);
+      await this.writeAll(next, fires);
       return true;
     });
   }
 
-  private async patch(id: string, fn: (s: Schedule) => Schedule): Promise<Schedule | null> {
+  /** `fn` may throw to refuse: nothing is written then. `fires` is the hourly list, changed in place. */
+  private async patch(id: string, fn: (s: Schedule, fires: string[]) => Schedule): Promise<Schedule | null> {
     return this.locked(async () => {
-      const list = await this.readAll();
+      const { schedules: list, fires } = await this.readShape();
       const i = list.findIndex((s) => s.id === id);
       if (i < 0) return null;
-      const updated = fn(list[i]!);
+      const updated = fn(list[i]!, fires);
       list[i] = updated;
-      await this.writeAll(list);
+      await this.writeAll(list, fires);
       return updated;
     });
   }
@@ -440,16 +615,17 @@ export class Schedules {
   }
 
   async resume(id: string, now: Date = new Date()): Promise<Schedule | null> {
-    return this.patch(id, (s) => {
-      // Every path that resumes (the panel, the route, the model's tool) ends
-      // here, so this is where a moved schedule is kept from running twice.
-      if (s.cloudId !== undefined) throw new MovedToCloudError(s.name);
-      // Re-anchored from now, not left at whatever went stale while paused --
-      // otherwise a schedule paused for a week wakes up believing it missed a
-      // week of runs.
-      const spec = parseSpec(s.spec, now);
-      return { ...s, enabled: true, nextRunAt: nextRun(spec, now).toISOString() };
-    });
+    return this.patch(id, (s) => resumed(s, now));
+  }
+
+  /** Paused by Senka itself (a changed skill/Playbook), with the reason the panel shows. */
+  async pauseFor(id: string, reason: 'failures' | 'changed'): Promise<Schedule | null> {
+    return this.patch(id, (s) => ({ ...s, enabled: false, pausedReason: reason }));
+  }
+
+  /** The owner approved the routine's current skill/Playbook: the new pin, and it runs again. */
+  async approve(id: string, pin: RoutinePin, now: Date = new Date()): Promise<Schedule | null> {
+    return this.patch(id, (s) => resumed({ ...s, pin }, now));
   }
 
   /**
@@ -480,9 +656,16 @@ export class Schedules {
    * called, so a daemon that dies mid-turn comes back with `nextRunAt`
    * already in the future (or the schedule already disabled) -- never
    * re-firing the same due tick twice.
+   *
+   * It also takes one of the hour's MAX_FIRES_PER_HOUR places (a Test run
+   * too: it does the same work). Throws ScheduleLimitError, writing nothing,
+   * when the hour is full.
    */
   async claim(id: string, now: Date = new Date()): Promise<Schedule | null> {
-    return this.patch(id, (s) => {
+    return this.patch(id, (s, fires) => {
+      const recent = fires.filter((f) => now.getTime() - new Date(f).getTime() < HOUR_MS);
+      if (recent.length >= MAX_FIRES_PER_HOUR) throw new ScheduleLimitError(`${MAX_FIRES_PER_HOUR} runs in the last hour already; this one did not start`);
+      fires.splice(0, fires.length, ...recent, now.toISOString());
       const spec = parseSpec(s.spec, now);
       const oneShot = spec.kind === 'at' || spec.kind === 'in';
       return {
@@ -516,9 +699,58 @@ export class Schedules {
     });
   }
 
-  /** Record what a fired run produced, once the turn has ended. */
-  async recordOutcome(id: string, sessionId: string, outcome: Outcome): Promise<Schedule | null> {
-    return this.patch(id, (s) => ({ ...s, lastSessionId: sessionId, lastOutcome: outcome }));
+  /**
+   * A watch tick that wakes nobody: move `nextRunAt` to the next slot, and
+   * write the first baseline or a failed check's reason. A failed check never
+   * touches `baseline` -- an unreachable address is not "the page changed".
+   */
+  async recordCheck(id: string, o: { baseline?: WatchBaseline; failed?: string }, now: Date = new Date()): Promise<Schedule | null> {
+    return this.patch(id, (s) => ({
+      ...s,
+      nextRunAt: nextRun(parseSpec(s.spec, now), now).toISOString(),
+      ...(o.baseline !== undefined ? { baseline: o.baseline } : {}),
+      ...(o.failed !== undefined ? { lastOutcome: { kind: 'skipped', why: `watch check failed: ${o.failed}` } satisfies Outcome } : {}),
+    }));
+  }
+
+  /**
+   * A change woke a model and its session is open: the new snapshot becomes
+   * the baseline, and the session is recorded at once so the busy check skips
+   * ticks while that turn still runs (recordOutcome comes only at its end).
+   */
+  async setBaseline(id: string, baseline: WatchBaseline, sessionId: string): Promise<Schedule | null> {
+    return this.patch(id, (s) => ({ ...s, baseline, lastSessionId: sessionId }));
+  }
+
+  /**
+   * Record what a fired run produced, once the turn has ended: the run list
+   * (last RUNS_KEPT) and the failure streak. The MAX_FAIL_STREAK-th failure in
+   * a row pauses the schedule; `justPaused` is true only on that transition,
+   * so the caller pushes it to the owner once, not on every later write.
+   */
+  async recordOutcome(
+    id: string,
+    sessionId: string,
+    outcome: Outcome,
+    opts: { readonly test?: boolean; readonly now?: Date } = {},
+  ): Promise<{ readonly schedule: Schedule; readonly justPaused: boolean } | null> {
+    let justPaused = false;
+    const schedule = await this.patch(id, (s) => {
+      const run: RunRecord = { at: (opts.now ?? new Date()).toISOString(), sessionId, outcome, ...(opts.test === true ? { test: true as const } : {}) };
+      const runs = [...(s.runs ?? []), run].slice(-RUNS_KEPT);
+      const failStreak = outcome.kind === 'failed' ? (s.failStreak ?? 0) + 1 : outcome.kind === 'done' ? 0 : (s.failStreak ?? 0);
+      const pause = s.enabled && failStreak >= MAX_FAIL_STREAK;
+      justPaused = pause;
+      return {
+        ...s,
+        lastSessionId: sessionId,
+        lastOutcome: outcome,
+        runs,
+        failStreak,
+        ...(pause ? { enabled: false, pausedReason: 'failures' as const } : {}),
+      };
+    });
+    return schedule === null ? null : { schedule, justPaused };
   }
 
   /**
@@ -577,7 +809,16 @@ export const SCHEDULE_TOOL: ScheduleToolDef = {
     '("0 8 * * *" = every day at 08:00, "0 9 * * 5" = every Friday at 09:00), "every <n>m" / "every <n>h", ' +
     '"at <ISO time>" (fires once), or "in <n>m" / "in <n>h" (fires once). prompt is exactly what the fired session ' +
     'will be told to do -- write it as a complete instruction, not a reminder to yourself. op "pause"/"resume"/' +
-    '"remove" need id (from list).',
+    '"remove" need id (from list). ' +
+    'Optional watch {kind, target} on add makes it fire only on a CHANGE: each due tick takes a snapshot of a file ' +
+    '(kind "file"), an http(s) page (kind "url") or the output of a read-only git/gh command (kind "command", e.g. ' +
+    '"git rev-parse origin/main"); the first tick only records it, and a later difference opens a new session whose ' +
+    'prompt carries the previous and the new snapshot. A watch runs on this PC only (never in the cloud). ' +
+    'A ROUTINE (repeating work that was done once and worked): first save the method ' +
+    'with create_skill, then op "add" with skill = that skill\'s name, and optionally playbookId (a Playbook that pins ' +
+    'that skill) and params (its form\'s values). Every run reads the skill first; a run whose skill or Playbook changed ' +
+    'after it was set up does not start until the owner approves the change. Limits: at least 15 minutes between runs (a watch checks every 2 or more), ' +
+    'at most 20 schedules, 30 runs an hour in all; 3 failed runs in a row pause it.',
   parameters: {
     type: 'object',
     properties: {
@@ -587,6 +828,18 @@ export const SCHEDULE_TOOL: ScheduleToolDef = {
       spec: { type: 'string', description: 'Cron line, "every Nm/h", "at <ISO time>", or "in Nm/h". Required for add.' },
       prompt: { type: 'string', description: 'The full instruction the fired session will receive. Required for add.' },
       provider: { type: 'string', description: 'Pin a specific worker; omit to let the router choose.' },
+      watch: {
+        type: 'object',
+        description: 'Fire only when this source changes (add only). Needs a repeating spec of 2 minutes or more.',
+        properties: {
+          kind: { type: 'string', enum: ['file', 'url', 'command'] },
+          target: { type: 'string', description: 'File path, http(s) address, or a read-only git/gh command line.' },
+        },
+        required: ['kind', 'target'],
+      },
+      skill: { type: 'string', description: 'A routine: the skill (kebab-case name) every run follows.' },
+      playbookId: { type: 'string', description: 'A routine: the Playbook id to open each run from; it must pin the skill.' },
+      params: { type: 'object', description: 'A routine: the Playbook form values, filled once here.' },
     },
     required: ['op'],
   },
@@ -594,9 +847,12 @@ export const SCHEDULE_TOOL: ScheduleToolDef = {
 
 /** One line per schedule, for the model's own view of what it has set up. */
 export function describeSchedule(s: Schedule): string {
-  const state = s.enabled ? 'enabled' : (s.lastOutcome !== undefined && parseOneShotSpecSafely(s.spec)) ? 'fired (one-shot)' : 'paused';
+  const paused = s.pausedReason === 'failures' ? `paused after ${MAX_FAIL_STREAK} failed runs` : s.pausedReason === 'changed' ? 'paused: skill or Playbook changed, waits for the owner\'s approval' : 'paused';
+  const state = s.enabled ? 'enabled' : (s.lastOutcome !== undefined && parseOneShotSpecSafely(s.spec)) ? 'fired (one-shot)' : paused;
+  const routine = s.skill === undefined ? '' : ` | skill: ${s.skill}${s.playbookId !== undefined ? `, playbook: ${s.playbookId}` : ''}`;
   const last = s.lastOutcome === undefined ? '' : ` | last: ${s.lastOutcome.kind} -- ${outcomeDetail(s.lastOutcome).slice(0, 80)}`;
-  return `${s.id} | "${s.name}" | ${s.spec} | ${state} | next: ${s.enabled ? s.nextRunAt : '-'}${last}`;
+  const watch = s.watch === undefined ? '' : ` | watches ${s.watch.kind} ${s.watch.target.slice(0, 60)}`;
+  return `${s.id} | "${s.name}" | ${s.spec}${watch} | ${state}${routine} | next: ${s.enabled ? s.nextRunAt : '-'}${last}`;
 }
 
 /** The words each outcome carries. Only 'done' was shown until 2026-09-29, so a failure listed as a bare "failed" with no reason. */
@@ -627,4 +883,13 @@ function parseOneShotSpecSafely(raw: string): boolean {
 export function listText(schedules: readonly Schedule[]): string {
   if (schedules.length === 0) return 'No schedules exist.';
   return schedules.map(describeSchedule).join('\n');
+}
+
+/** What a routine's run is told, ahead of its own prompt: follow the approved skill, and stop at an approval rather than go around it. */
+export function routinePrompt(skill: string, prompt: string): string {
+  return (
+    `This is a scheduled routine. Before any work, read the skill "${skill}" with the skill tool and follow it. ` +
+    'When a step needs the owner\'s approval, stop and say so; never route around it.\n\n' +
+    prompt
+  );
 }

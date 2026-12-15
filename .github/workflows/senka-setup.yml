@@ -1,0 +1,84 @@
+# Senka Setup for Windows (.exe) and macOS (.dmg), built from installer/.
+#
+# Runs in the PUBLIC copy (senka-app) after a ship it publishes, and by hand
+# (Run workflow). No signing secrets: the Mac app gets an ad-hoc signature only
+# (no Apple account), the Windows exe none. The files go to the public release
+# "setup", so colleagues download them without a GitHub account.
+name: Senka Setup
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'installer/**'
+      - 'Senka-Setup.cmd'
+      - 'Senka-Setup.command'
+      - 'web/senka.png'
+      - 'app/make-icon.mjs'
+      - '.github/workflows/senka-setup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    # The private repository pushes main too; build there only when asked.
+    if: github.repository == 'Disturbed-Innovations-Group/senka-app' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+        working-directory: installer
+      - run: npm run build:mac
+        working-directory: installer
+      - name: Ad-hoc sign, check, pack
+        working-directory: installer/dist
+        run: |
+          app="$(ls -d mac*/'Senka Setup.app' | head -1)"
+          # Unsigned arm64 apps are reported "damaged"; ad-hoc makes it the bypassable warning.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo -archs "$app/Contents/MacOS/Senka Setup"
+          spctl --assess --type execute -vv "$app" || echo "Gatekeeper rejects it as expected (not notarized)"
+          mkdir pack && cp -R "$app" pack/
+          hdiutil create -volname 'Senka Setup' -srcfolder pack -ov -format UDZO Senka-Setup.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Senka-Setup-mac
+          path: installer/dist/Senka-Setup.dmg
+      - name: Publish on the "setup" release
+        if: github.repository == 'Disturbed-Innovations-Group/senka-app'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view setup >/dev/null 2>&1 || gh release create setup --title 'Senka Setup' --notes 'Senka Setup for Windows and macOS. Download, double-click, follow the window.' || gh release view setup >/dev/null
+          gh release upload setup installer/dist/Senka-Setup.dmg --clobber
+
+  windows:
+    if: github.repository == 'Disturbed-Innovations-Group/senka-app' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+        working-directory: installer
+      - run: npm run build:win
+        working-directory: installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Senka-Setup-windows
+          path: installer/dist/Senka-Setup.exe
+      - name: Publish on the "setup" release
+        if: github.repository == 'Disturbed-Innovations-Group/senka-app'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view setup >/dev/null 2>&1 || gh release create setup --title 'Senka Setup' --notes 'Senka Setup for Windows and macOS. Download, double-click, follow the window.' || gh release view setup >/dev/null
+          gh release upload setup installer/dist/Senka-Setup.exe --clobber

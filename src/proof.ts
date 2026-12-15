@@ -26,7 +26,9 @@
 import { spawn } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
+import { rmSync } from 'node:fs';
 import { killTree, workerEnv } from './proc.ts';
+import { limitWork, newWaitFile } from './proof-wait.ts';
 import { belowNormalNote, lowerIfBackground } from './worker-priority.ts';
 
 export type ProofResult =
@@ -38,12 +40,12 @@ export type ProofResult =
       /** Not run: a full proof seen in this turn already proves this tree (proof-reuse.ts). */
       readonly reused?: true;
     }
-  | { readonly kind: 'fail'; readonly command: string; readonly exitCode: number; readonly output: string; readonly ms: number }
+  | { readonly kind: 'fail'; readonly command: string; readonly exitCode: number; readonly output: string; readonly ms: number; /** Cut by this gate's own timeout. */ readonly timedOut?: true }
   | { readonly kind: 'unavailable'; readonly why: string };
 
 export interface ProofOptions {
   readonly workDir: string;
-  /** Milliseconds before the run is abandoned. A hung suite must not hang the turn. */
+  /** Milliseconds of work before the run is abandoned; waiting its turn in the computer's line does not count. */
   readonly timeoutMs?: number;
   /** Extra environment for the proof (e.g. CI=1 so vitest never writes snapshots). */
   readonly env?: Readonly<Record<string, string>>;
@@ -208,15 +210,22 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
 
   const display = `${found.cmd} ${found.args.join(' ')}`;
   const started = Date.now();
+  // The caller's own file when it counts the waiting too (a merge job).
+  const given = opts.env?.['PROOF_WAIT_FILE'];
+  const waitFile = given ?? newWaitFile();
 
-  return new Promise<ProofResult>((resolve) => {
+  return new Promise<ProofResult>((settle) => {
+    const resolve = (r: ProofResult): void => {
+      if (given === undefined) rmSync(waitFile, { force: true });
+      settle(r);
+    };
     let child;
     try {
       child = spawn(found.cmd, [...found.args], {
         cwd: opts.workDir,
         // Without the daemon's own switches: a proof that inherited
         // SENKA_REAL_CLI ran the real-CLI tests and failed on a spent quota.
-        env: { ...workerEnv(proofBudgetEnv(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)), ...(opts.env ?? {}) },
+        env: { ...workerEnv(proofBudgetEnv(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)), ...(opts.env ?? {}), PROOF_WAIT_FILE: waitFile },
         windowsHide: true,
         ...(found.shell === true ? { shell: true } : {}),
         // The proof must not inherit a TTY it might wait on.
@@ -249,10 +258,11 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
     child.stderr.on('data', take);
 
     let timedOut = false;
-    const end = (why: string): void => {
+    let cancelLimit = (): void => undefined;
+    const end = (why: string, byClock = false): void => {
       if (timedOut) return;
       timedOut = true;
-      clearTimeout(timer);
+      cancelLimit();
       // The TREE, not the child: child.kill() ended only powershell.exe and
       // left npm and node --test running, still loading the machine the next
       // proof in line was about to use (supervisor finding, 2026-10-03). The
@@ -272,15 +282,16 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
             exitCode: -1,
             output: `${output}\n\n${why}; ${kill}`,
             ms: Date.now() - started,
+            ...(byClock ? { timedOut: true as const } : {}),
           });
         });
     };
-    const timer = setTimeout(() => end(`TIMED OUT after ${opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms${belowNormalNote()}`), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    cancelLimit = limitWork(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, waitFile, () => end(`TIMED OUT after ${opts.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms${belowNormalNote()}`, true));
     if (opts.signal?.aborted === true) end('STOPPED before it ran');
     else opts.signal?.addEventListener('abort', () => end('STOPPED by the person'), { once: true });
 
     child.on('error', (e) => {
-      clearTimeout(timer);
+      cancelLimit();
       // Could not even start: reported as unavailable rather than failed. "The
       // proof runner is missing" and "the code is broken" are different facts
       // and must not read the same.
@@ -288,7 +299,7 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
     });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      cancelLimit();
       // Our own kill closed it: the timeout's verdict, with its kill outcome, stands.
       if (timedOut) return;
       const ms = Date.now() - started;
@@ -302,6 +313,13 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
   });
 }
 
+/** The failures proof.ps1 lists under its PROOF FAIL line; none when it printed no such line. */
+function listedFailures(output: string): readonly string[] {
+  const lines = output.split(/\r?\n/);
+  const summary = lines.findLastIndex((line) => line.trim() === 'PROOF FAIL');
+  return summary === -1 ? [] : lines.slice(summary + 1).filter((line) => /^\s*- /.test(line)).map((line) => line.trim());
+}
+
 /**
  * A FAIL whose every listed failure is proof.ps1's "no room in this computer's
  * check budget": nothing ran, so it says nothing about the code (session
@@ -309,11 +327,22 @@ export async function runProof(opts: ProofOptions): Promise<ProofResult> {
  */
 export function proofFoundNoRoom(r: ProofResult): boolean {
   if (r.kind !== 'fail') return false;
-  const lines = r.output.split(/\r?\n/);
-  const summary = lines.findLastIndex((line) => line.trim() === 'PROOF FAIL');
-  if (summary === -1) return false;
-  const failures = lines.slice(summary + 1).filter((line) => /^\s*- /.test(line));
-  return failures.length > 0 && failures.every((line) => line.trimStart().startsWith("- no room in this computer's check budget within the wait"));
+  const failures = listedFailures(r.output);
+  if (failures.length > 0) return failures.every((line) => line.startsWith("- no room in this computer's check budget within the wait"));
+  // Killed before its summary (2026-12-14, exit 4294967295): the FAIL lines it got to print decide.
+  const said = r.output.split(/\r?\n/).filter((line) => /^FAIL\s/.test(line));
+  return said.length > 0 && said.every((line) => line.startsWith('FAIL  no room in the check budget'));
+}
+
+/**
+ * A FAIL that is only a clock running out -- this gate's, or proof.ps1's own on a stage:
+ * the checks were cut before a verdict (session f7d0e798, 2026-12-13: 285 test files beside
+ * other sessions' suites, cut at 40 min and reported as "The last proof FAILED").
+ */
+export function proofUnfinished(r: ProofResult): boolean {
+  if (r.kind !== 'fail') return false;
+  const failures = listedFailures(r.output);
+  return failures.length > 0 ? failures.every((line) => /^- npm run \S+ did not finish in \d+ s\b/.test(line)) : r.timedOut === true;
 }
 
 /**
@@ -334,6 +363,14 @@ export function proofMessage(r: ProofResult): string {
         return [
           "PROOF DID NOT RUN: no room in this computer's check budget -- other checks hold it.",
           'This says nothing about your code: change nothing for it. Call done again with the same report and the proof is tried again.',
+          '',
+          r.output.trim(),
+        ].join('\n');
+      }
+      if (proofUnfinished(r)) {
+        return [
+          'PROOF DID NOT FINISH: it was cut at its time limit before it gave a verdict, so your code is neither proven nor failed.',
+          'Read the output below: if it names a test your change broke or hangs, fix that. Otherwise the computer was too busy: change nothing and call done again with the same report.',
           '',
           r.output.trim(),
         ].join('\n');

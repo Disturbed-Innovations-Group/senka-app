@@ -37,8 +37,8 @@ $lib = Join-Path $PSScriptRoot 'check-budget.ps1'
 if (-not (Test-Path -LiteralPath $lib)) { Write-Host "check-run: $lib is missing -- cannot run inside the check budget"; exit 2 }
 . $lib
 $ticket = Enter-CheckBudget -Threads $Threads -What $What
-if ($null -eq $ticket -and $script:CheckBudgetOutcome -eq 'timeout') {
-    Write-Host 'check-run: no room in this computer''s check budget within the wait -- nothing ran. Try again when the checks ahead end.'
+if ($null -eq $ticket -and $script:CheckBudgetOutcome -in @('timeout', 'error')) {
+    Write-Host "check-run: no room in this computer's check budget -- $script:CheckBudgetWhy. Nothing ran; try again when the checks ahead end."
     exit 75
 }
 $code = 1

@@ -25,5 +25,7 @@ src/proof-flaky-rerun.test.ts
 src/proof-reuse-loop.test.ts
 src/proof-reuse.test.ts
 src/review-gate-merge.test.ts
+src/strip-meta.test.ts
 src/todo-real-file.test.ts
 src/vault-notes.test.ts
+src/connector-vault.test.ts

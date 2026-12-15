@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 // @ts-expect-error -- a plain .mjs script, no type declarations
-import { decodeList, encodeList, estimate, judgeRemote, learn, normalizeFiles, parseArgs, pickWorker, planShare, readConfig, remoteScript, runOnServer, serverPlaces, threadsFor } from '../scripts/check.mjs';
+import { decodeList, encodeList, estimate, judgeRemote, learn, normalizeFiles, noteWorker, offerPart, parseArgs, pickWorker, pickWorkers, planShare, readConfig, remoteScript, runOnServer, serverPlaces, threadsFor } from '../scripts/check.mjs';
 
 const here = join(import.meta.dirname, '..');
 const SIZES = [{ name: 'small', maxFiles: 15, threads: 2 }, { name: 'medium', maxFiles: 110, threads: 4 }, { name: 'large', threads: 8 }];
@@ -181,6 +181,35 @@ test('the second PC first, then the server, then the Linux box; a turned-off one
   assert.equal(pickWorker({ workers: [box, server, pc] }), pc);
   assert.equal(pickWorker({ workers: [box, server, { ...pc, enabled: false }] }), server);
   assert.equal(pickWorker({ workers: [box, { ...server, enabled: false }, { ...pc, enabled: false }] }), box);
+});
+
+test('a computer that refuses its part is recorded and the next one is asked; this computer only after all of them', async () => {
+  const pc = { id: 'nSECOND', label: 'Second', ssh: 'korisnik@100.64.0.20', enabled: true, roles: ['checks'] };
+  const server = { id: 'server:ovh-heavy', kind: 'server', label: 'Server', ssh: 'ovh-heavy', enabled: true, roles: ['session-checks'] };
+  const workers = pickWorkers({ workers: [server, pc] });
+  assert.deepEqual(workers, [pc, server]);
+  const dir = await mkdtemp(join(tmpdir(), 'senka-offer-'));
+  try {
+    const note = (w: object, r: object) => noteWorker(w, r, 12, { SENKA_CHECK_DIR: dir });
+    const broken = { ok: false as const, why: 'the worker stopped at "receive": bundle rejected' };
+    const took = await offerPart(workers, async (w: unknown) => (w === pc ? broken : { ok: true, ms: 5, lines: [], exit: 0 }), note, Date.now() + 600_000);
+    assert.equal(took.ok, true);
+    assert.equal(took.worker, server);
+    const none = await offerPart(workers, async (w: unknown) => { if (w === pc) throw new Error('boom'); return { ok: false, why: 'busy with another job for 60 s' }; }, note, Date.now() + 600_000);
+    assert.equal(none.ok, false);
+    assert.match(none.why, /Second: the client failed: boom; Server: busy/);
+    // Out of time: nobody is asked, and that is not held against them.
+    assert.equal((await offerPart(workers, async () => assert.fail('asked without time'), () => assert.fail('noted'), Date.now() + 30_000)).ok, false);
+    const lines = (await readFile(join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.deepEqual(lines.map((l) => [l['kind'], l['worker'], l['ok'], l['busy']]), [
+      ['worker', 'nSECOND', false, false],
+      ['worker', 'server:ovh-heavy', true, undefined],
+      ['worker', 'nSECOND', false, false],
+      ['worker', 'server:ovh-heavy', false, true],
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('the server: 2 places, each with its own half of the 50% on its own processors', () => {

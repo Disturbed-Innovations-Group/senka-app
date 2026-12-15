@@ -29,6 +29,7 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { limitWork, mergeWaitFile, waitedMs } from './proof-wait.ts';
 
 export type JobState =
   | 'queued'
@@ -225,8 +226,8 @@ export interface MergeDeps {
 
 /** What mq.ps1 said about a merge it refused because the merged code is red. */
 export interface RedIntegration {
-  /** code = the merged code fails; transient = the machine; infra = could not even set up. */
-  readonly kind: 'code' | 'transient' | 'infra';
+  /** code = the merged code fails; transient = the machine; no-room = no place in the line of checks, nothing ran; infra = could not even set up. */
+  readonly kind: 'code' | 'transient' | 'no-room' | 'infra';
   /** Which check was red, as mq named it ('' when it did not say). */
   readonly phase: 'proof' | 'build' | 'provision' | '';
   /** Failed test files mq named (`| palo: a, b`), when it could. */
@@ -243,6 +244,8 @@ export interface RedIntegration {
  * whole output, which also carries commit subjects and lock lines.
  *   transient : mq marked it "(transient", a proof hang, or a build that died of
  *               an access violation (0xC0000005 -- mq's own words: the machine)
+ *   no-room   : mq marked it "(no room)" -- an hour first in the line of checks and
+ *               nobody freed the room; not retried, the owner hears who holds it
  *   infra     : provision (an install that could not run), or nothing readable
  *   code      : a red proof or build, fresh or a cached verdict on the same inputs
  */
@@ -261,9 +264,13 @@ export function readRed(output: string): RedIntegration {
   const base = { phase, files, detail, log };
   if (at < 0) return { kind: 'infra', ...base };
   if (phase === 'provision') return { kind: 'infra', ...base };
+  if (/\(no room\)/i.test(detail)) return { kind: 'no-room', ...base };
   if (/\(transient|proof visi|0xC0000005|access violation/i.test(detail)) return { kind: 'transient', ...base };
   return { kind: 'code', ...base };
 }
+
+/** How the reason of a merge that got no place in the line of checks starts (the daemon tells the owner's phone by it). */
+export const NO_ROOM_STOP = 'the checks got no room on this computer';
 
 /** Fix rounds on a red merge before the owner is asked; attempt numbers sit apart from conflict ones. */
 export const MAX_RED_FIXES = 2;
@@ -699,19 +706,18 @@ export class MergeQueue {
     // it checks this before every step with an effect (a model round, a proof,
     // a commit, mq.ps1), so a job published as failed can never land later.
     const stop = new AbortController();
+    // Waiting its turn among the checks is not time the merge took (owner, 2026-12-14).
+    const waitFile = mergeWaitFile(id);
     const startClock =
       this.deps.deadlineTimer ??
-      ((ms: number, onTrip: () => void) => {
-        const t = setTimeout(onTrip, ms);
-        return () => clearTimeout(t);
-      });
+      ((ms: number, onTrip: () => void) => limitWork(ms, waitFile, onTrip));
     // A restart resumes a durable job, not its budget: startedAt survives
     // recover(), so subtract the time already spent before giving it the rest.
     // Otherwise each daemon restart grants another full deadline and one stuck
     // merge can hold every later merge and Ship it job indefinitely.
     const startedAt = this.jobs.get(id)?.startedAt;
     const startedMs = startedAt === undefined ? Number.NaN : Date.parse(startedAt);
-    const elapsedMs = Number.isFinite(startedMs) ? Math.max(0, this.deps.now().getTime() - startedMs) : 0;
+    const elapsedMs = Number.isFinite(startedMs) ? Math.max(0, this.deps.now().getTime() - startedMs - waitedMs(waitFile)) : 0;
     const remainingMs = Math.max(0, this.deadlineMs - elapsedMs);
     const deadline = new Promise<'late'>((res) => (cancelDeadline = startClock(remainingMs, () => res('late'))));
     try {
@@ -1170,7 +1176,7 @@ export class MergeQueue {
             await toAuthor(job, `the merged code fails its ${red.phase || 'checks'}${named}; ${tried}. mq: ${what}`);
             return;
           }
-          const why = red.kind === 'transient' ? `the checks hit a machine hiccup ${MAX_TRANSIENT_RETRIES + 1} times` : red.phase === 'provision' ? 'the dependencies could not be installed' : 'mq could not check the merged code';
+          const why = red.kind === 'no-room' ? `${NO_ROOM_STOP}, so nothing was checked and nothing is known to be wrong with the code; the line went on without this merge -- try it again when the room is free` : red.kind === 'transient' ? `the checks hit a machine hiccup ${MAX_TRANSIENT_RETRIES + 1} times` : red.phase === 'provision' ? 'the dependencies could not be installed' : 'mq could not check the merged code';
           await end(job, 'failed', { reason: `${why}. mq: ${what}` });
           return;
         }
@@ -1272,18 +1278,26 @@ const REPEAT_WINDOW_MS = 7 * 24 * 60 * 60_000;
  * "done" (a landing); a stop -- failed or needs-owner -- never rings, Senka
  * retries it and the two-hour fuse speaks if it still did not deliver
  * (deletion approvals ring on their own path). The same stop in two sessions
- * opens its permanent fix with no click, once per job.
+ * opens its permanent fix with no click, once per job. One stop does ring: no
+ * room for the checks means something holds the computer, and only the owner
+ * can end it (2026-12-14).
  */
 export function reactToMergeJob(
   jobs: readonly MergeJob[],
   job: MergeJob,
   o: { readonly fresh: boolean; readonly permanentFixes: boolean; readonly seen: Set<string> },
-  act: { readonly ringLanded: (job: MergeJob) => void; readonly openFix: (job: MergeJob, twin: MergeJob) => void },
+  act: { readonly ringLanded: (job: MergeJob) => void; readonly ringNoRoom: (job: MergeJob) => void; readonly openFix: (job: MergeJob, twin: MergeJob) => void },
 ): void {
   if (!o.fresh) return;
   if (job.state === 'merged' && !o.seen.has(`landed-${job.id}`)) {
     o.seen.add(`landed-${job.id}`);
     act.ringLanded(job);
+  }
+  if (job.state === 'failed' && job.reason?.startsWith(NO_ROOM_STOP) === true) {
+    // Not a fault to fix in code, however often it repeats.
+    if (!o.seen.has(`room-${job.id}`)) act.ringNoRoom(job);
+    o.seen.add(`room-${job.id}`);
+    return;
   }
   const twin = o.permanentFixes ? repeatedStop(jobs, job) : null;
   if (twin !== null && !o.seen.has(`pf-${job.id}`)) {

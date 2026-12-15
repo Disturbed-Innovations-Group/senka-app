@@ -16,7 +16,7 @@
  */
 
 import { CloudError } from './cloud.ts';
-import { withLightbox } from './page-lightbox.ts';
+import { LIGHTBOX, withLightbox } from './page-lightbox.ts';
 
 /** The part of Cloud this module uses (a fake in the tests). */
 export interface OnlineCloud {
@@ -63,11 +63,26 @@ const SYNC_TIMEOUT_MS = 40_000;
  * online copy. JSON-encoded with `<` escaped, so the data cannot close the
  * script element.
  */
-export function onlineClient(data: Readonly<Record<string, unknown>>): string {
+export function onlineClient(data: Readonly<Record<string, unknown>>, modelPage?: { id: string; quota: string }, parentOrigin?: string): string {
   const snap = JSON.stringify(data).replace(/</g, '\\u003c');
+  const metadata = modelPage === undefined ? '' : `\n  var modelPage = ${JSON.stringify(modelPage)};`;
+  const ask = parentOrigin === undefined ? `function () { return Promise.reject(new Error('Open this page in the Senka app to use its model.')); }` : `function (input) {
+      if (parent === window || !input || typeof input.text !== 'string') return Promise.reject(new Error('Open this page in the Senka app.'));
+      return new Promise(function (resolve, reject) {
+        var channel = new MessageChannel();
+        var timeout = setTimeout(function () { channel.port1.close(); reject(new Error('Senka did not answer.')); }, 40000);
+        channel.port1.onmessage = function (event) {
+          clearTimeout(timeout);
+          channel.port1.close();
+          if (event.data && typeof event.data.text === 'string') resolve(event.data.text);
+          else reject(new Error(event.data && event.data.error || 'Model request refused.'));
+        };
+        parent.postMessage({ kind: 'senka.page.ask-model.v1', id: modelPage.id, text: input.text }, ${JSON.stringify(parentOrigin)}, [channel.port2]);
+      });
+    }`;
   return `<script>
 (function () {
-  var data = ${snap};
+  var data = ${snap};${metadata}
   var ro = function () { return Promise.reject(new Error('This is the online copy of the page: its shared data is read-only here. Open the Senka link to change it.')); };
   window.senkaPage = {
     id: null,
@@ -75,6 +90,7 @@ export function onlineClient(data: Readonly<Record<string, unknown>>): string {
     get: function () { return Promise.resolve(data); },
     set: ro,
     merge: ro,
+    askModel: ${ask},
     onChange: function (cb) { try { cb(data); } catch (e) { console.error('senkaPage.onChange', e); } }
   };
 })();
@@ -82,8 +98,8 @@ export function onlineClient(data: Readonly<Record<string, unknown>>): string {
 }
 
 /** The page as it goes online: the read-only client first in <head>, the image viewer at the end of <body>. */
-export function onlineHtml(html: string, data: Readonly<Record<string, unknown>>): string {
-  const script = onlineClient(data);
+export function onlineHtml(html: string, data: Readonly<Record<string, unknown>>, modelPage?: { id: string; quota: string }, parentOrigin?: string): string {
+  const script = onlineClient(data, modelPage, parentOrigin);
   const withScript = ((): string => {
     const head = /<head(\s[^>]*)?>/i.exec(html);
     if (head !== null) return html.slice(0, head.index + head[0].length) + script + html.slice(head.index + head[0].length);
@@ -94,11 +110,32 @@ export function onlineHtml(html: string, data: Readonly<Record<string, unknown>>
   return withLightbox(withScript);
 }
 
+function unpackSnapshot(html: string): { readonly html: string; readonly data: Record<string, unknown>; readonly modelPage?: { id: string; quota: string } } {
+  const anchor = /<head(\s[^>]*)?>/i.exec(html) ?? /<html(\s[^>]*)?>/i.exec(html);
+  const start = anchor === null ? 0 : anchor.index + anchor[0].length;
+  const marker = '<script>\n(function () {\n  var data = ';
+  const end = html.indexOf(';\n', start + marker.length);
+  if (!html.startsWith(marker, start) || end === -1) throw new OnlineError('This page does not have a readable Senka snapshot.', 422);
+  const data: unknown = JSON.parse(html.slice(start + marker.length, end));
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new OnlineError('The page snapshot has invalid data.', 422);
+  const snapshot = data as Record<string, unknown>;
+  const markerMatch = /^  var modelPage = \{"id":"([a-z0-9][a-z0-9-]{0,63})","quota":"([a-f0-9]{64})"\};\n/.exec(html.slice(end + 2));
+  const modelPage = markerMatch === null ? undefined : { id: markerMatch[1]!, quota: markerMatch[2]! };
+  const current = onlineClient(snapshot, modelPage);
+  const previous = current.replace(/  askModel: [^\n]+\n/, '');
+  const injected = html.startsWith(current, start) ? current : previous;
+  if (!html.startsWith(injected, start)) throw new OnlineError('This page uses an unsupported Senka snapshot.', 422);
+  const content = html.slice(0, start) + html.slice(start + injected.length);
+  return { html: content.replace(LIGHTBOX, ''), data: snapshot, ...(modelPage === undefined ? {} : { modelPage }) };
+}
+
 export class OnlinePages {
   private readonly cloud: OnlineCloud;
+  private readonly fetchPage: typeof fetch;
 
-  constructor(cloud: OnlineCloud) {
+  constructor(cloud: OnlineCloud, fetchPage: typeof fetch = fetch) {
     this.cloud = cloud;
+    this.fetchPage = fetchPage;
   }
 
   /** The team pages go to, or the reason there is none. */
@@ -128,6 +165,13 @@ export class OnlinePages {
     }
   }
 
+  /** An older gateway would take a conversation link as an ordinary page: no end date, listed to the whole team. */
+  async requireChatShare(): Promise<void> {
+    if ((await this.status())['chatShare'] !== true) {
+      throw new OnlineError('the team web host does not support public conversation links yet (the pages gateway needs an update)', 503);
+    }
+  }
+
   async publish(input: {
     readonly title: string;
     readonly html: string;
@@ -135,7 +179,11 @@ export class OnlinePages {
     readonly model?: string;
     readonly byName?: string;
     readonly localId?: string;
+    /** A public conversation link: opaque slug, never cached, may end by itself. */
+    readonly kind?: 'chat-share';
+    readonly expiresAt?: string | null;
   }): Promise<OnlinePublished> {
+    if (input.kind !== undefined) await this.requireChatShare();
     const r = await this.call<Record<string, unknown>>(
       'publish',
       {
@@ -145,6 +193,7 @@ export class OnlinePages {
         model: input.model ?? '',
         byName: input.byName ?? '',
         localId: input.localId ?? '',
+        ...(input.kind !== undefined ? { kind: input.kind, expiresAt: input.expiresAt ?? null } : {}),
       },
       PUBLISH_TIMEOUT_MS,
     );
@@ -164,6 +213,49 @@ export class OnlinePages {
     const r = await this.call<Record<string, unknown>>('list', {});
     if (!Array.isArray(r?.['pages'])) throw new OnlineError('the pages gateway answered without a list', 502);
     return r['pages'] as Record<string, unknown>[];
+  }
+
+  /** A live team page read back from its own address: the HTML and data under our client, and the model mark when its version has one. */
+  async liveSource(slug: string) {
+    const page = (await this.list()).find((item) => item['slug'] === slug);
+    if (page === undefined || typeof page['title'] !== 'string' || typeof page['url'] !== 'string' || page['live'] === false) {
+      throw new OnlineError('There is no live page with that name on this team.', 404);
+    }
+    const url = URL.parse(page['url']);
+    if (url?.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.pathname !== `/p/${slug}/`) {
+      throw new OnlineError('The team page address is invalid.', 502);
+    }
+    try {
+      const response = await this.fetchPage(url, { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+      if (!response.ok || response.body === null) throw new OnlineError('The team page could not be downloaded.', 502);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      const parts: string[] = [];
+      let bytes = 0;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > 3 * 1024 * 1024) throw new OnlineError('The team page is too large to open with its model.', 413);
+          parts.push(decoder.decode(value, { stream: true }));
+        }
+        parts.push(decoder.decode());
+      } finally {
+        await reader.cancel();
+      }
+      const unpacked = unpackSnapshot(parts.join(''));
+      return {
+        title: page['title'], html: unpacked.html, data: unpacked.data,
+        ...(typeof page['version'] === 'number' && typeof page['local_id'] === 'string' && page['local_id'] === unpacked.modelPage?.id
+          ? { model: { page: page['local_id'], quota: unpacked.modelPage.quota, version: page['version'] } } : {}),
+      };
+    } catch (error) {
+      if (error instanceof OnlineError) throw error;
+      console.error('Team page snapshot could not be read:', slug, (error as Error).name);
+      const timeout = (error as Error).name === 'TimeoutError';
+      throw new OnlineError(timeout ? 'The team page download timed out.' : 'The team page snapshot could not be read.', timeout ? 504 : 502);
+    }
   }
 
   async unpublish(slug: string): Promise<{ readonly offline: boolean; readonly deployError?: string }> {

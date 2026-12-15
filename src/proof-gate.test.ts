@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentLoop, type LoopEvent } from './agent-loop.ts';
@@ -94,8 +94,17 @@ test('a step-capped turn whose last proof found no room in the check budget does
   // 2026-11-28: the done gate waited 19 min for check threads, ran nothing, and the
   // exhausted report told the owner and the next worker "The last proof FAILED".
   const noRoom = "check-budget: no room for 8 thread(s) after 1137 s\nFAIL  no room in the check budget (nothing ran on this computer)\nOK    markdown sanity\n\nPROOF FAIL\n  - no room in this computer's check budget within the wait -- other checks hold it. Nothing ran on this computer, so this says nothing about the code; call done again when they end";
+  // One done, then other steps: the step a proof without a verdict hands back is spent, and the cap ends the turn.
+  const doneThenList = (): Provider => {
+    let n = 0;
+    return {
+      id: 'lister',
+      capabilities: ['shell', 'write'],
+      send: async (): Promise<Turn> => (n++ === 0 ? done('I finished the work') : { text: '', toolCalls: [{ id: `l${n}`, name: 'list', input: { path: '.' } }], stop: 'tools' }),
+    };
+  };
   const run = async (prints: string) => runAgentLoop({
-    provider: alwaysDone(),
+    provider: doneThenList(),
     ctx: { workDir: await repoWithProof(1, prints), scope: [] },
     system: 's',
     task: 'do it',
@@ -107,6 +116,11 @@ test('a step-capped turn whose last proof found no room in the check budget does
   assert.equal(idle.status, 'exhausted');
   assert.doesNotMatch(idle.report, /proof FAILED/);
   assert.match(idle.report, /last proof could not run: no room in this computer's check budget/);
+
+  const cut = await run(UNFINISHED);
+  assert.equal(cut.status, 'exhausted');
+  assert.match(cut.report, /last proof did not finish in time/);
+  assert.doesNotMatch(cut.report, /proof FAILED/);
 
   const real = await run(`${noRoom}\n  - typecheck failed`);
   assert.match(real.report, /The last proof FAILED\./, 'a real failure beside it is still a failure');
@@ -136,6 +150,69 @@ test('a done gate proof that found no room is not "fix this" and the unchanged d
   assert.doesNotMatch(out.report, /same thing/);
   assert.match(out.report, /could not run 3 times in a row: no room in this computer's check budget/);
   assert.ok(told.length > 0 && told.every((t) => /^PROOF DID NOT RUN/.test(t) && !/Fix this/.test(t)), told.join('\n---\n'));
+});
+
+/** What scripts/proof.ps1 prints when a stage is cut by its own clock. */
+const UNFINISHED = 'FAIL  npm run test (no end after 2260 s; process tree killed)\n\nPROOF FAIL\n  - npm run test did not finish in 2260 s -- process tree killed; the proof lock is released (a hung test, or SENKA_PROOF_STAGE_SEC / SENKA_PROOF_TYPECHECK_SEC too low)';
+
+/** A repository whose proof prints `first` and exits 1 on its first run, and passes after that. */
+async function repoProvenSecondTime(first: string): Promise<string> {
+  const dir = await repoWithProof(0);
+  await writeFile(
+    join(dir, 'probe.js'),
+    `const fs = require('node:fs');\nif (fs.existsSync('ran')) process.exit(0);\nfs.writeFileSync('ran', '');\nconsole.log(${JSON.stringify(first)});\nprocess.exit(1);\n`,
+    'utf8',
+  );
+  return dir;
+}
+
+test('a done on the LAST step whose proof was cut before a verdict does not end the turn as "larger than estimated" (session f7d0e798)', async () => {
+  // 2026-12-13: the change was written and its tests green; the done gate's proof ran
+  // 2311 s beside other sessions' suites and was cut at 40 min. That `done` was step 60 of 60.
+  const run = async (dir: string) => runAgentLoop({
+    provider: alwaysDone(),
+    ctx: { workDir: dir, scope: [] },
+    system: 's',
+    task: 'do it',
+    proveBeforeDone: true,
+    stepBudget: { limit: 1, used: 0 },
+  });
+
+  const retried = await run(await repoProvenSecondTime(UNFINISHED));
+  assert.equal(retried.status, 'done', retried.report);
+  assert.equal(retried.proof?.kind, 'pass');
+
+  const never = await run(await repoWithProof(1, UNFINISHED));
+  assert.equal(never.status, 'failed', 'endless retries still end');
+  assert.match(never.report, /did not finish 3 times in a row/);
+  assert.doesNotMatch(never.report, /larger than estimated|proof FAILED/);
+
+  const red = await run(await repoProvenSecondTime(`${UNFINISHED}\n  - npm run typecheck exited 2`));
+  assert.equal(red.status, 'exhausted', 'a real failure beside it is charged as before');
+  assert.match(red.report, /The last proof FAILED\./);
+});
+
+test('a proof that found no room and was killed before its summary is still "did not run", not "fix this"', async () => {
+  // 2026-12-14: proof.ps1 ended with exit 4294967295 after "FAIL  no room", with no PROOF FAIL list.
+  const killed = 'check-budget: no room for 4 thread(s) after 30 s (0 other check(s) ahead in line).\nFAIL  no room in the check budget (nothing ran on this computer)\nOK    markdown sanity -- 108 file(s), no mojibake, fences balanced';
+  const told = async (prints: string) => proofMessage(await runProof({ workDir: await repoWithProof(1, prints) }));
+  assert.match(await told(killed), /^PROOF DID NOT RUN/);
+  assert.match(await told(`${killed}\nFAIL  conflict markers`), /^PROOF FAILED/, 'a real failure beside it is still a failure');
+
+  const ps1 = await readFile(new URL('../scripts/proof.ps1', import.meta.url), 'utf8');
+  assert.ok(ps1.includes("Say 'FAIL  no room in the check budget (nothing ran on this computer)'"), 'proof.ps1 no-room line');
+});
+
+test("the gate's own timeout is told as no verdict, in the words proof.ps1 and the gate use", async () => {
+  const dir = await repoWithProof(0);
+  await writeFile(join(dir, 'probe.js'), 'setTimeout(() => {}, 60000);\n', 'utf8');
+  const cut = proofMessage(await runProof({ workDir: dir, timeoutMs: 1500 }));
+  assert.match(cut, /^PROOF DID NOT FINISH/);
+  assert.match(cut, /TIMED OUT after 1500ms/, 'the output still travels back');
+  assert.doesNotMatch(cut, /PROOF FAILED/);
+
+  const ps1 = await readFile(new URL('../scripts/proof.ps1', import.meta.url), 'utf8');
+  assert.ok(ps1.includes('$failures.Add("npm run $name did not finish in $stageSec s -- '), 'proof.ps1 stage timeout line');
 });
 
 test('a model that repeats the SAME failing proof is not left running', async () => {

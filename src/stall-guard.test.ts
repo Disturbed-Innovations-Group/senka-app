@@ -536,6 +536,18 @@ test('failure shapes drop the lines every failure carries, and keep error codes 
   assert.equal(failureShape('src/a.ts(12,3): error TS2322: nope'), failureShape('src/a.ts(40,1): error TS2322: nope'));
 });
 
+test('through the loop: two different commands killed at their limit do not end the run; the same kind twice does', { skip: noBash }, async () => {
+  const ctx = { ...(await repo()), bashTimeoutMs: 4_000 };
+  const run = async (second: string) =>
+    await runAgentLoop({ ...base, ctx, provider: scripted([call('bash', { command: 'date; sleep 30' }), call('bash', { command: second }), done]) });
+  const other = await run('date; tail -f /dev/null');
+  assert.equal(other.status, 'done', other.report);
+  assert.equal(other.messages.filter((m) => m.role === 'tool' && m.content.startsWith('ERROR: timed out after 4000 ms')).length, 2, 'both really hit the limit');
+  const same = await run('date; sleep 31');
+  assert.equal(same.status, 'failed');
+  assert.match(same.report, /ran into their time limit 2 times/);
+});
+
 test('a run whose shell edits cannot be measured is nudged but never ended', () => {
   const g = new StallGuard(0);
   g.onUnmeasured();

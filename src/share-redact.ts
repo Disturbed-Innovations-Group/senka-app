@@ -253,6 +253,154 @@ function capDeep(v: unknown, max: number): unknown {
   return v;
 }
 
+// ---------------------------------------------------------------- public link
+
+/*
+ * A public link is read by ANYONE who has it, so it carries less than a share
+ * to a teammate (owner, 2026-12-04): what the person wrote, what the model
+ * answered and its plan. An allow-list built from scratch -- every record that
+ * leaves is a new object holding only the fields named here.
+ *
+ * The model's answer is read from the turn's `done` outcome, not from the
+ * streamed `assistant` records: those are the narration between tool calls,
+ * and a `done` answer is stored nowhere else.
+ */
+
+/** Turns the daemon starts by itself: their instruction is not the person's message. */
+const SYSTEM_AUTHORS: ReadonlySet<string> = new Set(['supervisor', 'auto-commit', 'merge queue', 'model', 'subtasks']);
+const SYSTEM_TEXT = /^(?:\[Senka, background watch\]|\[Merge queue returned|All \d+ subtasks of this task have finished|Senka restarted to load new code)/;
+const COMMIT_TEXT = /^Commit the work on this branch\. Stage each file by name/;
+/** Outcomes written by Senka itself (delivery notes, the reviewer, errors), never the model's answer. */
+const SENKA_OUTCOMES: ReadonlySet<string> = new Set(['-', 'merge', 'supervisor', 'owner', 'auto-commit', 'consensus', 'fanout', 'scatter']);
+
+// Every quantifier is bounded or runs over one character class: no backtracking blow-up.
+const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}{2,24}/gu;
+const QUOTED_EMAIL = /"[^"\n@]{1,64}"@(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}{2,24}/gu;
+const ANY_URL = /\b[a-z][a-z0-9+.-]{1,20}:\/\/(?:\[[0-9a-f:.]{2,45}\])?[^\s<>"'`()[\]]*/gi;
+const LOCAL_BARE = /(?<![\w./-])(?:localhost|127\.0\.0\.1)(?::\d{1,5})?(?:\/[^\s<>"'`()[\]]*)?/gi;
+/** `/p/<id>?t=…` and `/dl/…?s=…`: the address itself is the key to a page or a file. */
+const SENKA_PATH = /(?<![\w./:])\/(?:p|dl)\/[^\s<>"'`()[\]]+/g;
+/** `/c/<slug>/`: a public conversation link's address (pages-gateway CHAT_SLUG), with or without its host. */
+const CHAT_PATH = /(?:[\w.-]{1,253})?\/c\/[a-z2-7]{26}(?![\w-])\/?/g;
+const KEY_PARAM = /([?&](?:t|s|sig|signature|token|key|code|auth)=)(?!\[)[^\s&"'<>)\]]+/gi;
+const MD_LINK = /(!?)\[([^[\]\n]{0,500})\]\(\s*([^()\s]{1,2000})(?:\s+"[^"\n]{0,500}")?\s*\)/g;
+const PRIVATE_HOST = /^(?:localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.|\[)|\.(?:local|localhost|internal|lan|ts\.net)$/i;
+const GONE = '[link]';
+
+/** A public web address without its query; anything private, local or carrying a Senka key is gone. */
+function publicUrl(raw: string, tally: { n: number }): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    tally.n++;
+    return GONE;
+  }
+  if (!/^https?:$/.test(u.protocol) || !u.hostname.includes('.') || PRIVATE_HOST.test(u.hostname) || /^\/(?:p|dl|c)\//.test(u.pathname)) {
+    tally.n++;
+    return GONE;
+  }
+  if (u.search === '' && u.username === '' && u.password === '' && u.hash === '') return raw;
+  if (u.search !== '' || u.username !== '' || u.password !== '') tally.n++;
+  return `${u.origin}${u.pathname}`;
+}
+
+function publicText(s: string, tally: { n: number }): string {
+  return s
+    .replace(/[ \t]*<!--\s*senka:[\s\S]*?-->/g, '')
+    .replace(MD_LINK, (whole, bang: string, label: string, url: string) => {
+      // `handlers[name](arg)` in code is not a link.
+      if (!/[./:]/.test(url)) return whole;
+      if (bang !== '' || !/^https?:\/\//i.test(url)) return (tally.n++, label);
+      const safe = publicUrl(url, tally);
+      return safe === GONE ? label : `[${label}](${safe})`;
+    })
+    .replace(ANY_URL, (m) => publicUrl(m, tally))
+    .replace(LOCAL_BARE, () => (tally.n++, GONE))
+    .replace(SENKA_PATH, () => (tally.n++, GONE))
+    .replace(CHAT_PATH, () => (tally.n++, GONE))
+    .replace(KEY_PARAM, (_m, head: string) => (tally.n++, `${head}${R}`))
+    .replace(QUOTED_EMAIL, () => (tally.n++, '[email]'))
+    .replace(EMAIL, () => (tally.n++, '[email]'))
+    .trim();
+}
+
+/** What the person typed. A Copilot turn's `text` is the worker's whole brief (web/app.js shownText). */
+function typed(r: Extract<Record_, { t: 'user' }>): string {
+  if (typeof r.shown === 'string') return r.shown;
+  const stateAt = r.text.indexOf('\nCurrent generator state (JSON):\n');
+  const msgAt = stateAt < 0 ? -1 : r.text.indexOf('\n\nMessage:\n', stateAt);
+  return msgAt < 0 ? r.text : r.text.slice(msgAt + '\n\nMessage:\n'.length);
+}
+
+export interface PublicRedaction {
+  /** Only `user`, `assistant` and `plan` records, ready to render. */
+  readonly records: Record_[];
+  readonly redactedCount: number;
+}
+
+/**
+ * The public snapshot of a session's records (rewinds and picks already
+ * applied). `untilAt` is the `at` of a user message: the snapshot ends with
+ * that message's turn. Null when no such message exists -- never "so share
+ * everything".
+ */
+export function redactForPublicLink(records: readonly Record_[], opts: { readonly untilAt?: string } = {}): PublicRedaction | null {
+  const tally = { n: 0 };
+  const dropped = new Set(records.flatMap((r) => (r.t === 'dropped' ? [...r.ats] : [])));
+  const out: Record_[] = [];
+  let steps: Extract<Record_, { t: 'plan' }> | null = null;
+  let answer: Extract<Record_, { t: 'outcome' }> | null = null;
+  let delivery = false;
+  let found = false;
+  const say = (at: string, text: string | undefined): void => {
+    const clean = publicText(text ?? '', tally);
+    if (clean !== '') out.push({ t: 'assistant', at, provider: '', text: clean });
+  };
+  const endTurn = (): void => {
+    if (!delivery) {
+      if (steps !== null) {
+        out.push({ t: 'plan', at: steps.at, provider: '', steps: steps.steps.map((s) => ({ id: '', text: publicText(s.text, tally), state: s.state })) });
+      }
+      if (answer !== null) {
+        say(answer.at, answer.report);
+        say(answer.at, answer.plan);
+      }
+    }
+    steps = null;
+    answer = null;
+  };
+  for (const r of records) {
+    if (r.t === 'user') {
+      if (dropped.has(r.at)) continue;
+      const commit = r.by === 'auto-commit' || COMMIT_TEXT.test(r.text);
+      const system = commit || (r.by !== undefined && SYSTEM_AUTHORS.has(r.by)) || SYSTEM_TEXT.test(r.text);
+      if (found && !system && r.midTurn !== true) break;
+      if (r.midTurn !== true) {
+        endTurn();
+        delivery = commit || r.by === 'merge queue';
+      }
+      if (r.at === opts.untilAt) found = true;
+      if (!system) {
+        const text = publicText(typed(r), tally);
+        if (text !== '') out.push({ t: 'user', at: r.at, text });
+      }
+    } else if (r.t === 'flush') {
+      endTurn();
+      delivery = false;
+    } else if (r.t === 'plan') {
+      steps = r;
+    } else if (r.t === 'outcome' && r.status === 'done' && !SENKA_OUTCOMES.has(r.provider)) {
+      answer = r;
+    }
+  }
+  endTurn();
+  if (opts.untilAt !== undefined && !found) return null;
+  // The same secret, path and size passes as a share to a teammate.
+  const shared = redactForShare(out);
+  return { records: shared.records, redactedCount: tally.n + shared.redactedCount };
+}
+
 export function redactForShare(records: readonly Record_[]): ShareRedaction {
   const tally = { n: 0 };
   const out: Record_[] = [];

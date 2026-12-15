@@ -10,7 +10,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TIMEOUT_HINT, promptRefusal } from './no-prompt.ts';
-import { StallGuard } from './stall-guard.ts';
+import { StallGuard, commandKind } from './stall-guard.ts';
 import { execute } from './tools.ts';
 import { findBash } from './shell.ts';
 import { runAgentLoop, STOPPED_FOR_MESSAGE, NOT_RUN_FOR_MESSAGE } from './agent-loop.ts';
@@ -58,6 +58,40 @@ test('3: the same timeout twice ends the run; a bg_wait timeout does not', () =>
   const h = new StallGuard(0);
   for (let i = 0; i < 3; i++) h.onResult(false, 'ERROR: x: timed out after 60 s without /ready/; still running');
   assert.equal(h.tick(1).fail, undefined);
+});
+
+test('3a: two different commands at their limit, both opening with `date`, are not one stuck command (session ba919010)', () => {
+  // Ended 2026-12-14 on a machine at 100% CPU: two healthy look-ups, 76 min and 26 finished
+  // commands apart, were one "failure" only because each had printed the date.
+  const hung = (at: string): string => `ERROR: timed out after 600000 ms; process tree killed\n14 Dec 2026 ${at}\n\nhint`;
+  const find = "date; S=/c/senka/state; for j in $(find $S/merges -maxdepth 1 -name '*.json' -mmin -120); do echo \"$j\"; done";
+  const ls = 'date; cd /c/senka/state/bg; for f in $(ls -t bg-*.log | head -10); do timeout 5 head -1 $f; done';
+  const g = new StallGuard(0);
+  g.onResult(false, hung('16:25:04'), find);
+  assert.equal(g.tick(1).fail, undefined);
+  g.onResult(false, hung('17:41:11'), ls);
+  assert.equal(g.tick(2).fail, undefined, 'a different command is not the same one again');
+  // The same kind of command again still ends the run at two ...
+  g.onResult(false, hung('17:52:00'), 'date; ls -t /c/senka/state/bg | head -3');
+  assert.match(g.tick(3).fail ?? '', /ran into their time limit/);
+  // ... and different ones do not go on for ever.
+  const h = new StallGuard(0);
+  for (const [i, cmd] of [find, ls, 'date; cat x'].entries()) {
+    h.onResult(false, hung(`16:0${i}:00`), cmd);
+    assert.equal(h.tick(i).fail, undefined);
+  }
+  h.onResult(false, hung('16:09:00'), 'date; git status');
+  assert.match(h.tick(4).fail ?? '', /ran into their time limit 4 times/);
+});
+
+test('3a: the measured stuck pairs are still one kind of command', () => {
+  // b73b4511: two whole-tree greps; dd26a8f9: one probe, the second time through another redirect.
+  assert.equal(commandKind('grep -ri "leja" /c/repos/fable/ 2>/dev/null | head -20; ls /c/repos/fable/'), 'grep');
+  assert.equal(commandKind('grep -ri "leja" /c/repos/stvorio-wt/ --include="*.ts" | grep -v node_modules'), 'grep');
+  assert.equal(commandKind('cd /c/wt && PROBE_TASK=fix powershell -NoProfile -Command "& x.ps1" > /tmp/a.log 2>&1; grep x /tmp/a.log'), 'powershell');
+  assert.equal(commandKind('A="b c"; h=$(git rev-parse HEAD)'), 'git');
+  assert.equal(commandKind('timeout -k 5 90 /usr/bin/psql.exe -c x'), 'psql');
+  assert.equal(commandKind('for s in a b; do echo "== $s"; ls -la x; done'), 'ls');
 });
 
 test('3b: bash refuses run_in_background at once and names bg_start; a timeout names bg_start too', { skip: noBash }, async () => {

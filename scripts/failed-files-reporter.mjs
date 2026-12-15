@@ -22,7 +22,8 @@ export default async function* failedFiles(source) {
   let fail = 0;
   for await (const event of source) {
     if (event.type === 'test:pass') pass++;
-    if (event.type === 'test:fail') {
+    // A failing `todo` test leaves node's own run green: not a failure here either.
+    if (event.type === 'test:fail' && (event.data?.todo === undefined || event.data.todo === false)) {
       fail++;
       files.add(event.data?.file || '?');
     }

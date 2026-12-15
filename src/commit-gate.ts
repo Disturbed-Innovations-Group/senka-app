@@ -75,7 +75,9 @@ export function asCommit(command: string): string {
   return 'git commit -m "continue"';
 }
 
-const TIMEOUT_MS = 30_000;
+// A hang, not a slow start: on a busy computer the hook alone outlasted 30 s
+// (twice on 2026-12-12), and a timeout here lets the commit through UNPROVEN.
+const TIMEOUT_MS = 120_000;
 
 /**
  * Ask the canonical hook about one shell command.

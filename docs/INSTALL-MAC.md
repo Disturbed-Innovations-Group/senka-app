@@ -10,11 +10,27 @@ stvari — sve ostalo (tim, ključevi, beleške, ažuriranje) radi isto.
 
 ## Pre početka (radi owner, jednom po kolegi)
 
-Isto kao za Windows: dodaj kolegin GitHub nalog u repo (uloga **Read**), on
-prihvati poziv iz mejla, i pošalji mu pozivni kod za tim. Umesto
-`Senka-Setup.cmd` pošalji mu **`Senka-Setup.command`** iz korena repoa.
+GitHub nalog kolegi ne treba. Pošalji mu pozivni kod za tim i link za
+**`Senka-Setup.dmg`**:
+<https://github.com/Disturbed-Innovations-Group/senka-app/releases/download/setup/Senka-Setup.dmg>
+(pravi ga GitHub-ov Mac računar posle svakog `ship it`-a, workflow
+`.github/workflows/senka-setup.yml`). Rezerva je **`Senka-Setup.command`** iz
+korena repoa.
 
-## Instalacija
+## Instalacija sa `Senka-Setup.dmg`
+
+1. Otvori `Senka-Setup.dmg` i dupli klik na **Senka Setup**.
+2. Aplikacija nije potpisana Apple nalogom (samo „ad-hoc"), pa Mac prvi put kaže
+   da ne može da proveri programera. Klikni **Done** (ne *Move to Trash*), otvori
+   **System Settings → Privacy & Security**, skroluj do poruke o „Senka Setup" →
+   **Open Anyway** → potvrdi lozinkom. Ovo je jednom po preuzetom fajlu.
+   (Starije verzije macOS-a: desni klik na Senka Setup → **Open** → **Open**.)
+3. Ako Mac ipak kaže da je aplikacija **„damaged"**, u Terminalu:
+   `xattr -dr com.apple.quarantine "/Volumes/Senka Setup/Senka Setup.app"`, pa
+   ponovo dupli klik.
+4. Prozor „Senka Setup" prikazuje korake ispod (isti kao `Senka-Setup.command`).
+
+## Instalacija sa `Senka-Setup.command`
 
 Fajl stigao preko Slack-a ili mejla macOS često neće da otvori duplim klikom
 (preuzet fajl gubi dozvolu da se pokrene). Zato je najsigurnije ovako:
@@ -28,7 +44,6 @@ Fajl stigao preko Slack-a ili mejla macOS često neće da otvori duplim klikom
 | Korak | Šta vidiš |
 |---|---|
 | Git | ako ga nema, Mac otvori prozor „command line developer tools" → **Install**, sačekaj, pa ponovo korak 2 |
-| GitHub prijava | otvori se browser; prepiši kod koji piše u Terminalu i potvrdi |
 | Node.js 24 | skida se sa nodejs.org u tvoj home folder (bez administratorske lozinke) |
 | Senka | `~/senka` (git klon) |
 | Claude CLI i Codex CLI | instaliraju se ako ih nema |

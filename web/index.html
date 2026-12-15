@@ -108,7 +108,7 @@ let token = (() => {
  * to the token being sent back in a chat message, in the clear. A screen that
  * takes the value locally removes the reason to move it around at all.
  */
-function askForToken(reason) {
+function askForToken(reason, ownerSettings = false) {
   const root = document.getElementById('root');
   root.innerHTML = `
     <div class="fo-gate">
@@ -121,7 +121,7 @@ function askForToken(reason) {
         <button id="fo-tok-go" type="button">Connect</button>
         <p class="fo-gate-hint">
           It is stored in this browser only, and never appears in the address bar.
-          On the machine running the daemon you do not need one.
+          ${ownerSettings ? 'Use the token of this Senka’s owner.' : 'On the machine running the daemon you do not need one.'}
         </p>
       </div>
     </div>`;
@@ -180,6 +180,7 @@ if (probe === null) {
     // file into a webview where a remote ES import is refused, so an import
     // there would work in the browser and blank the panel.
     settings: { load, save, applyAppearance, open: openSettings },
+    requestAccessToken: () => askForToken('Enter the owner access token to manage Memory.', true),
   async api(path, init) {
     const opts = { ...init };
     // A raw body (audio) must not be JSON-encoded or given a JSON content type.
@@ -253,6 +254,10 @@ if (probe === null) {
   import('/voice.js')
     .then((m) => m.mount(document.getElementById('root'), { token }))
     .catch((e) => console.warn('voice: not set up', e));
+  // Meeting recording (web/meeting.js): transcript + summary, beside voice.
+  import('/meeting.js')
+    .then((m) => m.mount(document.getElementById('root'), { token }))
+    .catch((e) => console.warn('meeting: not set up', e));
   // Background processes (web/procs.js): owner only, same rule as push.
   import('/procs.js')
     .then((m) => m.setupProcs(token))

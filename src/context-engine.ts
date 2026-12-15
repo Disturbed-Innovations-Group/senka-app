@@ -6,7 +6,7 @@
 import { stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve, basename, dirname } from 'node:path';
-import { load as loadKnowledge, isContentSkip, knowledgeSignature, loadProjectRules, loadVaultProject, buildContext, loadSkills, type Doc, type KnowledgeSet, type ContextPack, type PlaybookPins } from './knowledge.ts';
+import { load as loadKnowledge, isContentSkip, knowledgeSignature, loadProjectRules, loadVaultProject, buildContext, loadSkills, readKnowledgeFiles, type Doc, type KnowledgeSet, type ContextPack, type PlaybookPins, DEFAULT_CONTEXT_BUDGET } from './knowledge.ts';
 import { ROOM_KIT_DIR, isRoomSkillName, roomModelCards, roomOf, roomRules, roomSkillsFor } from './copilot-room.ts';
 import { cachedSkillIndex, type SkillIndex } from './skills.ts';
 import { repoRoot, checkoutTop } from './worktree.ts';
@@ -29,6 +29,7 @@ function withRunFacts(brief: string | undefined, snap: ContextInput['snap']): st
 import { typedRepos } from './recent-repos.ts';
 import type { ContextOptions, ContextInput, ContextResult } from './context-service.ts';
 import { copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
+import { readProjectKnowledge, resolveKnowledgeProject, selectProjectKnowledge, type KnowledgeExcerpt } from './project-knowledge.ts';
 
 function normPath(p: string): string {
   const r = resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
@@ -70,9 +71,10 @@ export class ContextEngine {
     this.playbooks = new Playbooks(opts.stateRoot);
   }
 
-  invalidate(memoryDir: string): void {
+  invalidate(memoryDir?: string): void {
     this.revision++;
-    this.knowledgeByMemory.delete(memoryDir);
+    if (memoryDir === undefined) this.knowledgeByMemory.clear();
+    else this.knowledgeByMemory.delete(memoryDir);
   }
 
   async prepare(input: ContextInput): Promise<ContextResult> {
@@ -206,7 +208,31 @@ export class ContextEngine {
             skills: turnKnowledge.skills.map((s) => ({ name: s.name || basename(dirname(s.path)), body: s.body })),
           };
 
-    return { system, context, skillIndex, ...(recallSet === undefined ? {} : { recallSet }), ...(skillError === undefined ? {} : { skillError }) };
+    let projectExcerpts: readonly KnowledgeExcerpt[] = [];
+    let projectKnowledgeWarning: string | undefined;
+    if (input.projectKnowledge === true) {
+      const reference = await withDeadlineAbort((signal) => withChildSignal(signal, async () => {
+        const scope = await resolveKnowledgeProject(this.opts.stateRoot, snap.movedTo?.dir ?? snap.workDir);
+        if (scope === null) return [];
+        const data = await readProjectKnowledge(this.opts.stateRoot, scope);
+        return selectProjectKnowledge(data, text, DEFAULT_CONTEXT_BUDGET - Buffer.byteLength(system) - 2);
+      }), PREP_DEADLINE_MS.projectRules).then((r) => {
+        if (r.ok) return r.value;
+        projectKnowledgeWarning = 'PROJECT KNOWLEDGE NOT LOADED: its files did not answer in time.';
+        return [];
+      }, () => {
+        projectKnowledgeWarning = 'PROJECT KNOWLEDGE NOT LOADED: its files could not be opened.';
+        return [];
+      });
+      projectExcerpts = reference;
+    }
+    return {
+      system, context, skillIndex,
+      ...(recallSet === undefined ? {} : { recallSet }),
+      ...(skillError === undefined ? {} : { skillError }),
+      ...(projectExcerpts.length === 0 ? {} : { projectExcerpts }),
+      ...(projectKnowledgeWarning === undefined ? {} : { projectKnowledgeWarning }),
+    };
   }
 
   private async repoMapInTime(dir: string, request: string): Promise<{ text: string; skipped?: KnowledgeSet['skipped'] }> {
@@ -348,6 +374,7 @@ export class ContextEngine {
     const brief = withRunFacts(live ? renderBrief(live.brief, snap.playbookParams) : snap.playbookBrief, snap);
     const skills = live?.skills ?? snap.playbookSkills;
     const memories = live?.memories ?? snap.playbookMemories;
+    const knowledge = live !== null && live.knowledgeFiles.length > 0 ? await readKnowledgeFiles(live.knowledgeFiles, here) : [];
     const repos = await this.knownRepos().catch((e: unknown) => {
       console.error(`known repositories not listed for the Playbook context: ${String(e)}`);
       return [] as string[];
@@ -360,6 +387,7 @@ export class ContextEngine {
       ...(brief === undefined || brief === '' ? {} : { brief }),
       ...(skills === undefined ? {} : { skills }),
       ...(memories === undefined ? {} : { memories }),
+      ...(knowledge.length === 0 ? {} : { knowledge }),
     };
   }
 

@@ -2,7 +2,7 @@
 # may use, and who holds it. Dot-source it, then:
 #
 #     $b = Enter-CheckBudget -Threads 4 -What 'fast proof, 80 files'
-#     if ($null -eq $b -and $script:CheckBudgetOutcome -eq 'timeout') { <no room: do not run> }
+#     if ($null -eq $b -and $script:CheckBudgetOutcome -in @('timeout', 'error')) { <no place: do not run> }
 #     try { <typecheck, tests> } finally { $used = Exit-CheckBudget $b }
 #
 # WHY (2026-11-20): two "slots" limited HOW MANY checks ran, not how much of
@@ -20,25 +20,32 @@
 #     mutex), so two big checks cannot each hold half and wait for the other.
 #     shortcut: Local\ is one Windows sign-in -- a second one (another user, a
 #     remote desktop session) has a budget of its own; Global\ when that exists.
-#   * Waiting is first come, first served, with a ticket file per waiter. A
-#     smaller check may pass a bigger one while there is room for it, but
-#     nobody passes a merge, or a check that has waited starveSec.
+#   * Waiting is one line, strictly in order (owner, 2026-12-14): merges first,
+#     in the order they came, then everything else in the order it came. Nobody
+#     passes anyone ahead -- not even a small check that would fit right now --
+#     so while a merge waits, nothing behind it starts. Running checks are
+#     never interrupted. A ticket file per waiter keeps the place.
+#   * A waiter keeps its place as long as it lives. Only the FIRST in line has
+#     a clock (firstInLineMaxSec, one hour): no room by then means a stuck
+#     holder, so it leaves, naming who holds the room, and the line goes on.
+#   * Waiting is not working: the waited seconds are written to the file
+#     PROOF_WAIT_FILE names, and whoever limits the check adds them to its limit.
 #   * The holder is put under a HARD CPU cap of exactly its share (a Windows
 #     job object, inherited by every process it starts) and told its thread
 #     count (SENKA_CHECK_THREADS), so it runs that many tests at once instead
 #     of being throttled: an estimate that is wrong makes the check slower,
 #     never the computer.
 #
-# A check that says how big it is (scripts/proof.ps1) never runs without its
-# threads: no room in time is a red, said as that. Enter-TestSlot, the older
-# name every other proof on this machine calls, takes the WHOLE budget (its
-# size is unknown) and keeps its old contract: after the wait it runs anyway,
-# recorded as over-budget. It gets no cap of its own -- those callers cap
-# themselves (heavy-cap.ps1), and a second, tighter job around a suite that
-# runs six files at once starved it (2026-10-09: 70 min instead of 19).
+# NOTHING runs without a place: no room is said as that (scripts/proof.ps1: a
+# red that ran nothing). Enter-TestSlot, the older name every other proof on
+# this machine calls, takes the WHOLE budget (its size is unknown); its callers
+# never looked at "no place", so there it ends the process with exit 75. It
+# gets no cap of its own -- those callers cap themselves (heavy-cap.ps1), and a
+# second, tighter job around a suite that runs six files at once starved it
+# (2026-10-09: 70 min instead of 19).
 #
 # Every take and release is appended to events.jsonl in the budget folder.
-# Errors inside fail open, loudly: a broken budget must not block every proof.
+# An error inside is "no place" too, loudly: a broken line must not let everyone through.
 # ASCII only: Windows PowerShell 5.1 reads .ps1 as ANSI.
 
 $CheckBudgetLibDir = $PSScriptRoot
@@ -253,10 +260,32 @@ public static class SenkaCheckJob {
     }
 }
 
+# Who holds threads right now, from the notes the holders keep. A note whose
+# process is gone -- or whose pid now belongs to a process started later
+# (Windows reuses them) -- is a leftover and is removed.
+function Get-CheckHolders([string]$HoldDir) {
+    $out = @()
+    foreach ($f in @(Get-ChildItem -LiteralPath $HoldDir -File -Filter '*.json' -ErrorAction SilentlyContinue)) {
+        try { $h = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json } catch { continue }   # being written right now
+        $p = Get-Process -Id ([int]$h.pid) -ErrorAction SilentlyContinue
+        $born = $null
+        if ($null -ne $p) { try { $born = $p.StartTime.ToUniversalTime() } catch { } }   # not ours to ask: taken as the holder
+        $since = [DateTime]::MaxValue
+        # PowerShell 7's ConvertFrom-Json already made it a date.
+        if ($h.since -is [DateTime]) { $since = $h.since.ToUniversalTime() }
+        elseif (-not [DateTime]::TryParse([string]$h.since, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$since)) { $since = [DateTime]::MaxValue }
+        if ($null -eq $p -or ($null -ne $born -and $born -gt $since)) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue; continue }
+        $out += "$($h.threads) by pid $($h.pid)$(if ($h.what) { " ($($h.what))" })"
+    }
+    return , $out
+}
+
 function Enter-CheckBudget([int]$Threads = 0, [switch]$Merge, [int]$MaxWaitSec = 0, [string]$What = '', [int]$Percent = 0, [switch]$NoCap) {
-    # Why the call returned: 'acquired' | 'timeout' (no room in time) |
-    # 'skipped' (inside a holder or a test, or a merge with no time to wait) | 'error'.
+    # Why the call returned: 'acquired' | 'skipped' (inside a holder or a test:
+    # run) | 'timeout' (no room) | 'error' (the line itself failed) -- the last
+    # two mean: do not run. $script:CheckBudgetWhy says it in words.
     $script:CheckBudgetOutcome = 'skipped'
+    $script:CheckBudgetWhy = ''
     # A check started BY a check that already holds its threads (the suite's
     # tests run proof.ps1 on fixture repos) is part of that check: waiting for
     # more would block the outer one on itself (2026-10-06). Same for a proof
@@ -278,24 +307,28 @@ function Enter-CheckBudget([int]$Threads = 0, [switch]$Merge, [int]$MaxWaitSec =
         $budget = Get-CheckBudget $Percent $cfg
         $total = [int]$budget.Threads
         $need = if ($Threads -le 0 -or $Threads -gt $total) { $total } else { $Threads }
-        if ($MaxWaitSec -le 0) { $MaxWaitSec = Get-CheckSettingInt $cfg 'maxWaitSec' 1800 'SENKA_CHECK_WAIT_SEC' }
-        $starveSec = Get-CheckSettingInt $cfg 'starveSec' 120
+        # 0 = no limit on the whole wait; only the first in line has a clock.
+        if ($MaxWaitSec -le 0) { $MaxWaitSec = Get-CheckSettingInt $null '' 0 'SENKA_CHECK_WAIT_SEC' }
+        $headSec = Get-CheckSettingInt $cfg 'firstInLineMaxSec' 3600 'SENKA_CHECK_HEAD_SEC'
+        # Whoever limits this check adds the seconds in this file to its limit.
+        $waitFile = [Environment]::GetEnvironmentVariable('PROOF_WAIT_FILE')
+        $waitBase = 0
+        if ($waitFile -and (Test-Path -LiteralPath $waitFile)) { $null = [int]::TryParse([IO.File]::ReadAllText($waitFile).Trim(), [ref]$waitBase) }
         # A caller that will be killed (the merge queue) says when, in
-        # PROOF_DEADLINE_UTC: never wait into the time the suite itself needs.
+        # PROOF_DEADLINE_UTC. One that does not count the waiting apart must
+        # not have the wait eat the time the suite itself needs.
+        $deadline = [DateTime]::MinValue
         $deadlineRaw = [Environment]::GetEnvironmentVariable('PROOF_DEADLINE_UTC')
         if ($deadlineRaw) {
             $Merge = $true
-            $deadline = [DateTime]::MinValue
-            if ([DateTime]::TryParse($deadlineRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$deadline)) {
+            if (-not [DateTime]::TryParse($deadlineRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$deadline)) {
+                $deadline = [DateTime]::MinValue
+                Write-Host "check-budget: PROOF_DEADLINE_UTC '$deadlineRaw' is unreadable -- waiting as if there were none."
+            } elseif (-not $waitFile) {
                 $reserve = Get-CheckSettingInt $null '' 480 'PROOF_TEST_RESERVE_SEC'
-                $left = [int]($deadline.ToUniversalTime() - [DateTime]::UtcNow).TotalSeconds - $reserve
-                if ($left -le 0) {
-                    Write-Host "check-budget: no time left to wait before the caller's deadline (the suite needs ~$reserve s) -- running WITHOUT a place in the budget."
-                    Write-CheckEvent @{ kind = 'over-budget'; merge = $true; what = $What; why = 'no time left before the deadline' }
-                    return $null
-                }
-                if ($left -lt $MaxWaitSec) { $MaxWaitSec = $left }
-            } else { Write-Host "check-budget: PROOF_DEADLINE_UTC '$deadlineRaw' is unreadable -- using the default wait." }
+                $left = [Math]::Max(1, [int]($deadline.ToUniversalTime() - [DateTime]::UtcNow).TotalSeconds - $reserve)
+                if ($MaxWaitSec -le 0 -or $left -lt $MaxWaitSec) { $MaxWaitSec = $left }
+            }
         }
         $pool = if ($env:SENKA_CHECK_POOL) { $env:SENKA_CHECK_POOL } else { 'senka-check' }
         $base = Join-Path (Get-CheckBudgetRoot) $pool
@@ -308,46 +341,58 @@ function Enter-CheckBudget([int]$Threads = 0, [switch]$Merge, [int]$MaxWaitSec =
         $ticketName = '{0}{1:D19}-{2}-{3}' -f $(if ($Merge) { 0 } else { 1 }), [DateTime]::UtcNow.Ticks, $PID, $need
         $ticket = New-Object System.IO.FileStream((Join-Path $queueDir $ticketName), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::Read, 4096, [System.IO.FileOptions]::DeleteOnClose)
         $start = Get-Date
+        $headAt = $null
         $saidAt = $null
         while ($true) {
-            # Who may not be passed: a merge (by anyone who is not one), and
-            # any check that has waited starveSec. The rest wait in line but
-            # give way to a smaller check that fits right now.
-            $blocked = $null
-            $ahead = 0
-            foreach ($f in @(Get-ChildItem -LiteralPath $queueDir -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $blocked = $null   # the first one ahead; nobody is passed
+            # Stop: a line that cannot be read is not an empty line.
+            foreach ($f in @(Get-ChildItem -LiteralPath $queueDir -File -ErrorAction Stop | Sort-Object Name)) {
                 if ($f.Name -ge $ticketName) { break }
                 if ($f.Name -notmatch '^([01])(\d{19})-(\d+)-(\d+)$') { continue }
                 $tprio = $Matches[1]; $tticks = [long]$Matches[2]; $tpid = [int]$Matches[3]; $tneed = [int]$Matches[4]
                 $alive = $true
                 try { [System.IO.File]::Delete($f.FullName); $alive = $false } catch { if (-not (Get-Process -Id $tpid -ErrorAction SilentlyContinue)) { $alive = $false } }
                 if (-not $alive) { continue }
-                $ahead++
                 $waitedThere = ([DateTime]::UtcNow - [DateTime]::new($tticks, [DateTimeKind]::Utc)).TotalSeconds
-                if ($null -eq $blocked -and (($tprio -eq '0' -and -not $Merge) -or $waitedThere -ge $starveSec)) { $blocked = "pid $tpid (wants $tneed, waiting $([int]$waitedThere) s$(if ($tprio -eq '0') { ', a merge' }))" }
+                $blocked = "pid $tpid (wants $tneed, waiting $([int]$waitedThere) s$(if ($tprio -eq '0') { ', a merge' }))"
+                break
             }
             if ($null -eq $blocked) { $tokens = Get-CheckTokens $pool $total $need }
             if ($null -ne $tokens) { break }
             $elapsed = ((Get-Date) - $start).TotalSeconds
-            if ($elapsed -ge $MaxWaitSec) {
-                Write-Host "check-budget: no room for $need thread(s) after $MaxWaitSec s ($ahead other check(s) ahead in line)."
+            if ($waitFile) { try { [IO.File]::WriteAllText($waitFile, "$($waitBase + [int]$elapsed)") } catch { } }   # being read this instant: the next round writes it
+            if ($null -ne $blocked) { $headAt = $null } elseif ($null -eq $headAt) { $headAt = Get-Date }
+            $headFor = if ($null -ne $headAt) { [int]((Get-Date) - $headAt).TotalSeconds } else { 0 }
+            $spent = $MaxWaitSec -gt 0 -and $elapsed -ge $MaxWaitSec
+            $stuck = $headFor -ge $headSec
+            $say = $null -eq $saidAt -or ((Get-Date) - $saidAt).TotalSeconds -ge 60
+            if ($spent -or $stuck -or $say) {
+                $held = Get-CheckHolders $holdDir
+                $why = if ($null -ne $blocked) { "behind $blocked" } else { "in use: $(if ($held.Count) { $held -join '; ' } else { 'by checks that left no note' })" }
+            }
+            if ($spent -or $stuck) {
                 $script:CheckBudgetOutcome = 'timeout'
-                Write-CheckEvent @{ kind = 'timeout'; threads = $need; total = $total; waited = [int]$elapsed; what = $What; merge = [bool]$Merge }
+                $script:CheckBudgetWhy = "no room for $need thread(s) after $([int]$elapsed) s$(if ($stuck) { " ($headFor s of it first in line)" }) -- $why"
+                Write-Host "check-budget: $script:CheckBudgetWhy."
+                Write-CheckEvent @{ kind = 'timeout'; threads = $need; total = $total; waited = [int]$elapsed; what = $What; merge = [bool]$Merge; stuck = $stuck; why = $why }
                 return $null
             }
-            if ($null -eq $saidAt -or ((Get-Date) - $saidAt).TotalSeconds -ge 60) {
-                $held = @(Get-ChildItem -LiteralPath $holdDir -File -Filter '*.json' -ErrorAction SilentlyContinue | ForEach-Object {
-                    try { $h = [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json; if (Get-Process -Id ([int]$h.pid) -ErrorAction SilentlyContinue) { "$($h.threads) by pid $($h.pid)$(if ($h.what) { " ($($h.what))" })" } } catch { }
-                })
-                $why = if ($null -ne $blocked) { "behind $blocked" } else { "in use: $(if ($held.Count) { $held -join '; ' } else { 'by checks that left no note' })" }
+            if ($say) {
                 # Always printed: a check that sits silent for minutes reads like a hang.
-                Write-Host "check-budget: waiting for $need of $total thread(s) -- $why. Max $MaxWaitSec s."
+                Write-Host "check-budget: waiting for $need of $total thread(s) -- $why."
                 $saidAt = Get-Date
             }
             Start-Sleep -Milliseconds 1500
         }
         $ticket.Dispose(); $ticket = $null
         $waited = [int]((Get-Date) - $start).TotalSeconds
+        $null = Get-CheckHolders $holdDir   # clears the leftovers
+        if ($waitFile) {
+            try { [IO.File]::WriteAllText($waitFile, "$($waitBase + $waited)") } catch { Write-Host "check-budget: the waited time could not be written ($($_.Exception.Message))" }
+            # The limit moved by the wait; what runs inside this check does not wait on its account.
+            if ($deadline -ne [DateTime]::MinValue) { [Environment]::SetEnvironmentVariable('PROOF_DEADLINE_UTC', $deadline.ToUniversalTime().AddSeconds($waited).ToString('o'), 'Process') }
+            [Environment]::SetEnvironmentVariable('PROOF_WAIT_FILE', $null, 'Process')
+        }
         $cap = 'no cap of its own'
         $cpu0 = -1
         if (-not $NoCap) {
@@ -362,11 +407,12 @@ function Enter-CheckBudget([int]$Threads = 0, [switch]$Merge, [int]$MaxWaitSec =
         try { [IO.File]::WriteAllText($holder, (@{ pid = $PID; threads = $need; since = [DateTime]::UtcNow.ToString('o'); what = $What; merge = [bool]$Merge } | ConvertTo-Json -Compress)) } catch { $holder = $null }
         Write-Host "check-budget: $need of $total thread(s) taken (the budget is $($budget.Percent)% of this computer's $($budget.Logical)); $cap$(if ($waited -ge 2) { "; waited $waited s" })"
         $script:CheckBudgetOutcome = 'acquired'
-        return @{ Tokens = $tokens; Threads = $need; Total = $total; Percent = $budget.Percent; Started = (Get-Date); Waited = $waited; Cap = $cap; Capped = (-not $NoCap); Cpu0 = $cpu0; Holder = $holder; What = $What; Merge = [bool]$Merge }
+        return @{ Tokens = $tokens; Threads = $need; Total = $total; Percent = $budget.Percent; Started = (Get-Date); Waited = $waited; Cap = $cap; Capped = (-not $NoCap); Cpu0 = $cpu0; Holder = $holder; WaitFile = $waitFile; What = $What; Merge = [bool]$Merge }
     } catch {
         $script:CheckBudgetOutcome = 'error'
-        Write-Host "check-budget: the budget logic failed ($($_.Exception.Message)) -- running WITHOUT a place in the budget."
-        Write-CheckEvent @{ kind = 'over-budget'; merge = [bool]$Merge; what = $What; why = "the budget logic failed: $($_.Exception.Message)" }
+        $script:CheckBudgetWhy = "the line itself failed: $($_.Exception.Message)"
+        Write-Host "check-budget: $script:CheckBudgetWhy -- no place, nothing may run."
+        Write-CheckEvent @{ kind = 'queue-error'; merge = [bool]$Merge; what = $What; why = $_.Exception.Message }
         if ($null -ne $tokens) { foreach ($m in $tokens) { try { $m.ReleaseMutex(); $m.Dispose() } catch { Write-Host "check-budget: a thread could not be handed back ($($_.Exception.Message)); it frees when this process ends" } } }
         return $null
     } finally {
@@ -398,6 +444,7 @@ function Exit-CheckBudget($Ticket, [hashtable]$Note = $null) {
         [Environment]::SetEnvironmentVariable('PROOF_TEST_SLOT_HELD', $null, 'Process')
         [Environment]::SetEnvironmentVariable('SENKA_CHECK_HOLDER', $null, 'Process')
         [Environment]::SetEnvironmentVariable('SENKA_CHECK_THREADS', $null, 'Process')
+        if ($Ticket['WaitFile']) { [Environment]::SetEnvironmentVariable('PROOF_WAIT_FILE', $Ticket['WaitFile'], 'Process') }
         if ($Ticket['SetHeavy']) { [Environment]::SetEnvironmentVariable('CLAUDE_HEAVY_CPU_TOTAL', $null, 'Process') }
         foreach ($m in @($Ticket['Tokens'])) {
             try { $m.ReleaseMutex() } catch { Write-Host "check-budget: release failed ($($_.Exception.Message)); the thread frees when this process ends." }
@@ -412,6 +459,73 @@ function Exit-CheckBudget($Ticket, [hashtable]$Note = $null) {
     return $used
 }
 
+# ---- green results, remembered by the code they proved ----------------------
+# The same code is not proven twice (owner, 2026-12-14): a session that only
+# answered a question, a second turn, or another session on the same files
+# started the whole check again. One small file per result in the budget folder,
+# named by the CONTENT of the work folder -- so one changed letter is new code.
+# Never asked for a merge: the merge queue always proves the merged tree whole.
+
+# The git tree of everything in the work folder (staged, unstaged, untracked),
+# built on a copy of the index. '' = could not be told; the caller then runs.
+function Get-WorkTreeOid([string]$Top) {
+    $ErrorActionPreference = 'Continue'   # git warns on stderr; under 'Stop' PowerShell 5.1 throws on that
+    $idx = Join-Path ([IO.Path]::GetTempPath()) ('check-tree-' + [guid]::NewGuid().ToString('N').Substring(0, 10) + '.idx')
+    $prev = $env:GIT_INDEX_FILE
+    try {
+        $real = ((& git -C $Top rev-parse --path-format=absolute --git-path index 2>$null) | Out-String).Trim()
+        if (-not $real -or -not (Test-Path -LiteralPath $real)) { return '' }
+        Copy-Item -LiteralPath $real -Destination $idx -ErrorAction Stop
+        $env:GIT_INDEX_FILE = $idx
+        # A file git was told to overlook (assume-unchanged, skip-worktree) can differ without changing the tree.
+        if (@(& git -C $Top ls-files -v 2>$null | Where-Object { $_ -cmatch '^[a-zS] ' }).Count -gt 0) { return '' }
+        $null = & git -C $Top add --all 2>$null
+        if ($LASTEXITCODE -ne 0) { return '' }
+        # The proof's own token is not the code. Not as an exclude above: git fails on a pathspec that names an ignored file.
+        $null = & git -C $Top rm -q --cached --ignore-unmatch -- .proof-green 2>$null
+        if ($LASTEXITCODE -ne 0) { return '' }
+        $oid = ((& git -C $Top write-tree 2>$null) | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $oid -match '^[0-9a-f]{40,64}$') { return $oid }
+        return ''
+    } catch {
+        Write-Host "check-budget: this folder's content could not be read as one tree ($($_.Exception.Message)) -- no earlier result is reused"
+        return ''
+    } finally {
+        if ($null -eq $prev) { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue } else { $env:GIT_INDEX_FILE = $prev }
+        Remove-Item -LiteralPath $idx -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# $Kind: 'full', or 'fast-<merge base>' (what a fast proof runs depends on what
+# the change is measured against). Another Node is another result.
+function Get-GreenFile([string]$Tree, [string]$Kind) {
+    $node = ((& node --version) | Out-String).Trim() -replace '[^\w.]', ''
+    return (Join-Path (Join-Path (Get-CheckBudgetRoot) 'green') "$Tree-$Kind-$node.json")
+}
+
+# The remembered green run of exactly this code, or $null. A full one also answers a fast question.
+function Find-GreenTree([string]$Tree, [string]$Kind) {
+    if (-not $Tree) { return $null }
+    foreach ($k in @('full', $Kind) | Select-Object -Unique) {
+        $f = Get-GreenFile $Tree $k
+        # A week: long enough for a paused session, short enough that a test which depends on the date is run again.
+        if (-not (Test-Path -LiteralPath $f) -or (Get-Item -LiteralPath $f).LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7)) { continue }
+        try { return ([IO.File]::ReadAllText($f) | ConvertFrom-Json) } catch { Write-Host "check-budget: $f is unreadable ($($_.Exception.Message)) -- the check runs" }
+    }
+    return $null
+}
+
+function Save-GreenTree([string]$Tree, [string]$Kind, [string]$Where, $Stages) {
+    if (-not $Tree) { return }
+    try {
+        $f = Get-GreenFile $Tree $Kind
+        $dir = Split-Path -Parent $f
+        [void][IO.Directory]::CreateDirectory($dir)
+        Get-ChildItem -LiteralPath $dir -File -Filter '*.json' | Where-Object { $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7) } | Remove-Item -Force -ErrorAction SilentlyContinue
+        [IO.File]::WriteAllText($f, (@{ at = [DateTime]::UtcNow.ToString('o'); where = $Where; stages = @($Stages) } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+    } catch { Write-Host "check-budget: this green result was not remembered ($($_.Exception.Message)) -- the same code will be checked again" }
+}
+
 # ---- the older names: every other proof on this machine calls these ---------
 # (the hook proof the merge queue runs, Stvorio's proof, heavy.ps1). They do
 # not say how big they are, so they take the whole budget, one at a time.
@@ -424,10 +538,9 @@ function Get-TestSlotSetting([string]$Name, [int]$Default) {
 
 function Enter-TestSlot([int]$Slots = 0, [int]$MaxWaitSec = 0) {
     $script:TestSlotOutcome = 'skipped'
-    # A caller's own short wait (heavy.ps1 asks for 5 s) is a question, not a run.
+    # A caller's own short wait (heavy.ps1 asks for 5 s) is a question; it reads the answer.
     $probe = $MaxWaitSec -gt 0
-    # 600 s, as before: the merge queue kills a proof after 1200 s and the wait counts toward it.
-    if ($MaxWaitSec -le 0) { $MaxWaitSec = Get-TestSlotSetting 'PROOF_TEST_SLOT_WAIT_SEC' 600 }
+    if ($MaxWaitSec -le 0) { $MaxWaitSec = Get-TestSlotSetting 'PROOF_TEST_SLOT_WAIT_SEC' 0 }
     $isMerge = [bool][Environment]::GetEnvironmentVariable('PROOF_DEADLINE_UTC')
     $t = Enter-CheckBudget -Threads 0 -MaxWaitSec $MaxWaitSec -NoCap -What 'a check that does not say its size'
     $script:TestSlotOutcome = $script:CheckBudgetOutcome
@@ -439,11 +552,10 @@ function Enter-TestSlot([int]$Slots = 0, [int]$MaxWaitSec = 0) {
             [Environment]::SetEnvironmentVariable('CLAUDE_HEAVY_CPU_TOTAL', "$($t.Percent)", 'Process')
             $t.SetHeavy = $true
         }
-    } elseif ($script:CheckBudgetOutcome -eq 'timeout' -and -not $probe) {
-        # The old contract: after the wait the caller runs anyway. Recorded --
-        # this is the only way the budget is ever exceeded.
-        Write-Host 'check-budget: running WITHOUT a place in the budget (OVER BUDGET) -- a stuck holder must not block every proof.'
-        Write-CheckEvent @{ kind = 'over-budget'; waited = $MaxWaitSec; merge = $isMerge }
+    } elseif ($script:CheckBudgetOutcome -in @('timeout', 'error') -and -not $probe) {
+        # These callers run whatever this returns, so "no place" has to end them.
+        Write-Host "check-budget: NO PLACE -- $script:CheckBudgetWhy. Nothing ran, so this says nothing about the code; try again (exit 75)."
+        exit 75
     }
     return $t
 }
@@ -458,9 +570,8 @@ function Exit-TestSlot($Slot) {
 # side by side and the PC sat at 100% CPU. The Windows half normally runs on
 # the second PC (win-run.ps1); this mutex covers what still runs HERE.
 # Always taken AFTER the budget, never before -- every caller locks in the
-# same order. Fail-open as before: a dead holder's mutex is taken over, a
-# stuck one is waited out for PROOF_WIN_SUITE_WAIT_SEC (default 900 s), and a
-# PROOF_DEADLINE_UTC caller never waits into the time its suite needs.
+# same order. A dead holder's mutex is taken over; a stuck one is waited out
+# for PROOF_WIN_SUITE_WAIT_SEC (default 900 s), then this run ends with exit 75.
 function Enter-WindowsSuiteSlot([int]$MaxWaitSec = 0) {
     $script:WindowsSuiteOutcome = 'skipped'
     if ([Environment]::GetEnvironmentVariable('PROOF_WIN_SUITE_HELD') -eq '1') { return $null }
@@ -473,8 +584,7 @@ function Enter-WindowsSuiteSlot([int]$MaxWaitSec = 0) {
             # The Windows half alone: ~260 s quiet (2026-10-10, 4.3 min).
             $reserve = Get-TestSlotSetting 'PROOF_WIN_SUITE_RESERVE_SEC' 360
             $budget = [int]($deadline.ToUniversalTime() - [DateTime]::UtcNow).TotalSeconds - $reserve
-            if ($budget -le 0) { Write-Host 'windows-suite: no time left to wait -- running WITHOUT the Windows-suite slot.'; return $null }
-            if ($budget -lt $MaxWaitSec) { $MaxWaitSec = $budget }
+            if ($budget -lt $MaxWaitSec) { $MaxWaitSec = [Math]::Max(1, $budget) }
         }
     }
     $m = $null
@@ -485,7 +595,7 @@ function Enter-WindowsSuiteSlot([int]$MaxWaitSec = 0) {
         $start = Get-Date
         $announced = $false
         while ($true) {
-            if (Test-CheckMutexTaken $m 10000) {
+            if (Test-CheckMutexTaken $m ([Math]::Min(10000, $MaxWaitSec * 1000))) {
                 if ($announced) { Write-Host "windows-suite: got the slot after $([int]((Get-Date) - $start).TotalSeconds) s." }
                 [Environment]::SetEnvironmentVariable('PROOF_WIN_SUITE_HELD', '1', 'Process')
                 $script:WindowsSuiteOutcome = 'acquired'
@@ -493,17 +603,14 @@ function Enter-WindowsSuiteSlot([int]$MaxWaitSec = 0) {
             }
             if (-not $announced) { Write-Host "windows-suite: another Windows test suite is running on this PC -- waiting, max $MaxWaitSec s..."; $announced = $true }
             if (((Get-Date) - $start).TotalSeconds -ge $MaxWaitSec) {
-                Write-Host "windows-suite: still busy after $MaxWaitSec s -- running WITHOUT the slot (a stuck holder must not block every proof)."
+                Write-Host "windows-suite: NO PLACE -- another Windows suite still runs after $MaxWaitSec s. Nothing ran, so this says nothing about the code (exit 75)."
                 $m.Dispose()
-                $script:WindowsSuiteOutcome = 'timeout'
-                return $null
+                exit 75
             }
         }
     } catch {
-        $script:WindowsSuiteOutcome = 'error'
-        Write-Host "windows-suite: slot logic failed ($($_.Exception.Message)) -- running WITHOUT the slot."
-        if ($m) { try { $m.Dispose() } catch { Write-Host "windows-suite: dispose: $($_.Exception.Message)" } }
-        return $null
+        Write-Host "windows-suite: NO PLACE -- the slot logic failed ($($_.Exception.Message)). Nothing ran (exit 75)."
+        exit 75
     }
 }
 

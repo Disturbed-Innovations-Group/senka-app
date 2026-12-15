@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { load, parseFrontmatter, selectSkills, selectMemories, buildContext, countMemories, isContentSkip } from './knowledge.ts';
+import { load, parseFrontmatter, selectSkills, selectMemories, buildContext, countMemories, isContentSkip, readKnowledgeFiles } from './knowledge.ts';
 
 test('countMemories: counts memory files across repositories, not the boot set', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'senka-count-'));
@@ -76,6 +76,10 @@ const PATHS = {
 
 const present = await access(PATHS.skillsDir).then(() => true).catch(() => false);
 
+/** Read once for the whole file: 700+ real files per read, and one read per test ran past the 600 s limit on a loaded machine (2026-12-13). */
+let real: ReturnType<typeof load> | undefined;
+const loadReal = () => (real ??= load(PATHS));
+
 test('frontmatter yields name and description, and the body excludes them', () => {
   const { name, description, body } = parseFrontmatter(
     '---\nname: crta\ndescription: ship it -- publish what the owner checked\n---\n\n# Heading\n\ntext',
@@ -105,7 +109,7 @@ test('a file with no frontmatter is body-only rather than a crash', () => {
 });
 
 test('the real rules, memories and skills load', { skip: !present }, async () => {
-  const k = await load(PATHS);
+  const k = await loadReal();
 
   assert.ok(k.rules.length > 10_000, `rules loaded (${k.rules.length} bytes)`);
   assert.ok(k.memories.length > 100, `memories loaded (${k.memories.length})`);
@@ -174,7 +178,7 @@ test('a container folder of synced skills is read into, not reported as a broken
 });
 
 test('the real synced folder raises no problem and its skills load', { skip: !present }, async () => {
-  const k = await load(PATHS);
+  const k = await loadReal();
   const synced = join(PATHS.skillsDir, 'synced');
   const hasSynced = await access(synced).then(() => true).catch(() => false);
   if (!hasSynced) return;
@@ -183,7 +187,7 @@ test('the real synced folder raises no problem and its skills load', { skip: !pr
 });
 
 test('a trigger phrase in the request loads the skill that owns it', { skip: !present }, async () => {
-  const k = await load(PATHS);
+  const k = await loadReal();
 
   // The skill that owns "ship it" was called `crta` until 2026-09-22 and is now
   // `ship-it`. Matched loosely on purpose: what this test is for is that a
@@ -200,14 +204,14 @@ test('a trigger phrase in the request loads the skill that owns it', { skip: !pr
 });
 
 test('an unrelated request loads no skill at all', { skip: !present }, async () => {
-  const k = await load(PATHS);
+  const k = await loadReal();
   // The cost of a false positive is a whole procedure injected into an unrelated
   // task, so silence is the correct answer here.
   assert.equal(selectSkills(k.skills, 'what is the weather like').length, 0);
 });
 
 test('memories are selected by shared words, not by recency', { skip: !present }, async () => {
-  const k = await load(PATHS);
+  const k = await loadReal();
   const hits = selectMemories(k.memories, 'merge orchestrator lock exit codes');
   assert.ok(hits.length > 0, 'a merge question must surface merge memories');
   assert.ok(
@@ -217,7 +221,7 @@ test('memories are selected by shared words, not by recency', { skip: !present }
 });
 
 test('the context pack carries the rules whole and stays inside its budget', { skip: !present }, async () => {
-  const k = await load(PATHS);
+  const k = await loadReal();
   const pack = buildContext(k, 'ship it', 'You are a worker.', undefined, 200_000);
 
   assert.match(pack.system, /Standing rules/);
@@ -237,7 +241,7 @@ test('the context pack carries the rules whole and stays inside its budget', { s
 });
 
 test('a skill too large for the budget is NAMED, never dropped quietly', { skip: !present }, async () => {
-  const k = await load(PATHS);
+  const k = await loadReal();
   // A budget that fits the rules but nothing else.
   const pack = buildContext(k, 'ship it', 'You are a worker.', undefined, k.rules.length + 2_000);
 
@@ -249,7 +253,7 @@ test('a skill too large for the budget is NAMED, never dropped quietly', { skip:
 });
 
 test('missing rules produce a loud warning rather than a quiet empty prompt', async () => {
-  const k = await load({ ...PATHS, rulesFile: join(CLAUDE, 'does-not-exist.md') });
+  const k = await load({ rulesFile: join(CLAUDE, 'does-not-exist.md'), skillsDir: PATHS.skillsDir });
   const pack = buildContext(k, 'anything', 'You are a worker.');
 
   assert.equal(k.rules, '');
@@ -258,4 +262,22 @@ test('missing rules produce a loud warning rather than a quiet empty prompt', as
     'a worker running without the rules must be visible, not silent',
   );
   assert.ok(!pack.system.includes('Standing rules'));
+});
+
+test('Playbook knowledge files: read within one budget, secrets refused, missing said, and handed to the worker', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'senka-kf-'));
+  try {
+    await writeFile(join(dir, 'a.md'), 'A'.repeat(10));
+    await writeFile(join(dir, 'b.md'), 'B'.repeat(20));
+    const secretName = ['id', 'rsa'].join('_'); // spelled apart: a literal key name trips the shell's secret guard
+    const got = await readKnowledgeFiles(['a.md', secretName, 'gone.md', 'b.md'], dir, 15);
+    assert.equal(got[0]?.text, 'A'.repeat(10));
+    assert.match(got[1]?.text ?? '', /refused/);
+    assert.match(got[2]?.text ?? '', /NOT LOADED/);
+    assert.match(got[3]?.text ?? '', /^B{5}\n\(cut at the knowledge budget\)$/);
+    const pack = buildContext({ rules: '', skills: [], memories: [], skipped: [] } as never, 'x', 'base', { path: 'P', knowledge: got });
+    assert.ok(pack.system.includes('## Knowledge file: a.md'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

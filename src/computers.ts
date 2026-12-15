@@ -395,6 +395,48 @@ export function checkStats(lines: readonly string[], now = Date.now(), days = 7)
   };
 }
 
+/** An enabled computer that keeps refusing the part a check offers it. */
+export interface WorkerTrouble {
+  readonly id: string;
+  readonly name: string;
+  /** The first refusal since it last took a part. */
+  readonly since: string;
+  readonly refused: number;
+  readonly why: string;
+}
+
+/**
+ * The enabled computers whose last two or more answers were refusals (the
+ * "worker" lines scripts/check.mjs writes). Busy is not a refusal, and one
+ * refusal is a hiccup. A computer can answer /haves and still refuse every
+ * job: reach() said "ok" for the two weeks the second PC did nothing.
+ */
+export function workerTrouble(lines: readonly string[], workers: readonly Pick<Worker, 'id' | 'name' | 'label' | 'enabled'>[]): WorkerTrouble[] {
+  const bad = new Map<string, { since: string; refused: number; why: string }>();
+  for (const line of lines) {
+    if (!line.includes('"worker"')) continue;
+    let e: Record<string, unknown>;
+    try {
+      e = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (e['kind'] !== 'worker' || e['busy'] === true) continue;
+    const id = text(e['worker']);
+    if (e['ok'] === true) bad.delete(id);
+    else bad.set(id, { since: bad.get(id)?.since ?? text(e['at']), refused: (bad.get(id)?.refused ?? 0) + 1, why: text(e['why']) });
+  }
+  return workers.flatMap((w) => {
+    const b = w.enabled ? bad.get(w.id) : undefined;
+    return b === undefined || b.refused < 2 ? [] : [{ id: w.id, name: w.label || w.name, ...b }];
+  });
+}
+
+/** workerTrouble() from this computer's own files. */
+export function workerTroubleNow(dir = budgetDir()): WorkerTrouble[] {
+  return workerTrouble(recentEvents(dir), readCheckSettings(dir).workers);
+}
+
 // shortcut: the last 2 MB of the log (about 7,000 checks) -- more than a week
 // here; read by date range instead if a busier machine ever outgrows that.
 function recentEvents(dir: string): string[] {
@@ -625,9 +667,10 @@ export async function computersView(d: ComputersDeps): Promise<Record<string, un
   for (const w of saved.workers) {
     if (!others.some((o) => o.id === w.id)) others.push(entry({ id: w.id, name: w.name, os: w.os, ip: '', online: w.kind === 'pc' ? false : null, ssh: w.ssh, kind: w.kind, ports: [...w.ports], cpuPercent: w.cpuPercent, maxChecks: w.maxChecks }, w));
   }
+  const trouble = workerTroubleNow(dir);
   // Asked only of the computers that are turned on: a turned-off one is never contacted.
   const computers = await Promise.all(
-    others.map(async (o) => ({ ...o, reach: o.enabled ? await reach({ id: o.id, kind: o.kind, ssh: o.ssh, os: o.os, port: o.ports[0] ?? defaults.workerPort, ports: o.ports }, exec) : null })),
+    others.map(async (o) => ({ ...o, trouble: trouble.find((t) => t.id === o.id) ?? null, reach: o.enabled ? await reach({ id: o.id, kind: o.kind, ssh: o.ssh, os: o.os, port: o.ports[0] ?? defaults.workerPort, ports: o.ports }, exec) : null })),
   );
   return {
     ok: true,

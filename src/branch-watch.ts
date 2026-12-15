@@ -16,7 +16,7 @@
  * Ako se bilo koji od njih pomeri, sesija se ponovo meri.
  */
 
-import { git } from './worktree.ts';
+import { git, headFromFiles } from './worktree.ts';
 
 /** Poslednja poznata vrednost jednog ref-a. */
 interface RefWatch {
@@ -32,6 +32,17 @@ export interface TrackedSession {
   readonly branch: string | null;
   readonly target: string | null;
   readonly production: string | null;
+  /** The commit of a detached HEAD: it has no ref, so a checkout is seen by this. */
+  readonly head?: string;
+}
+
+/** The refs whose move changes where this session's work stands. */
+function refsOf(s: TrackedSession): string[] {
+  const refs: string[] = s.branch === 'detached' ? [] : [`refs/heads/${s.branch}`];
+  if (s.target !== null && s.target !== s.branch) refs.push(`refs/heads/${s.target}`);
+  if (s.production !== null && s.production !== s.branch) refs.push(`refs/heads/${s.production}`);
+  if (s.production !== null) refs.push(`refs/remotes/origin/${s.production}`);
+  return refs;
 }
 
 export class BranchWatcher {
@@ -49,12 +60,8 @@ export class BranchWatcher {
     const byRepo = new Map<string, Set<string>>();
     for (const s of sessions) {
       if (s.branch === null) continue;
-      const refs = new Set<string>();
-      refs.add(`refs/heads/${s.branch}`);
-      if (s.target !== null && s.target !== s.branch) refs.add(`refs/heads/${s.target}`);
-      if (s.production !== null && s.production !== s.branch) refs.add(`refs/heads/${s.production}`);
-      if (s.production !== null) refs.add(`refs/remotes/origin/${s.production}`);
-      if (refs.size === 0) continue;
+      const refs = refsOf(s);
+      if (refs.length === 0) continue;
       const existing = byRepo.get(s.repoDir) ?? new Set<string>();
       for (const r of refs) existing.add(r);
       byRepo.set(s.repoDir, existing);
@@ -68,9 +75,9 @@ export class BranchWatcher {
    */
   async readRefs(repoDir: string, refs: Iterable<string>): Promise<Map<string, string | null> | null> {
     const wanted = [...refs];
-    // Jedan git poziv za sve ref-ove repoa. Ref koji ne postoji ostaje null,
+    // Jedan git poziv za sve ref-ove repoa; preko 100 imena ne staje u Windows komandu, pa se čitaju sve. Ref koji ne postoji ostaje null,
     // da bi se kasnije ponovno pojavljivanje (grana ponovo napravljena) videlo.
-    const r = await git(['for-each-ref', '--format=%(refname) %(objectname)', ...wanted], repoDir);
+    const r = await git(['for-each-ref', '--format=%(refname) %(objectname)', ...(wanted.length > 100 ? ['refs/heads', 'refs/remotes/origin'] : wanted)], repoDir);
     // git nije odgovorio: ovaj krug se preskače, umesto da sve grane izgledaju obrisane.
     if (r.code !== 0) return null;
     const found = new Map<string, string>();
@@ -110,12 +117,9 @@ export class BranchWatcher {
       if (s.branch === null) continue;
       const repoRefs = readings.get(s.repoDir);
       if (repoRefs === undefined) continue;
-      const interesting: string[] = [`refs/heads/${s.branch}`];
-      if (s.target !== null && s.target !== s.branch) interesting.push(`refs/heads/${s.target}`);
-      if (s.production !== null && s.production !== s.branch) interesting.push(`refs/heads/${s.production}`);
-      if (s.production !== null) interesting.push(`refs/remotes/origin/${s.production}`);
-      for (const ref of interesting) {
-        const hash = repoRefs.get(ref) ?? null;
+      const seen = refsOf(s).map((ref) => [ref, repoRefs.get(ref) ?? null] as const);
+      if (s.head !== undefined) seen.push(['HEAD', s.head]);
+      for (const [ref, hash] of seen) {
         const key = `${s.repoDir}\x00${ref}`;
         const before = this.refs.get(key);
         if (before !== undefined && before.hash !== (hash ?? '__missing__')) {
@@ -137,9 +141,18 @@ export class BranchWatcher {
     try {
       const byRepo = this.prepare(sessions);
       const readings = new Map<string, Map<string, string | null>>();
+      // Worktree-ovi jednog repoa dele grane: jedno čitanje po repou, ne po folderu.
+      const shared = new Map<string, { readonly dirs: string[]; readonly refs: Set<string> }>();
       for (const [repoDir, refs] of byRepo) {
-        const read = await this.readRefs(repoDir, refs);
-        if (read !== null) readings.set(repoDir, read);
+        const key = (await headFromFiles(repoDir))?.common ?? repoDir;
+        const group = shared.get(key) ?? { dirs: [], refs: new Set<string>() };
+        group.dirs.push(repoDir);
+        for (const ref of refs) group.refs.add(ref);
+        shared.set(key, group);
+      }
+      for (const { dirs, refs } of shared.values()) {
+        const read = await this.readRefs(dirs[0]!, refs);
+        if (read !== null) for (const dir of dirs) readings.set(dir, read);
       }
       return this.changed(sessions, readings);
     } finally {

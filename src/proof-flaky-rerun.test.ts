@@ -8,10 +8,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const here = join(import.meta.dirname, '..');
 
@@ -32,7 +33,7 @@ async function fixture(tests: Record<string, string>, rerun = `node --test --tes
   git('config', 'user.name', 't');
   git('add', '-A');
   git('commit', '-qm', 'base');
-  return { dir, done: () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) };
+  return { dir, done: () => rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }) };
 }
 
 // The machine's hook proof -- the one the merge orchestrator runs on Senka (it has a
@@ -131,6 +132,24 @@ test('a rerun that exits 0 but ran no tests is never called flaky (both proofs)'
   } finally {
     await rm(marker, { force: true });
     await f.done();
+  }
+});
+
+test('a failing test marked todo is not a failed file; a real failure beside it is', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'senka-reporter-'));
+  const out = join(dir, 'failed.json');
+  try {
+    await writeFile(join(dir, 'later.test.mjs'), `import { test } from 'node:test';\ntest('later', { todo: 'deferred' }, () => { throw new Error('x'); });\ntest('fine', () => {});\n`, 'utf8');
+    await writeFile(join(dir, 'broken.test.mjs'), broken, 'utf8');
+    const env: NodeJS.ProcessEnv = { ...process.env, PROOF_TEST_FAILURES_FILE: out };
+    delete env['NODE_TEST_CONTEXT'];
+    const reporter = pathToFileURL(join(here, 'scripts', 'failed-files-reporter.mjs')).href;
+    spawnSync(process.execPath, ['--test', `--test-reporter=${reporter}`, '--test-reporter-destination=stdout', 'later.test.mjs', 'broken.test.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    const seen = JSON.parse(await readFile(out, 'utf8')) as { files: string[]; pass: number; fail: number };
+    assert.deepEqual(seen.files.map((f) => basename(f)), ['broken.test.mjs']);
+    assert.deepEqual({ pass: seen.pass, fail: seen.fail }, { pass: 1, fail: 1 });
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 

@@ -104,7 +104,7 @@ export interface AskOptions {
 }
 
 /** One provider, no tools, its own timeout. Never throws: a failure is a row. */
-async function askOne(
+export async function askOne(
   p: Provider,
   system: string,
   question: string,

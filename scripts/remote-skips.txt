@@ -34,6 +34,8 @@ src/desktop-jobs.live.test.ts :: a present desktop gets first pick; the cloud is
 src/desktop-jobs.live.test.ts :: live cloud reachable (desktop jobs)
 src/github-gateway.live.test.ts :: @senka on a PR, through the served gateway and the real board
 src/github-gateway.live.test.ts :: live gateway reachable
+src/slack-gateway.live.test.ts :: live gateway reachable
+src/slack-gateway.live.test.ts :: the deployed slack-gateway
 src/hub-access.live.test.ts :: live cloud reachable (hub access)
 src/hub-access.live.test.ts :: server access per member, against a real Supabase
 src/job-board.live.test.ts :: job board, against a real Supabase

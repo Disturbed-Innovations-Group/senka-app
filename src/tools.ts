@@ -26,6 +26,7 @@ import { findBash, NO_BASH } from './shell.ts';
 import { stripNoise } from './shell-noise.ts';
 import { DB_CLIENT, DB_TIMEOUT_MS, NO_BACKGROUND_FLAG, SHELL_PREAMBLE, TIMEOUT_HINT, promptRefusal } from './no-prompt.ts';
 import type { Attachment } from './providers.ts';
+import type { McpApp } from './mcp.ts';
 import { fetchPublic, isPrivateHost } from './net-private.ts';
 import { viewMedia } from './media.ts';
 import { readLimitedBody } from './copilot-bridge.ts';
@@ -44,7 +45,7 @@ export interface ToolDefinition {
 }
 
 export type ToolResult =
-  | { readonly ok: true; readonly content: string; readonly images?: readonly Attachment[] }
+  | { readonly ok: true; readonly content: string; readonly images?: readonly Attachment[]; readonly app?: McpApp }
   | { readonly ok: false; readonly error: string }
   | { readonly ok: false; readonly needsApproval: true; readonly reason: string; readonly fingerprint: string }
   | {

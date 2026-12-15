@@ -110,7 +110,9 @@ async function pressMerge(supervisors: Provider[] | undefined) {
     const id = await new Store(stateRoot).create('rail', f.work, []);
     const r = (await (await fetch(`${base}/api/session/${id}/merge`, { method: 'POST' })).json()) as Record<string, unknown>;
     let job: Record<string, unknown> = {};
-    for (let i = 0; i < 1800; i++) {
+    // Patience by the clock, not a limit under test: a real merge took longer than 1800 polls at 100% CPU (2026-12-13).
+    const until = Date.now() + 480_000;
+    while (Date.now() < until) {
       job = (await (await fetch(`${base}/api/merge-jobs/${String(r['jobId'])}`)).json()) as Record<string, unknown>;
       if (['merged', 'already-merged', 'needs-owner', 'failed'].includes(String(job['state']))) break;
       await new Promise((res) => setTimeout(res, 100));
@@ -186,7 +188,8 @@ test('the rail learns each session\'s merge from /api/status, and "try again" ma
   const get = async (p: string) => (await (await fetch(`${base}${p}`)).json()) as Record<string, unknown>;
   const post = async (p: string) => (await (await fetch(`${base}${p}`, { method: 'POST' })).json()) as Record<string, unknown>;
   const settle = async (id: string) => {
-    for (let i = 0; i < 1200; i++) {
+    const until = Date.now() + 480_000; // patience by the clock, as below
+    while (Date.now() < until) {
       const j = await get(`/api/merge-jobs/${id}`);
       if (['merged', 'already-merged', 'needs-owner', 'failed'].includes(String(j['state']))) return j;
       await new Promise((r) => setTimeout(r, 100));
@@ -239,7 +242,9 @@ test('a conflicting branch lands without the owner, both sides kept, session bro
     assert.equal(r['queued'], true, JSON.stringify(r));
 
     let job: Record<string, unknown> = {};
-    for (let i = 0; i < 1800; i++) {
+    // Patience by the clock, not a limit under test: a real merge took longer than 1800 polls at 100% CPU (2026-12-13).
+    const until = Date.now() + 480_000;
+    while (Date.now() < until) {
       job = (await (await fetch(`${base}/api/merge-jobs/${String(r['jobId'])}`)).json()) as Record<string, unknown>;
       if (seen[seen.length - 1] !== job['state']) seen.push(String(job['state']));
       if (['merged', 'already-merged', 'needs-owner', 'failed'].includes(String(job['state']))) break;

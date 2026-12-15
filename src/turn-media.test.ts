@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import type { Record_ } from './state.ts';
@@ -76,8 +77,8 @@ test('a job from an earlier turn still gets its kind and prompt; a poster is kep
 test('the report draws the gallery live and on replay, drops what it cannot draw, and the viewer plays video and closes on Escape', async () => {
   const src = await readFile(join(WEB, 'app.js'), 'utf8');
   const css = await readFile(join(WEB, 'app.css'), 'utf8');
-  assert.match(src, /appendOpenSteps\(el, e\.openSteps\);\r?\n\s*appendMedia\(el, e\.media\);/, 'live outcome');
-  assert.match(src, /appendOpenSteps\(box, r\.openSteps\);\r?\n\s*appendMedia\(box, r\.media\);/, 'replayed outcome');
+  assert.match(src, /appendOpenSteps\(el, e\.openSteps\);\r?\n\s*(?:appendApps\(el, e\.apps\);\r?\n\s*)?appendMedia\(el, e\.media\);/, 'live outcome');
+  assert.match(src, /appendOpenSteps\(box, r\.openSteps\);\r?\n\s*(?:appendApps\(box, r\.apps\);\r?\n\s*)?appendMedia\(box, r\.media\);/, 'replayed outcome');
   assert.match(src, /function mediaList\(media\) \{\r?\n\s*if \(!Array\.isArray\(media\)\) return \[\];\r?\n\s*return media\.filter\(\(m\) => m && typeof m\.url === 'string' && \/\^https\?:.*MEDIA_LABEL\[m\.kind\] !== undefined\);/, 'empty or odd media draws nothing; a local page (http) is a card');
   assert.match(src, /el\.preload = 'metadata';/, 'a video tile never loads the whole file');
   assert.match(src, /el\.addEventListener\('error', \(\) => \{\r?\n\s*tile\.classList\.remove\('fo-tile-loading'\);\r?\n\s*tile\.classList\.add\('fo-tile-failed'\);/, 'a file that fails says so on its tile');
@@ -89,6 +90,45 @@ test('the report draws the gallery live and on replay, drops what it cannot draw
   assert.match(src, /vid\.pause\(\);\r?\n\s*vid\.removeAttribute\('src'\);\r?\n\s*vid\.load\(\);/, 'closing stops the video');
   assert.match(css, /@media \(max-width: 640px\) \{\r?\n\s*\.fo-gallery-grid/, 'phone layout for the gallery');
   assert.match(css, /@media \(max-width: 640px\) \{\r?\n\s*\.fo-viewer-bar \{ flex-wrap: wrap/, 'phone layout for the viewer bar');
+});
+
+test('an MCP App is rendered live and on replay inside a networkless opaque iframe', async () => {
+  const src = await readFile(join(WEB, 'app.js'), 'utf8');
+  const css = await readFile(join(WEB, 'app.css'), 'utf8');
+  assert.match(src, /function appendApps\(box, apps\)/);
+  assert.match(src, /frame\.sandbox = 'allow-scripts';/);
+  assert.match(src, /default-src \\'none\\'; script-src \\'unsafe-inline\\';/);
+  assert.match(src, /appendApps\(el, e\.apps\);/, 'live outcome');
+  assert.match(src, /appendApps\(box, r\.apps\);/, 'replayed outcome');
+  assert.match(css, /\.fo-mcp-app-frame \{ display: block; width: 100%; min-height: 320px;/);
+});
+
+test('an MCP App card gets its srcdoc only when it first comes into view, once', async () => {
+  const src = (await readFile(join(WEB, 'app.js'), 'utf8')).replace(/\r\n/g, '\n');
+  const start = src.indexOf('  function appendApps(');
+  const fn = src.slice(start, src.indexOf('\n  }\n', start) + 4);
+  const observers: { cb: (e: { isIntersecting: boolean }[]) => void; off: boolean }[] = [];
+  const el = (): Record<string, unknown> => {
+    const kids: unknown[] = [];
+    return { kids, append: (...k: unknown[]) => kids.push(...k), addEventListener: () => {} };
+  };
+  const box = el();
+  const frame = vm.runInNewContext(`${fn}; appendApps(box, [{ uri: 'ui://t/table', html: '<table></table>', data: { rows: [1] } }]); box.kids[0].kids[0]`, {
+    box,
+    document: { createElement: () => el() },
+    IntersectionObserver: class {
+      o: { cb: (e: { isIntersecting: boolean }[]) => void; off: boolean };
+      constructor(cb: (e: { isIntersecting: boolean }[]) => void) { this.o = { cb, off: false }; observers.push(this.o); }
+      observe() {}
+      disconnect() { this.o.off = true; }
+    },
+  }) as { srcdoc?: string };
+  assert.equal(frame.srcdoc, undefined, 'nothing loads while the card is out of view');
+  observers[0]!.cb([{ isIntersecting: false }]);
+  assert.equal(frame.srcdoc, undefined);
+  observers[0]!.cb([{ isIntersecting: true }]);
+  assert.match(frame.srcdoc ?? '', /__SENKA_MCP_APP_DATA__=\{"rows":\[1\]\};<\/script><table><\/table>$/);
+  assert.equal(observers[0]!.off, true, 'opened once, then the observer lets go');
 });
 
 test('a run_in_copilot answer brings the room\'s own files; a dispatch without them adds none; two dispatches keep their own', () => {

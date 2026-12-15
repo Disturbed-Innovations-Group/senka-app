@@ -18,37 +18,30 @@ import {
   BRIEF_MAX as PLAYBOOK_BRIEF_MAX,
   WORKDIR_MAX as PLAYBOOK_WORKDIR_MAX,
   MAX_PINS as PLAYBOOK_MAX_PINS,
-  resolvePlaybook,
-  validatePlaybookParameters,
+  formAndFormat,
   type Playbook,
   type Playbooks,
 } from './playbooks.ts';
-import { validateResultSchema } from './playbook-result.ts';
+import { listStore, storeEntry, installFromStore } from './playbook-store.ts';
+import { looksSecret } from './policy.ts';
+import { extname } from 'node:path';
 
-/**
- * The form and the result format a save asks for (docs/PLAN-playbook-obrazac-i-format.md):
- * absent keeps what the Playbook had, null or [] clears it, and a bad one is refused by field.
- * The brief-usage rule reads the whole chain, so `{{ projekat }}` may sit in a category's brief.
- */
-function formAndFormat(b: Record<string, unknown>, candidate: Playbook, all: readonly Playbook[]): { ok: true; playbook: Playbook } | { ok: false; field: string; error: string } {
-  const { parameters: oldParams, result: oldResult, ...rest } = candidate;
-  let parameters = oldParams;
-  let result = oldResult;
-  if ('parameters' in b) {
-    const chain = resolvePlaybook([...all.filter((p) => p.id !== candidate.id), rest], candidate.id)?.brief ?? '';
-    const v = validatePlaybookParameters(b['parameters'], chain);
-    if (!v.ok) return { ok: false, field: v.field, error: v.why };
-    parameters = v.parameters.length > 0 ? v.parameters : undefined;
+const KNOWLEDGE_EXTS = new Set(['.md', '.txt', '.json']);
+function checkKnowledgeFiles(raw: unknown): { ok: true; files: string[] } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, files: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: 'knowledgeFiles must be a list' };
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const f = item.trim();
+    if (f === '') continue;
+    if (looksSecret(f)) return { ok: false, error: `knowledge file refused (looks like a secret): ${f}` };
+    const ext = extname(f).toLowerCase();
+    if (!KNOWLEDGE_EXTS.has(ext)) return { ok: false, error: `knowledge file "${f}" must be .md, .txt or .json` };
+    if (!out.includes(f)) out.push(f.slice(0, PLAYBOOK_WORKDIR_MAX));
+    if (out.length >= PLAYBOOK_MAX_PINS) break;
   }
-  if ('result' in b) {
-    if (b['result'] === null) result = undefined;
-    else {
-      const v = validateResultSchema(b['result']);
-      if (!v.ok) return { ok: false, field: v.field, error: v.why };
-      result = b['result'] as NonNullable<Playbook['result']>;
-    }
-  }
-  return { ok: true, playbook: { ...rest, ...(parameters !== undefined ? { parameters } : {}), ...(result !== undefined ? { result } : {}) } };
+  return { ok: true, files: out };
 }
 
 export interface PlaybookRouteDeps {
@@ -77,6 +70,36 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
     await d.playbooks.load();
     d.json(res, 200, { playbooks: d.playbooks.all(), problem: d.playbooks.reason() });
     return true;
+  }
+
+  if (path === '/api/playbooks/store' && req.method === 'GET') {
+    d.json(res, 200, { entries: listStore() });
+    return true;
+  }
+
+  const install = /^\/api\/playbooks\/store\/([^/]+)\/install$/.exec(path);
+  if (install && req.method === 'POST') {
+    const id = decodeURIComponent(install[1] as string);
+    if (storeEntry(id) === undefined) {
+      d.json(res, 404, { ok: false, error: 'no such store entry' });
+      return true;
+    }
+    const release = await d.lock();
+    try {
+      await d.playbooks.load();
+      const unreadable = d.playbooks.reason();
+      if (unreadable !== null) {
+        d.json(res, 409, { ok: false, error: 'not saved: ' + unreadable });
+        return true;
+      }
+      const playbook = installFromStore(id, d.playbooks.all());
+      await savePlaybooks(d.stateRoot, [...d.playbooks.all(), playbook]);
+      await d.playbooks.load();
+      d.json(res, 200, { ok: true, playbook });
+      return true;
+    } finally {
+      release();
+    }
   }
 
   if (path === '/api/playbooks' && req.method === 'POST') {
@@ -108,6 +131,11 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
       const brief = typeof b['brief'] === 'string' ? b['brief'].trim() : '';
       const skills = Array.isArray(b['skills']) ? b['skills'].filter((s) => typeof s === 'string') : [];
       const memories = Array.isArray(b['memories']) ? b['memories'].filter((s) => typeof s === 'string') : [];
+      const kf = checkKnowledgeFiles(b['knowledgeFiles']);
+      if (!kf.ok) {
+        d.json(res, 400, { ok: false, field: 'knowledgeFiles', error: kf.error });
+        return true;
+      }
 
       const draft: Playbook = {
         id: newPlaybookId(),
@@ -117,6 +145,7 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
         ...(brief === '' ? {} : { brief: brief.slice(0, PLAYBOOK_BRIEF_MAX) }),
         ...(skills.length === 0 ? {} : { skills: skills.slice(0, PLAYBOOK_MAX_PINS) }),
         ...(memories.length === 0 ? {} : { memories: memories.slice(0, PLAYBOOK_MAX_PINS) }),
+        ...(kf.files.length === 0 ? {} : { knowledgeFiles: kf.files }),
         updatedAt: new Date().toISOString(),
       };
       const checked = formAndFormat(b, draft, d.playbooks.all());
@@ -226,6 +255,15 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
         const nextMemories = Array.isArray(b['memories'])
           ? b['memories'].filter((s) => typeof s === 'string').slice(0, PLAYBOOK_MAX_PINS)
           : existing.memories;
+        let nextKnowledgeFiles = existing.knowledgeFiles;
+        if ('knowledgeFiles' in b) {
+          const kf = checkKnowledgeFiles(b['knowledgeFiles']);
+          if (!kf.ok) {
+            d.json(res, 400, { ok: false, field: 'knowledgeFiles', error: kf.error });
+            return true;
+          }
+          nextKnowledgeFiles = kf.files;
+        }
 
         const draft: Playbook = {
           id: existing.id,
@@ -235,7 +273,9 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
           ...(nextBrief === undefined ? {} : { brief: nextBrief }),
           ...(nextSkills === undefined || nextSkills.length === 0 ? {} : { skills: nextSkills }),
           ...(nextMemories === undefined || nextMemories.length === 0 ? {} : { memories: nextMemories }),
+          ...(nextKnowledgeFiles === undefined || nextKnowledgeFiles.length === 0 ? {} : { knowledgeFiles: nextKnowledgeFiles }),
           ...(existing.parameters !== undefined ? { parameters: existing.parameters } : {}),
+          ...(existing.installedFrom !== undefined ? { installedFrom: existing.installedFrom } : {}),
           ...(existing.result !== undefined ? { result: existing.result } : {}),
           updatedAt: new Date().toISOString(),
         };

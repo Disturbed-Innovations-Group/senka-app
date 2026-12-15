@@ -721,3 +721,65 @@ test('a key pasted in Settings answers a ${VAR} by name, wins over the environme
   // A stdio child's environment is built by spreading: stored values must not ride along.
   assert.equal({ ...withStoredKeys({}, (n) => store[n] ?? null) }['ONLY_STORED'], undefined);
 });
+
+test('connectors: a connected app is a senka-source owner-only entry with its allowlist; an unconnected one is absent', async () => {
+  const f = await fixture();
+  const root = await mkdtemp(join(tmpdir(), 'senka-conn-entries-'));
+  const catalogPath = join(root, 'connectors.json');
+  await write(catalogPath, {
+    connectors: [
+      { id: 'gmail', auth: 'google', url: 'https://gmailmcp.googleapis.com/mcp/v1self', scopes: ['gmail.readonly'], allowTools: ['search_threads', 'get_thread'], denyTools: ['*send*'] },
+      {
+        id: 'notion',
+        auth: 'notion',
+        url: 'https://mcp.notion.com/mcp',
+        scopes: [],
+        allowTools: ['notion-fetch'],
+        argGuards: { 'notion-create-pages': { reject: [{ when: { parent: 'memory' } }] } },
+      },
+    ],
+    auth: {},
+  });
+  const headers = async () => ({ Authorization: 'Bearer TEST' });
+  const connectors = new Map([
+    ['gmail', { authHeaders: headers }],
+    ['notion', { authHeaders: headers }],
+  ]);
+  const d = await discover({ home: f.home, ownConfigPath: f.own, connectorsPath: catalogPath, connectors });
+  const m = byName(d.entries);
+  assert.equal(m.get('gmail')?.source, 'senka');
+  assert.equal(m.get('gmail')?.ownerOnly, true);
+  assert.equal(m.get('gmail')?.transport, 'http');
+  assert.deepEqual(m.get('gmail')?.allowTools, ['search_threads', 'get_thread']);
+  assert.deepEqual(m.get('gmail')?.denyTools, ['*send*']);
+  assert.ok(m.get('gmail')?.connector !== undefined);
+  // The arg guard flows from the catalog onto the entry, in memory.
+  assert.deepEqual(m.get('notion')?.connector?.argGuards?.['notion-create-pages']?.reject[0]?.when, { parent: 'memory' });
+  // resolveEntry hands the token provider to the client and marks the tools.
+  const cfg = resolveEntry(m.get('gmail')!, {});
+  assert.ok(!('skip' in cfg));
+  assert.equal(typeof cfg.tokenProvider, 'function');
+  assert.equal(cfg.connector, true);
+});
+
+test('connectors: an unconnected app is absent; an explicit server with the same name wins and the connector is named in the problems', async () => {
+  const f = await fixture();
+  const root = await mkdtemp(join(tmpdir(), 'senka-conn-shadow-'));
+  const catalogPath = join(root, 'connectors.json');
+  await write(catalogPath, {
+    connectors: [
+      { id: 'stvorio', auth: 'google', url: 'https://example.com/mcp', scopes: [], allowTools: ['a'] },
+      { id: 'gmail', auth: 'google', url: 'https://example.com/mcp', scopes: [], allowTools: ['a'] },
+    ],
+    auth: {},
+  });
+  const connectors = new Map([['stvorio', { authHeaders: async () => ({}) }]]);
+  const d = await discover({ home: f.home, ownConfigPath: f.own, connectorsPath: catalogPath, connectors });
+  const m = byName(d.entries);
+  // config/mcp.json already defines `stvorio`; the connector must not shadow it.
+  assert.equal(m.get('stvorio')?.source, 'senka');
+  assert.equal(m.get('stvorio')?.connector, undefined, 'the explicit config/mcp.json definition wins');
+  assert.ok(d.problems.some((p) => p.includes('stvorio') && p.includes('connector')));
+  // `gmail` is in the catalog but not connected, so it is not there at all.
+  assert.equal(m.has('gmail'), false);
+});

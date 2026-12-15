@@ -14,6 +14,7 @@ import { existsSync, lstatSync, rmdirSync, symlinkSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { gitBin } from './git-bin.ts';
+import { headFromFiles } from './worktree.ts';
 
 export function git(args: readonly string[], cwd: string, timeoutMs = 120_000): Promise<{ code: number; text: string }> {
   return new Promise((done) => {
@@ -138,6 +139,8 @@ export async function preCheck(
 
 /** Resolved tip of a ref, or throws. */
 export async function revParse(where: string, ref: string): Promise<string> {
+  const head = ref === 'HEAD' ? await headFromFiles(where) : null;
+  if (head !== null && 'commit' in head) return head.commit;
   const r = await git(['rev-parse', '--verify', `${ref}^{commit}`], where);
   if (r.code !== 0 || r.text === '') throw new Error(`${ref} does not resolve: ${r.text}`);
   return r.text.split(/\r?\n/)[0] ?? '';

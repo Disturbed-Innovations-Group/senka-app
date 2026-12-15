@@ -38,6 +38,7 @@ interface Rig {
   input: { value: string; focused: boolean; placeholder: string };
   sent: string[];
   asked: string[];
+  asides: string[];
   state: { busy: boolean; sessionId: string };
 }
 
@@ -59,6 +60,7 @@ async function rig(): Promise<Rig> {
   };
   const sent: string[] = [];
   const asked: string[] = [];
+  const asides: string[] = [];
   const state = { busy: false, sessionId: 's1' };
   const body = [
     'let multiNext = null;',
@@ -71,15 +73,16 @@ async function rig(): Promise<Rig> {
     `async ${lift(src, 'sendFromComposer')}`,
     'return { pickMulti, sendFromComposer, armed: () => multiNext };',
   ].join('\n');
-  const made = new Function('multiFace', 'input', 'inputHint', 'send', 'askAll', 'state', body)(
+  const made = new Function('multiFace', 'input', 'inputHint', 'send', 'askAll', 'askAside', 'state', body)(
     face,
     input,
     'Message',
     async () => { sent.push(input.value); return true; },
     async (mode: string) => { asked.push(mode); },
+    async (q: string) => { asides.push(q); return true; },
     state,
   ) as Pick<Rig, 'pickMulti' | 'sendFromComposer' | 'armed'>;
-  return { ...made, face, menu, input, sent, asked, state };
+  return { ...made, face, menu, input, sent, asked, asides, state };
 }
 
 test('picking Scatter with nothing typed selects it: the face says Scatter and the menu closes', async () => {
@@ -142,6 +145,21 @@ test('the menu offers a visible way back to the ordinary Multi', async () => {
   const src = await readFile(APP, 'utf8');
   assert.match(src, /data-act="multi-off"[^>]*>Multi \(normal\)</, 'the menu has a Multi (normal) item');
   assert.match(src, /\[data-act="multi-off"\]'\)\.onclick = \(\) => \{ setMultiNext\(null\)/, 'it clears the armed verb');
+});
+
+test('Chat sent while a turn runs is a side question answered at once, not text held in the box', async () => {
+  const r = await rig();
+  r.pickMulti('chat');
+  r.state.busy = true;
+  r.input.value = 'gde smo stali?';
+  assert.equal(await r.sendFromComposer(), true);
+  assert.deepEqual(r.asides, ['gde smo stali?'], 'the question went out beside the running turn');
+  assert.deepEqual(r.asked, [], 'no second turn is asked of a busy session');
+  assert.equal(r.armed(), 'chat');
+  r.pickMulti('scatter');
+  r.input.value = 'uradi to-do 20';
+  assert.equal(await r.sendFromComposer(), false, 'every other verb still waits for the running turn');
+  assert.deepEqual(r.asides, ['gde smo stali?']);
 });
 
 test('Chat stays armed after a send, like Scatter; Verify fires with nothing typed and then clears', async () => {

@@ -35,7 +35,8 @@ const BASE = 'https://pages.test';
 const h1 = (s: string): string => createHash('sha1').update(s, 'utf8').digest('hex');
 
 class FakeDb implements PagesDb {
-  pages = new Map<string, { team: string; title: string; creator: string; version: number; sha1: string }>();
+  pages = new Map<string, { team: string; title: string; creator: string; version: number; sha1: string; chat?: { expiresAt: string | null } }>();
+  clock = 0;
   html_ = new Map<string, string>();
   wanted = 0;
   deployedGen = 0;
@@ -62,11 +63,18 @@ class FakeDb implements PagesDb {
       this.pages.set(a.slug, p);
     } else if (p === undefined || p.team !== a.team) throw new DbError('no such page', 'P0002');
     p.version++;
+    if (a.chat !== undefined) p.chat = a.chat;
     p.sha1 = a.sha1;
     p.title = a.title;
     this.html_.set(a.sha1, a.html);
     this.wanted++;
     return { pageId: a.slug, slug: a.slug, version: p.version, gen: this.wanted };
+  }
+  async expire(): Promise<number> {
+    const gone = [...this.pages].filter(([, p]) => typeof p.chat?.expiresAt === 'string' && Date.parse(p.chat.expiresAt) <= this.clock);
+    for (const [slug] of gone) this.pages.delete(slug);
+    if (gone.length > 0) this.wanted++;
+    return gone.length;
   }
   async list(user: string, team: string): Promise<unknown[]> {
     if ((await this.role(user, team)) === null) throw new DbError('not a member of this team', '42501');
@@ -172,6 +180,37 @@ function post(route: string, body: unknown, token = 'tok-alice') {
 }
 
 describe('pages gateway', () => {
+  it('a conversation link: opaque slug under /c/, no title words, and neither kind overwrites the other', async () => {
+    const { nf, deps } = rig();
+    const r = await handle(post('publish', { team: TEAM, title: 'Zebrafinch secret', html: '<p>chat</p>', kind: 'chat-share', expiresAt: null }), deps);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const slug = String(r.body['slug']);
+    assert.match(slug, /^[a-z2-7]{26}$/);
+    assert.equal(r.body['url'], `${BASE}/c/${slug}/`);
+    assert.ok(nf.deploys[0]!.files[`/c/${slug}/index.html`] !== undefined);
+    assert.match(HEADERS_FILE, /\/c\/\*\n  Content-Security-Policy: sandbox allow-popups; default-src 'none'; style-src 'unsafe-inline'\n  Cache-Control: no-store/);
+    assert.equal((await handle(post('publish', { team: TEAM, title: 't', html: '<p>x</p>', slug }), deps)).status, 400);
+    assert.equal((await handle(post('publish', { team: TEAM, title: 't', html: '<p>x</p>', slug: newSlug('t'), kind: 'chat-share' }), deps)).status, 400);
+    assert.equal((await handle(post('publish', { team: TEAM, title: 't', html: '<p>x</p>', kind: 'chat-share', expiresAt: '2000-01-01' }), { ...deps, now: Date.now })).status, 400);
+    assert.equal((await handle(post('status', { team: TEAM }), deps)).body['chatShare'], true);
+    assert.equal((await handle(post('unpublish', { team: TEAM, slug }), deps)).body['offline'], true);
+  });
+
+  it('/expire: only with the database clock key; takes down what ran out and redeploys', async () => {
+    const { db, nf, deps } = rig();
+    const end = '2026-12-08T00:00:00.000Z';
+    const made = await handle(post('publish', { team: TEAM, title: 't', html: '<p>c</p>', kind: 'chat-share', expiresAt: end }), deps);
+    const path = `/c/${String(made.body['slug'])}/index.html`;
+    const expire = (key: string) => ({ method: 'POST', route: 'expire', header: (n: string) => (n === 'x-pages-cron' ? key : null), body: '{}' });
+    db.clock = Date.parse(end) + 1;
+    assert.equal((await handle(expire(''), deps)).status, 401, 'closed without a key set');
+    assert.equal((await handle(expire('wrong'), { ...deps, cronKey: 'k' })).status, 401);
+    assert.equal(db.pages.size, 1);
+    const r = await handle(expire('k'), { ...deps, cronKey: 'k' });
+    assert.equal(r.body['removed'], 1, JSON.stringify(r.body));
+    assert.equal(nf.deploys.at(-1)!.files[path], undefined);
+  });
+
   it('slugs: title words plus 16 random base32 characters, always a valid slug', () => {
     const a = newSlug('Five Premium Treatments');
     assert.match(a, /^five-premium-treatments-[a-z2-7]{16}$/);

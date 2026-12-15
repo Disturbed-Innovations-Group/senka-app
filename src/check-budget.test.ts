@@ -5,7 +5,8 @@
  *
  * What the owner asked for (2026-11-20): checks may take a set share of the
  * computer and never more; as many run as fit; a check that dies gives its
- * share back; a merge is not overtaken.
+ * share back. And (2026-12-14): one line, no exceptions -- merges first, then
+ * strictly by arrival; nothing ever runs without a place.
  */
 
 import { test } from 'node:test';
@@ -42,7 +43,7 @@ async function pool(extra: Record<string, string> = {}): Promise<Pool> {
     ...extra,
   };
   // Inside a test the library stands aside (a proof started by a test is part of that test).
-  for (const k of ['NODE_TEST_CONTEXT', 'VITEST', 'PROOF_TEST_SLOT_HELD', 'SENKA_CHECK_HOLDER', 'PROOF_DEADLINE_UTC', 'SENKA_CHECK_THREADS', 'SENKA_CHECK_WAIT_SEC', 'CLAUDE_HEAVY_CPU_TOTAL', 'CLAUDE_HEAVY_CAPPED']) delete env[k];
+  for (const k of ['NODE_TEST_CONTEXT', 'VITEST', 'PROOF_TEST_SLOT_HELD', 'SENKA_CHECK_HOLDER', 'PROOF_DEADLINE_UTC', 'SENKA_CHECK_THREADS', 'SENKA_CHECK_WAIT_SEC', 'SENKA_CHECK_HEAD_SEC', 'PROOF_WAIT_FILE', 'CLAUDE_HEAVY_CPU_TOTAL', 'CLAUDE_HEAVY_CAPPED']) delete env[k];
   return { dir, env };
 }
 
@@ -54,10 +55,26 @@ async function script(p: Pool, name: string, body: string): Promise<string> {
 
 /** Runs a scenario to its end. */
 async function run(p: Pool, name: string, body: string, env: Record<string, string> = {}): Promise<string> {
+  return (await runCode(p, name, body, env)).out;
+}
+
+async function runCode(p: Pool, name: string, body: string, env: Record<string, string> = {}): Promise<{ out: string; code: number | null }> {
   const file = await script(p, name, body);
   const r = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { encoding: 'utf8', env: { ...p.env, ...env }, timeout: 180_000 });
-  return `${r.stdout}\n${r.stderr}`;
+  return { out: `${r.stdout}\n${r.stderr}`, code: r.status };
 }
+
+/** Waits its turn, says so, and holds until the file `<name>.go` appears (or 90 s pass). */
+const waiter = (name: string, threads: number, extra = ''): string => `
+$t = Enter-CheckBudget -Threads ${threads} -NoCap -What '${name}' ${extra}
+Write-Host "${name} $script:CheckBudgetOutcome"
+$until = (Get-Date).AddSeconds(90)
+while ($null -ne $t -and (Get-Date) -lt $until -and -not (Test-Path -LiteralPath (Join-Path $env:SENKA_CHECK_DIR '${name}.go'))) { Start-Sleep -Milliseconds 150 }
+$null = Exit-CheckBudget $t`;
+
+const go = (p: Pool, name: string): Promise<void> => writeFile(join(p.dir, `${name}.go`), '', 'utf8');
+/** Longer than three rounds of the line: whoever could start by now has. */
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 5_000));
 
 /** Starts a scenario and resolves when it prints `marker`; the process keeps running. */
 async function start(p: Pool, name: string, body: string, marker: RegExp): Promise<{ child: ChildProcess; out: () => string; until: (m: RegExp, ms?: number) => Promise<void> }> {
@@ -145,43 +162,105 @@ $null = Exit-CheckBudget $t`);
   }
 });
 
-test('a small check passes a bigger one that is waiting, but nobody passes a merge', { skip }, async () => {
+test('one line: a merge goes before checks already waiting, nothing behind it starts while it waits, and then the order is kept', { skip }, async () => {
+  const p = await pool();
+  const started: ChildProcess[] = [];
+  const WAITS = /waiting for \d of 4 thread\(s\)/;
+  try {
+    const a = await start(p, 'a', holder(3), /HELD acquired 3/);
+    started.push(a.child);
+    const big = await start(p, 'big', waiter('BIG', 4), WAITS);
+    started.push(big.child);
+    // One thread is free and a small check would fit, but it does not pass the big one ahead of it.
+    const small = await start(p, 'small', waiter('SMALL', 1), WAITS);
+    started.push(small.child);
+    assert.match(small.out(), /behind pid \d+ \(wants 4, waiting \d+ s\)/, small.out());
+    // Two merges arrive last; the second fits, the first does not.
+    const m1 = await start(p, 'm1', waiter('M1', 4, '-Merge'), WAITS);
+    started.push(m1.child);
+    const m2 = await start(p, 'm2', waiter('M2', 1, '-Merge'), WAITS);
+    started.push(m2.child);
+    assert.match(m2.out(), /behind pid \d+ \(wants 4, waiting \d+ s, a merge\)/, m2.out());
+    const all = { BIG: big, SMALL: small, M1: m1, M2: m2 };
+    const running = (): string => Object.entries(all).filter(([n, x]) => x.out().includes(`${n} acquired`)).map(([n]) => n).join(',');
+    await settle();
+    assert.equal(running(), '', 'while the merge waits for room nothing behind it starts');
+    assert.doesNotMatch(a.out(), /RELEASED/, 'and the check that was running is left alone');
+
+    await writeFile(join(p.dir, 'release'), '', 'utf8');
+    await m1.until(/M1 acquired/);
+    await settle();
+    assert.equal(running(), 'M1', 'the merge that came first starts first, though two checks were there before it');
+    await go(p, 'M1');
+    await m2.until(/M2 acquired/);
+    // Three threads are free beside M2: the small check fits, the big one ahead of it does not.
+    await settle();
+    assert.equal(running(), 'M1,M2');
+    await go(p, 'M2');
+    await big.until(/BIG acquired/);
+    await settle();
+    assert.doesNotMatch(small.out(), /SMALL acquired/, 'order of arrival among ordinary checks');
+    await go(p, 'BIG');
+    await small.until(/SMALL acquired/);
+    await go(p, 'SMALL');
+  } finally {
+    for (const c of started) kill(c);
+    await rm(p.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('a merge that stays first in line without room leaves, naming who holds it, and the line goes on', { skip }, async () => {
   const p = await pool();
   const started: ChildProcess[] = [];
   try {
     const a = await start(p, 'a', holder(3), /HELD acquired 3/);
     started.push(a.child);
-    // A big check waits for the whole budget...
-    const big = await start(p, 'big', `
-$t = Enter-CheckBudget -Threads 4 -NoCap -MaxWaitSec 80 -What 'big'
-Write-Host "BIG $script:CheckBudgetOutcome"
-$null = Exit-CheckBudget $t`, /waiting for 4 of 4 thread\(s\)/);
-    started.push(big.child);
-    // ...and a small one that fits right now does not wait behind it.
-    const s1 = await run(p, 's1', `
-$t = Enter-CheckBudget -Threads 1 -NoCap -MaxWaitSec 20
-Write-Host "S1 outcome=$script:CheckBudgetOutcome"
-$null = Exit-CheckBudget $t`);
-    assert.match(s1, /S1 outcome=acquired/, s1);
-    // A merge waits too: now the free thread is not for a newcomer.
-    const merge = await start(p, 'merge', `
-$t = Enter-CheckBudget -Threads 4 -NoCap -Merge -MaxWaitSec 80 -What 'merge'
-Write-Host "MERGE $script:CheckBudgetOutcome"
-$until = (Get-Date).AddSeconds(60)
-while ((Get-Date) -lt $until -and -not (Test-Path -LiteralPath (Join-Path $env:SENKA_CHECK_DIR 'release2'))) { Start-Sleep -Milliseconds 150 }
-$null = Exit-CheckBudget $t`, /waiting for 4 of 4 thread\(s\)/);
+    // The note of a check long gone, under a pid that another process has now: it holds nothing.
+    await writeFile(join(p.dir, String(p.env['SENKA_CHECK_POOL']), 'holders', `${process.pid}.json`), JSON.stringify({ pid: process.pid, threads: 4, since: '2020-01-01T00:00:00Z', what: 'long gone' }), 'utf8');
+    const merge = await start({ ...p, env: { ...p.env, SENKA_CHECK_HEAD_SEC: '8' } }, 'merge', waiter('MERGE', 4, '-Merge'), /waiting for 4 of 4/);
     started.push(merge.child);
-    const s2 = await run(p, 's2', `
-$t = Enter-CheckBudget -Threads 1 -NoCap -MaxWaitSec 3
-Write-Host "S2 outcome=$script:CheckBudgetOutcome"`);
-    assert.match(s2, /S2 outcome=timeout/, s2);
-    assert.match(s2, /behind pid \d+ \(wants 4, waiting \d+ s, a merge\)/, s2);
-    // The holder ends: the merge goes first although the big check came earlier.
+    // Behind it longer than that clock allows the first: its place is kept.
+    const next = await start({ ...p, env: { ...p.env, SENKA_CHECK_HEAD_SEC: '8' } }, 'next', waiter('NEXT', 1), /waiting for 1 of 4/);
+    started.push(next.child);
+    await merge.until(/MERGE timeout/);
+    assert.match(merge.out(), new RegExp(`no room for 4 thread\\(s\\) after \\d+ s \\(\\d+ s of it first in line\\) -- in use: 3 by pid ${a.child.pid} \\(holder\\)\\.`), merge.out());
+    await next.until(/NEXT acquired/);
+    await go(p, 'NEXT');
+    const events = (await readFile(join(p.dir, 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.ok(events.some((e) => e['kind'] === 'timeout' && e['merge'] === true && e['stuck'] === true && String(e['why']).includes(String(a.child.pid))), JSON.stringify(events));
+    assert.ok(!events.some((e) => e['kind'] === 'over-budget'), 'nothing ran outside the line');
+  } finally {
+    for (const c of started) kill(c);
+    await rm(p.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('the time in line is written down for whoever limits the check, and moves its deadline', { skip }, async () => {
+  const p = await pool();
+  const started: ChildProcess[] = [];
+  try {
+    const a = await start(p, 'a', holder(4), /HELD acquired 4/);
+    started.push(a.child);
+    const file = join(p.dir, 'waited');
+    // Seconds waited earlier in the same limited run are added to, not replaced.
+    await writeFile(file, '100', 'utf8');
+    const deadline = new Date(Date.now() + 60_000).toISOString();
+    const w = await start({ ...p, env: { ...p.env, PROOF_WAIT_FILE: file, PROOF_DEADLINE_UTC: deadline } }, 'w', `
+$t = Enter-CheckBudget -Threads 2 -NoCap
+Write-Host "W $script:CheckBudgetOutcome deadline=$env:PROOF_DEADLINE_UTC inner=[$env:PROOF_WAIT_FILE]"
+$null = Exit-CheckBudget $t
+Write-Host "W after=[$env:PROOF_WAIT_FILE]"`, /waiting for 2 of 4/);
+    started.push(w.child);
+    // 60 s are less than the 480 s a suite needs: a deadline that did not move would end the wait at once.
+    await settle();
     await writeFile(join(p.dir, 'release'), '', 'utf8');
-    await merge.until(/MERGE acquired/);
-    assert.doesNotMatch(big.out(), /BIG acquired/, 'the big check is still waiting while the merge holds the budget');
-    await writeFile(join(p.dir, 'release2'), '', 'utf8');
-    await big.until(/BIG acquired/);
+    await w.until(/W after=/);
+    const waited = Number(await readFile(file, 'utf8')) - 100;
+    assert.ok(waited >= 4 && waited < 90, `waited ${waited} s`);
+    const moved = Date.parse(/deadline=(\S+)/.exec(w.out())?.[1] ?? '') - Date.parse(deadline);
+    assert.equal(Math.round(moved / 1000), waited, w.out());
+    assert.match(w.out(), /W acquired .* inner=\[\]/, 'what runs inside the check does not write there');
+    assert.ok(w.out().includes(`W after=[${file}]`), w.out());
   } finally {
     for (const c of started) kill(c);
     await rm(p.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -252,19 +331,33 @@ Exit-TestSlot $s`);
   }
 });
 
-test('the older names every other proof calls take the whole budget, and after their wait run anyway -- on the record as over budget', { skip }, async () => {
+test('the older names every other proof calls take the whole budget, and without a place they end the caller instead of letting it run', { skip }, async () => {
   const p = await pool();
   let a: ChildProcess | undefined;
   try {
     const h = await start(p, 'a', holder(1), /HELD acquired 1/);
     a = h.child;
-    const busy = await run(p, 'slot-busy', `
+    const busy = await runCode(p, 'slot-busy', `
+try {
+    $s = Enter-TestSlot
+    Write-Host 'RAN WITHOUT A PLACE'
+} catch { Write-Host 'CAUGHT' } finally { Write-Host 'FINALLY' }`, { PROOF_TEST_SLOT_WAIT_SEC: '2' });
+    assert.equal(busy.code, 75, busy.out);
+    assert.match(busy.out, /NO PLACE -- no room for 4 thread\(s\)[\s\S]*FINALLY/, busy.out);
+    assert.doesNotMatch(busy.out, /RAN WITHOUT A PLACE|CAUGHT/, busy.out);
+    // A merge whose killer does not count the waiting apart: the same, never a run outside the line.
+    const merge = await runCode(p, 'slot-merge', `
 $s = Enter-TestSlot
-Write-Host "SLOT outcome=$script:TestSlotOutcome got=$($null -ne $s)"
-Exit-TestSlot $s`, { PROOF_TEST_SLOT_WAIT_SEC: '2' });
-    assert.match(busy, /SLOT outcome=timeout got=False/, busy);
-    assert.match(busy, /OVER BUDGET/, busy);
-    assert.match(await readFile(join(p.dir, 'events.jsonl'), 'utf8'), /"kind":"over-budget"/);
+Write-Host 'RAN WITHOUT A PLACE'`, { PROOF_DEADLINE_UTC: new Date(Date.now() + 10_000).toISOString() });
+    assert.equal(merge.code, 75, merge.out);
+    assert.doesNotMatch(merge.out, /RAN WITHOUT A PLACE/, merge.out);
+    // A short wait of the caller's own is a question: it gets the answer and goes on.
+    const probe = await runCode(p, 'slot-probe', `
+$s = Enter-TestSlot -MaxWaitSec 2
+Write-Host "PROBE outcome=$script:TestSlotOutcome got=$($null -ne $s)"`);
+    assert.equal(probe.code, 0, probe.out);
+    assert.match(probe.out, /PROBE outcome=timeout got=False/, probe.out);
+    assert.doesNotMatch(await readFile(join(p.dir, 'events.jsonl'), 'utf8'), /over-budget/);
     kill(h.child);
     const free = await run(p, 'slot-free', `
 $s = Enter-TestSlot

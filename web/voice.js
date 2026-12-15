@@ -194,6 +194,31 @@ async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
   return playback;
 }
 
+/**
+ * Submit text as the next message by driving the SAME composer a human uses.
+ * Shared with meeting.js, which hands a finished recording to the worker this way.
+ * Returns the message as sent.
+ */
+export function submitThroughComposer(form, input, text) {
+  // A draft already in the box is kept, the new words go after it --
+  // overwriting would throw away what was typed (or what a refused send
+  // put back).
+  const draft = input.value.trim();
+  const message = draft === '' ? text : `${draft} ${text}`;
+  input.value = message;
+  // The input event is what app.js listens to: without it the send button
+  // can still be in its Resume face (a paused session, empty box), and the
+  // submit below would resume instead of sending (silent-failure-hunter
+  // 2026-10-13).
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  // The existing 'submit' listener on this form calls send(); dispatching a
+  // real submit is how this reuses that path instead of re-implementing
+  // "post a message" a second time.
+  if (typeof form.requestSubmit === 'function') form.requestSubmit();
+  else form.dispatchEvent(new Event('submit', { cancelable: true }));
+  return message;
+}
+
 export function mount(root, host) {
   const speakBtn = root.querySelector('[data-act="speak-toggle"]');
   const voiceBtn = root.querySelector('[data-act="voice-mode"]');
@@ -597,22 +622,7 @@ export function mount(root, host) {
 
   /** Submit text as the next message by driving the SAME composer a human uses. */
   function submitAsMessage(text) {
-    // A draft already in the box is kept, the spoken words go after it --
-    // overwriting would throw away what was typed (or what a refused send
-    // put back).
-    const draft = input.value.trim();
-    const message = draft === '' ? text : `${draft} ${text}`;
-    input.value = message;
-    // The input event is what app.js listens to: without it the send button
-    // can still be in its Resume face (a paused session, empty box), and the
-    // submit below would resume instead of sending (silent-failure-hunter
-    // 2026-10-13).
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    // The existing 'submit' listener on this form calls send(); dispatching a
-    // real submit is how this reuses that path instead of re-implementing
-    // "post a message" a second time.
-    if (typeof form.requestSubmit === 'function') form.requestSubmit();
-    else form.dispatchEvent(new Event('submit', { cancelable: true }));
+    const message = submitThroughComposer(form, input, text);
     pendingText = message;
     graceUntil = Date.now() + START_GRACE_MS;
     setState('thinking', `You: ${text}`);

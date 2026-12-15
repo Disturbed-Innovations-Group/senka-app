@@ -95,10 +95,42 @@ async function lockMirror(m) {
   if (own.code !== 0) throw Object.assign(new Error(`locking the mirror failed: ${own.out.slice(-200)}`), { stage: 'receive' });
 }
 
+// Drop refs/seen entries that name no commit: an empty ref file (a machine that
+// lost power mid-write), or a ref whose commit is gone. ONE such entry made git
+// refuse every bundle ("not connected to the repository"): the owner's second PC
+// did no check from 2026-11-30 to 2026-12-14 because of a single empty file.
+// refs/seen only says what this machine already holds, so nothing is lost -- the
+// PC sends that commit again.
+// shortcut: checks the commit object, not every tree under it; `git fsck` if a mirror ever breaks deeper.
+async function dropBrokenRefs(m) {
+  const dir = join(m, 'refs', 'seen');
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (!SHA.test(name) || SHA.test(readFileSync(join(dir, name), 'utf8').trim())) continue;
+      console.error(`dropping the broken ref refs/seen/${name}`);
+      rmSync(join(dir, name), { force: true });
+    }
+  }
+  const all = await sh('git', ['--git-dir', m, 'for-each-ref', '--format=%(refname:lstrip=2)', 'refs/seen/']);
+  const names = all.out.split('\n').filter((l) => SHA.test(l));
+  if (names.length === 0) return;
+  let kinds = [];
+  try {
+    kinds = execFileSync('git', ['--git-dir', m, 'cat-file', '--batch-check=%(objecttype)'], { input: names.join('\n') + '\n', stdio: ['pipe', 'pipe', 'ignore'] }).toString().split('\n');
+  } catch (e) { console.error(`the refs could not be checked: ${e.message}`); return; }
+  for (const [i, name] of names.entries()) {
+    if (!/ missing$/.test(kinds[i] ?? '')) continue;
+    console.error(`dropping refs/seen/${name}: its commit is gone`);
+    const d = await sh('git', ['--git-dir', m, 'update-ref', '-d', `refs/seen/${name}`]);
+    if (d.code !== 0) console.error(`could not drop it: ${d.out.slice(-200)}`);
+  }
+}
+
 async function haves(repo) {
   const m = mirrorOf(repo);
   if (!existsSync(m)) return [];
   await lockMirror(m);
+  if (!busy) await dropBrokenRefs(m);
   const r = await sh('git', ['--git-dir', m, 'for-each-ref', '--sort=-committerdate', '--count=60', '--format=%(objectname)', 'refs/seen/']);
   return r.code === 0 ? r.out.split('\n').filter((l) => SHA.test(l)) : [];
 }
@@ -124,6 +156,7 @@ async function receiveBundle(req, repo, nonce, sha) {
     if (i.code !== 0) throw Object.assign(new Error(`git init failed: ${i.out.slice(-200)}`), { stage: 'receive' });
   }
   await lockMirror(mirror);
+  await dropBrokenRefs(mirror);
   const bundle = join(DATA, `in-${nonce}.bundle`);
   try {
     await new Promise((resolve, reject) => { const w = createWriteStream(bundle); req.pipe(w); w.on('finish', resolve); w.on('error', reject); req.on('error', reject); req.on('aborted', () => reject(new Error('upload aborted'))); });

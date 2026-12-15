@@ -45,9 +45,10 @@ import { JobBoard, type Claimed } from './job-board.ts';
 import { availability, createProvider, KEY_FUNDED, KNOWN_PROVIDERS, type Provider } from './providers.ts';
 import { runAsk } from './cloud-ask.ts';
 import { runReview, type Gateway } from './cloud-review.ts';
+import { runChatReply } from './chat-reply.ts';
 
 /** The kinds this worker takes. Grows phase by phase (fix in F4). */
-export const CLOUD_KINDS: readonly string[] = ['ask', 'pr_review'];
+export const CLOUD_KINDS: readonly string[] = ['ask', 'pr_review', 'chat_reply'];
 
 export interface JobOutcome {
   readonly ok: boolean;
@@ -334,6 +335,10 @@ export async function runJob(job: Claimed, signal: AbortSignal, providers: reado
     if (gateway === undefined) return { ok: false, result: { error: 'this worker has no GitHub gateway' } };
     return runReview(job.payload, { jobId: job.jobId, attemptId: job.attemptId }, providers, gateway, signal);
   }
+  if (job.kind === 'chat_reply') {
+    if (gateway === undefined) return { ok: false, result: { error: 'this worker has no Slack gateway' } };
+    return runChatReply(job.payload, { jobId: job.jobId, attemptId: job.attemptId }, providers, gateway, signal);
+  }
   if (job.kind === 'ask') {
     const q = (job.payload as { question?: unknown } | null)?.question;
     if (typeof q !== 'string' || q.trim() === '') return { ok: false, result: { error: 'an ask job needs payload.question' } };
@@ -523,9 +528,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     return reauthing;
   };
 
-  // The GitHub gateway, as this worker: it holds no GitHub key; the gateway
-  // checks the sign-in AND that this attempt still holds the job.
-  const gateway: Gateway = (route, body) => cloud.invoke<Record<string, unknown>>(`github-gateway/${route}`, body);
+  // The gateways, as this worker: it holds no GitHub or Slack key; each
+  // gateway checks the sign-in AND that this attempt still holds the job.
+  const gateway: Gateway = (path, body) => cloud.invoke<Record<string, unknown>>(path, body);
 
   const caps = { kinds: CLOUD_KINDS, models: providers.map((p) => p.id), tools: 'none' };
   const beat = async (): Promise<void> => {

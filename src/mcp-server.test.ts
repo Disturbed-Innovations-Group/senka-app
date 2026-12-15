@@ -127,7 +127,7 @@ test('handshake: initialize negotiates the version, initialized is accepted, too
 
     const list = await rpc(d.base, 'tools/list', {}, { 'mcp-protocol-version': '2025-06-18' });
     const names = (list.body['result']['tools'] as { name: string }[]).map((t) => t.name).sort();
-    assert.deepEqual(names, ['senka_fanout', 'senka_list_sessions', 'senka_send', 'senka_start', 'senka_status', 'senka_stop', 'senka_subtasks', 'senka_wait']);
+    assert.deepEqual(names, ['senka_fanout', 'senka_handoff', 'senka_list_sessions', 'senka_send', 'senka_start', 'senka_status', 'senka_stop', 'senka_subtasks', 'senka_wait']);
     assert.ok(!names.some((n) => /approv/.test(n)), 'no approval tool is offered');
 
     const ping = await rpc(d.base, 'ping');
@@ -439,7 +439,7 @@ test('the stdio bridge forwards JSON-RPC end to end, as a real child process', a
     assert.equal((await wait(1))['result']['protocolVersion'], '2025-06-18');
     w({ jsonrpc: '2.0', method: 'notifications/initialized' });
     w({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.equal(((await wait(2))['result']['tools'] as unknown[]).length, 8);
+    assert.equal(((await wait(2))['result']['tools'] as unknown[]).length, 9);
     w({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'senka_start', arguments: { prompt: 'via stdio', repo: d.work } } });
     const id = (await wait(3))['result']['structuredContent']['session'] as string;
     w({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'senka_wait', arguments: { session: id, timeoutSec: TURN_WAIT_SEC } } });

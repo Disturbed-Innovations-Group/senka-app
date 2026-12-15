@@ -4,14 +4,14 @@ import { decide } from './policy.ts';
 import { LIGHT_TOOLS, debatePair, reviewerOf, runDebate, isLightMode } from './light-modes.ts';
 import type { Provider } from './providers.ts';
 
-const ctx = (mode: 'chat' | 'research' | 'review') => ({ workDir: process.cwd(), scope: [], onlyTools: LIGHT_TOOLS[mode] });
+const ctx = (mode: 'research' | 'review') => ({ workDir: process.cwd(), scope: [], onlyTools: LIGHT_TOOLS[mode] });
 
-test('chat may read and search, and the gate refuses every write, shell, merge and MCP call', () => {
-  for (const tool of ['read', 'grep', 'glob', 'web_search', 'fetch']) {
-    assert.notEqual(decide({ tool, input: { path: 'package.json', pattern: 'x', query: 'x', url: 'https://example.com' } }, ctx('chat')).kind, 'deny', tool);
+test('review may read and search files, and the gate refuses every write, shell, merge and MCP call', () => {
+  for (const tool of ['read', 'grep', 'glob']) {
+    assert.notEqual(decide({ tool, input: { path: 'package.json', pattern: 'x' } }, ctx('review')).kind, 'deny', tool);
   }
   for (const tool of ['write', 'edit', 'bash', 'powershell', 'remove', 'submit_merge', 'delegate', 'bg_start', 'mcp__senka__senka_start']) {
-    const v = decide({ tool, input: { path: 'x.txt', content: 'x', command: 'echo x' } }, ctx('chat'));
+    const v = decide({ tool, input: { path: 'x.txt', content: 'x', command: 'echo x' } }, ctx('review'));
     assert.equal(v.kind, 'deny', tool);
   }
 });
@@ -53,31 +53,41 @@ test('a debate runs A, B, A and a conclusion, each with the other side in its pr
 });
 
 test('Stop ends a running Verify check: the process tree is killed and the run says it was stopped', async () => {
-  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
-  const { join } = await import('node:path');
+  const { mkdtemp, writeFile, rm, access } = await import('node:fs/promises');
+  const { join, delimiter } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { runProof } = await import('./proof.ts');
   const dir = await mkdtemp(join(tmpdir(), 'verify-stop-'));
   try {
-    await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { proof: 'node -e "setTimeout(() => {}, 60000)"' } }));
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'x', scripts: { proof: 'node check.mjs' } }));
+    await writeFile(join(dir, 'check.mjs'), "import { writeFileSync } from 'node:fs'; writeFileSync('running', ''); setTimeout(() => {}, 60000);");
+    // Windows finds this npm.cmd on PATH first: the real npm took 66-149 s to start on a busy computer (2026-12-14).
+    await writeFile(join(dir, 'npm.cmd'), '@node check.mjs\r\n');
     const stop = new AbortController();
-    const t0 = Date.now();
-    setTimeout(() => stop.abort(), 1500);
-    const r = await runProof({ workDir: dir, signal: stop.signal, timeoutMs: 50_000 });
+    // Stopped once the check RUNS, not after a guess: 1.5 s was over before it started on a busy computer (2026-12-14).
+    let t0 = 0;
+    const poll = setInterval(() => {
+      access(join(dir, 'running')).then(() => {
+        clearInterval(poll);
+        t0 ||= Date.now();
+        stop.abort();
+      }, () => undefined);
+    }, 100);
+    const r = await runProof({ workDir: dir, signal: stop.signal, timeoutMs: 120_000, env: { PATH: `${dir}${delimiter}${process.env['PATH'] ?? ''}` } }).finally(() => clearInterval(poll));
     assert.equal(r.kind, 'fail');
     assert.match(r.kind === 'fail' ? r.output : '', /STOPPED by the person/);
     assert.ok(Date.now() - t0 < 30_000, 'it did not wait for the check to finish');
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 
-test('a model that calls write anyway in Chat is refused by the loop, and no file appears', async () => {
+test('a model that calls write anyway in Review is refused by the loop, and no file appears', async () => {
   const { mkdtemp, rm, access } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { runAgentLoop } = await import('./agent-loop.ts');
-  const dir = await mkdtemp(join(tmpdir(), 'chat-write-'));
+  const dir = await mkdtemp(join(tmpdir(), 'review-write-'));
   const target = join(dir, 'pisao.txt');
   const results: string[] = [];
   let calls = 0;
@@ -89,14 +99,14 @@ test('a model that calls write anyway in Chat is refused by the loop, and no fil
       assert.ok(!tools.some((t) => ['write', 'edit', 'bash'].includes(t.name)), 'never offered');
       return (calls === 1
         ? { text: '', toolCalls: [{ id: 'w1', name: 'write', input: { path: target, content: 'zdravo' } }], stop: 'tools' }
-        : { text: 'Ne mogu da pišem u Chat modu.', toolCalls: [], stop: 'end' }) as never;
+        : { text: 'Ne mogu da pišem u Review modu.', toolCalls: [], stop: 'end' }) as never;
     },
   };
   try {
     await runAgentLoop({
       provider: pushy,
-      ctx: { workDir: dir, scope: [], planOnly: true, onlyTools: LIGHT_TOOLS.chat },
-      system: 'chat',
+      ctx: { workDir: dir, scope: [], planOnly: true, onlyTools: LIGHT_TOOLS.review },
+      system: 'review',
       task: 'napravi fajl',
       fullAnswer: true,
       maxSteps: 4,
@@ -105,6 +115,6 @@ test('a model that calls write anyway in Chat is refused by the loop, and no fil
     assert.match(results.join('\n'), /Refused by policy: write is not offered in this mode/);
     await assert.rejects(access(target), 'the file was never written');
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });

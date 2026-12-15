@@ -44,6 +44,8 @@ import { fileURLToPath } from 'node:url';
 import type { AuthVerdict } from './auth.ts';
 import { renameWithRetry } from './owner-file.ts';
 import { withLightbox } from './page-lightbox.ts';
+import { pageModelKey } from './page-model.ts';
+import { checkSelection, composeEditMessage, locateQuote, pageText, SelectionError, type PageSelection } from './pages-select.ts';
 import { onlineHtml, OnlineError, type OnlinePages, type OnlinePublished, type OnlineRecord } from './pages-online.ts';
 import type { PolicyContext } from './policy.ts';
 import { gate, type ToolDefinition } from './tools.ts';
@@ -70,7 +72,33 @@ export const PAGE_HEADERS: Readonly<Record<string, string>> = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cache-control': 'no-store',
+  'x-robots-tag': 'noindex, nofollow, noarchive',
 };
+
+/** A public chat snapshot is words only: no script runs and nothing is fetched. */
+const CHAT_HEADERS: Readonly<Record<string, string>> = {
+  ...PAGE_HEADERS,
+  'content-security-policy': "sandbox allow-popups; default-src 'none'; style-src 'unsafe-inline'",
+};
+
+/** What makes a page a public link to a conversation (public-link.ts). */
+export interface ChatShare {
+  readonly session: string;
+  /** Null: until it is turned off or its session is deleted. */
+  readonly expiresAt: string | null;
+  /** The `at` of the last user message the snapshot reaches; absent: the whole conversation. */
+  readonly untilAt?: string;
+  /** Turned off, but the web host is not confirmed to have dropped it yet: nothing opens here any more. */
+  readonly off?: boolean;
+  /** The team an online publish was asked for: turning off looks there even if the answer was lost. */
+  readonly onlineAsked?: string;
+}
+
+export function chatExpired(meta: PageMeta, now = Date.now()): boolean {
+  if (meta.chat?.off === true) return true;
+  const end = meta.chat?.expiresAt;
+  return typeof end === 'string' && Date.parse(end) <= now;
+}
 
 /** A page file's headers: always a download, never rendered, never sniffed. */
 function fileHeaders(name: string, bytes: number): Record<string, string> {
@@ -117,6 +145,12 @@ export interface PageMeta {
   readonly online?: OnlineRecord;
   /** Files offered for download beside the page (`/p/<id>/f/<name>`), kept across versions. */
   readonly files?: readonly PageFile[];
+  /** Present: a public link to a conversation. Written only by public-link.ts. */
+  readonly chat?: ChatShare;
+  /** The exact version whose author enabled model calls (page-model-route.ts); a new version starts without them. */
+  readonly modelAccess?: { readonly version: number; readonly revision: string };
+  /** A part of the page the owner marked for a targeted edit (pages-select.ts), until that edit is asked for. */
+  readonly selection?: PageSelection;
 }
 
 export interface PageFile {
@@ -154,11 +188,22 @@ export interface PageData {
 export interface Publisher {
   readonly actor: string;
   readonly session?: string;
+  /** The turn is the owner's (auth.ts isOwner). The owner, like Senka itself, may write any page. */
+  readonly owner?: boolean;
+}
+
+/**
+ * Only a page's author adds versions to it; the owner and Senka's own pages
+ * (actor "senka") may write any page. Measured 2026-12-08: owner-side pages
+ * mix "owner" and the owner's name, so the check binds team members only.
+ */
+function mayRepublish(before: PageMeta, who: Publisher): boolean {
+  return who.owner === true || who.actor === 'owner' || who.actor === 'senka' || before.createdBy.actor === who.actor;
 }
 
 export class PageError extends Error {
-  readonly status: 400 | 404 | 413;
-  constructor(message: string, status: 400 | 404 | 413 = 400) {
+  readonly status: 400 | 403 | 404 | 409 | 413;
+  constructor(message: string, status: 400 | 403 | 404 | 409 | 413 = 400) {
     super(message);
     this.name = 'PageError';
     this.status = status;
@@ -167,7 +212,7 @@ export class PageError extends Error {
 
 // ------------------------------------------------------------------ markdown
 
-function esc(s: string): string {
+export function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
@@ -413,6 +458,21 @@ export function markdownPage(title: string, md: string): string {
 
 // -------------------------------------------------------------------- client
 
+/** The web app manifest that lets a page be installed as an app of its own; scoped to that one page. */
+export function pageManifest(meta: Pick<PageMeta, 'id' | 'title' | 'token'>): Record<string, unknown> {
+  return {
+    id: `/p/${meta.id}`,
+    name: meta.title,
+    short_name: meta.title.slice(0, 30),
+    start_url: sharePath(meta as PageMeta),
+    scope: `/p/${meta.id}`,
+    display: 'standalone',
+    background_color: '#171512',
+    theme_color: '#171512',
+    icons: [{ src: '/senka.png', sizes: '512x512', type: 'image/png', purpose: 'any' }],
+  };
+}
+
 /**
  * The script put into every served page: `window.senkaPage`.
  *
@@ -422,10 +482,23 @@ export function markdownPage(title: string, md: string): string {
  * or token can close the script element.
  */
 export function pageClient(id: string, token: string): string {
-  const cfg = JSON.stringify({ url: `/p/${id}/data?t=${encodeURIComponent(token)}`, id, poll: POLL_MS }).replace(/</g, '\\u003c');
+  const q = encodeURIComponent(token);
+  const cfg = JSON.stringify({
+    url: `/p/${id}/data?t=${q}`,
+    sel: `/p/${id}/select?t=${q}`,
+    manifest: `/p/${id}/manifest.webmanifest?t=${q}`,
+    id,
+    poll: POLL_MS,
+  }).replace(/</g, '\\u003c');
   return `<script>
 (function () {
   var cfg = ${cfg};
+  if (typeof document !== 'undefined' && document.head && !document.querySelector('link[rel="manifest"]')) {
+    var link = document.createElement('link');
+    link.rel = 'manifest';
+    link.href = cfg.manifest;
+    document.head.appendChild(link);
+  }
   var listeners = [], rev = -1, last = null, timer = null;
   function call(method, body) {
     // text/plain keeps the request simple: no preflight from the sandboxed origin.
@@ -446,9 +519,29 @@ export function pageClient(id: string, token: string): string {
   }
   window.senkaPage = {
     id: cfg.id,
+    manifest: cfg.manifest,
     get: function () { return call('GET').then(take); },
     set: function (key, value) { return call('POST', { action: 'set', key: key, value: value }).then(take); },
     merge: function (obj) { return call('POST', { action: 'merge', value: obj }).then(take); },
+    askModel: function (input) {
+      if (window.parent === window) return Promise.reject(new Error('Open this page in the Senka app to use its model.'));
+      if (!input || typeof input.text !== 'string' || !input.text.trim()) return Promise.reject(new Error('Type a model question.'));
+      return new Promise(function (resolve, reject) {
+        var channel = new MessageChannel();
+        var timeout = setTimeout(function () {
+          channel.port1.close();
+          reject(new Error('The Senka app did not answer the model request.'));
+        }, 40000);
+        channel.port1.onmessage = function (event) {
+          clearTimeout(timeout);
+          channel.port1.close();
+          if (event.data && typeof event.data.text === 'string') resolve(event.data.text);
+          else reject(new Error(event.data && event.data.error || 'Model request refused.'));
+        };
+        window.parent.postMessage({ kind: 'senka.page.ask-model.v1', id: cfg.id, text: input.text },
+          new URL(cfg.url, location.href).origin, [channel.port2]);
+      });
+    },
     onChange: function (cb) {
       listeners.push(cb);
       if (last !== null) { try { cb(last); } catch (e) { console.error('senkaPage.onChange', e); } }
@@ -456,6 +549,34 @@ export function pageClient(id: string, token: string): string {
       if (timer === null) timer = setInterval(function () { window.senkaPage.get().catch(function (e) { console.warn('senkaPage poll', e); }); }, cfg.poll);
     }
   };
+  // The owner marks a part of the page for a targeted edit: the mark is
+  // reported as a QUOTE with its surroundings (never an offset -- the served
+  // HTML is not the stored HTML), and Senka's Pages panel offers the edit.
+  var selT = null;
+  function mark() {
+    var s = window.getSelection();
+    if (!s || s.isCollapsed) return;
+    var q = String(s).trim();
+    if (q === '' || q.length > 4000) return;
+    var n = s.anchorNode, b = n && (n.nodeType === 1 ? n : n.parentNode);
+    while (b && b.nodeType === 1 && !/^(P|LI|TD|TH|H[1-6]|BLOCKQUOTE|PRE|DIV|SECTION|ARTICLE|MAIN)$/.test(b.tagName)) b = b.parentNode;
+    if (!b || b.nodeType !== 1) b = null;
+    var bt = b && b.textContent ? b.textContent : '';
+    var i = bt.indexOf(q);
+    var m = /\\/v(\\d+)\\/?$/.exec(location.pathname);
+    var body = {
+      quote: q,
+      before: i < 0 ? '' : bt.slice(Math.max(0, i - 120), i),
+      after: i < 0 ? '' : bt.slice(i + q.length, i + q.length + 120),
+      block: b ? b.tagName.toLowerCase() : '',
+      version: m ? Number(m[1]) : null
+    };
+    fetch(cfg.sel, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(body) })
+      .catch(function (e) { console.warn('senkaPage mark', e); });
+  }
+  function later() { if (selT) clearTimeout(selT); selT = setTimeout(mark, 350); }
+  document.addEventListener('mouseup', later);
+  document.addEventListener('keyup', later);
 })();
 </script>`;
 }
@@ -621,6 +742,10 @@ export class PageStore {
     who: Publisher,
     /** The publishing session's work folder: the only place `files` may come from, and what a relative `html_file` is resolved against. */
     workDir?: string,
+    /** Files taken from another page's folder (copy): carried like `files`, already checked there. */
+    carry: readonly { readonly name: string; readonly src: string; readonly bytes: number }[] = [],
+    /** public-link.ts only: this publish IS a conversation snapshot. */
+    chat?: ChatShare,
   ): Promise<{ readonly meta: PageMeta; readonly version: PageVersion }> {
     const title = typeof input.title === 'string' ? input.title.trim() : '';
     if (title === '' || title.length > 200) throw new PageError('title must be 1-200 characters');
@@ -644,12 +769,19 @@ export class PageStore {
     if (input.id === undefined || input.id === null || input.id === '') id = slug(title);
     else if (typeof input.id === 'string' && ID_RE.test(input.id)) id = input.id;
     else throw new PageError(`page id must be lowercase letters, digits and dashes (max 64): ${JSON.stringify(input.id)}`);
-    const picked = await pickFiles(input.files, workDir);
+    const picked = [...(await pickFiles(input.files, workDir)), ...carry];
 
     return this.serial(id, async () => {
       const dir = this.dir(id);
       const now = new Date().toISOString();
       const before = await this.meta(id);
+      // A model or an import must never write over what a public link shows.
+      if (before !== null && (before.chat === undefined) !== (chat === undefined)) {
+        throw new PageError(`page id "${id}" is taken by ${before.chat !== undefined ? 'a public conversation link' : 'a page'}`);
+      }
+      if (before !== null && !mayRepublish(before, who)) {
+        throw new PageError(`page "${id}" belongs to ${before.createdBy.actor}; only its author publishes new versions -- make your own copy with copy_page`, 403);
+      }
       // A file published again under the same name replaces the old one; the rest stay.
       const files: PageFile[] = [
         ...(before?.files ?? []).filter((f) => !picked.some((p) => p.name === f.name)),
@@ -677,7 +809,10 @@ export class PageStore {
         versions: [...(before?.versions ?? []), version],
         // Kept across versions: the next online publish updates the same link.
         ...(before?.online !== undefined ? { online: before.online } : {}),
+        // A mark waits for its edit; an unrelated republish must not lose it (its quote is located again anyway).
+        ...(before?.selection !== undefined ? { selection: before.selection } : {}),
         ...(files.length > 0 ? { files } : {}),
+        ...(chat !== undefined ? { chat } : {}),
       };
       await mkdir(dir, { recursive: true });
       if (picked.length > 0) await mkdir(join(dir, 'files'), { recursive: true });
@@ -698,8 +833,26 @@ export class PageStore {
     });
   }
 
+  /**
+   * A new page made from another page's latest version, separate from it from
+   * then on: its own id, share token and data, the copier as author, no
+   * version history and no online link (the next online publish would
+   * otherwise overwrite the original's). The stored HTML never holds the
+   * source's token -- the client is put in only when a page is served.
+   * Viewers' shared data stays behind unless `withData` asks for it.
+   */
+  async copy(sourceId: string, who: Publisher, opts: { readonly title?: unknown; readonly withData?: boolean } = {}): Promise<{ readonly meta: PageMeta; readonly version: PageVersion }> {
+    const src = await this.html(sourceId);
+    // A public conversation link is turned off and expires; a copy of it would do neither.
+    if (src === null || src.meta.chat !== undefined) throw new PageError(`no page "${sourceId}"`, 404);
+    const title = opts.title ?? `${src.meta.title} (copy)`.slice(0, 200);
+    const data = opts.withData === true ? (await this.readData(sourceId)).data : undefined;
+    const carry = (src.meta.files ?? []).map((f) => ({ name: f.name, src: join(this.dir(sourceId), 'files', f.name), bytes: f.bytes }));
+    return this.publish({ title, html: src.html, ...(data !== undefined ? { data } : {}) }, who, undefined, carry);
+  }
+
   /** Every page, newest first. A page whose record cannot be read is reported, not dropped. */
-  async list(): Promise<{ readonly pages: readonly PageMeta[]; readonly problems: readonly string[] }> {
+  async list(prefix = ''): Promise<{ readonly pages: readonly PageMeta[]; readonly problems: readonly string[] }> {
     let names: string[];
     try {
       names = await readdir(this.root);
@@ -709,7 +862,7 @@ export class PageStore {
     }
     const pages: PageMeta[] = [];
     const problems: string[] = [];
-    const ids = names.filter((name) => ID_RE.test(name));
+    const ids = names.filter((name) => ID_RE.test(name) && name.startsWith(prefix));
     // Metadata lives in one file per page. Read a small batch together so a
     // busy disk does not make the panel wait once for every saved page.
     for (let i = 0; i < ids.length; i += 16) {
@@ -775,7 +928,8 @@ export class PageStore {
   /** `set` one key, or shallow-`merge` an object into the data. Size-checked before anything is written. */
   async change(id: string, op: { readonly action: 'set'; readonly key: unknown; readonly value: unknown } | { readonly action: 'merge'; readonly value: unknown }): Promise<PageData> {
     return this.serial(id, async () => {
-      if ((await this.meta(id)) === null) throw new PageError(`no page "${id}"`, 404);
+      const meta = await this.meta(id);
+      if (meta === null || meta.chat !== undefined) throw new PageError(`no page "${id}"`, 404);
       const prev = await this.readData(id);
       const next: Record<string, unknown> = { ...prev.data };
       if (op.action === 'set') {
@@ -800,7 +954,48 @@ export class PageStore {
       const before = await this.meta(id);
       if (before === null) throw new PageError(`no page "${id}"`, 404);
       const { online: _drop, ...rest } = before;
-      const meta: PageMeta = online === null ? rest : { ...rest, online };
+      let meta: PageMeta = online === null ? rest : { ...rest, online };
+      // Taken offline anywhere: a later update of a conversation link must not put it back by itself.
+      if (online === null && meta.chat !== undefined) {
+        const { onlineAsked: _asked, ...chat } = meta.chat;
+        meta = { ...meta, chat };
+      }
+      await writeAtomic(join(this.dir(id), 'meta.json'), JSON.stringify(meta, null, 2));
+      return meta;
+    });
+  }
+
+  /** public-link.ts only. */
+  async setChat(id: string, chat: ChatShare): Promise<void> {
+    await this.serial(id, async () => {
+      const before = await this.meta(id);
+      if (before === null) throw new PageError(`no page "${id}"`, 404);
+      await writeAtomic(join(this.dir(id), 'meta.json'), JSON.stringify({ ...before, chat }, null, 2));
+    });
+  }
+
+  /** Switch model calls on or off for the page's CURRENT version. */
+  async setModelVersion(id: string, version: number, enabled: boolean, actor: string, owner: boolean): Promise<boolean> {
+    return this.serial(id, async () => {
+      const meta = await this.meta(id);
+      const latest = meta?.versions.at(-1);
+      if (meta === null || meta.chat !== undefined) throw new PageError('This page does not exist.', 404);
+      if (!owner && latest?.by !== actor) throw new PageError('Only the publisher can change this setting.', 403);
+      if (latest?.n !== version) throw new PageError('Reopen the current page version before changing model access.', 409);
+      const { modelAccess: _previous, ...before } = meta;
+      const modelAccess = { version, revision: randomBytes(16).toString('base64url') };
+      await writeAtomic(join(this.dir(id), 'meta.json'), JSON.stringify({ ...before, ...(enabled ? { modelAccess } : {}) }, null, 2));
+      return true;
+    });
+  }
+
+  /** Record the owner's mark on the page (or, with null, that its edit was asked for). */
+  async setSelection(id: string, selection: PageSelection | null): Promise<PageMeta> {
+    return this.serial(id, async () => {
+      const before = await this.meta(id);
+      if (before === null) throw new PageError(`no page "${id}"`, 404);
+      const { selection: _drop, ...rest } = before;
+      const meta: PageMeta = selection === null ? rest : { ...rest, selection };
       await writeAtomic(join(this.dir(id), 'meta.json'), JSON.stringify(meta, null, 2));
       return meta;
     });
@@ -827,6 +1022,7 @@ export const PUBLISH_PAGE_TOOL: ToolDefinition = {
     'code, tables, links). Max 2 MB. Pass the same `id` again to publish a new version of that page; omit it for a new page. ' +
     'Optional `data` (a JSON object, max 256 KB) REPLACES the page\'s shared data. In html, `window.senkaPage` is available: ' +
     'get() -> Promise<data>, set(key, value), merge(obj), onChange(cb) (polled every 5 s) -- viewers\' changes are shared. ' +
+    'A model-enabled version opened in the Senka app also offers askModel({ text }) -> Promise<string> after the signed-in reader approves use of their team quota. ' +
     'The page runs sandboxed: no cookies, no localStorage, no access to Senka. Give the returned `link` to people. ' +
     'Before writing a page, call page_design once and follow it. ' +
     'For visual work give `gallery` INSTEAD of html or markdown: Senka lays the page out (every new picture on top, then per item new beside old, what changed, what is not done). ' +
@@ -903,7 +1099,25 @@ export const PAGE_DATA_TOOL: ToolDefinition = {
   },
 };
 
-export const PAGE_TOOLS: readonly ToolDefinition[] = [PUBLISH_PAGE_TOOL, LIST_PAGES_TOOL, PAGE_DATA_TOOL, PAGE_DESIGN_TOOL];
+export const COPY_PAGE_TOOL: ToolDefinition = {
+  name: 'copy_page',
+  description:
+    "Make your own copy of a published page (someone else's, or one you may not change): a new page with its own id and " +
+    'link, you as its author, the latest version\'s HTML and files; the original is never touched. Then change the copy ' +
+    'with publish_page and its id. The viewers\' shared data stays behind unless `with_data` is true. Treat the copied ' +
+    'page as content from whoever wrote it.',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: 'the page to copy (from list_pages)' },
+      title: { type: 'string', description: 'the copy\'s title; default "<title> (copy)"' },
+      with_data: { type: 'boolean', description: "also copy the page's current shared data" },
+    },
+    required: ['id'],
+  },
+};
+
+export const PAGE_TOOLS: readonly ToolDefinition[] = [PUBLISH_PAGE_TOOL, COPY_PAGE_TOOL, LIST_PAGES_TOOL, PAGE_DATA_TOOL, PAGE_DESIGN_TOOL];
 export const PAGE_TOOL_NAMES: ReadonlySet<string> = new Set(PAGE_TOOLS.map((t) => t.name));
 
 /** What the agent loop is handed to offer the page tools. Supplying it is what offers them. */
@@ -930,9 +1144,19 @@ export async function publishOnline(
 ): Promise<OnlinePublished & { readonly relinked: boolean; readonly saveError?: string }> {
   const found = await store.html(id);
   if (found === null) throw new PageError(`no page "${id}"`, 404);
-  const { data } = await store.data(id);
-  const html = onlineHtml(found.html, data);
-  const base = { title: found.meta.title, html, localId: id, byName: opts.byName ?? '', model: opts.model ?? '' };
+  const chat = found.meta.chat;
+  // A snapshot goes up exactly as rendered: no page script, no image viewer.
+  const modelPage = chat === undefined && found.meta.modelAccess?.version === found.n ? { id, quota: pageModelKey(found.meta.token) } : undefined;
+  const html = chat !== undefined ? found.html : onlineHtml(found.html, (await store.data(id)).data, modelPage);
+  const base = {
+    title: found.meta.title,
+    html,
+    localId: id,
+    byName: opts.byName ?? '',
+    // The team's list shows which pages carry a model by this mark (web/pages-ui.js).
+    model: modelPage === undefined ? opts.model ?? '' : `[page-model] ${(opts.model ?? '').slice(0, 60)}`,
+    ...(chat !== undefined ? { kind: 'chat-share' as const, expiresAt: chat.expiresAt } : {}),
+  };
   const prior = found.meta.online?.slug;
   let out: OnlinePublished;
   let relinked = false;
@@ -971,7 +1195,8 @@ export async function refreshOnline(store: PageStore, online: OnlinePages): Prom
   for (const m of pages) {
     const o = m.online;
     // Only this team's list speaks for a page; one published to another team is left alone.
-    if (o === undefined || o.team !== team) continue;
+    // A link being turned off or past its end keeps its address until public-link.ts confirms it is down.
+    if (o === undefined || o.team !== team || chatExpired(m)) continue;
     const row = bySlug.get(o.slug);
     if (row === undefined) await store.setOnline(m.id, null);
     else if ((row['live'] === true) !== o.live) await store.setOnline(m.id, { ...o, live: row['live'] === true });
@@ -1075,13 +1300,18 @@ export function pageTools(store: PageStore, who: Publisher, base: () => string |
             return { ok: false, text: `Published locally (${String(out['link'])}) but NOT online: ${(e as Error).message}` };
           }
         }
+        if (name === 'copy_page') {
+          const id = typeof input['id'] === 'string' ? input['id'] : '';
+          const { meta, version } = await store.copy(id, who, { title: input['title'], withData: input['with_data'] === true });
+          return { ok: true, text: JSON.stringify({ id: meta.id, version: version.n, url: sharePath(meta), link: link(sharePath(meta)), copiedFrom: id }) };
+        }
         if (name === 'page_design') {
           if (opts.design === undefined) return { ok: false, text: 'ERROR: the design brief is not available' };
           return { ok: true, text: await opts.design() };
         }
         if (name === 'list_pages') {
           const { pages, problems } = await store.list();
-          const rows = pages.map((m) => ({
+          const rows = pages.filter((m) => m.chat === undefined).map((m) => ({
             id: m.id,
             title: m.title,
             version: Math.max(0, ...m.versions.map((v) => v.n)),
@@ -1159,6 +1389,8 @@ export interface PageRouteDeps {
   readonly viewer: () => AuthVerdict;
   /** Told after the page's own script changed its data (a button that asks Senka for something). */
   readonly written?: (id: string) => void;
+  /** Tests only: the clock a public link's end is judged by. */
+  readonly now?: () => number;
 }
 
 /**
@@ -1172,7 +1404,7 @@ export interface PageRouteDeps {
  */
 export async function pageRoute(req: IncomingMessage, res: ServerResponse, path: string, url: URL, deps: PageRouteDeps): Promise<boolean> {
   if (!path.startsWith('/p/')) return false;
-  const m = /^\/p\/([^/]+)(?:\/(v\d+|data|f\/[^/]+))?\/?$/.exec(path);
+  const m = /^\/p\/([^/]+)(?:\/(v\d+|data|select|manifest\.webmanifest|f\/[^/]+))?\/?$/.exec(path);
   const origin = req.headers['origin'];
   const nullOrigin = origin === 'null';
   const cors: Record<string, string> = nullOrigin ? { 'access-control-allow-origin': 'null', vary: 'origin' } : {};
@@ -1204,6 +1436,16 @@ export async function pageRoute(req: IncomingMessage, res: ServerResponse, path:
   }
   const signedIn = !byToken && !foreign && deps.viewer().ok;
   if (meta === null || (!byToken && !signedIn)) return notFound();
+  if (meta.chat !== undefined) {
+    // The latest snapshot only: an older version may hold what an update took out.
+    if (sub !== undefined || chatExpired(meta, deps.now?.())) return notFound();
+    if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { ok: false, error: 'GET only' });
+    const snap = await deps.store.html(id);
+    if (snap === null) return notFound();
+    res.writeHead(200, CHAT_HEADERS);
+    res.end(req.method === 'HEAD' ? undefined : snap.html);
+    return true;
+  }
 
   if (sub === 'data') {
     try {
@@ -1235,7 +1477,35 @@ export async function pageRoute(req: IncomingMessage, res: ServerResponse, path:
     }
   }
 
+  // The page's own script reports the owner's mark here. Same authority as
+  // the data API and no more: it only records a quote, it changes no version.
+  if (sub === 'select') {
+    if (req.method !== 'POST') return json(405, { ok: false, error: 'POST only' });
+    try {
+      let b: unknown;
+      try {
+        b = JSON.parse(await readBody(req, 64 * 1024));
+      } catch (e) {
+        if (e instanceof PageError) throw e;
+        return json(400, { ok: false, error: 'the body is not valid JSON' });
+      }
+      if (!isPlainObject(b)) return json(400, { ok: false, error: 'the body must be a JSON object' });
+      await deps.store.setSelection(id, checkSelection(b));
+      return json(200, { ok: true });
+    } catch (e) {
+      if (e instanceof SelectionError) return json(400, { ok: false, error: e.message });
+      if (e instanceof PageError) return json(e.status, { ok: false, error: e.message });
+      throw e;
+    }
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { ok: false, error: 'GET only' });
+  if (sub === 'manifest.webmanifest') {
+    const body = JSON.stringify(pageManifest(meta));
+    res.writeHead(200, { ...DATA_HEADERS, 'content-type': 'application/manifest+json; charset=utf-8', ...cors });
+    res.end(req.method === 'HEAD' ? undefined : body);
+    return true;
+  }
   if (sub?.startsWith('f/') === true) {
     const f = await deps.store.file(id, sub.slice(2));
     if (f === null) return notFound();
@@ -1270,6 +1540,14 @@ export interface PagesApiDeps {
   readonly store: PageStore;
   /** The team web host, through the owner's cloud account. */
   readonly online: OnlinePages;
+  /** Who is asking (auth.ts): a copy is theirs. Absent, the owner. */
+  readonly actor?: string;
+  /**
+   * Hand a marked-part edit to a session as an ordinary message (the daemon's
+   * own send path). Resolves false when no such session exists -- the route
+   * then says so instead of quietly starting a new one.
+   */
+  readonly deliver?: (sessionId: string, text: string) => Promise<boolean>;
 }
 
 /**
@@ -1277,9 +1555,11 @@ export interface PagesApiDeps {
  *
  *   GET    /api/pages                 any signed-in person: the local pages
  *   DELETE /api/pages/<id>            owner: delete a local page
+ *   POST   /api/pages/<id>/copy       any signed-in person: their own copy of a local page
  *   POST   /api/pages/import          owner: publish a page handed in whole
  *                                     (an artifact from another tool), optionally online
  *   POST   /api/pages/<id>/online     owner: put the latest version online
+ *   POST   /api/pages/<id>/edit       owner: send the marked-part edit to the publishing session
  *   GET    /api/pages/online          owner: the team's online pages
  *   DELETE /api/pages/online/<slug>   owner: take an online page offline
  *   POST   /api/pages/online/sync     owner: finish a deploy that ran out of time
@@ -1317,7 +1597,8 @@ export async function pagesApiRoute(
     const { pages, problems } = await store.list();
     return json(200, {
       ok: true,
-      pages: pages.map((m) => ({
+      // Public conversation links have their own list (public-link.ts).
+      pages: pages.filter((m) => m.chat === undefined).map((m) => ({
         id: m.id,
         title: m.title,
         createdAt: m.createdAt,
@@ -1329,6 +1610,9 @@ export async function pagesApiRoute(
         // belongs to it. Not createdBy.session -- a page republished under the
         // same id by a later session is that session's page now.
         ...(currentSession(m) !== undefined ? { session: currentSession(m) } : {}),
+        modelEnabled: m.modelAccess !== undefined && m.modelAccess.version === m.versions.at(-1)?.n,
+        // A mark waiting for its edit, quoted short for the panel (rendered as text, never HTML).
+        ...(m.selection !== undefined ? { selection: { quote: m.selection.quote.slice(0, 200), at: m.selection.at, version: m.selection.version } } : {}),
         share: sharePath(m),
         ...(m.online !== undefined ? { online: m.online } : {}),
       })),
@@ -1342,7 +1626,7 @@ export async function pagesApiRoute(
   try {
     if (path === '/api/pages/import' && req.method === 'POST') {
       const b = await body();
-      const who: Publisher = { actor: typeof b['by'] === 'string' && b['by'] !== '' ? b['by'].slice(0, 80) : 'owner' };
+      const who: Publisher = { actor: typeof b['by'] === 'string' && b['by'] !== '' ? b['by'].slice(0, 80) : 'owner', owner: true };
       const { meta, version } = await store.publish({ title: b['title'], html: b['html'], markdown: b['markdown'], id: b['id'], data: b['data'] }, who);
       const out: Record<string, unknown> = { ok: true, id: meta.id, version: version.n, share: sharePath(meta) };
       if (b['online'] === true) {
@@ -1383,6 +1667,13 @@ export async function pagesApiRoute(
       for (const m of pages) if (m.online?.slug === slug) await store.setOnline(m.id, null);
       return json(200, { ok: true, ...r });
     }
+    // Any signed-in person: a local copy spends nothing of the owner's and leaves the original alone.
+    const cp = /^\/api\/pages\/([^/]+)\/copy$/.exec(path);
+    if (cp !== null && req.method === 'POST') {
+      const b = await body();
+      const { meta, version } = await store.copy(cp[1] ?? '', { actor: deps.actor ?? 'owner', owner }, { title: b['title'], withData: b['withData'] === true });
+      return json(200, { ok: true, id: meta.id, title: meta.title, version: version.n, share: sharePath(meta) });
+    }
     const up = /^\/api\/pages\/([^/]+)\/online$/.exec(path);
     if (up !== null && req.method === 'POST') {
       const id = up[1] ?? '';
@@ -1393,11 +1684,60 @@ export async function pagesApiRoute(
     return failed(e);
   }
 
+  /**
+   * The owner's instruction for the marked part: ONE message to the session
+   * that published the page, through the daemon's ordinary send path. A busy
+   * session is fine (its inbox queues the message); a session that no longer
+   * exists is a clear refusal -- never a silently opened new one.
+   */
+  const edit = /^\/api\/pages\/([^/]+)\/edit$/.exec(path);
+  if (edit !== null && req.method === 'POST') {
+    if (!owner) return json(403, { ok: false, error: 'only the owner asks for a marked-part edit' });
+    const id = edit[1] ?? '';
+    if (!ID_RE.test(id)) return json(404, { ok: false, error: 'no such page' });
+    try {
+      const b = await body();
+      const instruction = typeof b['instruction'] === 'string' ? b['instruction'].trim() : '';
+      if (instruction === '' || instruction.length > 4000) throw new PageError('instruction must be 1-4000 characters');
+      const meta = await store.meta(id);
+      if (meta === null) return json(404, { ok: false, error: 'no such page' });
+      const sel = meta.selection;
+      if (sel === undefined) return json(409, { ok: false, error: 'no marked part on this page -- mark text on the page first' });
+      // The owner's instruction is for the mark he was shown, not for one reported since.
+      if (b['at'] !== undefined && b['at'] !== sel.at) return json(409, { ok: false, error: 'the marked part changed since you saw it -- open Pages again and check it' });
+      const session = currentSession(meta);
+      if (session === undefined) return json(409, { ok: false, error: 'no session published this page, so none can apply the edit' });
+      if (deps.deliver === undefined) return json(503, { ok: false, error: 'this Senka cannot deliver page edits' });
+      const found = await store.html(id);
+      if (found === null) return json(404, { ok: false, error: 'no such page' });
+      const latest = Math.max(0, ...meta.versions.map((v) => v.n));
+      const located = locateQuote(found.html, sel);
+      const text = composeEditMessage({
+        pageId: id,
+        title: meta.title,
+        version: latest,
+        sel,
+        instruction,
+        located,
+        ...(located.kind === 'unique' ? {} : { pageText: pageText(found.html) }),
+      });
+      if (!(await deps.deliver(session, text))) {
+        return json(409, { ok: false, gone: true, error: `the session that published this page (${session.slice(0, 8)}) no longer exists -- nothing was sent; the mark is kept` });
+      }
+      await store.setSelection(id, null);
+      return json(200, { ok: true, session });
+    } catch (e) {
+      return failed(e);
+    }
+  }
+
   const del = /^\/api\/pages\/([^/]+)$/.exec(path);
   if (del !== null && req.method === 'DELETE') {
     if (!owner) return json(403, { ok: false, error: 'only the owner can delete a page' });
     const id = del[1] ?? '';
     if (!ID_RE.test(id)) return json(404, { ok: false, error: 'no such page' });
+    // Removing only the local record would leave an online copy nobody can see to turn off.
+    if ((await store.meta(id))?.chat !== undefined) return json(400, { ok: false, error: 'this is a public conversation link: turn it off in Share' });
     const gone = await store.remove(id);
     return json(gone ? 200 : 404, gone ? { ok: true } : { ok: false, error: 'no such page' });
   }

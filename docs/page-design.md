@@ -22,6 +22,59 @@ printed.
 - No secrets, keys, internal hostnames or personal data the person did not ask
   to publish. An online page is visible to anyone who has its link.
 
+## Poziv tekstualnog modela
+
+Primer je namenjen verziji stranice kojoj je vlasnik uključio model i čiji
+Senka okvir podržava `askModel`. Okvir proverava timsku prijavu i traži
+potvrdu za korišćenje dodeljene kvote čitaoca. Anonimni gost može da čita
+stranicu. Za objavu predvidi da model može biti nedostupan.
+
+```html
+<form id="model-question">
+  <label for="model-prompt">Pitanje za model</label>
+  <input id="model-prompt" required>
+  <button type="submit">Pitaj model</button>
+  <p id="model-answer" role="status"></p>
+</form>
+<script>
+  const form = document.querySelector('#model-question');
+  const prompt = document.querySelector('#model-prompt');
+  const button = form.querySelector('button');
+  const answer = document.querySelector('#model-answer');
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    if (typeof window.senkaPage?.askModel !== 'function') {
+      answer.textContent = 'Model nije dostupan u ovom prikazu.';
+      return;
+    }
+
+    const text = prompt.value.trim();
+    if (text === '') {
+      answer.textContent = 'Upiši pitanje za model.';
+      return;
+    }
+
+    button.disabled = true;
+    answer.textContent = 'Čekam odgovor modela…';
+    try {
+      answer.textContent = await window.senkaPage.askModel({ text });
+    } catch (error) {
+      answer.textContent = error instanceof Error
+        ? error.message
+        : 'Model trenutno nije dostupan.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+```
+
+Ako je potrebna prijava, dnevni limit je popunjen ili je model nedostupan,
+primer prikazuje poruku okvira. Koristi `textContent` za odgovor i grešku,
+jer oba stižu kao običan tekst.
+
 ## Tokens first
 
 Define colour, type and space once on `:root`, then use only the variables.

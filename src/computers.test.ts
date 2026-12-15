@@ -13,7 +13,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { totalmem } from 'node:os';
-import { budgetNow, checkStats, computersRoute, defaultSsh, parseTailscale, reach, readCheckSettings, serverHosts, setWslMemory, TIMED_OUT, validSsh, wslMemory, wslMemoryBudget, type Run } from './computers.ts';
+import { budgetNow, checkStats, computersRoute, defaultSsh, parseTailscale, reach, readCheckSettings, serverHosts, setWslMemory, TIMED_OUT, validSsh, workerTrouble, wslMemory, wslMemoryBudget, type Run } from './computers.ts';
 import { gitBin } from './git-bin.ts';
 
 const here = join(import.meta.dirname, '..');
@@ -105,6 +105,15 @@ test('a week of checks in numbers: how many waited and how long, how long they r
     peakMb: 1200,
   });
   assert.equal(checkStats([], now).checks, 0);
+});
+
+test('a computer that keeps refusing checks is named; busy, one hiccup, or a turned-off one is not', () => {
+  const said = (worker: string, at: string, rest: object): string => JSON.stringify({ kind: 'worker', worker, at, ...rest });
+  const no = { ok: false, busy: false, why: 'bundle rejected' };
+  const workers = [{ id: 'a', name: 'A', label: 'Second', enabled: true }, { id: 'b', name: 'B', label: '', enabled: true }, { id: 'c', name: 'C', label: '', enabled: false }];
+  const lines = [said('a', '1', no), said('a', '2', { ok: true }), said('a', '3', no), said('b', '3', no), said('a', '4', { ok: false, busy: true, why: 'busy' }), said('a', '5', no), said('c', '5', no), said('c', '6', no), 'not "worker" json'];
+  assert.deepEqual(workerTrouble(lines, workers), [{ id: 'a', name: 'Second', since: '3', refused: 2, why: 'bundle rejected' }]);
+  assert.deepEqual(workerTrouble([...lines, said('a', '7', { ok: true })], workers), [], 'it took a part again: over');
 });
 
 test('the list is the owner\'s: a found computer works only after it is turned on, and it is asked who it is first', async () => {

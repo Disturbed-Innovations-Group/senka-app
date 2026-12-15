@@ -55,7 +55,7 @@ async function failure(work: () => Promise<unknown>): Promise<ProviderError> {
 }
 
 test('a timed-out check keeps the prior subscription verdict and the real step RUNS', async () => {
-  const f = await fixture(4_000);
+  const f = await fixture(20_000); // it answers once before it hangs: 4 s was too short to start on a busy computer
   try {
     const ready = await f.service.refresh('codex');
     assert.equal(ready.state, 'ready');
@@ -150,7 +150,8 @@ test('status paths have no synchronous filesystem calls (source guard); slow che
   const source = (file: string) => readFile(new URL(file, import.meta.url), 'utf8');
   const daemonSource = await source('daemon.ts');
   const status = daemonSource.slice(daemonSource.indexOf('  providerStatus():'), daemonSource.indexOf('  private desktopActive'));
-  const routeStart = daemonSource.indexOf("    if (path === '/api/status')");
+  const routeStart = daemonSource.indexOf("    if (path === '/api/status'");
+  assert.notEqual(routeStart, -1, 'the status route is included in the source guard');
   const route = daemonSource.slice(routeStart, daemonSource.indexOf('\n    if (', routeStart + 1));
   const providers = await source('providers.ts');
   for (const src of [status, route, providers.slice(providers.indexOf('export function availability('), providers.indexOf('function requireKey(')), await source('availability-service.ts'), await source('cli-command.ts')]) {
@@ -210,7 +211,7 @@ test('success/refusal TTLs refresh in the background and retain the last definit
 });
 
 test('a signed-out codex whose re-check only hangs says "not signed in", not "machine busy", and is not shown ready', async t => {
-  const f = await fixture(4_000);
+  const f = await fixture(20_000); // answers once, then hangs (as above)
   try {
     await writeFile(f.mode, 'refuse');
     const refused = await f.service.refresh('codex');

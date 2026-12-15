@@ -75,6 +75,38 @@ svaki potez ima svoj id, pa se ponovljeno slanje ne broji dvaput.
    Gemini modela na spisak servera, da owner može da čekira Gemini po članu.
    Član čija polisa ima „svi modeli“ dobija Gemini i bez nje; član sa
    izabranim modelima tek posle nje i čekiranog Gemini-ja.
+   **`20261207120000_chat_share_links.sql` (javni link do razgovora, online
+   kopija za članove tima)**: spisak linkova vidi samo onaj ko ga je napravio i
+   owner/admin; istekao link sklanja baza sama na 5 min (`pg_cron` + `pg_net`).
+   Puštanje, tim redom:
+   1. *Tajne* (vrednosti nikad u repo ni u sesiju). U svom terminalu napravi
+      jedan nasumičan ključ (npr. `openssl rand -hex 32`); isti ključ ide na
+      dva mesta:
+      - funkcija: `supabase secrets set PAGES_CRON_KEY=<ključ> --project-ref vxzhwyhxwmxewdtzugkp`
+      - baza (Dashboard → SQL editor):
+        `select vault.create_secret('<ključ>', 'pages_cron_key');`
+        `select vault.create_secret('https://vxzhwyhxwmxewdtzugkp.supabase.co/functions/v1/pages-gateway', 'pages_gateway_url');`
+      Postojeće tajne funkcije (`NETLIFY_PAGES_TOKEN`, `NETLIFY_PAGES_SITE_ID`,
+      `PAGES_PUBLIC_URL`) ostaju; `supabase secrets list` pokazuje samo imena.
+      Bez ovih tajni sve radi, ali istekao link silazi tek kad sledeća Senka iz
+      tima pozove gateway.
+   2. *Migracija*: ista `supabase db push` komanda kao gore. Stara funkcija
+      radi i posle nje (nove funkcije baze ne poziva), pa redosled 2 → 3 nema
+      prekid.
+   3. *Funkcija*: iz `cloud/`:
+      `supabase functions deploy pages-gateway --no-verify-jwt --project-ref vxzhwyhxwmxewdtzugkp`
+   4. *Dokaz*: `psql "<adresa baze>" -v ON_ERROR_STOP=1 -f cloud/supabase/tests/chat_share_links.test.sql`
+      (sve u transakciji koja se vraća; mora da ispiše „all assertions
+      passed“), `select jobname, schedule from cron.job where jobname = 'senka-pages-expiry';`
+      vraća jedan red, a `POST .../pages-gateway/expire` bez ključa vraća 401.
+
+   *Povratak*: prvo funkciju vrati na prethodnu verziju (deploy iz checkout-a
+   `main`-a pre ovog rada), pa
+   `psql "<adresa baze>" -v ON_ERROR_STOP=1 -f cloud/supabase/rollback/20261207120000_chat_share_links.down.sql`.
+   On **briše linkove razgovora koji su još online** (samo njih; bez kolone
+   `kind` postali bi obične stranice vidljive celom timu) — pusti ga samo
+   izričito. Zatim `supabase secrets unset PAGES_CRON_KEY` i
+   `delete from vault.secrets where name in ('pages_cron_key', 'pages_gateway_url');`.
    **Gemini prijava na serveru, jednom** (posle deploya nove slike servera):
    `ssh -t ovh-heavy sudo docker exec -it -e HOME=/home/node/agy-home senka-hub agy`
    pa prijava Google AI Pro nalogom. Član tada koristi Gemini bez ikakve

@@ -30,6 +30,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname, relative, resolve, sep } from 'node:path';
 import { parseFrontmatter } from './knowledge.ts';
 import type { ToolDefinition } from './tools.ts';
+import { redactSecretsOnly } from './share-redact.ts';
 
 /**
  * `team`: SKILL.md files an owner or admin published to Senka Cloud, synced to
@@ -567,7 +568,10 @@ export const CREATE_SKILL_TOOL: ToolDefinition = {
     'owner\'s global setup, not this session\'s work folder. `name` must be kebab-case (letters, digits, hyphens) with ' +
     'no path separators; it becomes the folder name. Refuses to overwrite an existing skill unless `replace` is true, ' +
     'and a replace is asked for like a new one. Write the body the way SKILL.md files are written: a short first ' +
-    'paragraph saying what it is for and when to use it, then the procedure.',
+    'paragraph saying what it is for and when to use it, then the procedure. A skill saved from work that was just ' +
+    'done (to repeat it, or to make it a routine) has these sections: When to use it; Inputs and access; Steps; How to ' +
+    'check the result; What it returns; What needs the owner\'s approval; When data is missing or stale. Never write a ' +
+    'secret value into a skill -- name it by reference (the env variable or vault key name); a body carrying one is refused.',
   parameters: {
     type: 'object',
     properties: {
@@ -633,6 +637,11 @@ export async function writeSkill(
   const team = await insideTeamSkills(skillsDir);
   if (team !== null) return { ok: false, error: `refusing to write into the synced team skills folder (${team}); team skills are published from the Team tab` };
 
+  // ~/.claude/skills is shared with Claude Code and may be published to the team: a secret must never land there.
+  if (redactSecretsOnly(`${description}\n${body}`).redactedCount > 0) {
+    return { ok: false, error: 'the skill carries a secret value; name it by reference (the env variable or vault key name), never the value' };
+  }
+
   const existed = await stat(path).then(() => true, () => false);
   if (existed && !replace) {
     return { ok: false, error: `a skill named "${name}" already exists at ${path}. Pass replace: true to overwrite it.` };
@@ -696,6 +705,15 @@ export function createSkillPreview(input: Readonly<Record<string, unknown>>): st
   const body = typeof input['body'] === 'string' ? input['body'] : '';
   const head = body.replace(/\s+/g, ' ').trim().slice(0, 200);
   return `body ${body.length} chars: "${head}${body.length > 200 ? '…' : ''}"`;
+}
+
+/** A content hash of one SKILL.md (what a routine's approval is pinned to), or null when it cannot be read. */
+export async function skillSha(skillMdPath: string): Promise<string | null> {
+  try {
+    return createHash('sha256').update(await readFile(skillMdPath)).digest('hex');
+  } catch {
+    return null;
+  }
 }
 
 /** Relative-path list, for a status line that should not print the whole home directory every time. */

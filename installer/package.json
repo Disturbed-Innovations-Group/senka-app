@@ -1,0 +1,62 @@
+{
+  "name": "senka-setup",
+  "version": "1.0.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Disturbed Media",
+  "description": "Senka Setup: installs or updates Senka with the same steps as Senka-Setup.cmd / .command",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "node ../app/make-icon.mjs && electron-builder --win --publish never",
+    "build:mac": "electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.disturbedmedia.senka.setup",
+    "productName": "Senka Setup",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "package.json"
+    ],
+    "extraResources": [
+      { "from": "../Senka-Setup.cmd", "to": "Senka-Setup.cmd" },
+      { "from": "../Senka-Setup.command", "to": "Senka-Setup.command" }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "../app/icon.png"
+    },
+    "portable": {
+      "artifactName": "Senka-Setup.exe"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "../web/senka.png",
+      "identity": null,
+      "category": "public.app-category.productivity"
+    }
+  }
+}

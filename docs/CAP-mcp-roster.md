@@ -7,7 +7,7 @@ Senka offers every MCP server Claude Code on this machine knows, not only
 
 | Source | File | Scope |
 |---|---|---|
-| `senka` | `config/mcp.json` | global |
+| `senka` | `config/mcp.json` + `config/connectors.json` | global |
 | `repo` | `<repo>/.mcp.json` | that repository only; started only if approved |
 | `project` | `~/.claude.json` → `projects["<repo path>"].mcpServers` | that repository only |
 | `home` | `~/.claude/.mcp.json` | global |
@@ -20,6 +20,14 @@ approved it (`enabledMcpjsonServers` / `enableAllProjectMcpServers`) or
 `config/mcp.json` says `"enabled": true` — a cloned repository must not run a
 command by being opened. An unapproved entry does not hide a weaker usable one.
 
+The one-click connectors (Gmail, Drive, Calendar, Notion) also arrive as
+`senka` source, one entry per connected and enabled app (Gmail → `gmail`,
+and so on). They are read from `config/connectors.json` at discovery time and
+exist only while the app is connected; the OAuth headers live in memory and are
+never written to a file. An explicit `config/mcp.json` server that already uses
+the same name wins, and the connector is not added (it is named in the
+discovery problems, not silently shadowed).
+
 ## Safety
 
 - Everything found outside `config/mcp.json` is **owner-only** by default (it
@@ -28,6 +36,12 @@ command by being opened. An unapproved entry does not hide a weaker usable one.
   `config/mcp.json` shares nothing.
 - `allowTools` / `denyTools` (glob, `*`) hide tools from the list AND from calls.
   Deny wins.
+- One-click connectors are **owner-only by construction** and are **never
+  shared with the team**, whatever `config/mcp.json` or a team tick says: the
+  team hub skips every tool marked `connector`, and the cards only appear for
+  the owner. A connector's `argGuards` also refuse calls whose ARGUMENTS cross
+  a line the tool name cannot express (Notion `create_pages` writing to the
+  personal memory, or creating a Skill).
 - `${VAR}` / `${VAR:-default}` expand at connect time from the daemon's env
   (plus `${CLAUDE_PLUGIN_ROOT}` for plugins). A missing var: not started, reported
   as `skipped — needs VAR`. Values are never logged or returned.
@@ -63,7 +77,10 @@ makes Perplexity the first `web_search`/`research` backend, Gemini the second
 (`src/research.ts`). A turn waits at most 5 s for servers starting for the first time.
 Failures are retried with backoff 30 s → 5 min cap. HTTP 401/403 means a login
 Senka cannot perform (OAuth): shown in the roster, not a red alarm, retried at
-5 min. Project/repo servers start on the first session in that repository.
+5 min. A one-click connector that answers 401/403 instead says
+`login expired -- click Reconnect in Settings → Apps` — the owner can fix it
+with one click, so it is not "a login Senka cannot perform". Project/repo
+servers start on the first session in that repository.
 
 `GET /api/mcp` (owner only; `?repo=<path>` for one repository) returns, per
 scope, one row per server: name, source, origin file, transport, status

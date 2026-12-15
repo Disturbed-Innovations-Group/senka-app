@@ -102,3 +102,111 @@ test('the panel asks aside only while a turn runs, takes /btw, draws the answer,
   assert.match(css, /\.fo-aside \{/);
   assert.match(settings, /key: 'preferAside'/);
 });
+
+test('Chat while a turn runs: answered on the stream with no tools and no step, the turn goes on untouched', async () => {
+  const { liveText } = await import('./cli-live.ts');
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-btwchat-state-'));
+  const work = await mkdtemp(join(tmpdir(), 'senka-btwchat-work-'));
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let called!: () => void;
+  const started = new Promise<void>((r) => (called = r));
+  const chats: { tools: number; system: string; said: string }[] = [];
+  let first = true;
+  const provider: Provider = {
+    id: 'alpha',
+    capabilities: ['shell', 'write'],
+    async send(messages, tools, system): Promise<Turn> {
+      if (first) {
+        first = false;
+        called();
+        await held;
+        return say('the task is done');
+      }
+      chats.push({ tools: tools.length, system, said: messages.map((m) => String(m.content)).join('\n') });
+      liveText.getStore()?.('Zdra');
+      liveText.getStore()?.('vo.');
+      return say('Zdravo.');
+    },
+  };
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [provider], system: 'test system' });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+  const sse = new AbortController();
+  try {
+    const { id } = (await (await post(`${base}/api/session`, { title: 't', workDir: work, scope: [] })).json()) as { id: string };
+    const records = async (): Promise<Rec[]> => ((await (await fetch(`${base}/api/session/${id}`)).json()) as { records: Rec[] }).records;
+    await post(`${base}/api/session/${id}/send`, { text: 'start the task', detach: true });
+    await started;
+    const before = (await records()).filter((r) => r['t'] !== 'aside').length;
+    const events: Rec[] = [];
+    const stream = await fetch(`${base}/api/session/${id}/events`, { signal: sse.signal });
+    const reading = (async () => {
+      const dec = new TextDecoder();
+      let buf = '';
+      for await (const chunk of stream.body!) {
+        buf += dec.decode(chunk as Uint8Array, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const l of lines) if (l.startsWith('data: ')) events.push(JSON.parse(l.slice(6)) as Rec);
+        if (events.filter((e) => e['type'] === 'aside').length === 2) return;
+      }
+    })();
+    for (const q of ['prvo pitanje', 'drugo pitanje']) {
+      const r = await post(`${base}/api/session/${id}/btw`, { text: q, chat: true });
+      assert.equal(r.status, 200);
+      assert.equal(((await r.json()) as Rec)['answer'], 'Zdravo.');
+    }
+    await reading;
+    // All of it happened while the worker was still held.
+    const mine = events.filter((e) => String(e['type']).startsWith('aside'));
+    assert.deepEqual(mine.map((e) => e['text'] ?? e['answer']), ['Zdra', 'vo.', 'Zdravo.', 'Zdra', 'vo.', 'Zdravo.']);
+    assert.ok(!events.some((e) => ['tool', 'result', 'plan', 'outcome'].includes(String(e['type']))), 'no step, no tool, no plan');
+    assert.deepEqual(chats.map((c) => c.tools), [0, 0]);
+    assert.match(chats[0]!.system, /CHAT MODE/);
+    assert.match(chats[1]!.said, /prvo pitanje\nZdravo\.\ndrugo pitanje$/, 'the chat remembers what was said in it');
+    assert.equal((await records()).filter((r) => r['t'] !== 'aside').length, before, 'nothing but the asides was written');
+    release();
+    for (let i = 0; i < 200 && !(await records()).some((r) => r['t'] === 'outcome'); i++) await new Promise((r) => setTimeout(r, 50));
+    const end = (await records()).filter((r) => r['t'] === 'outcome');
+    assert.equal(end.length, 1);
+    assert.match(String(end[0]!['report']), /the task is done/);
+  } finally {
+    release();
+    sse.abort();
+    await close();
+  }
+});
+
+test('the composer empties on the click; refused words come back, taken ones do not', async () => {
+  const app = (await readFile(new URL('../web/app.js', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+  const at = app.indexOf('  async function askAside(');
+  const fn = app.slice(at, app.indexOf('\n  }\n', at) + 4);
+  const run = async (status: number | null): Promise<{ during: string; drawnDuring: number; after: string; ok: boolean }> => {
+    const input = { value: ' gde smo stali? ' };
+    const drawn = new Set<unknown>();
+    let during = 'never sent';
+    let drawnDuring = 0;
+    const host = {
+      api: async () => {
+        during = input.value;
+        drawnDuring = drawn.size;
+        if (status !== null) throw Object.assign(new Error('no'), { status });
+      },
+    };
+    const box = (): unknown => {
+      const el = { remove: () => drawn.delete(el) };
+      drawn.add(el);
+      return el;
+    };
+    const none = (): void => undefined;
+    const ask = new Function('input', 'host', 'asideBox', 'state', 'settings', 'modelSel', 'modelIdSel', 'effortSel', 'grow', 'updateResume', 'pinLog', 'turn', 'settleAside', 'tr', `let asideOpen = null;\n${fn}\nreturn askAside;`)(
+      input, host, box, { sessionId: 's1' }, null, { value: '' }, { value: '' }, { value: '' }, none, none, none, none, none, (en: string) => en,
+    ) as (q: string, chat: boolean) => Promise<boolean>;
+    const ok = await ask(input.value, true);
+    return { during, drawnDuring, after: input.value, ok };
+  };
+  assert.deepEqual(await run(null), { during: '', drawnDuring: 1, after: '', ok: true });
+  assert.deepEqual(await run(409), { during: '', drawnDuring: 1, after: 'gde smo stali?', ok: false });
+  assert.deepEqual(await run(502), { during: '', drawnDuring: 1, after: '', ok: true });
+});

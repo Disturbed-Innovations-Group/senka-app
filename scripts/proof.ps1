@@ -92,6 +92,8 @@ function Get-TreeState([string]$top) {
 }
 
 $failures = [System.Collections.Generic.List[string]]::new()
+# src/proof.ts proofFoundNoRoom reads this exact start.
+$noRoomText = "no room in this computer's check budget within the wait"
 $stages = [System.Collections.Generic.List[string]]::new()
 
 # ------------------------------------------------------------- the proof lock
@@ -419,11 +421,34 @@ if ($env:SENKA_PROOF_SCOPE -eq 'affected' -and -not $fullAsked -and ($pkgNames -
 Remove-Item Env:SENKA_PROOF_SCOPE -ErrorAction SilentlyContinue
 
 
+# Already proven? (check-budget.ps1 Find-GreenTree): exactly this code passed
+# exactly this proof before, in any session. Never for a merge.
+$budgetLib = Join-Path $PSScriptRoot 'check-budget.ps1'
+$known = $null
+$greenTree = ''
+$greenKind = 'full'
+if ($hasPkg -and (Test-Path -LiteralPath $budgetLib)) {
+    . $budgetLib
+    $greenTree = Get-WorkTreeOid $repo
+    if ($null -ne $affected) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $base = ((& git -C $repo merge-base HEAD development 2>$null) | Out-String).Trim()
+        if (-not $base) { $base = ((& git -C $repo merge-base HEAD origin/HEAD 2>$null) | Out-String).Trim() }
+        $ErrorActionPreference = $prevEap
+        $greenKind = "fast-$base"
+    }
+    if (-not $mergeProof) { $known = Find-GreenTree $greenTree $greenKind }
+}
+
+# Only where there is no check budget: with it the whole suite holds every
+# thread, so there is one at a time already -- and a merge waiting on this lock
+# stood behind an ordinary proof that had not even started (2026-12-14).
 $proofLock = $null
-if ($hasPkg -and $null -eq $affected) { $proofLock = Enter-ProofLock $repo }
+if ($hasPkg -and $null -eq $affected -and $null -eq $known -and -not (Test-Path -LiteralPath $budgetLib)) { $proofLock = Enter-ProofLock $repo }
 $lockFailed = $hasPkg -and $null -eq $proofLock -and ($failures | Where-Object { $_ -like 'proof lock still held*' })
 
-if ($hasPkg -and -not $lockFailed) {
+if ($hasPkg -and -not $lockFailed -and $null -eq $known) {
   try {
     $json = Get-Content -LiteralPath $pkg -Raw | ConvertFrom-Json
     $scripts = $json.scripts
@@ -482,6 +507,7 @@ if ($hasPkg -and -not $lockFailed) {
     $runTests = -not $flyRed -and -not ($null -ne $affected -and $affected.Count -eq 0)
     $budget = $null
     $noRoom = $false
+    $waitedSec = 0
     $listFile = $null
     $testExe = 'npm.cmd'
     $testLabel = if ($null -ne $testArgs) { "npm run $($testArgs[1])" } else { 'npm run test' }
@@ -491,9 +517,7 @@ if ($hasPkg -and -not $lockFailed) {
         $testLabel = 'node scripts/check.mjs --all'
     }
     if ($runTypecheck -or $runTests) {
-        $budgetLib = Join-Path $PSScriptRoot 'check-budget.ps1'
         if (Test-Path -LiteralPath $budgetLib) {
-            . $budgetLib
             # A fast proof asks for what its size needs; the whole suite asks
             # for the whole budget.
             $want = 0
@@ -504,9 +528,10 @@ if ($hasPkg -and -not $lockFailed) {
             }
             # The caller's own limit (src/proof.ts hands SENKA_PROOF_LOCK_WAIT_SEC
             # so that wait + typecheck + suite fit inside its timeout), less what
-            # the proof lock already took. Absent: the budget's own default.
+            # the proof lock already took. Absent, or a caller that counts the
+            # waiting apart (PROOF_WAIT_FILE): the line's own rule.
             $waitSec = 0
-            if ($env:SENKA_PROOF_LOCK_WAIT_SEC -match '^\d+$' -and [int]$env:SENKA_PROOF_LOCK_WAIT_SEC -gt 0) {
+            if (-not $env:PROOF_WAIT_FILE -and $env:SENKA_PROOF_LOCK_WAIT_SEC -match '^\d+$' -and [int]$env:SENKA_PROOF_LOCK_WAIT_SEC -gt 0) {
                 $waitSec = [Math]::Max(30, [int]$env:SENKA_PROOF_LOCK_WAIT_SEC - [int]((Get-Date) - $proofStarted).TotalSeconds)
             }
             # The affected files go to scripts/check.mjs as a list FILE: it runs
@@ -538,26 +563,24 @@ if ($hasPkg -and -not $lockFailed) {
             # took 225 s, the suite 1452 s instead of ~300-770 s, and timing tests
             # failed (2026-11-20). Only a fast proof sharing the budget is capped.
             $budget = Enter-CheckBudget -Threads $want -MaxWaitSec $waitSec -What $what -NoCap:($null -eq $affected)
-            if ($null -eq $budget -and $script:CheckBudgetOutcome -eq 'timeout') {
-                if ($mergeProof) {
-                    # A merge's proof keeps the older contract: after its wait it
-                    # runs anyway. A stuck holder must not read as a red merge --
-                    # the queue would send a model to fix code that is not broken.
-                    Say 'NOTE  no room in the check budget within the wait -- a merge proof runs anyway, OVER BUDGET (recorded)' 'Yellow'
-                    Write-CheckEvent @{ kind = 'over-budget'; merge = $true; what = $what; why = 'a merge proof after its wait' }
-                } else {
-                    $noRoom = $true
-                    $failures.Add("no room in this computer's check budget within the wait -- other checks hold it. Nothing ran on this computer, so this says nothing about the code; call done again when they end")
-                    Say 'FAIL  no room in the check budget (nothing ran on this computer)' 'Red'
-                }
+            if ($null -eq $budget -and $script:CheckBudgetOutcome -in @('timeout', 'error')) {
+                # A merge's proof too: it never runs outside the line. Exit 75 (below)
+                # tells the merge queue that this is not a verdict on the code.
+                $noRoom = $true
+                $failures.Add("$noRoomText -- $script:CheckBudgetWhy. Nothing ran on this computer, so this says nothing about the code; call done again when they end")
+                Say 'FAIL  no room in the check budget (nothing ran on this computer)' 'Red'
             }
         } else {
             Say "NOTE  $budgetLib missing -- the proof runs outside the machine's check budget" 'Yellow'
         }
     }
 
+    if ($null -ne $budget) { $waitedSec = $budget.Waited }
+    # The same code may have been proven while this one waited its turn.
+    if ($null -ne $budget -and $budget.Waited -ge 2 -and -not $mergeProof) { $known = Find-GreenTree $greenTree $greenKind }
+
     foreach ($name in @('typecheck', 'test')) {
-        if ($noRoom) { break }
+        if ($noRoom -or $null -ne $known) { break }
         if ($name -eq 'typecheck' -and $skipTypecheck) {
             $stages.Add("typecheck: not needed ($typecheckWhy)")
             Say "SKIP  typecheck: $typecheckWhy (fast proof; the merge queue typechecks the merged tree)" 'Yellow'
@@ -579,7 +602,7 @@ if ($hasPkg -and -not $lockFailed) {
         # inside it. Under the check budget the whole suite needs more than the
         # 900 s the gate hands over (2026-11-20: killed at 944 s and 973 s).
         if ($name -eq 'test' -and $env:SENKA_PROOF_LOCK_WAIT_SEC -match '^\d+$') {
-            $left = [int]([int]$env:SENKA_PROOF_LOCK_WAIT_SEC + $limits['typecheck'] + $limits['test'] - ((Get-Date) - $proofStarted).TotalSeconds)
+            $left = [int]([int]$env:SENKA_PROOF_LOCK_WAIT_SEC + $limits['typecheck'] + $limits['test'] + $(if ($waitSec -eq 0) { $waitedSec } else { 0 }) - ((Get-Date) - $proofStarted).TotalSeconds)
             if ($left -gt $stageSec) {
                 $stageSec = $left
                 Say "      the suite may take $left s: the time this proof did not spend waiting for its turn" 'DarkGray'
@@ -735,6 +758,10 @@ if ($hasPkg -and -not $lockFailed) {
         } elseif ($null -eq $r.code) {
             $failures.Add("npm run $name ended with an unreadable exit code")
             Say "FAIL  npm run $name (exit code unreadable)" 'Red'
+        } elseif ($r.code -eq 75) {
+            # The stage found no place of its own (check-budget.ps1 Enter-WindowsSuiteSlot).
+            $failures.Add("$noRoomText -- npm run $name found no place (exit 75), so this says nothing about the code")
+            Say "FAIL  npm run $name found no place (exit 75)" 'Red'
         } elseif ($r.code -ne 0) {
             $failures.Add("npm run $name exited $($r.code)")
             Say "FAIL  npm run $name (exit $($r.code))" 'Red'
@@ -762,6 +789,13 @@ if ($hasPkg -and -not $lockFailed) {
   }
 } elseif (-not $hasPkg) {
     Say 'NOTE  no package.json yet -- typecheck/tests are not applicable to this tree' 'Yellow'
+}
+
+if ($null -ne $known) {
+    # Named as what it is: never 'npm run test', which says the suite ran in THIS proof.
+    $stages.Add("unchanged since a green proof at $($known.at) in $($known.where): $(@($known.stages) -join '; ')")
+    Say "SAME  exactly this code already passed at $($known.at) (in $($known.where)) -- typecheck and tests are not run again" 'Green'
+    Write-CheckEvent @{ kind = 'reused'; repo = (Split-Path -Leaf $repo); scope = $(if ($null -ne $affected) { 'fast' } else { 'full' }) }
 }
 
 # ------------------------------------------------------- stage: markdown sanity
@@ -842,8 +876,15 @@ if ($failures.Count -gt 0) {
         Remove-Item -LiteralPath $token -Force
         Write-Host '  (.proof-green removed)' -Foreground Red
     }
+    # 75: every failure is "no room" -- nothing was found wrong, nothing was run.
+    if (@($failures | Where-Object { -not $_.StartsWith($noRoomText) }).Count -eq 0) { exit 75 }
     exit 1
 }
+
+# Remembered only when the code is still what it was when this proof began: a
+# file changed while the tests ran was not what they tested. 'full' includes a
+# merge's own whole-suite run.
+if ($null -eq $known -and $greenTree -and (Get-WorkTreeOid $repo) -eq $greenTree) { Save-GreenTree $greenTree $greenKind (Split-Path -Leaf $repo) $stages }
 
 # `tree` is the field the commit gate reads and compares against its own
 # Get-TreeState. Omit it and the gate sees an empty token and refuses every

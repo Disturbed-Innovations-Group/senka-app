@@ -68,7 +68,7 @@ export function buildTurnContext(input: {
   const rules = input.blocks.map((b): AppliedRule => {
     // Redacted BEFORE anything is stored: a secret in a CLAUDE.local.md never reaches the session log.
     const red = redactSecretsOnly(b.text);
-    const hash = sha(`${b.source}\n${red.text}`);
+    const hash = sha(b.kind === 'project-knowledge' ? `${b.source}\n${Buffer.byteLength(red.text)}` : `${b.source}\n${red.text}`);
     return {
       kind: b.kind,
       title: b.title,
@@ -77,7 +77,7 @@ export function buildTurnContext(input: {
       bytes: Buffer.byteLength(red.text, 'utf8'),
       chars: red.text.length,
       hash,
-      ...(input.known?.has(hash) === true ? {} : { text: red.text }),
+      ...(b.kind === 'project-knowledge' || input.known?.has(hash) === true ? {} : { text: red.text }),
       redactedCount: red.redactedCount,
       ...(b.note !== undefined ? { note: b.note } : {}),
     };

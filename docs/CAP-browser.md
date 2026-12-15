@@ -46,3 +46,9 @@ One browser per session, started on first use; killed (`Browser.close`, then `ta
 on session delete, daemon close/restart, process exit (sync hook), and after 10 idle minutes.
 Temp profile removed after the process has exited. No Chrome/Edge (or `SENKA_BROWSER` pointing at
 nothing) = tools not offered; `/api/status.browser` and the startup line say why.
+
+## Cloud persistent mode (prepared, not deployed)
+
+The browser can find Chromium on Linux and launch it with a saved profile and a caller-supplied environment. Production hosts come from `config/sign-in.json` (plus `SENKA_CLOUD_PROD_HOSTS`), never from code, so the cloud image must ship that file. The cloud policy refuses JavaScript evaluation, private networks, and production, infrastructure, and merge destinations. It can also restrict requests to an explicit list of hosts. Use the existing `redactSecretsOnly` from `src/share-redact.ts` on text returned by the cloud browser.
+
+Later phases need Chromium and a managed policy in the Dockerfile, a persistent Fly volume in `fly.toml`, the `browser_task` job kind with request checks and result redaction, the takeover UI, and a Supabase migration.

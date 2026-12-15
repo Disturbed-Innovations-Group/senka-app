@@ -98,11 +98,17 @@ export function schedulesSection(host) {
       head.append(el('strong', 'fo-set-provname', s.name));
       const badge = el('span', 'fo-set-provstate');
       badge.dataset['state'] = s.enabled ? 'ready' : 'off';
-      badge.textContent = s.enabled ? 'Enabled' : 'Paused';
+      badge.textContent = s.enabled ? 'Enabled' : s.pausedReason === 'failures' ? 'Paused: 3 failures' : s.pausedReason === 'changed' ? 'Waits for approval' : 'Paused';
       head.append(badge);
       row.append(head);
 
       row.append(el('p', 'fo-set-help', `${s.spec} — repo: ${s.repo}`));
+      // A routine (rutina iz posla urađenog jednom): every run follows this skill, opened from this Playbook.
+      if (typeof s.skill === 'string') {
+        row.append(el('p', 'fo-set-help', `Routine — skill: ${s.skill}${typeof s.playbookId === 'string' ? `, Playbook: ${s.playbookId}` : ''}`));
+      }
+      if (s.pausedReason === 'failures') row.append(el('p', 'fo-set-help fo-err', 'Paused itself after 3 failed runs in a row. Fix the cause, then Resume.'));
+      if (s.pausedReason === 'changed') row.append(el('p', 'fo-set-help fo-err', 'Its skill or Playbook changed after you approved it, so it does not run. Approve the change to run it again.'));
       row.append(el('p', 'fo-set-help', s.enabled ? `Next: ${fmtWhen(s.nextRunAt)}` : 'Paused — will not fire until resumed.'));
       row.append(el('p', 'fo-set-help', `Last run: ${fmtWhen(s.lastRunAt)} — ${outcomeWords(s.lastOutcome)}`));
 
@@ -167,7 +173,31 @@ export function schedulesSection(host) {
       };
       buttons.append(toggle);
 
-      const runNow = el('button', 'fo-btn fo-btn-quiet', 'Run now');
+      // Approving a changed routine: the server pins the skill/Playbook as they are now and resumes it.
+      const approve = el('button', 'fo-btn', 'Approve change');
+      approve.type = 'button';
+      approve.hidden = s.pausedReason !== 'changed';
+      approve.onclick = async () => {
+        approve.disabled = true;
+        let text = '';
+        let bad = false;
+        try {
+          const data = await host.api(`/api/schedules/${encodeURIComponent(s.id)}/approve`, { method: 'POST' });
+          if (data.ok !== true) {
+            text = data.error ?? 'Could not approve it.';
+            bad = true;
+          } else text = `"${s.name}" is approved as it is now and runs on its schedule again.`;
+        } catch (e) {
+          text = String((e && e.message) || e);
+          bad = true;
+        }
+        await refresh();
+        msg.textContent = text;
+        msg.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
+      };
+      buttons.append(approve);
+
+      const runNow = el('button', 'fo-btn fo-btn-quiet', typeof s.skill === 'string' ? 'Test' : 'Run now');
       runNow.type = 'button';
       runNow.onclick = async () => {
         runNow.disabled = true;
@@ -183,6 +213,8 @@ export function schedulesSection(host) {
         } catch (e) {
           msg.textContent = String((e && e.message) || e);
           msg.className = 'fo-set-help fo-err';
+          // 409 on a routine: its skill or Playbook changed -- offer the approval right here.
+          if (e && e.status === 409 && typeof s.skill === 'string') approve.hidden = false;
         } finally {
           runNow.disabled = false;
           // Reflect a run-now's effect (lastRunAt, and a one-shot disabling
@@ -251,6 +283,16 @@ export function schedulesSection(host) {
       };
       del.append(yes);
       buttons.append(del);
+
+      // The last runs (schedule.ts RUNS_KEPT), newest first.
+      if (Array.isArray(s.runs) && s.runs.length > 0) {
+        const history = el('details', 'fo-acc-confirm');
+        history.append(el('summary', 'fo-btn fo-btn-quiet', `Last ${s.runs.length} runs`));
+        for (const r of [...s.runs].reverse()) {
+          history.append(el('p', r.outcome?.kind === 'failed' ? 'fo-set-help fo-err' : 'fo-set-help', `${fmtWhen(r.at)}${r.test === true ? ' (test)' : ''} — ${outcomeWords(r.outcome)}`));
+        }
+        buttons.append(history);
+      }
 
       row.append(buttons);
       list.append(row);

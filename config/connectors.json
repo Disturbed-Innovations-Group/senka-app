@@ -1,0 +1,129 @@
+{
+  "connectors": [
+    {
+      "id": "gmail",
+      "name": "Gmail",
+      "icon": "✉️",
+      "description": "Reads your mail and writes drafts. Nothing is sent, deleted or archived.",
+      "access": "Read + drafts",
+      "auth": "google",
+      "url": "https://gmailmcp.googleapis.com/mcp/v1self",
+      "scopes": [
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.compose"
+      ],
+      "allowTools": [
+        "search_threads",
+        "get_thread",
+        "get_message",
+        "list_drafts",
+        "get_draft",
+        "list_labels",
+        "list_filters",
+        "create_draft",
+        "update_draft"
+      ],
+      "denyTools": ["*send*", "*trash*", "*spam*", "reply", "forward", "create_filter"]
+    },
+    {
+      "id": "drive",
+      "name": "Google Drive",
+      "icon": "🗂️",
+      "description": "Reads files and creates new ones. Existing files are not changed, deleted or shared.",
+      "access": "Read + new files",
+      "auth": "google",
+      "url": "https://drivemcp.googleapis.com/mcp/v1self",
+      "scopes": [
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file"
+      ],
+      "allowTools": [
+        "search_files",
+        "list_recent_files",
+        "get_file_metadata",
+        "read_file_content",
+        "download_file_content",
+        "get_file_permissions",
+        "list_file_revisions",
+        "list_shared_drives",
+        "get_shared_drive_metadata",
+        "create_file"
+      ],
+      "denyTools": ["*trash*", "update_file", "upload_file_revision", "copy_file", "request_access"]
+    },
+    {
+      "id": "calendar",
+      "name": "Google Calendar",
+      "icon": "📅",
+      "description": "Reads calendars and events. Events are never created, changed or deleted.",
+      "access": "Read only",
+      "auth": "google",
+      "url": "https://calendarmcp.googleapis.com/mcp/v1self",
+      "scopes": [
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+        "https://www.googleapis.com/auth/calendar.events.readonly"
+      ],
+      "allowTools": ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"],
+      "denyTools": ["create_event", "update_event", "delete_event", "respond_to_event"]
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "icon": "📝",
+      "description": "Searches and reads pages and creates new ones. Existing pages are not changed, moved or deleted.",
+      "access": "Read + new pages",
+      "auth": "notion",
+      "url": "https://mcp.notion.com/mcp",
+      "scopes": [],
+      "allowTools": [
+        "notion-search",
+        "notion-list-recent-pages",
+        "notion-list-favorite-pages",
+        "notion-list-private-pages",
+        "notion-list-shared-pages",
+        "notion-list-page-backlinks",
+        "notion-fetch",
+        "notion-query-data-sources",
+        "notion-query-multiple-data-sources",
+        "notion-get-self",
+        "notion-get-users",
+        "notion-get-teams",
+        "notion-create-pages",
+        "notion-get-async-task"
+      ],
+      "denyTools": [],
+      "argGuards": {
+        "notion-create-pages": {
+          "note": "Senka rule: unless the owner named the page, database or teamspace to put it in, create a private draft (no parent, creation_mode \"draft\").",
+          "reject": [
+            { "when": { "parent": "memory" }, "reason": "writing into the Notion personal memory is not allowed" },
+            { "when": { "pages": [{ "parent": "memory" }] }, "reason": "writing into the Notion personal memory is not allowed" },
+            { "when": { "is_skill": true }, "reason": "creating a Notion Skill is not allowed" },
+            { "when": { "pages": [{ "is_skill": true }] }, "reason": "creating a Notion Skill is not allowed" }
+          ]
+        }
+      }
+    }
+  ],
+  "auth": {
+    "google": {
+      "authorizeUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+      "tokenUrl": "https://oauth2.googleapis.com/token",
+      "revokeUrl": "https://oauth2.googleapis.com/revoke",
+      "clientIdName": "GOOGLE_SENKA_CLIENT_ID",
+      "clientSecretName": "GOOGLE_SENKA_CLIENT_SECRET",
+      "refreshTokenName": "GOOGLE_SENKA_REFRESH_TOKEN",
+      "extraParams": { "access_type": "offline", "prompt": "consent" }
+    },
+    "notion": {
+      "authorizeUrl": "https://mcp.notion.com/authorize",
+      "tokenUrl": "https://mcp.notion.com/token",
+      "registrationUrl": "https://mcp.notion.com/register",
+      "revokeUrl": "https://mcp.notion.com/token",
+      "resource": "https://mcp.notion.com/mcp",
+      "clientIdName": "NOTION_MCP_CLIENT_ID",
+      "refreshTokenName": "NOTION_MCP_REFRESH_TOKEN",
+      "extraParams": { "prompt": "consent" }
+    }
+  }
+}

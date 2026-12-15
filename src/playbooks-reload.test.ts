@@ -96,3 +96,11 @@ test('the daemon refuses to save over an unreadable file and runs changes one at
     assert.ok(refuse !== -1 && refuse < save, `${what} checks the file was readable before saving`);
   }
 });
+
+test('playbookSha: same resolved Playbook, same hash; a changed brief, a different one', async () => {
+  const { resolvePlaybook, playbookSha } = await import('./playbooks.ts');
+  const list = [{ id: 'a', name: 'To-do', parent: null, brief: 'review', skills: ['todo-review'] }];
+  const one = playbookSha(resolvePlaybook(list, 'a')!);
+  assert.equal(playbookSha(resolvePlaybook(structuredClone(list), 'a')!), one);
+  assert.notEqual(playbookSha(resolvePlaybook([{ ...list[0]!, brief: 'review and fix' }], 'a')!), one);
+});

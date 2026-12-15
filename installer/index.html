@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Senka Setup</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #111; color: #eee; font: 14px "Segoe UI", -apple-system, system-ui, sans-serif; }
+  header { padding: 22px 26px 14px; }
+  h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
+  #step { color: #f3e6c8; min-height: 20px; }
+  .bar { margin: 12px 0 0; height: 6px; border-radius: 3px; background: #2a2a2a; overflow: hidden; }
+  .bar > div { height: 100%; width: 3%; background: #f3e6c8; transition: width .4s; }
+  .bar.fail > div { background: #e06c6c; }
+  pre { flex: 1; margin: 0 26px; padding: 12px; overflow: auto; background: #0a0a0a; border: 1px solid #262626; border-radius: 8px; font: 12px Consolas, Menlo, monospace; color: #aaa; white-space: pre-wrap; }
+  pre .s { color: #f3e6c8; font-weight: 600; }
+  pre .x { color: #e06c6c; }
+  footer { padding: 14px 26px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  #note { color: #999; }
+  button { font: inherit; padding: 8px 18px; border-radius: 6px; border: 1px solid #444; background: #1d1d1d; color: #eee; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Senka Setup</h1>
+  <div id="step">Starting...</div>
+  <div class="bar" id="bar"><div></div></div>
+</header>
+<pre id="log"></pre>
+<footer>
+  <span id="note">This installs or updates Senka. Your sessions and settings stay where they are.</span>
+  <button id="close" disabled>Close</button>
+</footer>
+<script>
+  const STEPS = 7; // the numbered steps of install.ps1 / install.sh
+  const log = document.getElementById('log');
+  const step = document.getElementById('step');
+  const bar = document.getElementById('bar');
+  const closeBtn = document.getElementById('close');
+  closeBtn.onclick = () => window.setup.close();
+  window.setup.on('lines', (texts) => {
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+    for (const text of texts) {
+      const span = document.createElement('span');
+      const m = /^(\d)\.\s+(.+)/.exec(text.trim());
+      if (m) {
+        span.className = 's';
+        step.textContent = `Step ${m[1]} of ${STEPS}: ${m[2]}`;
+        bar.firstElementChild.style.width = `${Math.min(95, (Number(m[1]) - 1) / STEPS * 100 + 5)}%`;
+      } else if (/^\s*X\s/.test(text)) span.className = 'x';
+      span.textContent = text + '\n';
+      log.appendChild(span);
+    }
+    while (log.childNodes.length > 3000) log.removeChild(log.firstChild);
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  });
+  window.setup.on('end', (code) => {
+    closeBtn.disabled = false;
+    if (code === 0) {
+      step.textContent = 'Done. Senka is installed.';
+      bar.firstElementChild.style.width = '100%';
+      document.getElementById('note').textContent = 'Run Senka Setup again any time to update.';
+    } else {
+      step.textContent = 'Setup stopped. Read the red line below; nothing you had was removed.';
+      bar.classList.add('fail');
+      document.getElementById('note').textContent = 'Fix what it says, then run Senka Setup again.';
+    }
+  });
+</script>
+</body>
+</html>

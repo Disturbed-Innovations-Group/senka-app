@@ -20,9 +20,9 @@
 import { spawn } from 'node:child_process';
 import { childScope } from './child-scope.ts';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join, resolve, isAbsolute, dirname, basename } from 'node:path';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { gitBin } from './git-bin.ts';
 
 export interface Worktree {
@@ -83,6 +83,42 @@ export function git(args: readonly string[], cwd: string, signal?: AbortSignal):
 }
 
 /**
+ * Where HEAD stands, read from git's own files -- no process started. The
+ * branch watch asks this for every active session twice a minute; as a git
+ * each it started 80 programs a second and held the computer at 100%
+ * (2026-12-14). `common` is the repository's shared git folder, the same for
+ * all its worktrees. Null: the files do not settle it (no repository, a bare
+ * one, a branch without a commit, another ref format) -- ask git.
+ */
+export async function headFromFiles(dir: string): Promise<{ readonly common: string; readonly branch: string } | { readonly common: string; readonly commit: string } | null> {
+  try {
+    let top = resolve(dir);
+    await stat(top); // a deleted folder inside a repository is not on its parent's branch
+    let info = await stat(join(top, '.git')).catch(() => null);
+    while (info === null) {
+      if (dirname(top) === top) return null;
+      top = dirname(top);
+      info = await stat(join(top, '.git')).catch(() => null);
+    }
+    let own = join(top, '.git');
+    if (!info.isDirectory()) {
+      const link = /^gitdir: (.+)$/m.exec(await readFile(own, 'utf8'))?.[1]?.trim();
+      if (link === undefined) return null;
+      own = resolve(top, link);
+    }
+    const common = resolve(own, (await readFile(join(own, 'commondir'), 'utf8').catch(() => '.')).trim());
+    const head = (await readFile(join(own, 'HEAD'), 'utf8')).trim();
+    if (/^[0-9a-f]{40,64}$/.test(head)) return { common, commit: head };
+    if (!head.startsWith('ref: refs/heads/')) return null;
+    const full = head.slice('ref: '.length);
+    const hasCommit = existsSync(join(common, full)) || (await readFile(join(common, 'packed-refs'), 'utf8').catch(() => '')).includes(` ${full}\n`);
+    return hasCommit ? { common, branch: full.slice('refs/heads/'.length) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * What branch a directory is on, for the header.
  *
  * Null for anything that is not a working branch: a directory that is not a
@@ -95,6 +131,8 @@ export function git(args: readonly string[], cwd: string, signal?: AbortSignal):
  * than a header with one field absent.
  */
 export async function currentBranch(dir: string, signal?: AbortSignal): Promise<string | null> {
+  const head = await headFromFiles(dir);
+  if (head !== null) return 'branch' in head ? head.branch : 'detached';
   const r = await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir, signal);
   if (r.code !== 0) return null;
   const name = r.text.split('\n')[0]?.trim() ?? '';

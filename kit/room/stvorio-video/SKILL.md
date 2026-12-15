@@ -37,6 +37,7 @@ The page decides on its own when you switch models (`set_model`): it moves quali
 | `runway-act-two` | character image + driving video | no | 5, 10 | 16:9 9:16 | 720p | 1000 |
 | `ltx-2-5-pro` | start+end (an end frame needs a start frame) | yes | 6, 8, 10 | 16:9 9:16 1:1 3:2 2:3 | 720p 1080p 1440p 4K | 5000 |
 | `ltx-2-5-fast` | start+end (an end frame needs a start frame) | yes | 6-20 even seconds at 720p or 1080p and 24 or 25 fps; otherwise 6, 8, 10 | 16:9 9:16 1:1 3:2 2:3 | 720p 1080p 1440p 4K | 5000 |
+| `happywan` | start, end or both; not with references | yes (on or off) | 2-45, every second | 16:9 9:16 1:1 4:3 3:4 21:9 (frames and edits follow the input) | 480p 720p 1080p | 25000 |
 | `happyhorse-1.1` | start only | yes | 3-15, every second | 16:9 9:16 1:1 4:3 3:4 5:4 4:5 21:9 9:21 | 480p 720p 1080p | 2500 |
 | `happyhorse-1.0-pro` | start only | no | 3-15, every second | 16:9 9:16 1:1 4:3 3:4 | 720p 1080p | 2500 |
 | `magi-2` (admins only) | start+end (an end frame needs a start frame) | always on | 5-30, every second | 16:9 9:16 21:9 4:3 3:4 1:1 (a first frame sets the shape) | 1080p | 15000 |

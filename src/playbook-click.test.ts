@@ -153,7 +153,13 @@ test('a name the caller gives, or one derived from a first message, still wins o
     const named = await create({ playbookId: 'pb-1', title: 'Topaz refund' });
     const derived = await create({ playbookId: 'pb-1', seedMessage: 'Popravi naplatu pred kraj meseca' });
 
-    const s = (await (await fetch(`${base}/api/status`)).json()) as { sessions: { id: string; title: string }[] };
+    // The status is a snapshot rebuilt in the background: on a busy computer the first read is from before these two.
+    const read = async () => (await (await fetch(`${base}/api/status`)).json()) as { sessions: { id: string; title: string }[] };
+    let s = await read();
+    for (let i = 0; i < 300 && ![named, derived].every((n) => s.sessions.some((r) => r.id === n['id'])); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      s = await read();
+    }
     const title = (id: unknown): string | undefined => s.sessions.find((r) => r.id === id)?.title;
 
     assert.equal(title(named['id']), 'Topaz refund', 'a name a person typed is not replaced by the Playbook');

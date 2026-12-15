@@ -302,7 +302,10 @@ test('after a merge moves the live folder, the daemon restarts itself -- once, a
     assert.equal(j['state'], 'merged', JSON.stringify(j));
     assert.equal(j2['state'], 'merged', JSON.stringify(j2));
     assert.match(String(j['live']), /restarts itself .* as soon as nothing is running \(restart pending\)/);
-    await new Promise((res) => setTimeout(res, 300));
+    // The restart itself is waited for, not guessed at: 300 ms was too short at 100% CPU (2026-12-13, 0 exits).
+    const until = Date.now() + 60_000;
+    while (exits.length === 0 && Date.now() < until) await new Promise((res) => setTimeout(res, 50));
+    await new Promise((res) => setTimeout(res, 300)); // time for a wrong second one
     assert.equal(exits.length, 1, 'restarted exactly once');
     // Not while the second merge was still running.
     assert.ok((exits[0] ?? 0) >= Date.parse(String(j2['updatedAt'])), `exit ${exits[0]} came after the last merge ended ${String(j2['updatedAt'])}`);

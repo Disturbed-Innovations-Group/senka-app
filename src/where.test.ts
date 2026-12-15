@@ -13,11 +13,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { currentBranch } from './worktree.ts';
+import { BranchWatcher } from './branch-watch.ts';
+import { revParse } from './merge-resolve.ts';
+import { currentBranch, git as ask, headFromFiles } from './worktree.ts';
 import { Daemon } from './daemon.ts';
 import type { Provider, Turn } from './providers.ts';
 
@@ -65,6 +68,48 @@ test('a directory that is not a repository is null, not a crash', async () => {
   // with one field missing.
   assert.equal(await currentBranch(await root()), null);
   assert.equal(await currentBranch(join(await root(), 'does-not-exist')), null);
+});
+
+test('HEAD read from files says what git says, in every kind of checkout, and gives way where files do not settle it', async () => {
+  const dir = await repo();
+  const same = async (where: string): Promise<void> => {
+    const head = await headFromFiles(where);
+    assert.ok(head !== null, `${where} is settled by its files`);
+    const says = (await ask(['rev-parse', '--abbrev-ref', 'HEAD'], where)).text;
+    assert.equal('branch' in head ? head.branch : 'HEAD', says);
+    if ('commit' in head) assert.equal(await revParse(where, 'HEAD'), (await ask(['rev-parse', 'HEAD'], where)).text);
+  };
+  await same(dir);
+  await mkdir(join(dir, 'sub', 'deep'), { recursive: true });
+  await same(join(dir, 'sub', 'deep'));
+  await git(['worktree', 'add', '-q', '-b', 'fix/in-tree', join(dir, 'wt')], dir);
+  await same(join(dir, 'wt'));
+  await git(['pack-refs', '--all'], dir);
+  await same(join(dir, 'wt'));
+  await git(['checkout', '-q', '--detach'], join(dir, 'wt'));
+  await same(join(dir, 'wt'));
+  const common = async (where: string): Promise<string> => realpathSync.native((await headFromFiles(where))!.common);
+  assert.equal(await common(join(dir, 'wt')), await common(dir), 'a worktree shares its repository');
+  assert.equal(await headFromFiles(join(dir, 'gone')), null, 'a deleted folder is not on the branch of its parent');
+  const unborn = await root();
+  await git(['init', '-q', '-b', 'main'], unborn);
+  assert.equal(await headFromFiles(unborn), null, 'git answers for a branch without a commit');
+});
+
+test('the branch watch reads a repository once, however many worktrees its sessions are in', async () => {
+  const dir = await repo();
+  for (const b of ['a', 'b', 'c']) await git(['worktree', 'add', '-q', '-b', b, join(dir, `wt-${b}`)], dir);
+  const watcher = new BranchWatcher();
+  let reads = 0;
+  const read = watcher.readRefs.bind(watcher);
+  watcher.readRefs = (repoDir, refs) => (reads++, read(repoDir, refs));
+  const sessions = ['a', 'b', 'c'].map((b) => ({ id: b, repoDir: join(dir, `wt-${b}`), branch: b, target: 'main', production: null }));
+  assert.deepEqual([...(await watcher.tick(sessions))], []);
+  assert.equal(reads, 1);
+  await writeFile(join(dir, 'wt-b', 'n.txt'), 'n', 'utf8');
+  await git(['add', 'n.txt'], join(dir, 'wt-b'));
+  await git(['commit', '-qm', 'moved'], join(dir, 'wt-b'));
+  assert.deepEqual([...(await watcher.tick(sessions))], ['b'], 'only the session whose branch moved');
 });
 
 // ------------------------------------------------------------ through HTTP

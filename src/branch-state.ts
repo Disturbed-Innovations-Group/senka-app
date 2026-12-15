@@ -67,7 +67,9 @@ export interface BranchFacts {
 export function branchState(f: BranchFacts): BranchState {
   if (typeof f.gitError === 'string' && f.gitError !== '') return 'unmeasured';
   if (f.isRepo === false) return 'unmeasured';
-  const branchKnown = f.branch !== undefined && f.branch !== null && f.branch !== 'detached';
+  // A detached HEAD is measured by its commit: git answered, there is only no branch name.
+  const detached = f.branch === 'detached' && typeof f.headCommit === 'string' && f.headCommit !== '';
+  const branchKnown = f.branch !== undefined && f.branch !== null && (f.branch !== 'detached' || detached);
   const branchExists = f.branchExists !== false;
   const dirtyKnown = typeof f.dirty === 'number';
   const aheadKnown = typeof f.ahead === 'number';
@@ -98,7 +100,8 @@ export function branchState(f: BranchFacts): BranchState {
     return 'in-development';
   }
 
-  if (typeof f.ahead === 'number' && f.ahead > 0) return 'committed';
+  // A detached commit already in production may be a ship merge the integration branch never gets.
+  if (typeof f.ahead === 'number' && f.ahead > 0 && !(detached && f.inProduction === true)) return 'committed';
 
   // No separate production branch: the integration branch is production, live only once its sites show it.
   if (production === null) return f.shippedLive === true ? 'live' : f.shippedLive === false ? 'on-main' : 'in-development';
@@ -329,4 +332,33 @@ export function stepDots(state: BranchState): { readonly commit: StepDot; readon
       // Not measured: never green on a guess.
       return { commit: 'off', merge: 'off', ship: 'off' };
   }
+}
+
+/** Work that is not live is measured again this often: a deploy finishes without moving any ref. */
+export const BRANCH_RECHECK_MS = 5 * 60_000;
+/** A restart or a long list must not measure every session in one round. */
+export const BRANCH_RECHECK_PER_TICK = 5;
+/** A state nobody confirmed for this long is not shown as the present. Several rounds, so a busy queue is not "stale". */
+export const BRANCH_STALE_MS = 30 * 60_000;
+
+/**
+ * The rail's delivery with the time it was LAST checked. `stale`: not checked
+ * for too long (or never since the daemon started), unless it is already live --
+ * shipped work does not come back.
+ */
+export function deliveryChecked<T extends { readonly at: string; readonly state: string }>(
+  delivery: T, checkedAt: string | undefined, now: number,
+): T & { readonly checkedAt: string; readonly stale: boolean } {
+  const at = checkedAt !== undefined && checkedAt > delivery.at ? checkedAt : delivery.at;
+  return { ...delivery, checkedAt: at, stale: delivery.state !== 'live' && !(now - Date.parse(at) <= BRANCH_STALE_MS) };
+}
+
+/** What a worker is told about the rail's line: trusted only while it is fresh. */
+export function railLineText(
+  line: { readonly at: string; readonly state: string; readonly text: string }, checkedAt: string | undefined, now: number,
+): string {
+  const d = deliveryChecked(line, checkedAt, now);
+  return d.stale
+    ? `The rail's state line is STALE (last checked ${d.checkedAt}): ${line.text} Do not answer from it -- measure the production branch and the live site yourself, and say the line is out of date.`
+    : `The rail's state line (last checked ${d.checkedAt}; the same measurement that shows "in production" -- answer whether the work is shipped or live from this line, not from your own git check): ${line.text}`;
 }

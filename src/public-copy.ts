@@ -66,6 +66,7 @@ export const PUBLIC_EXCLUDE: readonly string[] = [
   'fly.toml',
   'scripts/fly-secrets.ps1',
   'scripts/gateway-secrets.ps1',
+  'scripts/slack-gateway-secrets.ps1',
   'scripts/github-app-setup.ps1',
   // With these gone a copy has no team hub to refresh at its own ship it (daemon.ts looks for hub-deploy.sh).
   'scripts/hub-deploy.sh',

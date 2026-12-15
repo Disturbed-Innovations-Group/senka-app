@@ -17,7 +17,8 @@ import { readdir, readFile, appendFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { selectMemories } from './knowledge.ts';
 
-const INDEX = 'MEMORY.md';
+export const MEMORY_INDEX = 'MEMORY.md';
+const INDEX = MEMORY_INDEX;
 
 /** The memory files present now. A folder that does not exist yet has none. */
 export async function memoryFiles(dir: string): Promise<ReadonlySet<string>> {

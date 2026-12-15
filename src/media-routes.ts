@@ -14,6 +14,7 @@ import { synthesize, SpeechUnavailable } from './tts.ts';
 import { transcribe, TranscriptionUnavailable } from './voice.ts';
 import { buildLiveSetup, liveKey, LIVE_MODEL, LIVE_WS_URL, LiveUnavailable, mintLiveToken, recentContext } from './live-voice.ts';
 import type { CurrentSession } from './live-voice.ts';
+import { MeetingError, type Meetings } from './meeting.ts';
 import type { RateLimiter } from './rate-limit.ts';
 import type { Store, Record_ } from './state.ts';
 import { pickedRecords } from './state.ts';
@@ -26,6 +27,9 @@ export interface MediaRouteDeps {
   readonly liveLimiter: RateLimiter;
   /** Whether the caller is the owner. Live voice is the owner's, like the key it spends. */
   readonly isOwner: boolean;
+  /** Open meeting recordings (meeting.ts), and the session's downloads folder they are written to. */
+  readonly meetings: Meetings;
+  readonly downloadsFor: (sessionId: string, title: string) => Promise<string>;
   readonly body: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   /** True for the daemon's own "body is not JSON" error, which answers 400. */
   readonly isBadBody: (e: unknown) => boolean;
@@ -297,5 +301,100 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
     return true;
   }
 
+  /**
+   * Meeting recording (meeting.ts, web/meeting.js). Owner only, like live
+   * voice: transcription spends the owner's key. Errors keep /api/transcribe's
+   * contract -- a MeetingError says its own status, anything else is 503.
+   */
+  if (path.startsWith('/api/meeting/') && req.method === 'POST') {
+    if (!d.isOwner) {
+      d.json(res, 403, { error: "meeting recording is the owner's", reason: 'not-owner' });
+      return true;
+    }
+    const op = path.slice('/api/meeting/'.length);
+    const raw = op === 'audio' || op === 'segment';
+    let sid = '';
+    let id = '';
+    let body: Record<string, unknown> = {};
+    if (raw) {
+      sid = url.searchParams.get('session') ?? '';
+      id = url.searchParams.get('id') ?? '';
+    } else {
+      try {
+        body = await d.body(req);
+      } catch (e) {
+        if (d.isBadBody(e)) {
+          d.json(res, 400, { error: (e as Error).message });
+          return true;
+        }
+        throw e;
+      }
+      sid = typeof body['sessionId'] === 'string' ? (body['sessionId'] as string) : '';
+      id = typeof body['id'] === 'string' ? (body['id'] as string) : '';
+    }
+    // An id is a file name under sessions/: nothing with a dot or a slash.
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(sid)) {
+      d.json(res, 400, { error: 'that is not a session id' });
+      return true;
+    }
+    try {
+      if (op === 'start') {
+        const snap = await d.store.load(sid).catch(() => null);
+        if (snap === null) {
+          d.json(res, 400, { error: 'unknown session' });
+          return true;
+        }
+        const source = body['source'] === 'mic+system' ? 'mikrofon + zvuk računara' : 'samo mikrofon';
+        d.json(res, 200, await d.meetings.start(await d.downloadsFor(sid, snap.title), sid, source));
+        return true;
+      }
+      if (op === 'audio' || op === 'segment') {
+        const bytes = await readCapped(req, MEETING_BODY_MAX);
+        if (bytes === null) {
+          d.json(res, 413, { error: 'that piece of the recording is too large' });
+          return true;
+        }
+        if (op === 'audio') {
+          d.json(res, 200, await d.meetings.appendAudio(id, sid, bytes));
+        } else {
+          const mime = String(req.headers['content-type'] ?? 'audio/webm');
+          const seq = Number(url.searchParams.get('seq'));
+          const at = Number(url.searchParams.get('at'));
+          d.json(res, 200, await d.meetings.addSegment(id, sid, seq, at, mime, bytes));
+        }
+        return true;
+      }
+      if (op === 'finish') {
+        d.json(res, 200, await d.meetings.finish(id, sid));
+        return true;
+      }
+      if (op === 'discard') {
+        await d.meetings.discard(id, sid);
+        d.json(res, 200, { ok: true });
+        return true;
+      }
+      d.json(res, 404, { error: 'no such meeting route' });
+    } catch (e) {
+      const status = e instanceof MeetingError ? e.status : 503;
+      d.json(res, status, { error: redact((e as Error).message) });
+    }
+    return true;
+  }
+
   return false;
+}
+
+/** 10 s of whole-meeting audio is ~100 KB and a 2 min segment ~1-2 MB; this is a ceiling, not a size. */
+const MEETING_BODY_MAX = 32 * 1024 * 1024;
+
+/** The request body, or null once it passes `max` (the rest is not read into memory). */
+async function readCapped(req: IncomingMessage, max: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > max) return null;
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks);
 }

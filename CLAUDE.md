@@ -66,6 +66,27 @@ file of it for secrets, and with `--push <address>` puts it on top of the public
   (`cloud/supabase/migrations/20261129120000_team_only.sql` -- run on the hosted
   project on the owner's word only, see `docs/TIM.md`).
 
+## Senka Setup downloads stay current (owner's rule, 2026-12-15)
+
+Senka is downloaded from stvorio.com (`/senka`, the menu item "Senka", and the
+Senka section on the home page). Every button there points at ONE permanent
+address per platform -- the release `setup` of the public `senka-app`:
+`.../releases/download/setup/Senka-Setup.exe` and `.../Senka-Setup.dmg`, file
+names without a version (Stvorio `src/lib/senka-download.ts`).
+
+- Every new Senka version rebuilds both installers: ship it publishes the public
+  copy, and `.github/workflows/senka-setup.yml` there builds the exe (Windows)
+  and the dmg (macOS runner) and replaces them on that release. The site never
+  changes for a new version.
+- A ship whose public copy is NOT published (a secret, a new personal detail)
+  leaves the installers on the old version: that is a failed delivery, said to
+  the owner, never a success.
+- Renaming a file, the release or the repository moves the workflow and
+  `senka-download.ts` together, and both download links are measured live
+  (HTTP 200, expected size, no sign-in) before the site goes out.
+- Neither installer is signed (owner, 2026-12-15): the page and the install
+  docs say how to pass the Windows and Mac warnings.
+
 ## Saved files -- one place (owner's rule, 2026-11-16)
 
 Everything a session keeps for the owner -- downloads, generated images and

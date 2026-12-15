@@ -21,7 +21,7 @@ import { ANSWER_POINTS } from './turn-summary.ts';
 import { decide, fingerprint as approvalFingerprint, copilotUnscopedTool, type PolicyContext } from './policy.ts';
 import { learnRunSecrets } from './secret-learn.ts';
 import { releaseParked } from './cli-live.ts';
-import { FAST_PROOF_ENV, runProof, proofMessage, proofFoundNoRoom, type ProofResult } from './proof.ts';
+import { FAST_PROOF_ENV, runProof, proofMessage, proofFoundNoRoom, proofUnfinished, type ProofResult } from './proof.ts';
 import { creativeProof } from './creative.ts';
 import { filesSince, strayPath } from './downloads.ts';
 import { VisualWork, visualMessage, visualOpenLine, visualVerdict, type VisualVerdict } from './visual-proof.ts';
@@ -63,7 +63,7 @@ import { roomRenderTools } from './spend-budget.ts';
 import type { Agent } from './agents.ts';
 import { MAX_MCP_TOOL_BYTES, selectTools } from './toolset.ts';
 import { compact, sizeOf } from './compact.ts';
-import type { McpRegistry } from './mcp.ts';
+import type { McpApp, McpRegistry } from './mcp.ts';
 import { runBrowserTool, type BrowserHandle } from './browser.ts';
 import type { JobqConfig, MqFallback, MqRouteFor } from './jobq.ts';
 import { parse as parsePlan, remaining, PlanError, type Step as PlanStep, type Plan } from './plan.ts';
@@ -321,6 +321,7 @@ export function answerShapeInstruction(replyLang?: ReplyLang): string {
     `Text the person is meant to LOOK at or choose from (variants, scenarios, proposals, a draft, a preview) goes on a page you publish with \`publish_page\`: Senka puts that page's button under your answer and in the side panel. Whenever you offer a page that is already published, put its link in the report as [its title](its link): Senka takes the address out of the text and shows the button again.`,
     `Visual work -- a 3D scene, images, video, or how a screen looks -- is NOT done until the person can see it. Before \`done\`: save each new picture in your downloads folder (renders; \`browser_screenshot\` with \`save\` for a screen), open each one with \`view_media\` in this turn so it is a thumbnail under your answer, and publish ONE page for the work with \`publish_page\` and \`gallery\` (the same id again = a new version of the same link), with the old picture beside the new one. Then call \`done\` with \`visual\`: [{what, image}], one entry per thing that changed. Senka checks every picture -- newer than the last save, opened, on the page -- and sends \`done\` back with what is missing. Pictures are always media cards with thumbnails: never hand them over only as a link, and never bury them inside a page alone. Work nobody can see needs none of this. Do not repeat a web address in the chat.`,
     `When you offer a choice or a next step, end that line with a hidden action button: <!-- senka:action {"label":"Primeni B","send":"Primeni varijantu B iz testa"} --> . "label" is at most 40 characters, "send" is the full sentence the button sends as the person's own message (clear without context, at most 500 characters). At most three per answer. Never make a button for shipping to production, deleting data or pushing to GitHub.`,
+    `When figures are best compared side by side, add a hidden sortable table after the points: <!-- senka:table {"title":"Ponude","columns":["Firma","Cena"],"rows":[["A",120],["B",95]]} --> . Cells are plain text or numbers, at most 2 tables, 12 columns and 200 rows; the person sorts them by clicking a column.`,
     `Every point is about the person's own request and their own problem. What happened to YOU on the way -- an approval, a retried or refused call, a wrong file name, what a reviewer asked for -- never goes into any point: put it in \`done\`'s \`evidence\`.`,
     `Write no summary line, no closing block and no compass after it: Senka builds the turn's summary itself by joining the text of points 2 and 5 word for word, so those two must say the substance on their own.`,
     `When the turn did no work at all -- a greeting, a one-line fact -- answer in one to three plain sentences instead.${voice}`,
@@ -464,6 +465,8 @@ export interface LoopEvent {
   readonly full?: string;
   /** Internal persistence only. The daemon keeps these bytes out of panel events. */
   readonly resultImages?: readonly Attachment[];
+  /** An isolated MCP App attached to this tool result. */
+  readonly resultApp?: McpApp;
 }
 
 export interface LoopOutcome {
@@ -506,6 +509,8 @@ export interface LoopOutcome {
    * when the worker gave none, and on every status but 'done'.
    */
   readonly plan?: string;
+  /** Interactive MCP Apps collected from successful tool results in this turn. */
+  readonly apps?: readonly McpApp[];
   /**
    * Whether `report` is a copy of text the run already emitted as it arrived.
    *
@@ -886,6 +891,8 @@ export interface LoopOptions {
    * passes the same policy gate first.
    */
   readonly browser?: BrowserHandle;
+  /** The owner's own Chrome over loopback CDP (chrome-attach.ts); it gates each call itself, with the live tab in ctx.chrome. */
+  readonly chrome?: { readonly tools: readonly ToolDefinition[]; call(name: string, input: Readonly<Record<string, unknown>>, ctx: PolicyContext, signal?: AbortSignal): Promise<ToolResult> };
   /**
    * Keep going while the plan has open steps. On unless `false` -- the owner's
    * standing rule is that a plan is carried out to the end. `false` is the kill
@@ -1459,14 +1466,15 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   let lastProofFailure: string | null = null;
   let repeatedProofFailures = 0;
   /**
-   * `done` gate proofs in a row that found no room in the check budget (proofFoundNoRoom):
-   * nothing ran, so the worker's unchanged `done` again is waiting for the computer, not
-   * circling (session 32c78d01, 2026-12-05: ended as "asked for the same thing" after 8
-   * proofs of ~19 min that never started). Own bound, ended as what it is.
+   * Gate proofs in a row that gave no verdict: no room in the check budget (proofFoundNoRoom),
+   * or cut by a clock (proofUnfinished). Nothing was judged, so the worker's unchanged
+   * `done` again is waiting for the computer, not circling (session 32c78d01, 2026-12-05:
+   * ended as "asked for the same thing" after 8 proofs of ~19 min that never started).
+   * Own bound, ended as what it is.
    */
-  let noRoomProofs = 0;
-  let doneFoundNoRoom = false;
-  const NO_ROOM_LIMIT = 3;
+  let noVerdictProofs = 0;
+  let doneGotNoVerdict = false;
+  const NO_VERDICT_LIMIT = 3;
 
   /**
    * The last step's tool calls, and how many times they have repeated exactly.
@@ -1500,6 +1508,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
    * in 45 minutes while its proof queued 30 minutes a try for a test slot.
    */
   let freeWaitMs = 0;
+  /** Whether the step being handled was charged to the step budget. */
+  let stepCharged = false;
   let lastSendAt = Date.now();
   const FREE_WAIT_MS = 3 * 60 * 60_000;
   /**
@@ -1632,6 +1642,10 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     }
   };
 
+  // An MCP server controls this payload. Keep one turn bounded even when a
+  // worker calls several app-declaring tools before it finishes.
+  const MAX_MCP_APPS_PER_TURN = 3;
+  const apps: McpApp[] = [];
   const messages: Message[] = [
     ...(opts.history ?? []),
     {
@@ -1687,16 +1701,43 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       status: 'exhausted',
       report:
         opts.stepBudget !== undefined
-          ? `This turn reached its ${cap} limit; the work is larger than estimated and is not finished. Continue (Nastavi) resumes at the next class with the conversation, files and plan preserved.${proved === undefined || proved.kind !== 'fail' ? '' : proofFoundNoRoom(proved) ? " The last proof could not run: no room in this computer's check budget, so the code is not checked yet (not failed)." : ' The last proof FAILED.'}`
+          ? `This turn reached its ${cap} limit; the work is larger than estimated and is not finished. Continue (Nastavi) resumes at the next class with the conversation, files and plan preserved.${proved === undefined || proved.kind !== 'fail' ? '' : proofFoundNoRoom(proved) ? " The last proof could not run: no room in this computer's check budget, so the code is not checked yet (not failed)." : proofUnfinished(proved) ? ' The last proof did not finish in time, so the code is not checked yet (not failed).' : ' The last proof FAILED.'}`
           : proved?.kind === 'fail'
             ? proofFoundNoRoom(proved)
               ? `Stopped at the ${cap} this run was given. The last proof could not run (no room in this computer's check budget), so the work is not checked yet.`
-              : `Stopped at the ${cap} this run was given. The last proof run FAILED, so the work is not finished.`
+              : proofUnfinished(proved)
+                ? `Stopped at the ${cap} this run was given. The last proof did not finish in time, so the work is not checked yet.`
+                : `Stopped at the ${cap} this run was given. The last proof run FAILED, so the work is not finished.`
             : `Stopped at the ${cap} this run was given, without calling done.`,
       ...(proved !== undefined ? { proof: proved } : {}),
+      ...(apps.length > 0 ? { apps } : {}),
       messages,
       steps: opts.stepBudget?.used ?? maxSteps,
       ...(usage !== undefined ? { usage } : {}),
+    };
+  };
+
+  /**
+   * After a gate proof that gave no verdict (noVerdictProofs). The step that asked for it is
+   * handed back to the step budget: like a live wait it was time, not work, and on the last
+   * step it ended a finished change as "larger than estimated" (session f7d0e798, 2026-12-13).
+   * Returns the turn's ending once NO_VERDICT_LIMIT is reached, so the retries are bounded.
+   */
+  const afterNoVerdict = (verdict: ProofResult, steps: number): LoopOutcome | undefined => {
+    if (opts.stepBudget !== undefined && stepCharged) opts.stepBudget.used--;
+    noVerdictProofs++;
+    if (noVerdictProofs < NO_VERDICT_LIMIT) return undefined;
+    return {
+      status: 'failed',
+      report: proofFoundNoRoom(verdict)
+        ? `The proof could not run ${noVerdictProofs} times in a row: no room in this computer's check budget -- other checks held it. ` +
+          `Nothing ran, so the work is not checked yet (not failed); continue when the computer is less busy.`
+        : `The proof did not finish ${noVerdictProofs} times in a row: it was cut at its time limit before a verdict. ` +
+          `The work is not checked yet (not failed); continue when the computer is less busy, or look for a test that hangs.`,
+      proof: verdict,
+      messages,
+      steps,
+      usage: tally,
     };
   };
 
@@ -1821,6 +1862,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     ...(opts.schedule !== undefined ? [SCHEDULE_TOOL] : []),
     ...(opts.background !== undefined ? BG_TOOL_DEFS : []),
     ...(opts.browser?.tools ?? []),
+    ...(opts.chrome?.tools ?? []),
     ...(opts.hostTools?.defs ?? []),
   ];
   // A Copilot turn (ctx.copilot, set by the daemon from the turn's kind) is
@@ -2100,8 +2142,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           // its proof waited for a test slot). Bounded, so endless waiting still ends.
           const sentAt = Date.now();
           if (opts.stepBudget !== undefined) {
-            if (freeWaitMs < FREE_WAIT_MS && waitedOnLiveProcess(messages)) freeWaitMs += sentAt - lastSendAt;
-            else opts.stepBudget.used++;
+            stepCharged = !(freeWaitMs < FREE_WAIT_MS && waitedOnLiveProcess(messages));
+            if (stepCharged) opts.stepBudget.used++;
+            else freeWaitMs += sentAt - lastSendAt;
           }
           lastSendAt = sentAt;
           return opts.provider.send(messages, allTools, system, signal);
@@ -2314,6 +2357,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             const msg = proofMessage(verdict);
             emit({ type: 'tool', provider: opts.provider.id, detail: `prose ending refused: ${msg.slice(0, 240)}`, toolName: 'proof' });
             messages.push({ role: 'user', content: msg });
+            if (proofFoundNoRoom(verdict) || proofUnfinished(verdict)) {
+              const ended = afterNoVerdict(verdict, step + 1);
+              if (ended !== undefined) return ended;
+              continue;
+            }
+            noVerdictProofs = 0;
             // The same repeat detection as the `done` path, sharing its counter:
             // a model alternating prose and `done` over one unchanged failure is
             // still one loop.
@@ -2344,6 +2393,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             status: stoppedForBudget ? 'exhausted' : 'done',
             report: turn.text,
             reportWasStreamed: true,
+            ...(apps.length > 0 ? { apps } : {}),
             messages,
             steps: step + 1,
             usage: tally,
@@ -2370,6 +2420,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         status: stoppedForBudget ? 'exhausted' : 'done',
         report: turn.text,
         reportWasStreamed: true,
+        ...(apps.length > 0 ? { apps } : {}),
         messages,
         steps: step + 1,
         usage: tally,
@@ -2446,8 +2497,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           usage: tally,
         };
       }
-    } else if (signature === lastCallSignature && doneFoundNoRoom) {
-      // The same `done` after a proof that ran nothing: bounded by NO_ROOM_LIMIT at the gate.
+    } else if (signature === lastCallSignature && doneGotNoVerdict) {
+      // The same `done` after a proof without a verdict: bounded by NO_VERDICT_LIMIT at the gate.
       liveWaits = 0;
     } else if (signature === lastCallSignature) {
       repeatedCalls++;
@@ -2470,7 +2521,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         usage: tally,
       };
     }
-    doneFoundNoRoom = false;
+    doneGotNoVerdict = false;
 
     // Consecutive `delegate` calls of this step run concurrently (see the
     // delegate branch); keyed by call id and awaited in order, so results keep
@@ -3383,6 +3434,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             ? await runBgTool({ tool: call.name, input: call.input }, ctx, opts.background, abort.signal)
           : opts.browser !== undefined && opts.browser.tools.some((t) => t.name === call.name)
             ? await runBrowserTool(opts.browser, call.name, call.input, ctx)
+          : opts.chrome !== undefined && opts.chrome.tools.some((t) => t.name === call.name)
+            ? await opts.chrome.call(call.name, call.input, ctx, abort.signal)
             : await execute({ tool: call.name, input: call.input }, ctx, opts.jobq, abort.signal, opts.mq, opts.mqFor, folderRules);
       } finally {
         if (poll !== undefined) clearInterval(poll);
@@ -3490,7 +3543,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         if (typeof p === 'string' && p !== '') viewedMedia.add(canonicalPath(resolve(root.dir, p)));
       }
       // Killed for the person's message: not the command failing.
-      if (!forMessage) stall.onResult(r.ok, resultText(r));
+      if (!forMessage) stall.onResult(r.ok, resultText(r), shellCmd);
       const runKey = failedRunKey(call.name, call.input, r.ok, resultText(r), call.id);
       if (runKey !== undefined) stall.onRunFailed(runKey);
 
@@ -3647,28 +3700,17 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             : await gateProof(proofRoot.dir);
         proved = verdict;
 
-        if (verdict.kind === 'fail' && proofFoundNoRoom(verdict)) {
-          // Ran nothing: not a failed run (stall), not a repeat -- the computer was busy.
+        if (proofFoundNoRoom(verdict) || proofUnfinished(verdict)) {
+          // No verdict: not a failed run (stall), not a repeat -- the computer was busy.
           const msg = proofMessage(verdict);
           emit({ type: 'result', provider: opts.provider.id, detail: msg.slice(0, 300), callId: call.id, ok: false, full: msg });
           messages.push({ role: 'tool', content: msg, toolCallId: call.id });
-          noRoomProofs++;
-          doneFoundNoRoom = true;
-          if (noRoomProofs >= NO_ROOM_LIMIT) {
-            return {
-              status: 'failed',
-              report:
-                `The proof could not run ${noRoomProofs} times in a row: no room in this computer's check budget -- other checks held it. ` +
-                `Nothing ran, so the work is not checked yet (not failed); continue when the computer is less busy.`,
-              proof: verdict,
-              messages,
-              steps: step + 1,
-              usage: tally,
-            };
-          }
+          doneGotNoVerdict = true;
+          const ended = afterNoVerdict(verdict, step + 1);
+          if (ended !== undefined) return ended;
           continue;
         }
-        noRoomProofs = 0;
+        noVerdictProofs = 0;
         if (verdict.kind === 'fail') {
           const msg = proofMessage(verdict);
           // The most authoritative proof in the loop: it counts toward "failed
@@ -3739,6 +3781,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           // `saidAloud`: GPT writes the whole thing as prose and then hands the
           // same words to `done`.
           ...(echoesSpeech(r.content, saidAloud) ? { reportWasStreamed: true } : {}),
+          ...(apps.length > 0 ? { apps } : {}),
           messages,
           steps: step + 1,
           usage: tally,
@@ -3767,7 +3810,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         ok: r.ok,
         full: shown,
         ...(toolImages === undefined ? {} : { resultImages: toolImages }),
+        ...(r.ok && r.app !== undefined ? { resultApp: r.app } : {}),
       });
+      if (r.ok && r.app !== undefined && apps.length < MAX_MCP_APPS_PER_TURN) apps.push(r.app);
       // Images a tool returned ride ON the tool message. Each provider converter
       // knows how to move them to where its wire accepts an image (inside the
       // Anthropic tool_result, or a following user turn for OpenAI and Gemini).
@@ -3792,6 +3837,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           ...(resultProblem === undefined ? {} : { resultProblem }),
           // See the other `done` return above, and `saidAloud`.
           ...(echoesSpeech(r.content, saidAloud) ? { reportWasStreamed: true } : {}),
+          ...(apps.length > 0 ? { apps } : {}),
           messages,
           steps: step + 1,
           usage: tally,
@@ -3876,8 +3922,8 @@ export async function runMcp(
   try {
     const r = await mcp.call(name, input as Record<string, unknown>);
     return r.images.length > 0
-      ? { ok: true, content: r.text, images: r.images }
-      : { ok: true, content: r.text };
+      ? { ok: true, content: r.text, images: r.images, ...(r.app === undefined ? {} : { app: r.app }) }
+      : { ok: true, content: r.text, ...(r.app === undefined ? {} : { app: r.app }) };
   } catch (e) {
     // A server that hangs, exits or reports isError all arrive here as a tool
     // error the model can react to, rather than as a stalled turn.

@@ -30,6 +30,23 @@ function named(id: string, turns: readonly Turn[] = []): Provider {
   };
 }
 
+/**
+ * A provider whose step lasts until the turn is stopped. One that answered the same call
+ * every 120 ms was ended by the loop's repeat guard after five, before a busy computer
+ * read the status (2026-12-14: no running turn found in 3 of 4 proofs).
+ */
+function busyUntilStopped(onStep: () => void): Provider {
+  return {
+    id: 'slow',
+    capabilities: ['shell', 'write'],
+    async send(_messages, _tools, _system, signal): Promise<Turn> {
+      onStep();
+      if (signal?.aborted !== true) await new Promise<void>((r) => signal!.addEventListener('abort', () => r(), { once: true }));
+      return call('list', { path: '.' });
+    },
+  };
+}
+
 async function boot(providers: readonly Provider[]) {
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-panel-'));
   const daemon = new Daemon({ port: 0, stateRoot, providers, system: 'test' });
@@ -205,14 +222,10 @@ test('status names which sessions are mid-turn, so several can be watched at onc
   const work = await mkdtemp(join(tmpdir(), 'senka-work-'));
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-panel-'));
 
-  const slow: Provider = {
-    id: 'slow',
-    capabilities: ['shell', 'write'],
-    async send(): Promise<Turn> {
-      await new Promise((r) => setTimeout(r, 120));
-      return call('list', { path: '.' });
-    },
-  };
+  let steps = 0;
+  let signalBoth: () => void = () => {};
+  const bothStarted = new Promise<void>((resolve) => { signalBoth = resolve; });
+  const slow = busyUntilStopped(() => { if (++steps === 2) signalBoth(); });
 
   const daemon = new Daemon({ port: 0, stateRoot, providers: [slow], system: 'test' });
   const { port, close } = await daemon.start();
@@ -228,7 +241,7 @@ test('status names which sessions are mid-turn, so several can be watched at onc
       post(`${base}/api/session/${a.id}/send`, { text: 'go' }),
       post(`${base}/api/session/${b.id}/send`, { text: 'go' }),
     ]);
-    await new Promise((r) => setTimeout(r, 150));
+    await bothStarted;
 
     const mid = await get<{ running: string[] }>(`${base}/api/status`);
     assert.equal(mid.running.length, 2, `both should be running, got ${JSON.stringify(mid.running)}`);
@@ -255,15 +268,7 @@ test('a second message on the SAME session joins the running turn -- never a sec
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-panel-'));
   let signalStarted: () => void = () => {};
   const started = new Promise<void>((resolve) => { signalStarted = resolve; });
-  const slow: Provider = {
-    id: 'slow',
-    capabilities: ['shell', 'write'],
-    async send(): Promise<Turn> {
-      signalStarted();
-      await new Promise((r) => setTimeout(r, 120));
-      return call('list', { path: '.' });
-    },
-  };
+  const slow = busyUntilStopped(() => signalStarted());
   const daemon = new Daemon({ port: 0, stateRoot, providers: [slow], system: 'test' });
   const { port, close } = await daemon.start();
   const base = `http://127.0.0.1:${port}`;

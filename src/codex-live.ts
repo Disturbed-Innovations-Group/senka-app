@@ -523,7 +523,7 @@ export async function codexLiveStep(
 }
 
 /**
- * Codex's provider: a step WITH tools runs live on this computer's Codex;
+ * Codex's provider: a step WITH tools, or a Chat answer, runs live on this computer's Codex;
  * judges, namers, a step on the hub and SENKA_CODEX_LIVE=0 stay the one-process-
  * per-step call they were, through `step`.
  */
@@ -533,7 +533,9 @@ export function withCodexLive(step: Provider, rebuild: (t: Tuning) => Provider, 
     at: rebuild,
     async send(messages, tools, system, signal): Promise<Turn> {
       // A small model is refused in step.send (the no-small-models rule); it never reaches the live path.
-      if (tools.length === 0 || !codexLiveEnabled() || isSmallModel(model)) return step.send(messages, tools, system, signal);
+      // Chat has no tools but must stream (app-server does); the hub's live mode refuses an empty tool list, so there it stays plain.
+      const chat = liveText.getStore() !== undefined && !codexRunsOnHub(availability);
+      if ((tools.length === 0 && !chat) || !codexLiveEnabled() || isSmallModel(model)) return step.send(messages, tools, system, signal);
       return codexLiveStep(model, effort, system, messages, tools, signal, CLI_STEP_TIMEOUT_MS, availability);
     },
   };

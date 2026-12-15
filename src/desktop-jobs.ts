@@ -24,7 +24,7 @@ import type { Gateway } from './cloud-review.ts';
 import type { Provider } from './providers.ts';
 
 /** The kinds the desktop runs; the heartbeat advertises exactly these. */
-export const DESKTOP_KINDS: readonly string[] = ['ask', 'pr_review'];
+export const DESKTOP_KINDS: readonly string[] = ['ask', 'pr_review', 'chat_reply'];
 /** Preferred models, strongest first; at most MAX_MODELS of the available ones. */
 const PREFERRED = ['claude', 'gpt', 'kimi', 'deepseek'];
 const MAX_MODELS = 3;

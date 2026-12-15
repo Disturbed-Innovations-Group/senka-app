@@ -98,4 +98,14 @@ test('a newly running turn qualifies or hides its previous production checkmark 
   const unmeasured = row().find(e => e.className.includes('fo-row-merge'))!;
   assert.equal(unmeasured.textContent, 'not measured');
   assert.match(unmeasured.className, /fo-job-warn/);
+  // When it was last checked is a part of its own, which a narrow rail hides to keep the name.
+  assert.equal(unmeasured.children[0]!.className, 'fo-row-checked');
+  assert.match(unmeasured.children[0]!.textContent, /^ · \d\d\D\d\d/);
+  // Checked too long ago: "stale" first, at every width, and never in the state's own colour.
+  session.delivery.stale = true;
+  render();
+  const stale = row().find(e => e.className.includes('fo-row-merge'))!;
+  assert.equal(stale.textContent, 'stale');
+  assert.match(stale.className, /fo-job-stale/);
+  assert.match(stale.children[0]!.textContent, /^ · not measured · \d\d\D\d\d/);
 });

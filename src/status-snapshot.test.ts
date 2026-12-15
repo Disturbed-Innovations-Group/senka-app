@@ -19,6 +19,7 @@ import { speakUnavailableWhy, voiceOutStatus } from './tts.ts';
 import { webResearchUnavailableWhy } from './research.ts';
 
 interface Status {
+  mainSenka: boolean;
   sessions: { id: string; title: string; state: string; usd: number; tokens?: number; repo?: string; contractDefined?: boolean }[];
   storage: { sessions: number };
   knowledge: unknown;
@@ -46,7 +47,8 @@ async function boot(optionalFields = false) {
   const url = `http://127.0.0.1:${port}/api/status`;
   const get = async (): Promise<Status> => (await (await fetch(url)).json()) as Status;
   const settled = async (): Promise<Status> => {
-    const deadline = Date.now() + 10_000;
+    // Patience, not a limit under test: 10 s was too short at 100% CPU (2026-12-13).
+    const deadline = Date.now() + 60_000;
     for (;;) {
       const status = await get();
       if (!status.snapshot.building) return status;
@@ -54,7 +56,12 @@ async function boot(optionalFields = false) {
       await delay(10);
     }
   };
-  return { root, daemon, internal, url, close, get, settled };
+  /** For tests that time a hanging repo lookup: the session list comes from memory, so a slow disk is not in the measurement (2026-12-13: 5 s at 100% CPU). */
+  const listFromMemory = async (): Promise<void> => {
+    const rows = await internal.store.list();
+    internal.store.list = async () => rows;
+  };
+  return { root, daemon, internal, url, close, get, settled, listFromMemory };
 }
 
 // Execute the ACTUAL pre-change handler over HTTP, not an imitation consisting
@@ -97,7 +104,7 @@ test('warm HTTP status stays under 300 ms with a five-second repo read; old hand
     // Wait for the background build to REACH the repo read, then a moment
     // more for any second one. A fixed 50 ms raced it: on a loaded run the
     // build had not got there yet and `calls` read 0 (measured 2026-10-01).
-    for (let waited = 0; calls === 0 && waited < 5_000; waited += 25) await delay(25);
+    for (let waited = 0; calls === 0 && waited < 30_000; waited += 25) await delay(25);
     await delay(100);
     assert.equal(calls, 1, 'polls share one repo read');
     assert.equal(lists, 1, 'storage and rows share one listing');
@@ -118,7 +125,9 @@ test('warm HTTP status stays under 300 ms with a five-second repo read; old hand
     // to THIS caller (owner + Gemini key), so a colleague's panel never arms a mic.
     // `openRequests` / `eventStreams` (2026-10-15, open-requests.ts): what holds
     // the panel's connections when it says the daemon did not answer.
-    assert.deepEqual(Object.keys(next).sort(), [...Object.keys(before), 'snapshot', 'startup', 'mergeFolderTargets', 'version', 'liveVoice', 'openRequests', 'eventStreams', 'openByPath', 'lang', 'cloudNeedsSignIn'].sort());
+    assert.equal(next.mainSenka, true, 'the owner can open Main Senka');
+    // `morningBrief` (2026-12-05): whether today's 08:00 brief is ready and where to open it.
+    assert.deepEqual(Object.keys(next).sort(), [...Object.keys(before), 'snapshot', 'startup', 'mergeFolderTargets', 'version', 'liveVoice', 'openRequests', 'eventStreams', 'openByPath', 'lang', 'cloudNeedsSignIn', 'morningBrief', 'mainSenka'].sort());
     // `tokens` was added to each row after the pinned baseline (2026-10-01:
     // the rail counts tokens, not dollars); everything else must match it.
     for (const row of next.sessions) assert.equal(typeof row.tokens, 'number', 'each row carries its token count');
@@ -138,6 +147,7 @@ test('cold HTTP never serves an EMPTY rail: a hanging repo lookup costs the row 
   const blocked = new Promise<void>((resolve) => { release = resolve; });
   try {
     await h.internal.store.create('cold', h.root, []);
+    await h.listFromMemory();
     h.internal.sessionRepos.repoOf = async () => { await blocked; return 'C:/repo'; };
     const start = performance.now();
     const status = await h.get();
@@ -332,6 +342,7 @@ test('cold start with FOUR sessions and every repo lookup hanging: four rows at 
   const blocked = new Promise<void>((resolve) => { release = resolve; });
   try {
     for (const n of ['a', 'b', 'c', 'd']) await h.internal.store.create(n, join(h.root, n), []);
+    await h.listFromMemory();
     h.internal.sessionRepos.repoOf = async () => { await blocked; return 'C:/repo'; };
     let start = performance.now();
     const first = await h.get();

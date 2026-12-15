@@ -678,7 +678,21 @@ if (-not (Test-Path -LiteralPath $secrets)) {
 # at PROD). PERPLEXITY_API_KEY runs Senka's own Perplexity server (shared with
 # the team, on the owner's key) and is the first web_search/research backend
 # (src/research.ts reads it from the sealed values, not from process.env).
-$mcpKeys = @('STVORIO_MCP_KEY_PROD', 'STVORIO_MCP_KEY_DEV', 'PERPLEXITY_API_KEY')
+# The *_SENKA_* names feed the one-click connectors (config/connectors.json):
+# client ids/secrets hand Senka to Google and Notion, refresh tokens are written
+# by src/connectors.ts through scripts/connector-vault.ps1 after the owner
+# approves. They are read BY NAME only; a missing one turns its app off, nothing
+# more.
+$mcpKeys = @(
+    'STVORIO_MCP_KEY_PROD',
+    'STVORIO_MCP_KEY_DEV',
+    'PERPLEXITY_API_KEY',
+    'GOOGLE_SENKA_CLIENT_ID',
+    'GOOGLE_SENKA_CLIENT_SECRET',
+    'GOOGLE_SENKA_REFRESH_TOKEN',
+    'NOTION_MCP_CLIENT_ID',
+    'NOTION_MCP_REFRESH_TOKEN'
+)
 $wanted = @($Keys -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }) + $mcpKeys | Select-Object -Unique
 
 # --- key resolution (src/launcher-keys.test.ts runs these two functions verbatim) ---

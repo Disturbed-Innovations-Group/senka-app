@@ -17,7 +17,7 @@
  */
 
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { validateResultSchema, type ResultSchema } from './playbook-result.ts';
 
@@ -37,12 +37,16 @@ export interface Playbook {
   /** Names only -- never bodies. Resolved against the live skill set at read time. */
   readonly skills?: readonly string[];
   readonly memories?: readonly string[];
+  /** Reference .md/.txt/.json files for the project/Playbook (selected up to 16 KB per turn). */
+  readonly knowledgeFiles?: readonly string[];
   /** The form a run fills in (docs/PLAN-playbook-obrazac-i-format.md, part A). */
   readonly parameters?: readonly PlaybookParameter[];
   /** The shape every run's `done` result must have (part B). */
   readonly result?: ResultSchema;
   /** Validation failure from disk. The original file stays untouched while this exists. */
   readonly settingsProblem?: string;
+  /** Catalog provenance only; never permissions or a request to run. */
+  readonly installedFrom?: { readonly id: string; readonly version: string };
   readonly updatedAt?: string;
 }
 
@@ -178,6 +182,11 @@ function sanitise(raw: unknown): Playbook | null {
   const brief = clean(r['brief'], BRIEF_MAX);
   const skills = cleanList(r['skills'], MAX_PINS, NAME_MAX);
   const memories = cleanList(r['memories'], MAX_PINS, NAME_MAX);
+  const knowledgeFiles = cleanList(r['knowledgeFiles'], MAX_PINS, WORKDIR_MAX);
+  const source = r['installedFrom'];
+  const provenance = typeof source === 'object' && source !== null ? source as Record<string, unknown> : {};
+  const sourceId = clean(provenance['id'], 64);
+  const sourceVersion = clean(provenance['version'], 64);
   const updatedAt = typeof r['updatedAt'] === 'string' ? r['updatedAt'] : '';
   // A load must report invalid settings before a later save can overwrite the file.
   const params = validatePlaybookParameters(r['parameters'], null);
@@ -196,9 +205,11 @@ function sanitise(raw: unknown): Playbook | null {
     ...(brief === '' ? {} : { brief }),
     ...(skills.length === 0 ? {} : { skills }),
     ...(memories.length === 0 ? {} : { memories }),
+    ...(knowledgeFiles.length === 0 ? {} : { knowledgeFiles }),
     ...(parameters === undefined ? {} : { parameters }),
     ...(result === undefined ? {} : { result }),
     ...(settingsProblem === undefined ? {} : { settingsProblem }),
+    ...(sourceId !== '' && sourceVersion !== '' ? { installedFrom: { id: sourceId, version: sourceVersion } } : {}),
     ...(updatedAt === '' ? {} : { updatedAt }),
   };
 }
@@ -274,6 +285,7 @@ export interface ResolvedPlaybook {
   readonly brief: string;
   readonly skills: readonly string[];
   readonly memories: readonly string[];
+  readonly knowledgeFiles: readonly string[];
   /** The nearest Playbook in the chain that has a form / a result format (owner, 2026-11-28: like a folder). */
   readonly parameters: readonly PlaybookParameter[];
   readonly result?: ResultSchema;
@@ -313,9 +325,11 @@ export function resolvePlaybook(all: readonly Playbook[], id: string): ResolvedP
 
   const skills: string[] = [];
   const memories: string[] = [];
+  const knowledgeFiles: string[] = [];
   for (const p of chain) {
     for (const s of p.skills ?? []) if (!skills.includes(s)) skills.push(s);
     for (const m of p.memories ?? []) if (!memories.includes(m)) memories.push(m);
+    for (const kf of p.knowledgeFiles ?? []) if (!knowledgeFiles.includes(kf)) knowledgeFiles.push(kf);
   }
 
   let workDir: string | null = null;
@@ -341,10 +355,37 @@ export function resolvePlaybook(all: readonly Playbook[], id: string): ResolvedP
     brief: briefs.join('\n\n'),
     skills,
     memories,
+    knowledgeFiles,
     parameters: nearest('parameters') ?? [],
     ...(result !== undefined ? { result } : {}),
     ...(settingsProblem === undefined ? {} : { settingsProblem }),
   };
+}
+
+/** What a session opened from a Playbook is briefed with, pinned at creation (the rail's click and a routine's run alike). */
+export function playbookSessionPin(resolved: ResolvedPlaybook, params: Readonly<Record<string, string>> | undefined): {
+  readonly id: string;
+  readonly path: string;
+  readonly brief: string;
+  readonly skills: readonly string[];
+  readonly memories: readonly string[];
+  readonly params?: Readonly<Record<string, string>>;
+  readonly result?: ResultSchema;
+} {
+  return {
+    id: resolved.id,
+    path: resolved.path,
+    brief: renderBrief(resolved.brief, params),
+    skills: resolved.skills,
+    memories: resolved.memories,
+    ...(params !== undefined ? { params } : {}),
+    ...(resolved.result !== undefined ? { result: resolved.result } : {}),
+  };
+}
+
+/** A content hash of a resolved Playbook (what a routine's approval is pinned to); a rename or a moved parent counts as a change. */
+export function playbookSha(p: ResolvedPlaybook): string {
+  return createHash('sha256').update(JSON.stringify(p)).digest('hex');
 }
 
 /**
@@ -391,4 +432,30 @@ export class Playbooks {
   resolve(id: string): ResolvedPlaybook | null {
     return resolvePlaybook(this.list, id);
   }
+}
+
+/**
+ * The form and the result format a save asks for (docs/PLAN-playbook-obrazac-i-format.md):
+ * absent keeps what the Playbook had, null or [] clears it, and a bad one is refused by field.
+ * The brief-usage rule reads the whole chain, so `{{ projekat }}` may sit in a category's brief.
+ */
+export function formAndFormat(b: Record<string, unknown>, candidate: Playbook, all: readonly Playbook[]): { ok: true; playbook: Playbook } | { ok: false; field: string; error: string } {
+  const { parameters: oldParams, result: oldResult, ...rest } = candidate;
+  let parameters = oldParams;
+  let result = oldResult;
+  if ('parameters' in b) {
+    const chain = resolvePlaybook([...all.filter((p) => p.id !== candidate.id), rest], candidate.id)?.brief ?? '';
+    const v = validatePlaybookParameters(b['parameters'], chain);
+    if (!v.ok) return { ok: false, field: v.field, error: v.why };
+    parameters = v.parameters.length > 0 ? v.parameters : undefined;
+  }
+  if ('result' in b) {
+    if (b['result'] === null) result = undefined;
+    else {
+      const v = validateResultSchema(b['result']);
+      if (!v.ok) return { ok: false, field: v.field, error: v.why };
+      result = b['result'] as NonNullable<Playbook['result']>;
+    }
+  }
+  return { ok: true, playbook: { ...rest, ...(parameters !== undefined ? { parameters } : {}), ...(result !== undefined ? { result } : {}) } };
 }

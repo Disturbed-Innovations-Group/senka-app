@@ -109,6 +109,8 @@
   --fo-glyph-clip: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M20 11.5 L12.2 19.3 A5 5 0 0 1 5.1 12.2 L13 4.3 A3.4 3.4 0 0 1 17.8 9.1 L10 16.9 A1.7 1.7 0 0 1 7.6 14.5 L14.8 7.3' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   /* A browser window: frame, title bar, three dots. For the preview pill. */
   --fo-glyph-preview: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4.5' width='18' height='15' rx='2'/%3E%3Cpath d='M3 9 L21 9'/%3E%3C/g%3E%3Cg fill='%23000'%3E%3Ccircle cx='6' cy='6.75' r='0.9'/%3E%3Ccircle cx='8.75' cy='6.75' r='0.9'/%3E%3Ccircle cx='11.5' cy='6.75' r='0.9'/%3E%3C/g%3E%3C/svg%3E");
+  /* A record button: ring and dot. For meeting recording (a mic means dictation). */
+  --fo-glyph-record: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='8.5' fill='none' stroke='%23000' stroke-width='1.7'/%3E%3Ccircle cx='12' cy='12' r='4' fill='%23000'/%3E%3C/svg%3E");
   /* Two sheets, the front one whole. For the copy button on a message. */
   --fo-glyph-copy: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='8.5' y='8.5' width='12' height='12' rx='2'/%3E%3Cpath d='M15.5 8.5 L15.5 5.5 A2 2 0 0 0 13.5 3.5 L5.5 3.5 A2 2 0 0 0 3.5 5.5 L3.5 13.5 A2 2 0 0 0 5.5 15.5 L8.5 15.5'/%3E%3C/g%3E%3C/svg%3E");
   --fo-glyph-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5 L10 17.5 L19 7'/%3E%3C/g%3E%3C/svg%3E");
@@ -1114,6 +1116,56 @@ body.fo-grabbing, body.fo-grabbing * { cursor:grabbing !important; }
 [data-folder-status] { color:var(--fo-bad); font-size:12px; }
 .fo-folder-dialog { width:min(26rem, 90vw); padding:20px; color:var(--fo-ink); background:var(--fo-panel); border:1px solid var(--fo-line-strong); border-radius:var(--fo-r-xl); box-shadow:var(--fo-float); font:13px/1.4 var(--fo-sans); }
 .fo-folder-dialog::backdrop { background:rgb(0 0 0 / .55); }
+.fo-main-senka-entry:not([hidden]) { display: block; width: 100%; margin-bottom: 8px; text-align: left; }
+[data-workspace-mode="creative"] .fo-main-senka-entry:not([hidden]) { display: none; }
+.fo-main-senka {
+  box-sizing: border-box;
+  width: min(44rem, calc(100vw - 24px));
+  max-height: min(46rem, calc(100dvh - 24px));
+  padding: clamp(14px, 3vw, 24px);
+  color: var(--fo-ink);
+  background: var(--fo-panel);
+  border: 1px solid var(--fo-line-strong);
+  border-radius: var(--fo-r-xl);
+  box-shadow: var(--fo-float);
+  font: 14px/1.5 var(--fo-sans);
+}
+.fo-main-senka[open] { display: flex; flex-direction: column; gap: 10px; }
+.fo-main-senka::backdrop { background: rgb(0 0 0 / .55); }
+.fo-main-senka :is(header, form) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.fo-main-senka :is(h2, p) { margin: 0; overflow-wrap: anywhere; }
+.fo-main-senka-note { color: var(--fo-faint); }
+.fo-main-senka-rows { overflow: auto; min-height: min(140px, 25dvh); padding-right: 4px; }
+.fo-main-senka-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 5px 10px;
+  padding: 10px 0;
+  margin-inline-start: calc(var(--main-depth) * 16px);
+  border-top: 1px solid var(--fo-line);
+  overflow-wrap: anywhere;
+}
+.fo-main-senka-row span { font-size: .9em; color: var(--fo-faint); }
+.fo-main-senka-row p { grid-column: 1 / -1; }
+.fo-main-senka-row button { grid-column: 1 / -1; justify-self: start; }
+.fo-main-senka [data-main-error]:empty, .fo-main-senka-chat:empty { display: none; }
+.fo-main-senka [data-main-error] { color: var(--fo-bad); }
+.fo-main-senka-chat { overflow: auto; max-height: 28dvh; }
+.fo-main-senka-chat > div { padding: 8px 0; border-top: 1px solid var(--fo-line); overflow-wrap: anywhere; }
+.fo-main-senka-chat button { margin: 6px 6px 0 0; }
+.fo-main-senka form input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  color: var(--fo-ink);
+  background: var(--fo-bg);
+  border: 1px solid var(--fo-line-strong);
+  border-radius: var(--fo-r-control);
+  font: 400 16px var(--fo-sans);
+}
+.fo-main-senka form input:focus-visible { outline: 2px solid var(--fo-accent-ring); outline-offset: 2px; }
 .fo-folder-dialog form { display:flex; flex-wrap:wrap; gap:8px; }
 .fo-folder-dialog label, .fo-folder-dialog [role="alert"] { width:100%; }
 .fo-folder-dialog label { display:grid; gap:8px; margin-bottom:8px; font-weight:600; }
@@ -1122,6 +1174,23 @@ body.fo-grabbing, body.fo-grabbing * { cursor:grabbing !important; }
 .fo-shell .fo-folder-dialog :is(input, select):focus-visible { border-color:var(--fo-accent); outline:2px solid var(--fo-accent-ring); outline-offset:2px; }
 .fo-folder-dialog .fo-btn-danger { margin-left:auto; }
 .fo-folder-dialog [role="alert"] { color:var(--fo-bad); }
+.fo-knowledge { width:min(34rem, 92vw); max-height:min(42rem, 92vh); overflow:auto; scrollbar-color:var(--fo-scroll-thumb) transparent; }
+.fo-knowledge-head, .fo-knowledge-actions { display:flex; align-items:start; gap:8px; }
+.fo-knowledge-head { justify-content:space-between; }
+.fo-knowledge h2 { font-size:20px; margin:0; line-height:1.2; }
+.fo-knowledge p { margin:8px 0; color:var(--fo-dim); overflow-wrap:anywhere; }
+.fo-knowledge p:empty { display:none; }
+.fo-knowledge [hidden] { display:none; }
+.fo-knowledge-list { display:grid; gap:4px; margin:12px 0; padding:0; list-style:none; max-height:14rem; overflow:auto; }
+.fo-knowledge-row { display:flex; justify-content:space-between; align-items:baseline; gap:12px; width:100%; text-align:left; }
+.fo-knowledge-row span:first-child { min-width:0; overflow-wrap:anywhere; }
+.fo-knowledge-row span:last-child { color:var(--fo-dim); white-space:nowrap; font-size:12px; }
+.fo-knowledge-row[aria-pressed="true"] { border-color:var(--fo-accent); }
+.fo-knowledge-actions { width:100%; flex-wrap:wrap; }
+.fo-knowledge-preview { width:100%; padding:8px; color:var(--fo-ink); background:var(--fo-bg); border:1px solid var(--fo-line-strong); border-radius:var(--fo-r-control); font:13px/1.45 var(--fo-mono); resize:vertical; }
+.fo-shell .fo-knowledge input[type=file] { height:auto; min-height:38px; padding:5px; font-size:13px; }
+.fo-knowledge .fo-knowledge-base { display:flex; align-items:center; }
+.fo-shell .fo-knowledge input[type=checkbox] { width:16px; height:16px; padding:0; accent-color:var(--fo-accent); }
 .fo-row:has(> .fo-row-folder) { --fo-acts:136px; }
 .fo-row .fo-row-folder { right:108px; }
 
@@ -1853,6 +1922,12 @@ div.fo-copilot-group::before { content: none; }
 /* A landing in the integration branch: amber, next to the green 'in prod',
    so 'in dev' and 'in prod' never share a colour (owner, 2026-10-26). */
 .fo-row-merge.fo-job-dev { color: var(--fo-warn); }
+/* Not checked for too long: grey, never shown as the present (daemon deliveryChecked). */
+.fo-row-merge.fo-job-stale { color: var(--fo-dim, #888); }
+/* The last check on the badge only where the name keeps its room; the tooltip always has it. */
+.fo-row-open { container-type: inline-size; container-name: fo-row; }
+.fo-row-checked { display: none; }
+@container fo-row (min-width: 400px) { .fo-row-checked { display: inline; } }
 /* Same pill as the date on the right (.fo-row-meta), framed in its own state
    colour: green "in dev" / "in main", amber "needs you" (owner, 2026-10-14). */
 .fo-row-merge {
@@ -2630,6 +2705,14 @@ div.fo-copilot-group::before { content: none; }
 .fo-outcome .fo-ask-open { margin-top: 8px; justify-self: start; align-self: flex-start; width: fit-content; max-width: 100%; }
 .fo-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .fo-action { font-size: 12px; padding: 3px 10px; }
+/* Sortable tables in an answer (app.js answerTables). */
+.fo-answer-table { margin-top: 10px; max-width: 100%; overflow-x: auto; }
+.fo-answer-table-title { font-weight: 600; margin-bottom: 4px; }
+.fo-answer-table table { border-collapse: collapse; font-size: 13px; }
+.fo-answer-table th, .fo-answer-table td { padding: 4px 10px; text-align: left; border-bottom: 1px solid var(--line, rgba(255,255,255,.12)); }
+.fo-answer-table th { cursor: pointer; user-select: none; white-space: nowrap; }
+.fo-answer-table th[aria-sort="ascending"]::after { content: " ▲"; }
+.fo-answer-table th[aria-sort="descending"]::after { content: " ▼"; }
 .fo-askform {
   position: fixed; inset: 0; z-index: 90;
   display: flex; align-items: center; justify-content: center; padding: 16px;
@@ -2914,7 +2997,13 @@ div.fo-copilot-group::before { content: none; }
    glance, so it carries the accent; manual is the quiet exception. */
 .fo-commit-mode { flex: none; margin-left: -2px; }
 .fo-commit-mode[data-on="yes"] { color: var(--fo-accent); border-color: var(--fo-accent); }
-.fo-pill-preview { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.fo-pill-preview, .fo-pill-meet { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.fo-meet-glyph {
+  width: 13px; height: 13px; flex: none;
+  background: currentColor;
+  -webkit-mask: var(--fo-glyph-record) no-repeat center / contain;
+  mask: var(--fo-glyph-record) no-repeat center / contain;
+}
 .fo-preview-glyph {
   width: 13px; height: 13px; flex: none;
   background: currentColor;
@@ -2928,7 +3017,7 @@ div.fo-copilot-group::before { content: none; }
 .fo-preview-dot[data-tone="unknown"] { background: transparent; box-shadow: inset 0 0 0 1px var(--fo-dim); }
 
 /* A phone has room for the verbs only. The branch name goes -- the header
-   already carries it -- and preview keeps just its glyph and dot. Ship stays
+   already carries it. Ship stays
    in this bar and Send in the card, so they are still never one row. */
 @media (max-width: 560px) {
   .fo-branch-name { display: none; }
@@ -2970,6 +3059,13 @@ div.fo-copilot-group::before { content: none; }
 }
 .fo-rewind-row:hover:not(:disabled) { background: var(--fo-panel); }
 .fo-rewind-row:disabled { opacity: .45; cursor: default; }
+/* The share menu: the public link above the teammate share; it scrolls rather than push the log away. */
+[data-share-menu] { max-height: 60vh; overflow-y: auto; }
+.fo-share-public { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--fo-line); }
+.fo-share-title { font-size: var(--fo-font-sm); font-weight: 600; padding: 2px 4px; }
+.fo-share-public .fo-set-select { width: 100%; min-width: 0; }
+.fo-share-preview { width: 100%; height: 320px; flex: none; border: 1px solid var(--fo-line); border-radius: var(--fo-r); background: #faf8f4; }
+.fo-share-preview[hidden] { display: none; }
 
 /**
  * Dictation, in the corner of the box being written in.
@@ -3431,6 +3527,8 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
   align-self: flex-start; margin-top: 4px; padding: 8px 12px; border-radius: 6px;
   background: var(--fo-accent); font: 600 var(--fo-font-xs)/1 var(--fo-mono); color: var(--fo-bg);
 }
+.fo-mcp-app { margin: 12px 0; border: 1px solid var(--fo-line); border-radius: 8px; overflow: hidden; background: var(--fo-raised); }
+.fo-mcp-app-frame { display: block; width: 100%; min-height: 320px; border: 0; color-scheme: light dark; }
 .fo-answer-pages { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 @media (max-width: 640px) {
   .fo-gallery-grid, .fo-gallery[data-count="2"] .fo-gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -4187,6 +4285,21 @@ button.fo-resume.fo-state:focus-visible {
    character when it goes wrong, and a proportional font hides the difference
    between l, I and 1. */
 .fo-set-text[type="password"] { font-family: var(--fo-mono); letter-spacing: 0.04em; }
+.fo-memory { display: grid; gap: 12px; }
+.fo-memory-tools, .fo-memory-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fo-memory-tools[hidden], .fo-memory-detail[hidden] { display: none; }
+.fo-memory-tools > select { max-width: min(100%, 35ch); }
+.fo-memory-tools > input { flex: 1; }
+.fo-memory-list { display: grid; gap: 6px; padding: 0; margin: 0; list-style: none; max-height: 18rem; overflow-y: auto; }
+.fo-memory-list:empty, .fo-memory p:empty { display: none; }
+.fo-memory-entry { display: grid; gap: 4px; width: 100%; padding: 10px 12px; text-align: left; color: var(--fo-ink); background: var(--fo-raised); border: 1px solid var(--fo-line); border-radius: var(--fo-r-control); cursor: pointer; overflow-wrap: anywhere; }
+.fo-memory-entry:hover { border-color: currentColor; }
+.fo-memory-entry .fo-set-note { margin: 0; }
+.fo-memory-detail label { display: grid; gap: 6px; }
+.fo-memory-detail .fo-set-text { background: var(--fo-base); border-color: var(--fo-line); }
+.fo-memory-detail textarea { line-height: 1.5; resize: vertical; }
+.fo-memory-dialog { width: min(440px, calc(100% - 32px)); padding: 20px; color: var(--fo-ink); background: var(--fo-panel); border: 1px solid var(--fo-line); border-radius: var(--fo-r); }
+.fo-memory-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .fo-set-keylist, .fo-set-provs { display: grid; gap: 6px; }
 /* The sign-in code box and the reset form wait hidden until their email is sent. */
 .fo-set-keylist[hidden] { display: none; }
@@ -5481,6 +5594,9 @@ button.fo-resume.fo-state:focus-visible {
 /* Answering a waiting session from the rail (docs/PLAN-odgovor-iz-reda.md). */
 .fo-rail-stops-pinned .fo-rail-stops-menu { display: block; }
 .fo-row-question-preview { font-size: 12px; color: var(--fo-warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A conversation-search hit under the name: the words around it, the word marked. */
+.fo-row-said { font-size: 12px; color: var(--fo-dim); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }
+.fo-row-said mark { background: var(--fo-accent-soft); color: var(--fo-ink); border-radius: 3px; padding: 0 1px; }
 .fo-inline-ask { margin: 2px 0 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--fo-line-strong); background: var(--fo-panel); display: flex; flex-direction: column; gap: 6px; }
 .fo-inline-ask-text { font-size: 13px; line-height: 1.4; white-space: pre-wrap; color: var(--fo-ink); }
 .fo-inline-ask-input { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--fo-line-strong); background: transparent; color: var(--fo-ink); }
@@ -5492,6 +5608,7 @@ button.fo-resume.fo-state:focus-visible {
 
 /* A side question and its answer (docs/PLAN-usputno-pitanje.md): apart from the worker's own lines. */
 .fo-aside { border-left: 3px solid var(--fo-warn); padding-left: 8px; white-space: pre-wrap; opacity: .95; }
+.fo-side-chat .fo-side-asked { justify-self: end; max-width: 75%; white-space: pre-wrap; border-color: transparent; border-radius: 16px 4px 16px 16px; background: var(--fo-msg-bg, color-mix(in srgb, var(--fo-accent) 11%, var(--fo-panel))); color: var(--fo-ink); }
 .fo-btw { margin-right: 4px; padding: 4px 10px; font-size: 12px; }
 
 /* A Playbook's run form and its JSON fields (docs/PLAN-playbook-obrazac-i-format.md). */
@@ -5583,3 +5700,12 @@ button.fo-resume.fo-state:focus-visible {
   .fo-log > .fo-outcome[data-chip] > .fo-who, .fo-log > .fo-outcome[data-chip] > .fo-name, .fo-plan-card[data-chip] > .fo-plan-card-head { padding-right: 120px; }
   .fo-flow-sum { flex-wrap: wrap; gap: 8px; }
 }
+/* Meeting recording (web/meeting.js): started from the icon beside preview;
+   while it records, a bar that always says the time and what is heard. */
+.fo-meet { display: flex; justify-content: flex-end; }
+.fo-meet-bar[hidden] { display: none; }
+.fo-meet-bar { margin-bottom: 4px; flex: 1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--fo-line-strong); border-radius: 10px; background: var(--fo-raised); font-size: 12px; color: var(--fo-dim); }
+.fo-meet-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fo-bad); flex: none; }
+.fo-meet-time { color: var(--fo-ink); font-variant-numeric: tabular-nums; }
+.fo-meet-line { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fo-meet-src.fo-err, .fo-meet-line.fo-err { color: var(--fo-warn); }

@@ -60,8 +60,8 @@ function omittedList(s: PrSource): string | null {
   return names.join(', ') + (n > names.length ? ` and ${n - names.length} more` : '');
 }
 
-/** The gateway as the worker sees it: POST a route with a JSON body, get JSON back or a thrown error. */
-export type Gateway = (route: 'source' | 'comment', body: Record<string, unknown>) => Promise<Record<string, unknown>>;
+/** The gateway as the worker sees it: POST a function path (`github-gateway/source`, `slack-gateway/reply`) with a JSON body, get JSON back or a thrown error. */
+export type Gateway = (path: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 function sourceOf(v: Record<string, unknown>): PrSource {
   const s = v as unknown as PrSource;
@@ -143,7 +143,7 @@ export async function runReview(
 
   let src: PrSource;
   try {
-    src = sourceOf(await gateway('source', call));
+    src = sourceOf(await gateway('github-gateway/source', call));
   } catch (e) {
     return { ok: false, result: { ...asked, error: `could not read the pull request: ${(e as Error).message}` } };
   }
@@ -157,7 +157,7 @@ export async function runReview(
     const why = (e as Error).message;
     const failed = { ...asked, reviewed_sha: src.head_sha, error: `could not review: ${why}` };
     try {
-      await gateway('comment', { ...call, review: `### Senka review · cloud\n\nNo review of commit \`${src.head_sha.slice(0, 7)}\`: ${why}.`, reviewed_sha: src.head_sha });
+      await gateway('github-gateway/comment', { ...call, review: `### Senka review · cloud\n\nNo review of commit \`${src.head_sha.slice(0, 7)}\`: ${why}.`, reviewed_sha: src.head_sha });
     } catch (pe) {
       return { ok: false, result: { ...failed, error: `${failed.error}; and that could not be posted: ${(pe as Error).message}` } };
     }
@@ -172,7 +172,7 @@ export async function runReview(
       ? renderReview(r, src)
       : `### Senka review · cloud\n\nNo model could review commit \`${src.head_sha.slice(0, 7)}\`: ${r.answers.map((a) => `${a.provider} — ${a.why ?? 'no answer'}`).join('; ')}. Mention @senka again to retry.`;
   try {
-    const posted = await gateway('comment', { ...call, review, reviewed_sha: src.head_sha });
+    const posted = await gateway('github-gateway/comment', { ...call, review, reviewed_sha: src.head_sha });
     const already = posted['already'] === true;
     return {
       ok: r.answered > 0,

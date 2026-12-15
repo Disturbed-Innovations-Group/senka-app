@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isOwner, type Person } from './auth.ts';
 import { renameWithRetry } from './owner-file.ts';
+import { chromeSettings, type ChromeSettings } from './chrome-attach-policy.ts';
 
 const FORMAT_VERSION = 1;
 export const MAX_TAGS = 10;
@@ -58,6 +59,7 @@ export interface Personal {
   readonly parked: readonly string[];
   /** null until a device first stores it: that device's own values are then carried over once. */
   readonly rail: RailView | null;
+  readonly chrome?: ChromeSettings;
 }
 
 /** A rail patch as stored: only the known fields, each of its type; a string says why it is refused. */
@@ -150,7 +152,7 @@ export class PersonalStore {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { bookmarks: [], tags: {}, parked: [], rail: null, folders: [], folderBySession: {} };
       throw e;
     }
-    const o = JSON.parse(text) as { version?: unknown; bookmarks?: unknown; tags?: unknown; parked?: unknown; rail?: unknown; folders?: unknown; folderBySession?: unknown };
+    const o = JSON.parse(text) as { version?: unknown; bookmarks?: unknown; tags?: unknown; parked?: unknown; rail?: unknown; folders?: unknown; folderBySession?: unknown; chrome?: unknown };
     if (o === null || typeof o !== 'object' || o.version !== FORMAT_VERSION) throw new Error(`${this.file(who)} has an unknown format`);
     const bookmarks = Array.isArray(o.bookmarks)
       ? o.bookmarks.filter((b): b is Bookmark => b !== null && typeof b === 'object' && typeof b.id === 'string' && bookmarkUrl(b.url) !== null && typeof b.label === 'string')
@@ -170,7 +172,10 @@ export class PersonalStore {
     if (!Array.isArray(folders) || !folders.every((f) => f && typeof f.id === 'string' && typeof f.name === 'string') ||
         typeof folderBySession !== 'object' || Array.isArray(folderBySession) ||
         Object.values(folderBySession).some((id) => typeof id !== 'string')) throw new Error('Invalid saved session folders');
-    return { bookmarks, tags, parked, rail, folders, folderBySession: folderBySession as Record<string, string> };
+    const chrome = who === 'owner' ? chromeSettings(o.chrome) : null;
+    return { bookmarks, tags, parked, rail, folders, folderBySession: folderBySession as Record<string, string>,
+      ...(chrome !== null && typeof chrome !== 'string' ? { chrome } : {}),
+    };
   }
 
   private change(who: string, edit: (p: Personal) => Personal): Promise<Personal> {
@@ -185,6 +190,10 @@ export class PersonalStore {
     });
     this.chains.set(who, run);
     return run;
+  }
+
+  setChrome(chrome: ChromeSettings | null): Promise<Personal> {
+    return this.change('owner', ({ chrome: _previous, ...p }) => chrome === null ? p : { ...p, chrome });
   }
 
   changeFolder(who: string, action: 'create' | 'rename' | 'remove' | 'move', id: string, value: string): Promise<Personal> {

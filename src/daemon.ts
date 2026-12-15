@@ -30,7 +30,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
 import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
 import { githubRepoFromRemote, matchesGithubRef, parseGithubRef, sessionsForRef } from './github-ref.ts';
-import { Store, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
+import { parseQuery, searchRecords, type SessionHits } from './session-search.ts';
+import { Store, ownershipFacts, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
 import { askJudges, councilClass, highest, judgeContext, judgesSawRisk, judgeWaitFrom, JUDGE_IDS, JUDGE_QUORUM, JUDGE_WAIT_MS, NAMER_IDS, type JudgeVote } from './judges.ts';
@@ -41,6 +42,9 @@ import { askName, hasRename, requestFor, AUTO_NAME_TRIES } from './auto-name.ts'
 import { askBrief, fallbackBrief, type RejectBrief, type RejectInput } from './reject-brief.ts';
 import { ShortMemo } from './short-memo.ts';
 import { sessionState, reviewPlan, stopKind, isTurnNote, QUIET_MS, pendingPromptOf } from './session-state.ts';
+import { answerMainSenka, isOwnersSession, mainSenkaOverview, type OwnershipFacts } from './main-senka.ts';
+import { PageModelVisits } from './page-model.ts';
+import { pageModelRoute } from './page-model-route.ts';
 import { authorise, isOwner, isLoopback, isThisMachine, refuseUnsafeBind, reachableAddresses, type Person } from './auth.ts';
 import { explicitOwner, freshSetupOwner, ownerAction, OWNER_GRANTS_PATH, OwnerGrants } from './local-authority.ts';
 import { effectiveRemote, remoteNote } from './peer-process.ts';
@@ -93,6 +97,7 @@ import {
   type Provider,
   type SpentUsage,
   type Tuning,
+  type Turn,
 } from './providers.ts';
 import { KeyStore } from './keys.ts';
 import { currentHubTarget, readHubTarget, useCloudHub, HUB_EFFORTS } from './hub-protocol.ts';
@@ -108,15 +113,18 @@ import { CloudUsageImport } from './cloud-usage-import.ts';
 import { CloudResults } from './cloud-results.ts';
 import { DESKTOP_KINDS, DesktopJobs, pickModels } from './desktop-jobs.ts';
 import { cloudScheduleApi, resumeGuarded } from './cloud-schedules.ts';
+import { runWatch } from './schedule-watch.ts';
 import { flyctlRunner, loadWorkerConfig, previousWorkerWarnings, setupCloudWorker, sshRunner } from './cloud-setup.ts';
 import { teamKnowledgeRoute } from './team-routes.ts';
 import { hubPolicyRoute } from './hub-routes.ts';
 import { writeDiscovery, clearDiscovery } from './discovery.ts';
 import { checkRepoPath } from './repo-path.ts';
 import { SessionRepos } from './session-repo.ts';
-import { Playbooks, fillParameters, renderBrief } from './playbooks.ts';
+import { Playbooks, fillParameters, playbookSessionPin, playbookSha, type ResolvedPlaybook } from './playbooks.ts';
 import type { ResultSchema } from './playbook-result.ts';
 import { typedRepos, rememberRepo } from './recent-repos.ts';
+import { ChromeAttach, CHROME_TOOLS } from './chrome-attach.ts';
+import { chromeSettings } from './chrome-attach-policy.ts';
 import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, railPatch, sessionIds } from './personal.ts';
 import { Profiles } from './profiles.ts';
 import { publicCopyUrl, pushVerdict } from './public-copy.ts';
@@ -125,6 +133,7 @@ import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
 import { PageStore, currentSession, pageDesignBrief, pageRoute, pagesApiRoute, pageTools, sharePath } from './pages.ts';
 import { OnlinePages } from './pages-online.ts';
+import { PUBLIC_LINK_PATH, publicLinkRoute, sweepExpired, turnOffSessions } from './public-link.ts';
 import {
   fingerprintOf,
   hasReport,
@@ -144,13 +153,15 @@ import {
   type PlanDocInput,
   type PlanPageInput,
 } from './plan-doc.ts';
-import { MovedToCloudError, Schedules, validateNew, listText, describeSchedule, type Schedule, type Outcome } from './schedule.ts';
+import { MovedToCloudError, Schedules, ScheduleLimitError, validateNew, listText, describeSchedule, routinePrompt, type Schedule, type Outcome, type NewSchedule, type RoutinePin } from './schedule.ts';
 import { profileRoute } from './profile-routes.ts';
 import { pushRoute } from './push-routes.ts';
 import { pinFirst, readSupervisor, supervisorModels, supervisorRoute } from './supervisor-settings.ts';
-import { computersRoute } from './computers.ts';
+import { computersRoute, workerTroubleNow } from './computers.ts';
 import { scheduleRoute } from './schedule-routes.ts';
 import { playbookRoute } from './playbook-routes.ts';
+import { projectKnowledgeRoute } from './project-knowledge-routes.ts';
+import { knowledgePrompt, knowledgeStorageExists, knowledgeStore } from './project-knowledge.ts';
 import { mergeRoute } from './merge-routes.ts';
 import { credentialRoute as credentialRoutes } from './credential-routes.ts';
 import { transferRoute } from './transfer-routes.ts';
@@ -177,6 +188,7 @@ class BadRequestBody extends Error {
   }
 }
 import {
+  transcribe,
   transcriptionKeySource,
   TRANSCRIPTION_KEY_NAMES,
   voiceUnavailableWhy,
@@ -184,19 +196,23 @@ import {
 import { webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
 import { voiceOutStatus, speakUnavailableWhy } from './tts.ts';
 import { liveKey } from './live-voice.ts';
+import { Meetings } from './meeting.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { load as loadKnowledge, countMemories, UNNAMED, type KnowledgeSet, type KnowledgePaths } from './knowledge.ts';
 import { ContextService } from './context-service.ts';
 import { measureScope } from './scope-guard.ts';
 import { grantRepo, inspectRepo, ungrantRepo, type RepoInspection } from './repo-request.ts';
 import { pathKey, underKey } from './path-key.ts';
-import { cachedSkillIndex, writeSkill, validateSkillName, type SkillIndexPaths } from './skills.ts';
+import { cachedSkillIndex, writeSkill, validateSkillName, skillSha, type SkillIndexPaths } from './skills.ts';
 import { memorySnapshot, indexNewMemories, changedSince, memoryType, memoryTaskFor, MEMORY_TYPES } from './memory-index.ts';
+import { MemoryError, MemoryStore } from './memory-store.ts';
+import { MemoryRoutes, isMemoryRoute } from './memory-routes.ts';
 import { ChildQueue, MAX_DEPTH, MAX_RUNNING_CHILDREN, MAX_RUNNING_IN_TREE, MAX_SPLIT_ITEMS, assignProviders, deleteSet, depthOf, descendants, rootOf, treeTotals } from './subsessions.ts';
 import { connectAll, readServerConfigs, sealReferencedVars, withFolder, withParent, withServerOf, withSession, type McpRegistry, type McpResult } from './mcp.ts';
 import { appMap, throughCopilot } from './copilot-dispatch.ts';
 import { handsBlock, handsSince } from './hands-count.ts';
 import { rosterResponse, startRoster, type McpRoster } from './mcp-roster.ts';
+import { ConnectorHub, openBrowser, readCatalog, connectorSecretNames, sealNames } from './connectors.ts';
 import { StallProbe, StepClock } from './stall-probe.ts';
 import { withDeadline, withDeadlineAbort, PREP_DEADLINE_MS } from './deadline.ts';
 import { measureBranchFacts, branchFactsText, branchFactsUnmeasured } from './branch-facts.ts';
@@ -204,14 +220,16 @@ import { measureShellNoise, noiseCache } from './shell-noise.ts';
 import { findBash } from './shell.ts';
 import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn, type CopilotSetup } from './copilot-bridge.ts';
 import { PROMPT_PAGE_PREFIX, promptPageId, promptSend, refsFromTurn, versionsFromTurn } from './prompt-page.ts';
-import { copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
+import { COPILOT_WORK_ROOT, copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
 import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs } from './downloads.ts';
 import { CopilotSessionList, appCopilotSessions, type AppCopilotSession } from './copilot-sessions.ts';
 import { ROOM_MEDIA_PREFIX, planAppMirror, turnMedia, type TurnMedia } from './app-mirror.ts';
 import { answerMedia, mediaKind, moveLinks, openedMedia, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
-import { ROOM_HUB_FOLDER, isRoomDigestDir, isRoomSkillName, roomDigestDir, roomModelCards, roomOf, roomSkillDirs, type Room } from './copilot-room.ts';
+import { ROOM_DIGEST_FOLDER, ROOM_HUB_FOLDER, isRoomDigestDir, isRoomSkillName, roomDigestDir, roomModelCards, roomOf, roomSkillDirs, type Room } from './copilot-room.ts';
 import { RoomObserver } from './room-observer.ts';
 import { HISTORY_LIMIT, MAX_WEEKLY_PROPOSALS, RoomDigest, historyText, notOpenIds } from './room-digest.ts';
+import { MorningBrief, BRIEF_PAGE_ID } from './morning-brief.ts';
+import type { AuditSession, AuditRecord } from './self-audit.ts';
 import { loadSkills as loadSkillDocs, type Doc as KnowledgeDoc, type RuleBlock } from './knowledge.ts';
 import { buildTurnContext, ruleTexts, type SentStats, type TurnContextSnapshot } from './turn-context.ts';
 import { compact } from './compact.ts';
@@ -237,7 +255,8 @@ import { adoptLanded, closeResolution, isAncestor as gitIsAncestor, landedAsCopy
 import { lineEndingRewrite, lineEndingRewriteMessage } from './line-ending-rewrite.ts';
 import { healPartialShip } from './ship-heal.ts';
 import { fixRedIntegration, mergeVerdicts, resolveConflict, RESOLVER_MAX_STEPS, resolverWorker, type ResolverDeps } from './merge-resolver.ts';
-import { findProof, runProof } from './proof.ts';
+import { findProof, proofFoundNoRoom, runProof } from './proof.ts';
+import { mergeWaitFile } from './proof-wait.ts';
 import { drovesScene, isPerson, parseCreativeCommand, parseReviewCommand, proposalNote, proposedBefore, REVIEW_TASK } from './creative.ts';
 import { applyProposal, type FileProposal, type ToolResult } from './tools.ts';
 import { Ledger, priceOf, type Usage } from './cost.ts';
@@ -294,13 +313,14 @@ import { verify, verifyFixTask } from './verify.ts';
 import { landedNote } from './landed-note.ts';
 import { answerQuestions, fanout, questionText, summarise, workerStatus, type FanoutOptions, type FanoutRun, type WorkerAnswer } from './fanout.ts';
 import { asksForSplit, conversationPlans, lastAnswer, planScatter, type PlanResult } from './scatter-plan.ts';
+import { approvalCard, handoffTask, nextStep, parseChain, type Chain } from './handoff.ts';
 import { turnTiming } from './turn-timing.ts';
 import { delegate, type DelegateOptions } from './delegate.ts';
 import { DelegateBranches, writeDelegateAsReport, adoptBranch, adoptText } from './write-delegate.ts';
 import { readVersion, checkForUpdate, type Git, type Version, type UpdateState, type ApplyResult } from './self-update.ts';
 import { canonicalPath, git, mapLimited, checkouts, makeWorktree, commitAtOrBefore, currentBranch, defaultBranch, repoIdentity, repoRoot, worktreeOn, hasPreviewWorktree, removeIfUntouched, resolveBase, findAbandoned, inspect, subtractPrior, splitByTouched, splitDirty, splitScratch, isScratchPath, isSourcePath, contentHash, lastMerge, integrationBranch, mergeBase, waitingForShip, productionBranch, singleBranchShipBlock, builtOnProduction, prepareBackmerge, removeLandedBackmerges, dirtyCount, dirtyPaths, commitsAhead, gitFailed, checkoutTop, sessionStartPoint, branchStart, type AbandonedWorktree, type WaitingMerge } from './worktree.ts';
 import { applyShipOnly, applyShipOnlyPackage, ownCommits, type ShipOnlyPackagePlan } from './ship-only.ts';
-import { branchState, runtimeWhy, stateLine, stateTone, stepDots, taskState, type BranchState, type BranchFacts, type TaskRepo } from './branch-state.ts';
+import { branchState, runtimeWhy, stateLine, stateTone, stepDots, taskState, type BranchState, type BranchFacts, type TaskRepo, deliveryChecked, railLineText, BRANCH_RECHECK_MS, BRANCH_RECHECK_PER_TICK } from './branch-state.ts';
 import { BranchWatcher, type TrackedSession } from './branch-watch.ts';
 import { redactResult, runAgentLoop, runMcp, untilStopped, withSupervisorDirection, type LoopEvent, type LoopOptions } from './agent-loop.ts';
 import { BLOCKER_PREFIX } from './known-blocker.ts';
@@ -414,6 +434,8 @@ const MCP_CLOSE_GRACE_MS = 2_000;
 const ABANDONED_SCAN_LIMIT_MS = 120_000;
 /** A skipped auto-merge is tried again by itself this many times, 2, 4, then 6 minutes later. */
 const AUTO_MERGE_RETRIES = 3;
+/** An install rewrites tens of thousands of files: on a busy computer 10 minutes ended it half done, and the merge with it (2026-12-14). */
+const INSTALL_MS = 30 * 60_000;
 const AUTO_MERGE_RETRY_MS = 120_000;
 /** How often Claude's sign-in is asked for real (probeLogin): one one-word call. */
 const LOGIN_PROBE_MS = 30 * 60_000;
@@ -656,6 +678,8 @@ export interface DaemonOptions {
   readonly mcpEnv?: Readonly<Record<string, string>>;
   /** The full MCP roster (src/mcp-roster.ts). When set it replaces mcpConfigPath: per repository, owner-only by default, never blocking. */
   readonly mcpRoster?: McpRoster;
+  /** The one-click connectors (src/connectors.ts). Absent: /api/connectors answers 409. */
+  readonly connectors?: ConnectorHub;
   /**
    * Answer the owner's Stvorio Copilot (config/copilot-bridge.json). Absent:
    * no bridge. The daemon polls OUTBOUND; nothing listens for Stvorio.
@@ -943,6 +967,15 @@ export async function folderState(dir: string, shared = false): Promise<string |
   return text.length > STATE_NOW_MAX_CHARS ? `${text.slice(0, STATE_NOW_MAX_CHARS)}\n(cut at ${STATE_NOW_MAX_CHARS} characters)` : text;
 }
 
+/** The model picked beside the composer, as Chat and the other light modes send it; undefined is Auto. */
+function composerPick(b: Readonly<Record<string, unknown>>): ModelPick | undefined {
+  const provider = typeof b['prefer'] === 'string' && VENDOR_ORDER.includes(b['prefer']) ? b['prefer'] : undefined;
+  if (provider === undefined) return undefined;
+  const model = typeof b['preferModel'] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(b['preferModel']) ? b['preferModel'] : undefined;
+  const effort = model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(b['preferEffort']) ? (b['preferEffort'] as string) : undefined;
+  return { provider, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
+}
+
 /**
  * The worker that finished this session's last piece of work, read from the
  * stored outcomes -- so it survives a restart -- for auto-commit to commit on
@@ -1166,6 +1199,8 @@ export class Daemon {
   private readonly roomObserver: RoomObserver;
   /** The owner's weekly digest of the team's room use, and its proposals. See src/room-digest.ts. */
   private readonly roomDigest: RoomDigest;
+  /** The owner's daily morning brief. See src/morning-brief.ts. */
+  private readonly morningBrief: MorningBrief;
   /** The Copilot room: the bridge's product and its skills' prefix (copilot-room.ts). */
   private readonly room: Room;
   /** This PC's heartbeat on the job board, so the cloud knows it is on. See src/job-board.ts. */
@@ -1268,6 +1303,9 @@ export class Daemon {
   private readonly splits = new Map<string, { children: string[]; pending: Set<string>; titles: Map<string, string>; home: { dir: string; branch: string | null }; base: string; by?: string }>();
   /** subtask -> the task that split it. Such a session never merges on its own. */
   private readonly splitOf = new Map<string, string>();
+  /** Serial handoffs: exactly one child runs, its report starts the next child. */
+  private readonly handoffs = new Map<string, { chain: Chain; children: string[]; reports: string[]; by?: string }>();
+  private readonly handoffOf = new Map<string, string>();
   /**
    * Messages sent to a session while its turn runs, oldest first.
    *
@@ -1336,6 +1374,8 @@ export class Daemon {
   private readonly speakLimiter = new RateLimiter({ windowMs: 5 * 60_000, max: 20 });
   /** Live voice sessions (media-routes.ts /api/voice/live): one token per session opened. */
   private readonly liveLimiter = new RateLimiter({ windowMs: 10 * 60_000, max: 12 });
+  /** Open meeting recordings (meeting.ts): transcribed by dictation's own path, under its key rule. */
+  private readonly meetings = new Meetings(transcribe);
   /**
    * Loaded once and reused. 257 memories and 27 skills are ~8 MB on disk; reading
    * them per turn would add hundreds of milliseconds to every message for content
@@ -1350,6 +1390,8 @@ export class Daemon {
   private mcp: McpRegistry | null = null;
   /** The built-in headless browser, one per session (browser.ts). */
   private readonly browsers: BrowserManager;
+  /** The owner's own Chrome (chrome-attach.ts): offered only on the owner's non-Copilot turns, once Settings name an endpoint and sites. */
+  private readonly chromeAttach = new ChromeAttach();
   /** The port this daemon listens on, once it does: no browser page may reach it. */
   private listenPort: number | undefined;
   /**
@@ -1440,7 +1482,9 @@ export class Daemon {
   private readonly pageListMemo = new ShortMemo<Awaited<ReturnType<PageStore['list']>>>(4000);
   private readonly branchMemo = new ShortMemo<Awaited<ReturnType<Daemon['branchFacts']>>>(0);
   private readonly branchWatcher = new BranchWatcher();
+  private branchWatchBusy = false;
   private branchWatchTimer: ReturnType<typeof setInterval> | undefined;
+  private publicLinkTimer: ReturnType<typeof setInterval> | undefined;
   private loginProbeTimer: ReturnType<typeof setInterval> | undefined;
   private stopLoginWatch: (() => void) | undefined;
   /** When the last login probe started (ms): a failed step asks for one, at most once a minute. */
@@ -1457,6 +1501,10 @@ export class Daemon {
   private readonly teamMcpTools = new TeamMcpClient({ target: () => currentHubTarget(lookupKey) });
   /** Sessions whose state is being measured right now, so two triggers do not write two cards. */
   private readonly branchReporting = new Set<string>();
+  /** When each session's branch state was last measured, changed or not. Refilled after a restart by the watcher. */
+  private readonly branchChecked = new Map<string, string>();
+  /** When the watcher last TRIED each session. Apart from branchChecked: a failed try must not read as checked. */
+  private readonly branchAttempted = new Map<string, number>();
   /** Integration and production branch per folder: they change almost never, the branch every tick. */
   private readonly branchTargets = new Map<string, { target: string; production: string | null }>();
   private runtimeReady: Promise<void> | null = null;
@@ -1572,6 +1620,8 @@ export class Daemon {
   });
   /** Owner-set shares per provider and seven days of token usage (balance.ts). */
   private readonly balance: BalanceStore;
+  private readonly memoryStore: MemoryStore;
+  private readonly memoryRoutes: MemoryRoutes;
 
   /** What the auto pick needs from the balance; shares {} means "not balancing". */
   private balanceArg(): { shares: Readonly<Record<string, number>>; used: Readonly<Record<string, number>> } {
@@ -1580,6 +1630,16 @@ export class Daemon {
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
+    this.memoryStore = new MemoryStore(opts.stateRoot, () => {
+      this.contextService.invalidate();
+      this.statusSnapshot?.dirty(true);
+    }, (dir) => {
+      const fallback = opts.knowledge?.memoryDir;
+      if (fallback !== undefined && relative(fallback, dir) === '') return true;
+      if (opts.claudeProjectsDir === undefined || basename(dir) !== 'memory') return false;
+      return /^[a-zA-Z0-9-]+$/.test(relative(opts.claudeProjectsDir, dirname(dir)));
+    });
+    this.memoryRoutes = new MemoryRoutes(this.memoryStore);
     // A rail-visible change makes the next status read wait for it; a running
     // turn's other records only refresh the snapshot in the background.
     this.store = new Store(opts.stateRoot, (kind, id) => {
@@ -1651,7 +1711,7 @@ export class Daemon {
       board: new JobBoard(this.cloud),
       presence: () => this.presence.status(),
       providers: () => this.buildProviders(),
-      gateway: (route, body) => this.cloud.invoke<Record<string, unknown>>(`github-gateway/${route}`, body),
+      gateway: (path, body) => this.cloud.invoke<Record<string, unknown>>(path, body),
       log: (l) => console.log(l),
     });
     this.cloudUsage = new CloudUsageImport({ cloud: this.cloud, board: new JobBoard(this.cloud) });
@@ -1677,6 +1737,36 @@ export class Daemon {
       log: (l) => console.log(l),
     });
     this.pages = new PageStore(join(opts.stateRoot, 'pages'));
+    this.morningBrief = new MorningBrief({
+      stateRoot: opts.stateRoot,
+      product: this.room.product,
+      sessions: async () => {
+        const rows = await this.store.list();
+        const sessions: AuditSession[] = [];
+        for (const row of rows) {
+          const snap = await this.store.load(row.id).catch(() => null);
+          if (snap === null) continue;
+          sessions.push({ id: snap.id, title: snap.title, records: snap.records.filter((r) => r.t === 'user' || r.t === 'outcome') as AuditRecord[] });
+        }
+        return sessions;
+      },
+      cloud: {
+        teamOrNull: () => this.cloud.teamOrNull(),
+        teams: () => this.cloud.teams(),
+        observationsReceived: (since, limit) => this.cloud.observationsReceived(since, limit),
+        proposals: (status) => this.cloud.proposals(status),
+        roomSkillHeads: () => this.cloud.roomSkillHeads(this.room.prefix),
+      },
+      pages: this.pages,
+      push: this.push,
+      report: async (body) => {
+        const post = this.reportPost;
+        if (post === null || this.copilot === null) return false;
+        return sendReport(body, this.reporterDeps(post));
+      },
+      nameRoster: () => this.nameRoster(),
+      replyLang: () => this.replyLangOf('owner'),
+    });
     this.onlinePages = new OnlinePages(this.cloud);
     this.playbooks = new Playbooks(opts.stateRoot);
     this.schedules = new Schedules(opts.stateRoot);
@@ -1694,6 +1784,15 @@ export class Daemon {
       const fresh = Date.now() - Date.parse(job.updatedAt) < 120_000;
       reactToMergeJob(this.merges.list(), job, { fresh, permanentFixes: this.opts.permanentFixes === true, seen: this.mergeNotified }, {
         ringLanded: (j) => void this.track(() => this.notifyNews(j.sessionId, 'landed', j.target)),
+        ringNoRoom: (j) => void this.track(async () => {
+          const lang = panelLang(await this.replyLangOf('owner'));
+          // Who holds the room, as the line named it (check-budget.ps1 CheckBudgetWhy).
+          const held = /in use: ([^.|]+)/.exec(j.reason ?? '')?.[1]?.trim() ?? '';
+          const body = lang === 'sr'
+            ? `${j.title || j.branch}: sat vremena nije bilo mesta za provere, kod nije proveravan. Red ide dalje.${held === '' ? '' : ` Mesto drži: ${held}`}`
+            : `${j.title || j.branch}: no room for the checks for an hour, the code was not checked. The line goes on.${held === '' ? '' : ` Held by: ${held}`}`;
+          await this.sendMergePush(`room-${j.id.slice(0, 8)}`, PUSH_WORDS[lang]['merge-failed'], body, j.sessionId === 'external' ? undefined : j.sessionId);
+        }),
         // The same stop in a second session is a cause in Senka's own code.
         openFix: (j, twin) => {
           const report = `The merge queue stopped two sessions the same way (jobs ${twin.id.slice(0, 8)} and ${j.id.slice(0, 8)}): ${stopShape(j)}`;
@@ -2899,6 +2998,8 @@ export class Daemon {
   }
 
   private statusSnapshot: ReturnType<Daemon['createStatusSnapshot']> | undefined;
+  private mainSenkaAnswering = false;
+  private readonly pageModelVisits = new PageModelVisits();
   /** Sessions deleted in this daemon's life: never shown again, even from an older snapshot. */
   private readonly removedSessions = new Set<string>();
 
@@ -2939,6 +3040,33 @@ export class Daemon {
       };
       // The rail is essential: never served empty before its first build.
     }, ['sessions']);
+  }
+
+  /** The sessions the rail shows anyone; the conversation search reads exactly these, so it can never show more. */
+  private railVisible<T extends { readonly id: string }>(rows: readonly T[]): T[] {
+    return rows.filter((row) => !this.removedSessions.has(row.id));
+  }
+
+  /**
+   * Is an unmarked session known to be someone else's? Main Senka only.
+   * A Copilot room logs every message as the owner's, a team member's too
+   * (copilotTurn), so a room is his only when the app's own list says so; one
+   * the list does not hold (it carries the newest 300) stays out.
+   */
+  private othersSession(): (s: OwnershipFacts) => boolean {
+    if (this.copilotList?.current().at === null) this.copilotList.poke(60_000);
+    const rooms = new Map<string, boolean>();
+    for (const s of this.copilotList?.current().sessions ?? []) {
+      if (s.sessionId !== null) rooms.set(s.sessionId, rooms.get(s.sessionId) !== false && s.access === 'mine');
+    }
+    return (s) => {
+      if (s.firstBy !== undefined && !isOwner(s.firstBy, this.people)) return true;
+      // By folder name, not by this daemon's own state path: the preview holds copies of the live sessions.
+      const parts = s.workDir.replaceAll('\\', '/').split('/');
+      if (parts.includes('shared-work') || parts.includes('cloud-results')) return true;
+      const room = parts.indexOf(COPILOT_WORK_ROOT);
+      return room !== -1 && parts[room + 1] !== ROOM_DIGEST_FOLDER && rooms.get(s.id) !== true;
+    };
   }
 
   private async statusSessionRows(rows: Awaited<ReturnType<Store['list']>>) {
@@ -4405,6 +4533,7 @@ export class Daemon {
               ok: e.ok ?? !e.detail.startsWith('ERROR'),
               detail: e.full ?? e.detail,
               ...(e.callId !== undefined ? { callId: e.callId } : {}),
+              ...(e.resultApp !== undefined ? { app: e.resultApp } : {}),
             };
 
     /**
@@ -4587,10 +4716,11 @@ export class Daemon {
    * built, so a picture that fails to load leaves the messages queued for the
    * turn's end rather than lost.
    */
-  private async takeInbox(sessionId: string): Promise<readonly Message[]> {
+  private async takeInbox(sessionId: string, allowed: (by: string | undefined) => boolean): Promise<readonly Message[]> {
     const q = this.inbox.get(sessionId);
     if (q === undefined || q.length === 0) return [];
-    const taken = q.slice();
+    const taken = q.filter((m) => allowed(m.by));
+    if (taken.length === 0) return [];
     const ids = [...new Set(taken.flatMap((m) => (m.images ?? []).map((i) => i.id)))];
     const loaded = ids.length === 0 ? new Map<string, Attachment>() : await loadImages(this.opts.stateRoot, sessionId, ids);
     // Stop pressed while the pictures loaded dropped the queue (stop()): what
@@ -4598,7 +4728,8 @@ export class Daemon {
     if (this.inbox.get(sessionId) !== q) return [];
     // Only what was taken: a message queued while the pictures loaded stays
     // for the next step.
-    q.splice(0, taken.length);
+    const sent = new Set(taken);
+    q.splice(0, q.length, ...q.filter((m) => !sent.has(m)));
     if (q.length === 0) this.inbox.delete(sessionId);
     const heard = this.heardMidTurn.get(sessionId) ?? [];
     for (const m of taken) heard.push(wordsOf(m));
@@ -4998,7 +5129,7 @@ export class Daemon {
             void this.track(() => this.notifyOwner(sessionId, 'stalled', e.detail));
           }
         }
-        const { resultImages: _internalImages, ...display } = e;
+        const { resultImages: _internalImages, resultApp: _internalApp, ...display } = e;
         this.broadcast(sessionId, display);
         void this.persist(sessionId, e, e.provider);
       };
@@ -5087,7 +5218,12 @@ export class Daemon {
       // In the Copilot room: a Copilot turn, or a session whose folder is the
       // room's (the digest; one made before turns said their kind).
       const inRoom = kind === 'copilot' || isCopilotWorkDir(this.opts.stateRoot, snap.workDir);
+      const turnWho = turnPerson(by, snap.records);
+      const ownerMessage = (who: string | undefined) => who !== undefined && isOwner(who, this.people);
+      const ownerBatch = queuedAts === undefined || snap.records.every((r) => r.t !== 'user' || !queuedAts.includes(r.at) || ownerMessage(r.by));
       const prepared = await this.contextService.prepare({
+        projectKnowledge: !inRoom && kind !== 'commit' && ownerMessage(turnWho) && ownerBatch
+          && knowledgeStorageExists(this.opts.stateRoot),
         options: {
           stateRoot: this.opts.stateRoot,
           ...(this.opts.knowledge === undefined ? {} : { knowledge: this.opts.knowledge }),
@@ -5131,13 +5267,25 @@ export class Daemon {
           ? { ...prepared.recallSet, skills: copilotSkills(product, prepared.recallSet.skills) }
           : prepared.recallSet;
       const turnSkills = skillIndex === null ? null : inRoom ? copilotSkills(product, skillIndex.entries) : skillIndex.entries;
-      if (prepared.context !== null) {
+      const projectExcerpts = prepared.projectExcerpts ?? [];
+      const reference = knowledgePrompt(projectExcerpts);
+      // A member’s queued message waits for its own turn when this prompt has project files.
+      const inboxAllowed = (who: string | undefined) => reference === '' || ownerMessage(who);
+      system = appendVolatile(system, reference);
+      if (prepared.context !== null || reference !== '' || prepared.projectKnowledgeWarning !== undefined) {
         const pack = prepared.context;
-        // Kept for this turn's outcome: which instructions applied, with their sources (turn-context.ts).
-        this.turnRules.set(sessionId, { blocks: pack.ruleBlocks ?? [], warnings: pack.warnings });
+        const warnings = [...(pack?.warnings ?? []), ...(prepared.projectKnowledgeWarning === undefined ? [] : [prepared.projectKnowledgeWarning])];
+        const blocks: readonly RuleBlock[] = [
+          ...(pack?.ruleBlocks ?? []),
+          ...projectExcerpts.map(({ name, content }) => ({
+            kind: 'project-knowledge' as const, title: name, source: name, text: content, cachedPrefix: false,
+          })),
+        ];
+        this.turnRules.set(sessionId, { blocks, warnings });
         this.broadcast(sessionId, {
-          type: 'context', skills: pack.loadedSkills, memories: pack.loadedMemories,
-          bytes: pack.bytes, warnings: pack.warnings.filter((w) => PANEL_WARNING.test(w)),
+          type: 'context', skills: pack?.loadedSkills ?? [], memories: pack?.loadedMemories ?? [],
+          projectSources: projectExcerpts.map((e) => e.name),
+          bytes: Buffer.byteLength(system), warnings: warnings.filter((w) => PANEL_WARNING.test(w) || w.startsWith('PROJECT KNOWLEDGE NOT LOADED')),
         });
       }
       if (prepared.skillError !== undefined) this.broadcast(sessionId, { type: 'error', detail: prepared.skillError });
@@ -5181,9 +5329,15 @@ export class Daemon {
 
       prep.mark('context');
       // The browser reaches this machine and its LAN only in an owner's turn.
-      const turnWho = turnPerson(by, snap.records);
       const browserPrivate = turnWho !== undefined && isOwner(turnWho, this.people);
       const browser = this.browsers.handle(sessionId, { privateNetwork: browserPrivate });
+      const chromeSet = browserPrivate && kind !== 'copilot' ? (await this.personal.read('owner').catch(() => null))?.chrome : undefined;
+      const chrome = chromeSet === undefined ? undefined : {
+        tools: CHROME_TOOLS,
+        call: (name: string, input: Readonly<Record<string, unknown>>, ctx: PolicyContext, signal?: AbortSignal) =>
+          this.chromeAttach.call(sessionId, name, input, ctx, async () => (await this.personal.read('owner')).chrome,
+            () => (this.listenPort === undefined ? [] : [this.listenPort]), signal),
+      };
       // The language this person is answered in (reply-lang.ts). Not on a
       // Copilot turn: that reply goes to someone in the app, who has no Senka
       // profile, and the bridge's own "answer in the language the person wrote
@@ -5808,7 +5962,7 @@ export class Daemon {
       const railLine = [...snap.records].reverse().find((r) => r.t === 'branch-state');
       const branchNow = measuredBlock === null || railLine === undefined || railLine.t !== 'branch-state'
         ? measuredBlock
-        : `${measuredBlock}\nThe rail's state line (measured ${railLine.at}; the same measurement that shows "in production" -- answer whether the work is shipped or live from this line, not from your own git check): ${railLine.text}`;
+        : `${measuredBlock}\n${railLineText(railLine, this.branchChecked.get(snap.id), Date.now())}`;
       prep.mark('branch');
       // The profile's noise (shell-noise.ts): only the first measurement of
       // this process is waited for, and only this long.
@@ -5923,7 +6077,8 @@ export class Daemon {
       // 2026-10-15 at 1.2 s of a Copilot turn's 3.3 s preparation; skipped,
       // submit_merge refuses with the reason, as it does on a late route.
       // Read from the logs, not from memory: a restart (every Ship it) must not let a subtask send itself to the queue.
-      const isSubtask = kind !== 'copilot' && (await this.splitChild(sessionId, snap.parent));
+      // A handoff child is as unable to merge as a split child: its parent owns approval.
+      const isSubtask = kind !== 'copilot' && (this.handoffOf.has(sessionId) || (await this.splitChild(sessionId, snap.parent)));
       const routeInTime = kind === 'copilot'
         ? { ok: true as const, value: { mq: { error: 'a Copilot turn merges nothing -- no merge route is measured for it' } } }
         : isSubtask
@@ -6010,7 +6165,7 @@ export class Daemon {
         // Offered in plan mode too: the gate lets list/get through and refuses writes.
         ...(kind !== 'copilot' && kind !== 'commit'
           ? {
-              pages: pageTools(this.pages, { actor: turnPerson(by, snap.records) ?? 'owner', session: sessionId }, () => this.pagesBase, {
+              pages: pageTools(this.pages, { actor: turnPerson(by, snap.records) ?? 'owner', session: sessionId, owner: isOwner(turnPerson(by, snap.records) ?? 'owner', this.people) }, () => this.pagesBase, {
                 design: pageDesignBrief,
                 workDir: workRoot,
                 image: (f) => this.savedPicture(sessionId, f),
@@ -6060,7 +6215,12 @@ export class Daemon {
           // The task's other repositories, told to the worker (never a fence).
           taskRepos: () => (this.repoRoots.get(sessionId) ?? snap.repos).map((r) => r.dir),
           // The stores no delete may take: Senka's own key files and push key (outside-paths.ts storeHits).
-          secretStores: [join(this.opts.stateRoot, 'keys.enc.json'), join(this.opts.stateRoot, 'keys-cloud.enc.json'), join(this.opts.stateRoot, 'push')],
+          secretStores: [
+            join(this.opts.stateRoot, 'keys.enc.json'),
+            join(this.opts.stateRoot, 'keys-cloud.enc.json'),
+            join(this.opts.stateRoot, 'push'),
+            knowledgeStore(this.opts.stateRoot),
+          ],
           // The one place for saved files (downloads.ts). Not on a Copilot turn:
           // what the app generates stays on its canvas.
           ...(kind !== 'copilot'
@@ -6127,6 +6287,7 @@ export class Daemon {
         ...(gateAsked !== null ? { gate: { direction: gateAsked } } : {}),
         historyFor,
         ...(browser !== undefined ? { browser } : {}),
+        ...(chrome !== undefined ? { chrome } : {}),
         proveBeforeDone: snap.proveBeforeDone,
         ...(creative ? { creative: true } : {}),
         approved: snap.approved,
@@ -6172,7 +6333,10 @@ export class Daemon {
         // Messages typed while this turn works reach it between steps. Not a
         // commit turn: its brief is Senka's, and what the person adds there
         // runs as its own turn once the commit is done (flushInbox).
-        ...(kind !== 'commit' ? { takeInbox: () => this.takeInbox(sessionId), messageWaiting: () => (this.inbox.get(sessionId)?.length ?? 0) > 0 } : {}),
+        ...(kind !== 'commit' ? {
+          takeInbox: () => this.takeInbox(sessionId, inboxAllowed),
+          messageWaiting: () => this.inbox.get(sessionId)?.some((m) => inboxAllowed(m.by)) === true,
+        } : {}),
         // A provider that failed mid-turn is replaced live. Said as it
         // happens, so the "who is working" line shows the handover rather
         // than reading as a stall; the attempts themselves are recorded with
@@ -6624,6 +6788,7 @@ export class Daemon {
           // The plan the person asked for, apart from the report: the chat
           // draws it under the report, the Plan page alone (plan-doc.ts).
           ...(result.outcome.plan !== undefined ? { plan: result.outcome.plan } : {}),
+          ...(result.outcome.apps !== undefined ? { apps: result.outcome.apps } : {}),
           ...(media.length > 0 ? { media } : {}),
           ...(summary !== null ? { summary: summary.text, summarySource: summary.source } : {}),
           // The class it ran at, so two failures in a row can climb one. Not on
@@ -6760,6 +6925,7 @@ export class Daemon {
           status: result.outcome.status,
           report: reportOut,
           plan: result.outcome.plan ?? null,
+          apps: result.outcome.apps ?? [],
           media,
           // The panel already drew these words as they streamed in, so it must
           // not draw them a second time inside the outcome box. Carried as a
@@ -6979,7 +7145,7 @@ export class Daemon {
           wroteSomething
         ) {
           const up = this.router.eligible([]);
-          if (up.length > 0) {
+          if (up.length > 0) await this.memoryStore.withFolder(memoryDir, async () => {
             const memTask = await memoryTaskFor(memoryDir, text, result.outcome.report); // memory-index.ts
             /**
              * The SAME model that did the work, wherever it is still available.
@@ -7119,7 +7285,10 @@ export class Daemon {
               }
               this.contextService.invalidate(memoryDir);
             }
-          }
+          }, 'writer').catch((e: unknown) => {
+            if (!(e instanceof MemoryError) || e.status !== 409) throw e;
+            this.broadcast(sessionId, { type: 'error', detail: `Auto-memory skipped: ${e.message}` });
+          });
         }
       } else {
         // A pinned pick (the person named the worker) and the one worker that
@@ -7239,6 +7408,7 @@ export class Daemon {
     if (finished && !stopped) await this.autoMergeIfDue(sessionId);
     // A subtask continued from the panel ends here too, not only through mcpTurn; after its auto-commit.
     if (kind !== 'commit') await this.subtaskEnded(sessionId).catch((e: unknown) => console.error(`subtasks: the end of ${sessionId} was not handled -- ${String(e)}`));
+    if (kind !== 'commit') await this.handoffEnded(sessionId).catch((e: unknown) => console.error(`handoff: the end of ${sessionId} was not handled -- ${String(e)}`));
     if (ready !== undefined && !stopped && generation === completion.generation) completion.ready = ready;
   }
 
@@ -7892,6 +8062,29 @@ export class Daemon {
     }
   }
 
+  /**
+   * A computer turned on for checks that keeps refusing them (computers.ts
+   * workerTrouble) is told to the owner's phone, at most once a day while it
+   * lasts: its work moves elsewhere on its own, so nothing else would say it.
+   */
+  private async workerTroubleTick(): Promise<void> {
+    for (const t of workerTroubleNow()) {
+      const marker = join(this.opts.stateRoot, `worker-trouble-${t.id.replace(/[^A-Za-z0-9._-]/g, '-')}.txt`);
+      try {
+        if (!(await dailyPushDue(marker, Date.now()))) continue;
+        const sr = panelLang(await this.replyLangOf('owner')) === 'sr';
+        const title = sr ? `Senka: ${t.name} ne radi provere` : `Senka: ${t.name} takes no checks`;
+        const body = sr
+          ? `Odbio je ${t.refused} puta zaredom; njegov deo rade server ili glavni računar. Detalji: Settings > Computers.`
+          : `It refused ${t.refused} times in a row; the server or this computer does its part meanwhile. Details: Settings > Computers.`;
+        console.error(`checks: ${t.name} refused ${t.refused} part(s) since ${t.since}: ${t.why}`);
+        if (await this.sendMergePush(`worker-${t.id}`, title, body)) await markDailyPush(marker, Date.now());
+      } catch (e) {
+        console.error(`checks: the notice about ${t.name} was not sent: ${String(e)}`);
+      }
+    }
+  }
+
   private readonly turnCompletions = new Map<string, TurnCompletion>();
 
   private turnCompletionStatus(sessionId: string, ready: NonNullable<TurnCompletion['ready']>): 'wait' | 'failed' | 'ready' {
@@ -8201,8 +8394,15 @@ export class Daemon {
     if (op === 'add') {
       const v = validateNew({ ...input, repo: typeof input['repo'] === 'string' && input['repo'] !== '' ? input['repo'] : workDir, createdBy });
       if (!v.ok) return { ok: false, error: v.error };
-      const added = await this.schedules.add(v.value);
-      return { ok: true, text: `scheduled: ${describeSchedule(added)}` };
+      const r = await this.prepareRoutine(v.value, input['params']);
+      if (!r.ok) return r;
+      try {
+        const added = await this.schedules.add(r.value);
+        return { ok: true, text: `scheduled: ${describeSchedule(added)}` };
+      } catch (e) {
+        if (e instanceof ScheduleLimitError) return { ok: false, error: e.message };
+        throw e;
+      }
     }
     const id = typeof input['id'] === 'string' ? input['id'] : '';
     if (id === '') return { ok: false, error: `op "${String(op)}" needs id (see the id from schedule op=list)` };
@@ -8226,6 +8426,52 @@ export class Daemon {
       return removed ? { ok: true, text: `removed schedule ${id}` } : { ok: false, error: `no schedule with id ${id}` };
     }
     return { ok: false, error: 'op must be one of: list, add, pause, resume, remove' };
+  }
+
+  /**
+   * A routine's skill and Playbook as they are on disk NOW: their content
+   * hashes, or why the routine cannot run. Read fresh every time -- the hash,
+   * not a name or a date, is what the owner approved.
+   */
+  private async routineState(r: { readonly skill: string; readonly playbookId?: string; readonly repo: string }): Promise<
+    { readonly ok: true; readonly pin: RoutinePin; readonly playbook?: ResolvedPlaybook } | { readonly ok: false; readonly error: string }
+  > {
+    if (this.opts.skills === undefined) return { ok: false, error: 'this Senka has no skill library configured' };
+    const index = await cachedSkillIndex({ ...this.opts.skills, repoRoot: r.repo });
+    const entry = index.entries.find((e) => e.name === r.skill);
+    const sha = entry === undefined ? null : await skillSha(entry.path);
+    if (sha === null) return { ok: false, error: `the skill "${r.skill}" does not exist (save it with create_skill first)` };
+    if (r.playbookId === undefined) return { ok: true, pin: { skillSha: sha } };
+    await this.playbooks.load();
+    const resolved = this.playbooks.resolve(r.playbookId);
+    if (resolved === null) return { ok: false, error: `no Playbook with id ${r.playbookId}` };
+    if (resolved.settingsProblem !== undefined) return { ok: false, error: resolved.settingsProblem };
+    if (!resolved.skills.includes(r.skill)) return { ok: false, error: `the Playbook "${resolved.path}" does not pin the skill "${r.skill}"; add it to the Playbook's skills first` };
+    return { ok: true, pin: { skillSha: sha, playbookSha: playbookSha(resolved) }, playbook: resolved };
+  }
+
+  /** A new schedule that names a skill becomes a routine: checked, its form filled once, and pinned to what exists now. */
+  private async prepareRoutine(value: NewSchedule, rawParams: unknown): Promise<{ ok: true; value: NewSchedule } | { ok: false; error: string }> {
+    if (value.skill === undefined) return { ok: true, value };
+    const st = await this.routineState({ skill: value.skill, repo: value.repo, ...(value.playbookId !== undefined ? { playbookId: value.playbookId } : {}) });
+    if (!st.ok) return st;
+    let params: Readonly<Record<string, string>> | undefined;
+    if (st.playbook !== undefined && st.playbook.parameters.length > 0) {
+      const repos = st.playbook.parameters.some((p) => p.optionsFrom === 'repos') ? await this.knownRepos() : [];
+      const filled = fillParameters(st.playbook.parameters, rawParams, repos);
+      if (!filled.ok) return { ok: false, error: `${filled.field}: ${filled.why}` };
+      params = filled.values;
+    }
+    return { ok: true, value: { ...value, pin: st.pin, ...(params !== undefined ? { params } : {}) } };
+  }
+
+  /** Null when the routine may run as approved; otherwise why not. Plain schedules always may. */
+  private async routineBlock(s: Schedule): Promise<string | null> {
+    if (s.skill === undefined) return null;
+    const st = await this.routineState({ skill: s.skill, repo: s.repo, ...(s.playbookId !== undefined ? { playbookId: s.playbookId } : {}) });
+    if (!st.ok) return st.error;
+    const same = st.pin.skillSha === s.pin?.skillSha && st.pin.playbookSha === s.pin?.playbookSha;
+    return same ? null : `the skill "${s.skill}"${s.playbookId !== undefined ? ' or its Playbook' : ''} changed after the routine was approved; approve the change to run it again`;
   }
 
   /**
@@ -8282,6 +8528,15 @@ export class Daemon {
           continue;
         }
         if (fresh === null || !fresh.enabled) continue;
+        if (fresh.watch !== undefined) {
+          // A snapshot first; a model is woken only by a difference (schedule-watch.ts).
+          const r = await runWatch(fresh, {
+            schedules: this.schedules,
+            fire: (x, prompt, opened) => this.fireSchedule(x, { watch: { prompt, opened } }),
+          }).catch((e: unknown) => `error: ${String(e)}`);
+          if (r !== 'unchanged') console.error(`schedule "${s.name}" (${s.id}): watch ${r}`);
+          continue;
+        }
         await this.fireSchedule(fresh).catch((e: unknown) => console.error(`schedule "${s.name}" (${s.id}): ${String(e)}`));
       }
     });
@@ -8289,28 +8544,76 @@ export class Daemon {
 
   /**
    * One schedule firing: claim it, open a session for it, send the prompt as
-   * an ORDINARY turn (normal policy -- not auto-approved just because nobody
-   * is watching), then tell the owner's phone how it went.
+   * an ORDINARY turn (normal policy -- a plain schedule is not auto-approved
+   * just because nobody is watching; a routine gets the rail's defaults, which
+   * never cover the irreversible), then tell the owner's phone how it went.
+   * `test`: the owner's Test / Run now, marked so in the run history.
    */
-  private async fireSchedule(s: Schedule): Promise<void> {
+  private async fireSchedule(s: Schedule, opts: { readonly test?: boolean; readonly watch?: { prompt: string; opened: (sessionId: string) => Promise<void> } } = {}): Promise<void> {
+    const test = opts.test === true;
+    const watch = opts.watch;
+    // A routine runs only the skill (and Playbook) the owner approved: a
+    // changed or missing one pauses it -- paused, so the 30 s tick does not
+    // record the same refusal over and over -- and the owner hears why once.
+    const block = await this.routineBlock(s);
+    if (block !== null) {
+      await this.schedules.pauseFor(s.id, 'changed');
+      await this.finishScheduleRun(s, '', { kind: 'needs-approval', reason: block }, test);
+      return;
+    }
+    let playbook: ResolvedPlaybook | undefined;
+    if (s.skill !== undefined && s.playbookId !== undefined) {
+      await this.playbooks.load();
+      playbook = this.playbooks.resolve(s.playbookId) ?? undefined;
+    }
+
     // Claimed BEFORE the session is even created: this is the crash-safety
     // property schedule.ts documents. If the process dies on the next line,
     // `nextRunAt` already moved forward (or the one-shot is already
     // disabled), so the boot-time tick does not fire this same due moment
-    // twice.
-    const claimed = await this.schedules.claim(s.id);
+    // twice. The claim also takes one of the hour's places.
+    let claimed: Schedule | null;
+    try {
+      claimed = await this.schedules.claim(s.id);
+    } catch (e) {
+      if (!(e instanceof ScheduleLimitError)) throw e;
+      // The hour is full: this slot passes (skip moves nextRunAt on), and the
+      // owner is told once an hour, not once per routine that was refused.
+      await this.schedules.skip(s.id, e.message);
+      if (Date.now() - this.lastScheduleLimitPush >= 3_600_000) {
+        this.lastScheduleLimitPush = Date.now();
+        await this.notifyScheduleOutcome(s.name, { kind: 'skipped', why: e.message });
+      }
+      return;
+    }
     if (claimed === null) return; // deleted between due() and here
 
     let sessionId: string;
     try {
-      sessionId = await this.store.create(`⏰ ${s.name}`, s.repo, []);
+      // A routine runs under the same rules as a session opened in the rail
+      // (owner, 2026-12-05): autoApprove covers the recoverable, never the
+      // irreversible (policy.ts). A plain schedule keeps its old defaults.
+      const routine = s.skill !== undefined;
+      sessionId = await this.store.create(
+        `⏰ ${s.name}`,
+        s.repo,
+        [],
+        false,
+        routine,
+        false,
+        playbook === undefined ? undefined : playbookSessionPin(playbook, s.params),
+      );
     } catch (e) {
-      const outcome: Outcome = { kind: 'failed', error: `could not open a session: ${String(e)}` };
-      await this.schedules.recordOutcome(s.id, '', outcome);
-      // Pushed like every other outcome: the run was claimed, so nothing else
-      // will ever tell the owner this slot came and went.
-      await this.notifyScheduleOutcome(s.name, outcome);
+      // Recorded and pushed like every other outcome: the run was claimed, so
+      // nothing else will ever tell the owner this slot came and went.
+      await this.finishScheduleRun(s, '', { kind: 'failed', error: `could not open a session: ${String(e)}` }, test);
       return;
+    }
+
+    if (watch !== undefined) {
+      // Not fatal: the change is in the session either way; a lost baseline
+      // only means the next tick sees the same difference once more.
+      await watch.opened(sessionId).catch((e: unknown) => console.error(`schedule "${s.name}" (${s.id}): new watch baseline not saved: ${String(e)}`));
     }
 
     try {
@@ -8319,11 +8622,10 @@ export class Daemon {
       // quietly strip an owner's own scheduled turn of owner MCP servers, the
       // browser's loopback reach (the preview) and push. The session title
       // (⏰ ...) is what marks the turn as scheduled.
-      await this.send(sessionId, s.prompt, s.provider, s.createdBy);
+      const prompt = watch?.prompt ?? s.prompt;
+      await this.send(sessionId, s.skill === undefined ? prompt : routinePrompt(s.skill, prompt), s.provider, s.createdBy);
     } catch (e) {
-      const outcome: Outcome = { kind: 'failed', error: String(e) };
-      await this.schedules.recordOutcome(s.id, sessionId, outcome);
-      await this.notifyScheduleOutcome(s.name, outcome);
+      await this.finishScheduleRun(s, sessionId, { kind: 'failed', error: String(e) }, test);
       return;
     }
 
@@ -8349,8 +8651,17 @@ export class Daemon {
                 ? { kind: 'done', report: last.report }
                 : { kind: 'failed', error: last.report };
 
-    await this.schedules.recordOutcome(s.id, sessionId, outcome);
+    await this.finishScheduleRun(s, sessionId, outcome, test);
+  }
+
+  /** When the owner last heard that the hour's runs were used up (MAX_FIRES_PER_HOUR). */
+  private lastScheduleLimitPush = 0;
+
+  /** A run's ending: recorded in its history, pushed to the owner, and -- on the failure that pauses it -- one more push saying so. */
+  private async finishScheduleRun(s: Schedule, sessionId: string, outcome: Outcome, test: boolean): Promise<void> {
+    const r = await this.schedules.recordOutcome(s.id, sessionId, outcome, { test });
     await this.notifyScheduleOutcome(s.name, outcome);
+    if (r?.justPaused === true) await this.notifyScheduleOutcome(s.name, { kind: 'skipped', why: 'paused after 3 failed runs in a row; resume it once the cause is fixed' });
   }
 
   /** Tell the owner's phone how a scheduled turn ended. Never the command, never the work -- same rule as push.ts. */
@@ -9579,55 +9890,92 @@ export class Daemon {
    * nothing here touches the inbox or the running turn, and the record it writes
    * is a type toMessages never replays -- the worker cannot learn of it.
    */
-  async askAside(sessionId: string, question: string, prefer?: string): Promise<{ answer: string; provider: string }> {
+  async askAside(sessionId: string, question: string, want?: ModelPick, chat?: { readonly by?: string }): Promise<{ answer: string; provider: string }> {
     // Taken before the first await, so two quick questions never both pass the one-at-a-time gate.
     const ask = new AbortController();
     this.asides.set(sessionId, ask);
     try {
-      return await this.answerAside(sessionId, question, prefer, ask);
+      return await this.answerAside(sessionId, question, want, chat, ask);
     } finally {
       if (this.asides.get(sessionId) === ask) this.asides.delete(sessionId);
     }
   }
 
-  private async answerAside(sessionId: string, question: string, prefer: string | undefined, ask: AbortController): Promise<{ answer: string; provider: string }> {
+  /** `chat`: the question came from Chat mode -- a conversation on the picked model, not a 2-5 sentence note. */
+  private async answerAside(sessionId: string, question: string, want: ModelPick | undefined, chat: { readonly by?: string } | undefined, ask: AbortController): Promise<{ answer: string; provider: string }> {
     const snap = await this.store.load(sessionId);
     if (snap === null) throw new Error('no such session');
-    const resting = new Set(this.router.status().map((c) => c.providerId));
-    const cfgs = this.registry.effective().providers;
-    const usable = this.router.capable([]).flatMap((w) => {
-      const cfg = cfgs.find((p) => p.id === w.id);
-      const t = cfg === undefined ? null : tuningFor(cfg, 'light');
-      return resting.has(w.id) || (cfg !== undefined && !availability(cfg).ok) ? [] : [{ w, model: t?.model }];
-    });
-    // The owner's pick in Settings when it can answer now, else the light class's first.
-    const pick = usable.find((u) => u.w.id === prefer) ?? usable[0];
+    const pin = chat !== undefined ? (want ?? snap.pinned) : want;
+    const { usable, tuned } = this.quickWorkers(pin);
+    // The person's pick when it can answer now, else the light class's first.
+    const pick = usable.find((w) => w.id === pin?.provider) ?? usable[0];
     if (pick === undefined) throw new Error('no model is available for a side question right now');
-    const history = compact(toMessages(snap, pick.w.id), { budgetBytes: 50_000 }).messages.map(({ imageIds: _ids, ...m }) => m);
     const at = new Date().toISOString();
+    const system =
+      chat !== undefined
+        ? lightSystem('chat', { lang: replyLanguageName(await this.replyLangOf(turnPerson(chat.by, snap.records))) })
+        : 'You answer a side question about this session. You are NOT its worker: do not continue the task, do not propose next steps, do not call tools. Answer briefly (2-5 sentences), in the language the owner wrote in.';
+    const asked = chat !== undefined ? question : `[The owner asks, while the main worker goes on in this session:]\n${question}`;
     try {
-      const signal = AbortSignal.any([ask.signal, AbortSignal.timeout(60_000)]);
-      const worker = (pick.model !== undefined ? pick.w.at?.({ model: pick.model, effort: 'low' }) : undefined) ?? pick.w;
-      const turn = await worker.send(
-        [...history, { role: 'user', content: `[The owner asks, while the main worker goes on in this session:]\n${question}` }],
-        [],
-        'You answer a side question about this session. You are NOT its worker: do not continue the task, do not propose next steps, do not call tools. Answer briefly (2-5 sentences), in the language the owner wrote in.',
-        signal,
+      const signal = AbortSignal.any([ask.signal, AbortSignal.timeout(chat !== undefined ? 180_000 : 60_000)]);
+      const turn = await this.quickAnswer(sessionId, tuned(pick), this.chatMessages(snap, pick.id, asked), system, signal, (text) =>
+        this.broadcast(sessionId, { type: 'aside-delta', question, provider: pick.id, text }),
       );
-      if (turn.usage) this.ledger.add(sessionId, priceOf(turn.model ?? pick.model ?? pick.w.id, turn.usage, pick.w.id));
       const answer = turn.text.trim() || '(no answer)';
       const tokens = (turn.usage?.inputTokens ?? 0) + (turn.usage?.outputTokens ?? 0);
-      await this.store.append(sessionId, { t: 'aside', at, question, answer, provider: pick.w.id, tokens });
-      this.broadcast(sessionId, { type: 'aside', at, question, answer, provider: pick.w.id });
-      return { answer, provider: pick.w.id };
+      await this.store.append(sessionId, { t: 'aside', at, question, answer, provider: pick.id, tokens });
+      this.broadcast(sessionId, { type: 'aside', at, question, answer, provider: pick.id });
+      return { answer, provider: pick.id };
     } catch (e) {
-      const spent = takeSpent(e);
-      if (spent) this.ledger.add(sessionId, priceOf(spent.model, spent, pick.w.id));
       // A Stop asked for silence: nothing is written for a question it cancelled.
       if (ask.signal.aborted) throw new Error('stopped');
       const answer = `The side question got no answer: ${e instanceof Error ? e.message : String(e)}`;
-      await this.store.append(sessionId, { t: 'aside', at, question, answer, provider: pick.w.id, tokens: 0, failed: true });
-      this.broadcast(sessionId, { type: 'aside', at, question, answer, provider: pick.w.id, failed: true });
+      await this.store.append(sessionId, { t: 'aside', at, question, answer, provider: pick.id, tokens: 0, failed: true });
+      this.broadcast(sessionId, { type: 'aside', at, question, answer, provider: pick.id, failed: true });
+      throw e;
+    }
+  }
+
+  /** The models that can take a quick call now, and each one set to the person's pick (else the light class's model). */
+  private quickWorkers(pin: ModelPick | undefined): { readonly usable: Provider[]; readonly tuned: (w: Provider) => Provider } {
+    const resting = new Set(this.router.status().map((c) => c.providerId));
+    const cfgs = this.registry.effective().providers;
+    const usable = this.router.capable([]).filter((w) => {
+      const cfg = cfgs.find((p) => p.id === w.id);
+      return !resting.has(w.id) && (cfg === undefined || availability(cfg).ok);
+    });
+    const tuned = (w: Provider): Provider => {
+      const cfg = cfgs.find((p) => p.id === w.id);
+      const model = (pin?.provider === w.id ? pin.model : undefined) ?? (cfg === undefined ? undefined : tuningFor(cfg, 'light')?.model);
+      const effort = pin?.provider === w.id && pin.model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(pin.effort) ? (pin.effort as Effort) : 'low';
+      return (model !== undefined ? w.at?.({ model, effort }) : undefined) ?? w;
+    };
+    return { usable, tuned };
+  }
+
+  /** The session so far, what was asked beside it (no worker ever sees that, the next question must), then this message. */
+  private chatMessages(snap: SessionSnapshot, providerId: string, text: string): Message[] {
+    // 50 KB, not the 400 KB a worker gets: a chat answer should start at once.
+    const history = compact(toMessages(snap, providerId), { budgetBytes: 50_000 }).messages.map(({ imageIds: _ids, ...m }) => m);
+    const asides = snap.records
+      .flatMap((r) => (r.t === 'aside' && r.failed !== true ? [r] : []))
+      .slice(-6)
+      .flatMap((r): Message[] => [
+        { role: 'user', content: r.question },
+        { role: 'assistant', content: r.answer },
+      ]);
+    return [...history, ...asides, { role: 'user', content: text }];
+  }
+
+  /** One call to the model: no tools, no loop, the text passed to `onText` while it is written. Charged whether it answers or fails. */
+  private async quickAnswer(sessionId: string, worker: Provider, messages: Message[], system: string, signal: AbortSignal, onText: (text: string) => void): Promise<Turn> {
+    try {
+      const turn = await liveText.run(onText, () => worker.send(messages, [], system, signal));
+      if (turn.usage) this.ledger.add(sessionId, priceOf(turn.model ?? worker.id, turn.usage, worker.id));
+      return turn;
+    } catch (e) {
+      const spent = takeSpent(e);
+      if (spent) this.ledger.add(sessionId, priceOf(spent.model, spent, worker.id));
       throw e;
     }
   }
@@ -9711,18 +10059,7 @@ export class Daemon {
       const replyLang = await this.replyLangOf(turnPerson(by, snap.records));
       // The model the person picked (this message, else the session's pin), else the light class's first.
       const pin = want ?? snap.pinned;
-      const resting = new Set(this.router.status().map((c) => c.providerId));
-      const cfgs = this.registry.effective().providers;
-      const usable = this.router.capable([]).filter((w) => {
-        const cfg = cfgs.find((p) => p.id === w.id);
-        return !resting.has(w.id) && (cfg === undefined || availability(cfg).ok);
-      });
-      const tuned = (w: Provider): Provider => {
-        const cfg = cfgs.find((p) => p.id === w.id);
-        const model = (pin?.provider === w.id ? pin.model : undefined) ?? (cfg === undefined ? undefined : tuningFor(cfg, 'light')?.model);
-        const effort = pin?.provider === w.id && pin.model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(pin.effort) ? (pin.effort as Effort) : 'low';
-        return (model !== undefined ? w.at?.({ model, effort }) : undefined) ?? w;
-      };
+      const { usable, tuned } = this.quickWorkers(pin);
       const historyFor = (id: string): Message[] =>
         compact(toMessages(snap, id), { budgetBytes: this.opts.historyBudgetBytes ?? 400_000 }).messages.map(({ imageIds: _ids, ...m }) => m);
       const seen = (): void => {
@@ -9787,17 +10124,25 @@ export class Daemon {
         } else {
           pick = usable.find((w) => w.id === pin?.provider) ?? usable[0];
         }
-        if (report === '') {
+        if (mode === 'chat') {
+          if (pick === undefined) throw new Error('no model is available right now');
+          const worker = tuned(pick);
+          provider = worker.id;
+          // Straight to the model, no loop and no tools; the answer reaches the panel while it is written.
+          const system = lightSystem('chat', { lang: replyLanguageName(replyLang) });
+          const turn = await this.quickAnswer(sessionId, worker, this.chatMessages(snap, worker.id, text), system, ctrl.signal, (t) => {
+            seen();
+            this.broadcast(sessionId, { type: 'delta', provider: worker.id, text: t });
+          });
+          seen();
+          report = turn.text.trim();
+          if (report === '') throw new Error('the model gave no answer');
+        } else if (report === '') {
           if (pick === undefined) throw new Error('no model is available right now');
           const worker = tuned(pick);
           provider = worker.id;
           const web = mode === 'review' ? undefined : this.webResearchFor(sessionId);
-          // Chat only: the answer reaches the panel while the model writes it (cli-live.ts liveText).
-          const toPanel = (t: string): void => {
-            seen();
-            this.broadcast(sessionId, { type: 'delta', provider: worker.id, text: t });
-          };
-          const loop = (): ReturnType<typeof runAgentLoop> => runAgentLoop({
+          const outcome = await runAgentLoop({
             provider: worker,
             ctx: {
               workDir: snap.workDir,
@@ -9812,7 +10157,7 @@ export class Daemon {
               sessionId,
               onHookVerdict: this.hookRecorder(sessionId),
             },
-            system: lightSystem(mode, { vault: this.journalPaths().vault }),
+            system: lightSystem(mode),
             replyLang,
             task,
             history: historyFor(worker.id),
@@ -9828,7 +10173,6 @@ export class Daemon {
               this.broadcast(sessionId, { ...e });
             },
           });
-          const outcome = mode === 'chat' ? await liveText.run(toPanel, loop) : await loop();
           if (outcome.usage !== undefined) this.ledger.add(sessionId, priceOf(outcome.usage.model, outcome.usage, worker.id));
           status = ctrl.signal.aborted ? 'stopped' : outcome.status;
           report = outcome.report;
@@ -9950,6 +10294,7 @@ export class Daemon {
         // Every line, not only this parent's: the 16-per-tree cap may hold a cousin back.
         this.childQueue.drainAll();
         void this.subtaskEnded(id).catch((e: unknown) => console.error(`subtasks: the end of ${id} was not handled -- ${String(e)}`));
+        void this.handoffEnded(id).catch((e: unknown) => console.error(`handoff: the end of ${id} was not handled -- ${String(e)}`));
       });
   }
 
@@ -10053,6 +10398,106 @@ export class Daemon {
     return null;
   }
 
+  /** Start a fixed handoff chain: step 1 now, each next step when the one before it is done (handoffEnded). */
+  private async startHandoff(sessionId: string, raw: unknown, by?: string): Promise<{ ok: true; children: string[] } | { ok: false; why: string }> {
+    const parsed = parseChain(raw);
+    if (!parsed.ok) return { ok: false, why: parsed.error };
+    if (this.handoffs.has(sessionId)) return { ok: false, why: 'a handoff is already running for this session' };
+    if (depthOf(this.parentOf, sessionId) >= MAX_DEPTH) return { ok: false, why: `a subtask ${MAX_DEPTH} levels deep cannot start a handoff` };
+    const snap = await this.store.load(sessionId);
+    if (snap === null) return { ok: false, why: 'no such session' };
+    try { await this.isolate(sessionId, snap, true); } catch (e) { return { ok: false, why: `this task could not get a worktree of its own: ${String(e)}` }; }
+    const home = this.workRoots.get(sessionId) ?? snap.workDir;
+    const top = await checkoutTop(home);
+    const branch = top === null ? null : await currentBranch(top);
+    if (top !== null && (branch === null || branch === 'detached')) return { ok: false, why: 'git could not name this task\'s branch' };
+    const base = top === null ? '' : (await git(['rev-parse', 'HEAD'], top)).text.trim();
+    const run = { chain: parsed.chain, children: [] as string[], reports: [] as string[], ...(by !== undefined ? { by } : {}) };
+    this.handoffs.set(sessionId, run);
+    await this.store.append(sessionId, { t: 'handoff', at: new Date().toISOString(), children: run.children, goal: run.chain.goal, steps: run.chain.steps, ...(by !== undefined ? { by } : {}) });
+    const started = await this.startHandoffStep(sessionId, 0, home, top, branch, base);
+    return started === null ? { ok: true, children: run.children } : { ok: false, why: started };
+  }
+
+  private async startHandoffStep(parent: string, index: number, home: string, top: string | null, branch: string | null, base: string): Promise<string | null> {
+    const run = this.handoffs.get(parent);
+    if (run === undefined) return 'the handoff is no longer running';
+    const id = await this.store.create(`${index + 1}/${run.chain.steps.length} ${run.chain.steps[index]!.role}`, home, [], false, true, undefined, undefined, undefined, undefined, parent);
+    this.parentOf.set(id, parent);
+    this.handoffOf.set(id, parent);
+    run.children.push(id);
+    await this.store.append(id, { t: 'mode', at: new Date().toISOString(), autoMerge: false });
+    let where = `You work in ${home}.`;
+    if (top !== null && branch !== null) {
+      const dir = subtaskDir(top, id);
+      const sub = subtaskBranch(id);
+      const made = await git(['worktree', 'add', dir, '-b', sub, base], top);
+      if (made.code !== 0) return `the worktree for handoff step ${index + 1} could not be made: ${made.text}`;
+      await this.store.append(id, { t: 'moved', at: new Date().toISOString(), workDir: dir, branch: sub });
+      this.workRoots.set(id, dir);
+      where = `You work in your own worktree ${dir} on branch ${sub}. ${this.installDeps(id, dir)}`;
+    }
+    const why = this.queueTurn(id, `${handoffTask(run.chain, index, run.reports[index - 1])}\n\n${where}\nDo NOT send work to the merge queue; this handoff never merges.`, undefined, run.by ?? 'handoff');
+    return why;
+  }
+
+  private async handoffEnded(id: string): Promise<void> {
+    const parent = this.handoffOf.get(id);
+    if (parent === undefined) return;
+    this.handoffOf.delete(id);
+    const run = this.handoffs.get(parent);
+    if (run === undefined) return;
+    const snap = await this.store.load(id).catch(() => null);
+    const outcome = snap?.records.filter((r) => r.t === 'outcome').pop();
+    const status = outcome?.t === 'outcome' ? outcome.status : 'failed';
+    const report = outcome?.t === 'outcome' ? outcome.report : 'the step ended without a report';
+    const index = run.children.indexOf(id);
+    await this.store.append(parent, { t: 'handoff-end', at: new Date().toISOString(), child: id, report, status });
+    if (status !== 'done') {
+      this.handoffs.delete(parent);
+      await this.store.append(parent, { t: 'handoff-done', at: new Date().toISOString(), stopped: true });
+      const text = `Handoff stopped at step ${index + 1} (${run.chain.steps[index]?.role ?? 'unknown'}): ${status} — ${report}`;
+      await this.store.append(parent, { t: 'assistant', at: new Date().toISOString(), provider: 'handoff', text });
+      this.broadcast(parent, { type: 'tool', provider: 'senka', detail: text, toolName: 'handoff' });
+      return;
+    }
+    run.reports.push(report);
+    const next = nextStep(run.chain, index);
+    if (next === null) {
+      this.handoffs.delete(parent);
+      await this.store.append(parent, { t: 'handoff-done', at: new Date().toISOString() });
+      const text = approvalCard(run.chain, run.reports);
+      // shortcut: the owner's form reply is durably recorded as a user message; replaying only the final step needs a resumable-chain record.
+      await this.store.append(parent, { t: 'assistant', at: new Date().toISOString(), provider: 'handoff', text });
+      this.broadcast(parent, { type: 'outcome', provider: 'handoff', status: 'question', report: text, pending: null });
+      return;
+    }
+    const parentSnap = await this.store.load(parent);
+    const home = this.workRoots.get(parent) ?? parentSnap?.workDir;
+    if (home === undefined) return;
+    const top = await checkoutTop(home);
+    const branch = top === null ? null : await currentBranch(top);
+    const base = top === null ? '' : (await git(['rev-parse', 'HEAD'], top)).text.trim();
+    const why = await this.startHandoffStep(parent, next, home, top, branch, base);
+    if (why !== null) {
+      this.handoffs.delete(parent);
+      await this.store.append(parent, { t: 'handoff-done', at: new Date().toISOString(), stopped: true });
+      await this.store.append(parent, { t: 'assistant', at: new Date().toISOString(), provider: 'handoff', text: `Handoff stopped before step ${next + 1}: ${why}` });
+    }
+  }
+
+  private async restoreHandoffs(): Promise<void> {
+    for (const parent of new Set(this.parentOf.values())) {
+      const snap = await this.store.load(parent).catch(() => null);
+      if (snap === null) continue;
+      const head = [...snap.records].reverse().find((r) => r.t === 'handoff');
+      if (head === undefined || head.t !== 'handoff' || snap.records.slice(snap.records.indexOf(head) + 1).some((r) => r.t === 'handoff-done')) continue;
+      const ended = snap.records.filter((r) => r.t === 'handoff-end').length;
+      await this.store.append(parent, { t: 'handoff-done', at: new Date().toISOString(), stopped: true });
+      await this.store.append(parent, { t: 'assistant', at: new Date().toISOString(), provider: 'handoff', text: `Handoff stopped by a restart at step ${ended + 1}. Start it again to continue.` });
+    }
+  }
+
   /**
    * Make one sub-session per task, each in its own worktree branched from
    * this task's branch, and start them on different models within the Spend
@@ -10091,7 +10536,7 @@ export class Daemon {
     const starts: { id: string; prompt: string; model: string | undefined }[] = [];
     for (const [i, task] of tasks.entries()) {
       const title = `${i + 1}/${tasks.length} ${task.replace(/\s+/g, ' ').slice(0, 60)}`;
-      const id = await this.store.create(title, home, [], false, true, snap.proveBeforeDone, undefined, undefined, undefined, sessionId);
+      const id = await this.store.create(title, home, [], false, true, snap.proveBeforeDone, undefined, undefined, undefined, sessionId, undefined, snap.localOwner);
       this.parentOf.set(id, sessionId);
       this.splitOf.set(id, sessionId);
       run.children.push(id);
@@ -10485,6 +10930,9 @@ export class Daemon {
     clock.mark('start() entered');
     this.people = await loadPeople(this.opts.stateRoot);
     clock.mark('people loaded');
+    await this.memoryStore.recoverOnStart().catch(() => {
+      console.error('Memory archive: interrupted operations could not be checked at startup.');
+    });
 
     // Credentials and the provider overlay, before anything can need a provider.
     //
@@ -10507,6 +10955,8 @@ export class Daemon {
     if (process.env['SENKA_ROOM_OBSERVE'] !== '0') this.roomObserver.start();
     // Every 10 minutes: is today's digest due (from 20:00, owner/admin only)? room-digest.ts.
     if (process.env['SENKA_ROOM_DIGEST'] !== '0') this.roomDigest.start();
+    // Every 5 minutes: is today's morning brief due (from 08:00, owner/admin only)? morning-brief.ts.
+    if (process.env['SENKA_MORNING_BRIEF'] !== '0') this.morningBrief.start();
     // Now and every minute; never awaited, never fatal (job-board.ts).
     this.presence.start();
     this.desktopJobs.start();
@@ -10576,6 +11026,7 @@ export class Daemon {
     }
     try {
       await this.restoreSplits();
+      await this.restoreHandoffs();
     } catch (e) {
       this.startupProblems.push(`could not rebuild the Subtasks runs in progress: ${(e as Error).message}`);
     }
@@ -10616,6 +11067,7 @@ export class Daemon {
       this.staleMergeTimer = setInterval(() => {
         this.sweepStoppedMerges();
         void this.track(() => this.shipFuseTick());
+        void this.track(() => this.workerTroubleTick());
       }, 10 * 60_000);
       this.staleMergeTimer.unref();
     }
@@ -10715,6 +11167,14 @@ export class Daemon {
     // meriti svaku sesiju posebno.
     this.branchWatchTimer = setInterval(() => void this.branchWatchTick(), 30_000);
     this.branchWatchTimer.unref();
+    // Public links past their end come down (public-link.ts).
+    const sweepLinks = (): void =>
+      void this.track(() =>
+        sweepExpired(this.pages, this.onlinePages, (l) => console.error(l)).catch((e: unknown) => console.error(`public links: the sweep failed -- ${String(e)}`)),
+      );
+    this.publicLinkTimer = setInterval(sweepLinks, 10 * 60_000);
+    this.publicLinkTimer.unref();
+    sweepLinks();
     this.stopLoginWatch = loginWatch.onChange((e) => this.onLoginEvent(e));
     void this.branchWatchTick();
     void this.track(() => this.rearmShipWatches());
@@ -10973,6 +11433,7 @@ export class Daemon {
           this.teamSkills.stop();
           this.roomObserver.stop();
           this.roomDigest.stop();
+          this.morningBrief.stop();
           this.desktopJobs.stop();
           this.presence.stop();
           this.cloudUsage.stop();
@@ -10992,6 +11453,8 @@ export class Daemon {
           this.branchWatchTimer = undefined;
           clearInterval(this.loginProbeTimer);
           this.loginProbeTimer = undefined;
+          clearInterval(this.publicLinkTimer);
+          this.publicLinkTimer = undefined;
           this.stopLoginWatch?.();
           this.stopLoginWatch = undefined;
           this.teamMcpOffer?.stop();
@@ -12295,13 +12758,13 @@ This request comes from the person's Senka session, where they asked for the res
 
   /** The install for a folder, by its lockfile (a pnpm repository has no package-lock.json, so `npm ci` fails there), killed as a tree on a 10-minute timeout. */
   private npmCi(dir: string): Promise<{ ok: boolean; output: string }> {
-    if (existsSync(join(dir, 'pnpm-lock.yaml'))) return this.npmRun(dir, ['install', '--frozen-lockfile'], 'pnpm');
-    return this.npmRun(dir, ['ci', '--no-audit', '--no-fund']);
+    if (existsSync(join(dir, 'pnpm-lock.yaml'))) return this.npmRun(dir, ['install', '--frozen-lockfile'], 'pnpm', INSTALL_MS);
+    return this.npmRun(dir, ['ci', '--no-audit', '--no-fund'], 'npm', INSTALL_MS);
   }
 
-  private npmRun(dir: string, args: readonly string[], tool: 'npm' | 'pnpm' = 'npm'): Promise<{ ok: boolean; output: string }> {
+  private npmRun(dir: string, args: readonly string[], tool: 'npm' | 'pnpm' = 'npm', timeoutMs?: number): Promise<{ ok: boolean; output: string }> {
     // cmd /d /c: npm and pnpm are .cmd on Windows.
-    return process.platform === 'win32' ? this.treeRun(dir, 'cmd', ['/d', '/c', tool, ...args]) : this.treeRun(dir, tool, args);
+    return process.platform === 'win32' ? this.treeRun(dir, 'cmd', ['/d', '/c', tool, ...args], timeoutMs) : this.treeRun(dir, tool, args, timeoutMs);
   }
 
   /** A command in a folder, its output collected, killed as a tree on the timeout. */
@@ -12607,7 +13070,7 @@ This request comes from the person's Senka session, where they asked for the res
         if (isPartialShip(job.branch, integration)) {
           if (!(await gitIsAncestor(at(job), job.tip, integration))) return null;
           return healPartialShip({
-            resolve: () => resolveConflict(this.resolverDeps(), job, 1),
+            resolve: () => resolveConflict(this.resolverDeps(job.id), job, 1),
             landInIntegration: async (branch) => {
               const queued = await this.enqueueMerge(job.sessionId, `ship it: ${job.target} + ${job.branch} → ${integration}`, job.root, branch, integration);
               return 'error' in queued ? queued : runNow(queued.id);
@@ -12677,7 +13140,7 @@ This request comes from the person's Senka session, where they asked for the res
           const held = theirs.jobs.find((q) => q.branch === branch && (q.state === 'queued' || q.state === 'claimed'));
           if (held !== undefined) return { code: 11, output: `the repository's own queue already holds ${branch} (${held.id}, ${held.status}); waiting for it` };
           if (theirs.error !== undefined && theirs.jobs.length === 0) return { code: REFUSED_MERGE, output: `could not check the repository's own queue for ${branch}: ${theirs.error}` };
-          const m = await mergeThroughOrchestrator(this.opts.mqScriptPath, job.where, branch, target, undefined, force);
+          const m = await mergeThroughOrchestrator(this.opts.mqScriptPath, job.where, branch, target, undefined, force, mergeWaitFile(job.id));
           return m.ok ? { code: 0, output: m.output } : { code: m.exitCode, output: m.output };
         }
         // Asked at landing time, like every guard: a folder can take the
@@ -12694,7 +13157,7 @@ This request comes from the person's Senka session, where they asked for the res
           return null;
         });
         const targetWins = typeof prod === 'string' && isProductionBackmerge(job.branch, job.target, prod);
-        return resolveConflict(this.resolverDeps(), job, n, signal, targetWins ? { conflict: 'target' } : undefined);
+        return resolveConflict(this.resolverDeps(job.id), job, n, signal, targetWins ? { conflict: 'target' } : undefined);
       },
       returnToSession: async (job, task) => {
         if ((await this.store.load(job.sessionId)) === null) return false;
@@ -12705,7 +13168,7 @@ This request comes from the person's Senka session, where they asked for the res
         this.flushInbox(job.sessionId);
         return true;
       },
-      fixRed: (job, n, red, signal, from) => fixRedIntegration(this.resolverDeps(), job, n, red, signal, from),
+      fixRed: (job, n, red, signal, from) => fixRedIntegration(this.resolverDeps(job.id), job, n, red, signal, from),
       adoptLanded: async (job, landed) => {
         // A running turn's files are not moved under it; its next merge resolves again.
         if (this.busy.has(job.sessionId)) return `${job.branch} not brought up to the resolution: its session was working`;
@@ -12765,7 +13228,7 @@ This request comes from the person's Senka session, where they asked for the res
   }
 
   /** The model, proof and review steps of resolving a conflict. */
-  private resolverDeps(): ResolverDeps {
+  private resolverDeps(jobId: string): ResolverDeps {
     // A strong model, the vendor's own hard rung: combining two intents is
     // judgement work, and a wrong combination costs more than the tokens.
     // The house fixer first (merge-resolver.ts resolverWorker); a vendor that
@@ -12818,8 +13281,10 @@ This request comes from the person's Senka session, where they asked for the res
         // PROOF_FULL=1: a repository whose commit proof runs only related tests
         // (Stvorio, 2026-10-06) runs its whole suite here -- a fix must be proven
         // against everything mq.ps1 will run, not only what it touched.
-        const p = await runProof({ workDir: dir, env: { CI: '1', PROOF_FULL: '1' } });
+        const p = await runProof({ workDir: dir, env: { CI: '1', PROOF_FULL: '1', PROOF_WAIT_FILE: mergeWaitFile(jobId) } });
         if (p.kind === 'pass') return { ok: true };
+        // Nothing ran: no model is sent to fix code nobody has checked.
+        if (p.kind === 'fail' && proofFoundNoRoom(p)) return { ok: false, why: `unavailable: ${/no room in this computer.*/.exec(p.output)?.[0] ?? 'no room for the checks'}`, output: p.output };
         if (p.kind === 'unavailable') return { ok: false, why: `unavailable: ${p.why}`, output: '' };
         return { ok: false, why: `exit ${p.exitCode}`, output: p.output };
       },
@@ -13046,6 +13511,37 @@ This request comes from the person's Senka session, where they asked for the res
       if (isDir) return dir;
     }
     return join(projects, forms[0] ?? slug, 'memory');
+  }
+
+  private async memoryScopes(session: string | null) {
+    const scopes = new Map<string, { id: string; dir: string; label: string }>();
+    const add = async (dir: string | undefined, label: string) => {
+      if (dir === undefined) return undefined;
+      const id = await this.memoryStore.key(dir);
+      if (!scopes.has(id)) scopes.set(id, { id, dir, label });
+      return id;
+    };
+    const fallback = this.opts.knowledge?.memoryDir;
+    const product = this.opts.copilotBridge?.names.product;
+    for (const path of await this.knownRepos()) {
+      const root = await this.rootOf(path).catch(() => null);
+      if (root !== null) await add(await this.memoryDirFor({ workDir: root }), root);
+    }
+    if (this.opts.claudeProjectsDir !== undefined) {
+      const label = product === undefined || /copilot$/i.test(product) ? product ?? 'Copilot' : product + ' Copilot';
+      await add(join(this.opts.claudeProjectsDir, copilotMemorySlug(product), 'memory'), label);
+    }
+    await add(fallback, 'Default memory');
+    const snap = session === null || !/^[a-zA-Z0-9-]{1,80}$/.test(session) ? null : await this.store.load(session);
+    let preferred: string | undefined;
+    if (snap !== null) {
+      const dir = await this.memoryDirFor(snap);
+      if (dir !== undefined) {
+        const id = await this.memoryStore.key(dir);
+        preferred = scopes.has(id) ? id : await add(dir, await this.rootOf(repoFolder(snap)) ?? repoFolder(snap));
+      }
+    }
+    return { scopes: [...scopes.values()], ...(preferred === undefined ? {} : { preferred }) };
   }
 
   /**
@@ -13744,6 +14240,8 @@ This request comes from the person's Senka session, where they asked for the res
       if (snap === null || snap.done) return;
       const facts = await this.branchFacts(snap);
       if (facts.state === undefined || facts.line === undefined) return;
+      // Also when nothing changed: the record's time is "first seen", this is "last checked".
+      this.branchChecked.set(sessionId, new Date().toISOString());
       const last = [...snap.records].reverse().find((r) => r.t === 'branch-state');
       // The text too: one repository moving while the slowest one stays is news.
       if (!(last !== undefined && last.t === 'branch-state' && last.state === facts.state && last.text === facts.line.text && last.evidence !== undefined)) {
@@ -13840,6 +14338,9 @@ This request comes from the person's Senka session, where they asked for the res
    * left to that turn's own end, where its state is measured anyway.
    */
   private async branchWatchTick(): Promise<void> {
+    // A round longer than its 30 s would otherwise run beside the next one, and the next.
+    if (this.branchWatchBusy) return;
+    this.branchWatchBusy = true;
     try {
       const active = (await this.store.list()).filter((s) => s.done !== true);
       const joined = this.branchWatcher.track(active.map((s) => s.id));
@@ -13849,7 +14350,8 @@ This request comes from the person's Senka session, where they asked for the res
         const dir = s.workingIn ?? s.workDir;
         if (dir === '' || !existsSync(dir)) continue;
         const branch = await currentBranch(dir).catch(() => null);
-        if (branch === null || branch === 'detached') continue;
+        if (branch === null) continue;
+        const head = branch === 'detached' ? await revParse(dir, 'HEAD').catch(() => null) : null;
         let t = this.branchTargets.get(dir);
         if (t === undefined) {
           const target = (await integrationBranch(dir).catch(() => null)) ?? 'development';
@@ -13857,14 +14359,23 @@ This request comes from the person's Senka session, where they asked for the res
           t = { target, production: typeof prod === 'string' && prod !== 'none' && prod !== target ? prod : null };
           this.branchTargets.set(dir, t);
         }
-        tracked.push({ id: s.id, repoDir: dir, branch, ...t });
+        tracked.push({ id: s.id, repoDir: dir, branch, ...t, ...(head === null ? {} : { head }) });
       }
       const changed = await this.branchWatcher.tick(tracked);
-      for (const id of new Set([...joined, ...changed])) {
+      // A site finishes deploying after the refs moved, and nothing in git says so: every active
+      // session is asked again, oldest check first, which also keeps the rail's "checked at" true.
+      const triedAt = (id: string) => Math.max(this.branchAttempted.get(id) ?? 0, Date.parse(this.branchChecked.get(id) ?? '') || 0);
+      // Ordered by the last ATTEMPT, so a session that cannot be measured never holds the slots.
+      const due = tracked.map((s) => s.id).filter((id) => Date.now() - triedAt(id) > BRANCH_RECHECK_MS)
+        .sort((a, b) => triedAt(a) - triedAt(b)).slice(0, BRANCH_RECHECK_PER_TICK);
+      for (const id of due) this.branchAttempted.set(id, Date.now());
+      for (const id of new Set([...joined, ...changed, ...due])) {
         if (!this.turns.has(id)) await this.reportBranchState(id);
       }
     } catch (e) {
       console.error(`branch watch: round skipped -- ${String(e)}`);
+    } finally {
+      this.branchWatchBusy = false;
     }
   }
 
@@ -14008,14 +14519,17 @@ This request comes from the person's Senka session, where they asked for the res
     const production = typeof prod === 'string' && prod !== 'none' && prod !== target ? prod : null;
     const remote = production === null ? null : await git(['remote'], where);
     const hasOrigin = remote?.code === 0 && remote.text.split(/\s+/).includes('origin');
-    let remoteVerified: boolean | null = production === null ? null : !hasOrigin;
+    // `git remote` failing is not "no remote": the local production branch may never have been pushed.
+    let remoteVerified: boolean | null = production === null || remote?.code !== 0 ? null : !hasOrigin;
     let productionRef: string | null = production;
-    if (production !== null && hasOrigin && ahead === 0) {
+    // A detached HEAD is asked about production even when the integration branch lacks it (a ship merge on main).
+    const detached = branch === 'detached';
+    if (production !== null && hasOrigin && (ahead === 0 || detached)) {
       // Once per repository, never a sign-in window (remote-fetch.ts).
       remoteVerified = await fetchProductionQuietly(git, where, production);
       productionRef = `origin/${production}`;
     }
-    const inProduction = productionRef !== null && ahead === 0 && branch !== null && branch !== 'detached' && branch !== target
+    const inProduction = productionRef !== null && (ahead === 0 || detached) && branch !== null && branch !== target
       // Not only by SHA: a selective ship cherry-picks the branch's commits onto main.
       ? await revParse(where, 'HEAD').then((head) => holdsWork(where, target, head, productionRef)).catch((e: unknown) => {
         console.error(`session ${snap.id}: whether ${branch} is in ${productionRef} not measured -- ${String(e)}`);
@@ -14052,7 +14566,7 @@ This request comes from the person's Senka session, where they asked for the res
     // production branch -- the integration branch itself where there is no
     // separate one -- and every site its files show on serve this HEAD.
     const otherRepo = runningOnOwn === null || ownRepo === null || runningOnOwn !== ownRepo;
-    const mainRoot = otherRepo && headCommit !== null && ahead === 0 && branch !== null && branch !== 'detached' && branch !== target &&
+    const mainRoot = otherRepo && headCommit !== null && (ahead === 0 || (detached && verifiedProduction === true)) && branch !== null && branch !== target &&
       (production === null || verifiedProduction === true)
       ? await repoRoot(where).catch(() => null)
       : null;
@@ -14159,12 +14673,16 @@ This request comes from the person's Senka session, where they asked for the res
       const otherProd = facts.target === null ? null : await productionBranch(r.dir, facts.target).catch(() => null);
       const prodName = typeof otherProd === 'string' && otherProd !== 'none' && otherProd !== facts.target ? otherProd : null;
       // Local production branch: what a ship of that repository moves and pushes.
-      const shipped = landed !== null && prodName !== null
-        ? await holdsWork(r.dir, facts.target ?? 'development', landed.tip, prodName).catch(() => null)
+      const head = facts.branch === 'detached' ? await revParse(r.dir, 'HEAD').catch(() => null) : null;
+      const tip = head ?? landed?.tip ?? null;
+      const shipped = tip !== null && prodName !== null
+        ? await holdsWork(r.dir, facts.target ?? 'development', tip, prodName).catch(() => null)
         : null;
       // On its production branch: live only by the rail's own measurement (sites, edge, migrations), read from its cache.
-      const truth = shipped === true && landed !== null && landed.tip !== '' ? this.productionTruth.get(landed, landed.tip) : undefined;
-      if (shipped === true && landed !== null && landed.tip !== '' && truth === undefined) this.productionTruth.refresh([{ job: landed, tip: landed.tip }]);
+      const truth = head !== null
+        ? shipped === true ? await this.productionOf((await repoRoot(r.dir).catch(() => null)) ?? r.dir, r.dir, facts.target ?? 'development', head) : undefined
+        : shipped === true && landed !== null && landed.tip !== '' ? this.productionTruth.get(landed, landed.tip) : undefined;
+      if (head === null && shipped === true && landed !== null && landed.tip !== '' && truth === undefined) this.productionTruth.refresh([{ job: landed, tip: landed.tip }]);
       const otherLive = truth === undefined || truth.kind === 'unknown' ? null : truth.kind === 'in' || truth.kind === 'none';
       const otherState = branchState({
         isRepo: facts.notRepo !== true,
@@ -14178,6 +14696,7 @@ This request comes from the person's Senka session, where they asked for the res
         remoteVerified: shipped !== null,
         lastMerge: lastJob === null ? null : { state: lastJob.state, target: lastJob.target },
         shippedLive: otherLive,
+        headCommit: head,
       });
       const untouched = jobs.length === 0 && facts.ahead === 0 && dirty === 0;
       return {
@@ -14268,9 +14787,14 @@ This request comes from the person's Senka session, where they asked for the res
     return { dirty: split.own, dirtyBefore: split.before };
   }
 
-  private async body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  private async body(req: IncomingMessage, limit = Infinity): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
+    let size = 0;
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > limit) throw new MemoryError(413, 'The memory request is too large.');
+      chunks.push(c as Buffer);
+    }
     const raw = Buffer.concat(chunks).toString('utf8');
     if (raw === '') return {};
     try {
@@ -14655,9 +15179,27 @@ This request comes from the person's Senka session, where they asked for the res
     // owner, and the lookup would only add process spawns to every first
     // request -- measured, enough to reorder two near-simultaneous turns.
     const asksWho = (this.opts.token ?? '') !== '' || this.people.length > 0;
-    const remote = asksWho && (isApi || path.startsWith('/p/')) ? await effectiveRemote(connSocket(req)) : (connSocket(req).remoteAddress ?? '');
+    const socket = connSocket(req);
+    const protocol = 'encrypted' in socket && socket.encrypted === true ? 'https:' : 'http:';
+    const remote = asksWho && (isApi || path.startsWith('/p/')) ? await effectiveRemote(socket) : (socket.remoteAddress ?? '');
     const auth = { token: this.opts.token ?? '', people: this.people };
     const headers = req.headers as Record<string, string | string[] | undefined>;
+    if (isMemoryRoute(path)) {
+      res.setHeader('Cache-Control', 'no-store');
+      const result = await this.memoryRoutes.handle({
+        url, method: req.method ?? 'GET', auth, headers: req.headers, protocol,
+        isLocal: async () => isLoopback(remote) || isThisMachine(remote, await this.statusReachable()),
+        scopes: (id) => this.memoryScopes(id),
+        body: async () => {
+          try { return await this.body(req, 7 * 1024 * 1024); }
+          catch (e) {
+            if (e instanceof BadRequestBody) throw new MemoryError(400, e.message);
+            throw e;
+          }
+        },
+      });
+      return this.json(res, result.status, result.body);
+    }
     const action = isApi ? ownerAction(req.method ?? 'GET', url, asksWho) : null;
     const granted = action === null ? undefined : this.ownerGrants.who(headers, action, auth);
     const verdict = granted !== undefined ? ({ ok: true, who: granted } as const)
@@ -14769,7 +15311,45 @@ This request comes from the person's Senka session, where they asked for the res
       return;
     }
     if (await pageRoute(req, res, path, url, { store: this.pages, viewer: pageAuth, written: (id) => void this.track(() => this.sendPromptPage(id)) })) return;
-    if (isApi && (await pagesApiRoute(req, res, path, isOwner(actor, this.people), { store: this.pages, online: this.onlinePages }))) return;
+    // Public conversation links (public-link.ts): they publish what is the owner's.
+    if (PUBLIC_LINK_PATH.test(path)) {
+      if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: 'only the owner of this Senka shares its conversations' });
+      const r = await publicLinkRoute(req.method ?? 'GET', path, () => this.body(req), { pages: this.pages, online: this.onlinePages, sessions: this.store });
+      return this.json(res, r.status, r.body);
+    }
+    if (path.startsWith('/api/pages/') && (await pageModelRoute(req, res, path, {
+      store: this.pages,
+      visits: this.pageModelVisits,
+      online: this.onlinePages,
+      actor,
+      owner: isOwner(actor, this.people),
+      account: async () => {
+        if (!isOwner(actor, this.people) || !this.cloud.isMember) return null;
+        const modelRemote = asksWho ? remote : await effectiveRemote(connSocket(req));
+        if (!isThisMachine(modelRemote, await this.statusReachable())) return null;
+        await this.cloud.loadTeamHub();
+        const target = this.cloud.hubTarget();
+        const { userId, teamId } = this.cloud.status();
+        return target !== null && typeof userId === 'string' && typeof teamId === 'string' ? { id: `${userId}:${teamId}`, target } : null;
+      },
+    }))) return;
+    if (isApi && (await pagesApiRoute(req, res, path, isOwner(actor, this.people), {
+      store: this.pages,
+      online: this.onlinePages,
+      actor,
+      // A marked-part edit reaches the publishing session as an ordinary
+      // message (the same send the panel's own /send uses): a running turn
+      // queues it in the inbox, and a session that is gone is reported, never
+      // replaced by a new one.
+      deliver: async (sessionId, text) => {
+        if ((await this.store.load(sessionId).catch(() => null)) === null) return false;
+        void this.send(sessionId, text, undefined, 'owner').catch((e: unknown) => {
+          console.error(`page edit: the message to ${sessionId.slice(0, 8)} did not start a turn: ${String(e)}`);
+          this.broadcast(sessionId, { type: 'error', detail: `the page edit message did not start a turn: ${String(e)} -- send it again` });
+        });
+        return true;
+      },
+    }))) return;
 
     /**
      * What one worker changed, per file.
@@ -14860,11 +15440,18 @@ This request comes from the person's Senka session, where they asked for the res
         people: this.people,
         isBusy: (id) => this.busy.has(id),
         fireNow: (s) => {
-          void this.track(() => this.fireSchedule(s).catch((e: unknown) => console.error(`schedule "${s.name}" (${s.id}): ${String(e)}`)));
+          void this.track(() => this.fireSchedule(s, { test: true }).catch((e: unknown) => console.error(`schedule "${s.name}" (${s.id}): ${String(e)}`)));
         },
         body: (r) => this.body(r),
         json: (r, s, v) => this.json(r, s, v),
         cloudSchedules: cloudScheduleApi(this.cloud),
+        prepareRoutine: (value, rawParams) => this.prepareRoutine(value, rawParams),
+        routineBlock: (s) => this.routineBlock(s),
+        currentPin: async (s) => {
+          if (s.skill === undefined) return { ok: false, error: 'not a routine' };
+          const st = await this.routineState({ skill: s.skill, repo: s.repo, ...(s.playbookId !== undefined ? { playbookId: s.playbookId } : {}) });
+          return st.ok ? { ok: true, pin: st.pin } : st;
+        },
       })
     ) {
       return;
@@ -14983,6 +15570,17 @@ This request comes from the person's Senka session, where they asked for the res
       await this.roomObserver.flush();
       const outcome = await this.roomDigest.tick(true);
       const ok = outcome.kind === 'opened';
+      return this.json(res, ok ? 200 : 409, { ok, outcome });
+    }
+
+    // The morning brief: its state, and "send it now".
+    if (path === '/api/morning' && req.method === 'GET') {
+      return this.json(res, 200, { ok: true, brief: this.morningBrief.status() });
+    }
+    if (path === '/api/morning' && req.method === 'POST') {
+      if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: 'only the owner of this machine opens the morning brief' });
+      const outcome = await this.morningBrief.tick(true);
+      const ok = outcome.kind === 'sent';
       return this.json(res, ok ? 200 : 409, { ok, outcome });
     }
 
@@ -15269,6 +15867,34 @@ This request comes from the person's Senka session, where they asked for the res
       return this.json(res, 200, { ok: true, ...(await this.teamMcpView()) });
     }
 
+    // Settings -> Apps: the one-click connectors (Gmail, Drive, Calendar, Notion). Owner only.
+    // The provider's redirect does not come here: connectors.ts listens for it itself.
+    if (path === '/api/connectors' && req.method === 'GET') {
+      if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: 'only the owner of this machine can see connected apps' });
+      if (this.opts.connectors === undefined) return this.json(res, 409, { ok: false, error: 'connectors are not configured' });
+      return this.json(res, 200, { ok: true, ...(await this.opts.connectors.list()) });
+    }
+    if ((path.startsWith('/api/connectors/') && (path.endsWith('/connect') || path.endsWith('/disconnect'))) && req.method === 'POST') {
+      if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: 'only the owner of this machine can connect or disconnect an app' });
+      if (this.opts.connectors === undefined) return this.json(res, 409, { ok: false, error: 'connectors are not configured' });
+      const id = path.slice('/api/connectors/'.length, path.endsWith('/disconnect') ? -'/disconnect'.length : -'/connect'.length);
+      if (path.endsWith('/disconnect')) {
+        const r = await this.opts.connectors.disconnect(id);
+        if (!r.ok) return this.json(res, 400, { ok: false, error: r.error });
+        return this.json(res, 200, r);
+      }
+      const r = await this.opts.connectors.connect(id);
+      if (!r.ok) return this.json(res, 400, { ok: false, error: r.error });
+      if (!r.alreadyConnected && r.url !== '') {
+        try {
+          await openBrowser(r.url);
+        } catch (e) {
+          return this.json(res, 500, { ok: false, error: `could not open a browser on this computer: ${e instanceof Error ? e.message : String(e)}` });
+        }
+      }
+      return this.json(res, 200, { ok: true, alreadyConnected: r.alreadyConnected });
+    }
+
     // The rail's Copilot section changes the app's session list through the bridge (owner only):
     // "+" (open), back from history (restore), a site-only session opened here (attach), and
     // the events/folders/storyboards "+" offers (places). The app decides; Senka binds a session.
@@ -15360,12 +15986,48 @@ This request comes from the person's Senka session, where they asked for the res
       return this.json(res, 200, { ref, sessions, ...(branchError === undefined ? {} : { branchError }) });
     }
 
-    if (path === '/api/status') {
+    // A word in what was said (session-search.ts). Anyone who reads the rail
+    // may ask, over the rail's own rows; the repository filter is the rail's
+    // (filterSessions in web/app.js), applied to these hits there.
+    if (path === '/api/sessions/search' && req.method === 'GET') {
+      const terms = parseQuery(url.searchParams.get('q') ?? '');
+      if (terms === null) return this.json(res, 400, { error: 'give 2 to 200 characters to search for' });
+      const started = Date.now();
+      // The rail's own rows, from the same snapshot /api/status serves: exactly the sessions the list shows.
       this.statusSnapshot ??= this.createStatusSnapshot();
-      const slow = await this.statusSnapshot.read();
+      const rows = this.railVisible((await this.statusSnapshot.read()).sessions);
+      // One unreadable log costs its own hits, never the search: it is logged and skipped.
+      const each = await mapLimited(rows, 8, async (row) => {
+        const records = await this.store.conversation(row.id).catch((e: unknown) => {
+          console.error(`search: session ${row.id} unreadable -- ${String(e)}`);
+          return null;
+        });
+        return records === null ? null : searchRecords(row.id, records, terms);
+      });
+      const found = each.filter((hit): hit is SessionHits => hit !== null);
+      found.sort((a, b) => b.newest.localeCompare(a.newest));
+      // shortcut: the rail's repo filter runs on the client, so the cap is wide; narrow it server-side if it is ever hit.
+      const cap = 200;
+      return this.json(res, 200, { word: url.searchParams.get('q'), sessions: found.slice(0, cap), scanned: rows.length, ms: Date.now() - started, truncated: found.length > cap });
+    }
+
+    const mainSenka = path === '/api/main-senka';
+    if (path === '/api/status' || mainSenka) {
       const owner = isOwner(actor, this.people);
+      if (mainSenka) {
+        res.setHeader('Cache-Control', 'no-store');
+        if (!owner) return this.json(res, 403, { error: 'only the owner can open Main Senka' });
+        if (req.method !== 'GET' && req.method !== 'POST') return this.json(res, 405, { error: 'GET or POST' });
+        if (req.method === 'POST' && req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+          return this.json(res, 415, { error: 'use application/json to ask Main Senka' });
+        }
+      }
+      this.statusSnapshot ??= this.createStatusSnapshot();
+      const [slow, mainRows] = await Promise.all([
+        this.statusSnapshot.read(),
+        mainSenka ? this.store.list(true) : undefined,
+      ]);
       const held = new Set([...this.proposals.values()].map((h) => h.sessionId));
-      const copilotPlaces = await this.loadCopilotPlaces();
       // A merge handed in from a shell in a session's own worktree is that
       // session's, for the rail (session-merge.ts attributeShellMerges):
       // without it the rail kept an old "✓ in main" while the session's
@@ -15383,6 +16045,60 @@ This request comes from the person's Senka session, where they asked for the res
       // not show costs git nothing.
       const describing = sessionMergeRows(mergeRows, superseded);
       this.mergeTruth.refresh([...describing.values()]);
+      const statusFor = (row: {
+        id: string;
+        lastOutcome?: SessionListing['lastOutcome'];
+        pendingApproval?: SessionListing['pendingApproval'];
+        done?: SessionListing['done'];
+      }) => {
+        const last = row.lastOutcome ?? null;
+        let st = sessionState({ running: this.busy.has(row.id), heldProposal: held.has(row.id), last });
+        const mrow = describing.get(row.id);
+        const truth = mrow === undefined ? undefined : this.mergeTruth.get(mrow);
+        // A stopped merge only waits while the describing job still backs it.
+        if (st.why === 'merge' && !stillStopped(mrow, truth)) st = { state: 'done' };
+        else if (st.state === 'done' && stillStopped(mrow, truth)) st = { state: 'attention', why: 'merge' };
+        const prompt = st.state === 'running' || row.done === true ? undefined : pendingPromptOf(st, last, row.pendingApproval);
+        return { st, mrow, truth, prompt };
+      };
+      if (mainRows !== undefined) {
+        const byId = new Map(mainRows.map((row) => [row.id, row] as const));
+        const isOthers = this.othersSession();
+        const shown = await Promise.all(mainRows.map((row) => isOwnersSession(row, (id) => byId.get(id), isOthers)));
+        const mine = mainRows.filter((row, i) => shown[i] === true && !this.removedSessions.has(row.id));
+        const allowed = new Set(mine.map((row) => row.id));
+        const overview = mainSenkaOverview(mine.map((row) => {
+          const { st, prompt } = statusFor(row);
+          return {
+            id: row.id, title: redactKnown(resolveTitleFrom(row.title, row.firstMessage).title), state: st.state,
+            ...(row.parent !== undefined && allowed.has(row.parent) ? { parent: row.parent } : {}),
+            ...(prompt === undefined ? {} : { question: redactKnown(prompt.summary) }),
+            ...(st.state === 'done' && row.lastOutcome?.at !== undefined ? { finishedAt: row.lastOutcome.at } : {}),
+          };
+        }));
+        if (req.method === 'GET') return this.json(res, 200, overview);
+
+        const b = await this.body(req);
+        const question = typeof b['text'] === 'string' ? b['text'].trim() : '';
+        if (question === '' || question.length > 1000) return this.json(res, 400, { error: 'enter a question of at most 1000 characters' });
+        if (this.mainSenkaAnswering) return this.json(res, 409, { error: 'Main Senka is already answering' });
+        const provider = this.router.eligible([])[0];
+        if (provider === undefined) return this.json(res, 503, { error: 'no model is available for Main Senka right now' });
+        this.mainSenkaAnswering = true;
+        try {
+          const cfg = this.registry.effective().providers.find((p) => p.id === provider.id);
+          const t = cfg === undefined ? null : tuningFor(cfg, 'light');
+          const worker = (t === null ? undefined : provider.at?.({ model: t.model, effort: 'low' })) ?? provider;
+          const lang = replyLanguageInstruction(await this.replyLangOf(actor));
+          const result = await answerMainSenka(worker, redactKnown(question), overview, lang, AbortSignal.timeout(45_000), (turn) => {
+            if (turn.usage) this.ledger.add('main-senka', priceOf(turn.model ?? t?.model ?? worker.id, turn.usage, worker.id));
+          });
+          return this.json(res, 200, { ...result, answer: redactKnown(result.answer), at: overview.at });
+        } finally {
+          this.mainSenkaAnswering = false;
+        }
+      }
+      const copilotPlaces = await this.loadCopilotPlaces();
       // Where each session's work IS, for the rail: the job that describes it,
       // else its newest landing even if taken off the Merge queue list
       // (session-merge.ts sessionLandedRows). Owner, 2026-10-12: the rail went
@@ -15407,7 +16123,7 @@ This request comes from the person's Senka session, where they asked for the res
       // microphone vanish with its reason in a log file nobody opens.
       const voiceWhy = voiceUnavailableWhy();
       const speakWhy = speakUnavailableWhy();
-      const liveRows = slow.sessions.filter((row) => !this.removedSessions.has(row.id));
+      const liveRows = this.railVisible(slow.sessions);
       // The rail read is what refills the child -> parent map after a restart.
       for (const r of liveRows) if (r.parent !== undefined) this.parentOf.set(r.id, r.parent);
       const hasCopies = new Set(liveRows.flatMap((r) => r.copiedFrom === undefined ? [] : [r.copiedFrom]));
@@ -15418,6 +16134,7 @@ This request comes from the person's Senka session, where they asked for the res
       return this.json(res, 200, {
         ...this.providerStatus(),
         cloudNeedsSignIn: owner && this.cloud.needsSignIn,
+        mainSenka: owner,
         // ~/.claude/bin/mq.ps1 hands a `-Target main` (ship it) to this queue only
         // when this is true: an older daemon would have ignored the target.
         mergeFolderTargets: true,
@@ -15515,6 +16232,8 @@ This request comes from the person's Senka session, where they asked for the res
         running: [...this.busy],
         // Background processes (bg_start): counted so an idle check sees them.
         background: this.bg.summary(),
+        // The owner's daily morning brief (morning-brief.ts).
+        morningBrief: this.morningBrief.status(),
         // Sessions running a turn with the desktop switch on, whichever one is
         // on screen: the ones Ctrl+Shift+X would stop. (Idle sessions with
         // the switch on are not listed -- nothing there can click.)
@@ -15607,38 +16326,23 @@ This request comes from the person's Senka session, where they asked for the res
         // the poll down with it: the client renders a failed /api/status as
         // "daemon unreachable", so a single bad byte would empty the rail and
         // send someone to restart a daemon that is working perfectly.
-        sessions: liveRows.map(({ lastOutcome, pendingApproval, github, ...row }) => {
-          let st = sessionState({ running: this.busy.has(row.id), heldProposal: held.has(row.id), last: lastOutcome ?? null });
-          // The merge that describes this session NOW (session-merge.ts): not a
-          // dismissed or replaced job, and read with git's answer. A stored
-          // "merge-failed" ending that none of that still backs is history,
-          // not "needs you" (measured 2026-10-12 on the Copilot session).
-          const mrow = describing.get(row.id);
-          const truth = mrow === undefined ? undefined : this.mergeTruth.get(mrow);
-          if (st.why === 'merge' && !stillStopped(mrow, truth)) st = { state: 'done' };
-          // And the other way: finished work whose describing merge is still
-          // stopped waits on the owner. A merge handed in from a shell in the
-          // session's own worktree (attributeShellMerges) writes no
-          // merge-failed outcome on the session, so its log alone read "done"
-          // while the merge sat at "needs you" (verification, 2026-10-15).
-          else if (st.state === 'done' && stillStopped(mrow, truth)) st = { state: 'attention', why: 'merge' };
+        sessions: liveRows.map((row) => {
+          const { st, mrow, truth, prompt } = statusFor(row);
+          const { lastOutcome, pendingApproval: _approval, github, ...publicRow } = row;
           // The rail's mark: that job, else the session's newest landing.
           const lrow = mrow ?? landedRows.get(row.id);
           const mj = lrow === undefined ? undefined : sessionMergeView(lrow, truth, this.productionTruth.get(lrow, landedTip(lrow, truth)));
           const spent = this.ledger.forSession(row.id);
           const tree = trees.get(row.id);
-          // Stopped and waiting on the owner, in one word (session-state.ts
-          // StopKind). A turn never heard from in this daemon's life is not
-          // called quiet: there is nothing to measure its silence from.
+          // A turn this daemon has never heard from cannot be quiet.
           const quietMs = st.state === 'running' ? Date.now() - (this.lastBeat.get(row.id) ?? Date.now()) : 0;
           const stop = quietMs >= QUIET_MS ? 'quiet' : stopKind(st, lastOutcome ?? null);
-          // Only rows that wait carry the question text, so the poll stays small.
-          const prompt = st.state === 'running' || row.done === true ? undefined : pendingPromptOf(st, lastOutcome ?? null, pendingApproval);
           // `tokens` is what the rail shows (owner, 2026-10-01); `usd` stays on
           // the wire for a later dollar view. A main task also carries its whole
           // tree's tokens and how many sub-sessions it has (subsessions.ts).
           const deletes = hasCopies.has(row.id) || (hasCopies.size > 0 && (tree?.children ?? 0) > 0) ? deleteSet(liveRows, row.id) : undefined;
-          return { ...row, usd: spent.usd, tokens: spent.input + spent.output, state: st.state,
+          return { ...publicRow, usd: spent.usd, tokens: spent.input + spent.output, state: st.state,
+            ...(row.delivery === undefined ? {} : { delivery: deliveryChecked(row.delivery, this.branchChecked.get(row.id), Date.now()) }),
             ...(owner && github !== undefined ? { github } : {}),
             ...(tree === undefined ? {} : { treeTokens: tree.tokens, children: tree.children }),
             ...(deletes?.copies ? { deletes: { below: deletes.below.length, copies: deletes.copies } } : {}),
@@ -15669,6 +16373,8 @@ This request comes from the person's Senka session, where they asked for the res
         speakLimiter: this.speakLimiter,
         liveLimiter: this.liveLimiter,
         isOwner: isOwner(actor, this.people),
+        meetings: this.meetings,
+        downloadsFor: (id, title) => downloadsDir(downloadsRoot(this.opts.stateRoot), { id, title }),
         body: (r) => this.body(r),
         isBadBody: (e) => e instanceof BadRequestBody,
         json: (r, s, v) => this.json(r, s, v),
@@ -16107,6 +16813,14 @@ This request comes from the person's Senka session, where they asked for the res
         return this.json(res, 500, { ok: false, error: `list setup not stored: ${(e as Error).message}` });
       }
     }
+    /** The owner's Chrome attach: { chrome: { endpoint, allow[] } } turns it on, { chrome: null } off. Owner only. */
+    if (path === '/api/me/chrome' && req.method === 'POST') {
+      if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: 'only the owner attaches his own Chrome' });
+      const c = chromeSettings(((await this.body(req)) as Record<string, unknown>)['chrome']);
+      if (typeof c === 'string') return this.json(res, 400, { ok: false, error: c });
+      this.chromeAttach.clear();
+      return this.json(res, 200, { ok: true, chrome: (await this.personal.setChrome(c)).chrome ?? null });
+    }
     /** Add (or rename) with { url, label }; remove with { remove: id }. */
     if (path === '/api/me/bookmarks' && req.method === 'POST') {
       const b = await this.body(req);
@@ -16200,7 +16914,7 @@ This request comes from the person's Senka session, where they asked for the res
       const copyId = await this.store.create(
         `${snap.title} — druga ideja`,
         snap.workDir, snap.scope, snap.reviewWrites === true, snap.autoApprove === true, snap.proveBeforeDone === true,
-        undefined, undefined, undefined, parent, true,
+        undefined, undefined, undefined, parent, true, snap.localOwner,
       );
       if (parent !== undefined) this.parentOf.set(copyId, parent);
       for (const r of carried) await this.store.append(copyId, r);
@@ -16742,6 +17456,7 @@ This request comes from the person's Senka session, where they asked for the res
     }
 
     if (path === '/api/session' && req.method === 'POST') {
+      const localOwner = isOwner(actor, this.people);
       const b = await this.body(req);
 
       /**
@@ -16829,15 +17544,7 @@ This request comes from the person's Senka session, where they asked for the res
           params = filled.values;
         }
 
-        playbookPin = {
-          id: resolved.id,
-          path: resolved.path,
-          brief: renderBrief(resolved.brief, params),
-          skills: resolved.skills,
-          memories: resolved.memories,
-          ...(params !== undefined ? { params } : {}),
-          ...(resolved.result !== undefined ? { result: resolved.result } : {}),
-        };
+        playbookPin = playbookSessionPin(resolved, params);
 
         // A Playbook click sends no title and no seed message: name the
         // session after the Playbook's own path, so the rail shows a row
@@ -16868,6 +17575,7 @@ This request comes from the person's Senka session, where they asked for the res
         const existing = (await this.store.list()).find(
           (s) =>
             s.playbookId === playbookPin.id &&
+            s.localOwner === localOwner &&
             s.firstMessage === undefined &&
             // Another project in the form is another job.
             JSON.stringify(s.playbookParams ?? {}) === JSON.stringify(playbookPin.params ?? {}) &&
@@ -16927,6 +17635,8 @@ This request comes from the person's Senka session, where they asked for the res
         undefined,
         contract,
         parent,
+        undefined,
+        localOwner,
       );
       if (parent !== undefined) this.parentOf.set(id, parent);
 
@@ -17011,6 +17721,10 @@ This request comes from the person's Senka session, where they asked for the res
       });
     }
 
+    if (path === '/api/project-knowledge') {
+      return projectKnowledgeRoute(req, res, url, this.opts.stateRoot, isOwner(actor, this.people), (response, status, value) => this.json(response, status, value));
+    }
+
     // Playbooks: fixed contexts for repeated kinds of work (playbook-routes.ts).
     if (
       await playbookRoute(path, req, res, {
@@ -17030,8 +17744,16 @@ This request comes from the person's Senka session, where they asked for the res
       if (id === undefined) return this.json(res, 400, { error: 'missing session id' });
 
       if (action === undefined && req.method === 'GET') {
+        const fromMainSenka = url.searchParams.get('from') === 'main-senka';
+        if (fromMainSenka && !isOwner(actor, this.people)) return this.json(res, 404, { error: 'no such session' });
         const snap = await this.store.load(id);
-        if (snap === null) return this.json(res, 404, { error: 'no such session' });
+        const parentFacts = async (pid: string) => {
+          const p = await this.store.load(pid);
+          return p === null ? undefined : ownershipFacts(p);
+        };
+        if (snap === null || (fromMainSenka && (this.removedSessions.has(id) || !(await isOwnersSession(ownershipFacts(snap), parentFacts, this.othersSession()))))) {
+          return this.json(res, 404, { error: 'no such session' });
+        }
 
         // The session's page, caught up with the records when it is behind
         // them (refreshSessionDoc): the panel looks the page up a moment
@@ -17100,11 +17822,14 @@ This request comes from the person's Senka session, where they asked for the res
         const b = await this.body(req);
         const text = typeof b['text'] === 'string' ? b['text'].trim() : '';
         if (text === '') return this.json(res, 400, { ok: false, error: 'empty question' });
-        if (!(this.busy.has(id) && this.turns.has(id))) return this.json(res, 409, { ok: false, notRunning: true, error: 'nothing is running in this session -- send it as an ordinary message' });
+        // Chat (web/app.js sendFromComposer) is answered whatever runs here, a fan-out or an earlier Chat answer too.
+        const chat = b['chat'] === true;
+        if (!chat && !(this.busy.has(id) && this.turns.has(id))) return this.json(res, 409, { ok: false, notRunning: true, error: 'nothing is running in this session -- send it as an ordinary message' });
         if (this.asides.has(id)) return this.json(res, 409, { ok: false, error: 'the previous side question is still being answered' });
         const prefer = typeof b['prefer'] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(b['prefer']) ? b['prefer'] : undefined;
+        const want = chat ? composerPick(b) : prefer !== undefined ? { provider: prefer } : undefined;
         try {
-          return this.json(res, 200, { ok: true, ...(await this.askAside(id, text, prefer)) });
+          return this.json(res, 200, { ok: true, ...(await this.askAside(id, text, want, chat ? (actor !== undefined ? { by: actor } : {}) : undefined)) });
         } catch (e) {
           return this.json(res, 502, { ok: false, error: e instanceof Error ? e.message : String(e) });
         }
@@ -17496,11 +18221,7 @@ This request comes from the person's Senka session, where they asked for the res
           const lightMode = b['mode'];
           const text = typeof b['text'] === 'string' ? b['text'] : '';
           if (text.trim() === '' && lightMode !== 'review' && lightMode !== 'verify') return this.json(res, 400, { error: 'empty message' });
-          const name = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-          const prefer = typeof b['prefer'] === 'string' && VENDOR_ORDER.includes(b['prefer']) ? b['prefer'] : undefined;
-          const model = prefer !== undefined && typeof b['preferModel'] === 'string' && name.test(b['preferModel']) ? b['preferModel'] : undefined;
-          const effort = model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(b['preferEffort']) ? (b['preferEffort'] as string) : undefined;
-          const want: ModelPick | undefined = prefer === undefined ? undefined : { provider: prefer, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
+          const want = composerPick(b);
           const snap = await this.store.load(id).catch(() => null);
           if (snap === null) return this.json(res, 404, { error: 'no such session' });
           if (this.busy.has(id)) return this.json(res, 409, { error: 'this session is already running a turn' });
@@ -17550,6 +18271,12 @@ This request comes from the person's Senka session, where they asked for the res
         return this.json(res, 200, this.stop(id));
       }
 
+      // senka_handoff: one fixed sequence of child sessions, never merged by the daemon.
+      if (action === 'handoff' && req.method === 'POST') {
+        const r = await this.startHandoff(id, await this.body(req), actor);
+        return this.json(res, r.ok ? 200 : 409, r.ok ? { ok: true, children: r.children } : { ok: false, error: r.why });
+      }
+
       // senka_subtasks: a subtask splits its own work further (same limits as the menu's Subtasks).
       if (action === 'split' && req.method === 'POST') {
         const b = await this.body(req);
@@ -17587,6 +18314,13 @@ This request comes from the person's Senka session, where they asked for the res
         }
         if (url.searchParams.has('ifIdle') && [id, ...below].some((x) => this.busy.has(x))) {
           return this.json(res, 409, { ok: false, error: 'this session is running a turn' });
+        }
+
+        // A public link goes before its conversation does; one that cannot be taken down keeps both.
+        try {
+          await turnOffSessions(this.pages, this.onlinePages, [id, ...below]);
+        } catch (e) {
+          return this.json(res, 502, { ok: false, error: `not deleted: its public link could not be turned off -- ${(e as Error).message}` });
         }
 
         // Nothing waiting under it may start while it goes, and none of it is
@@ -17715,6 +18449,8 @@ This request comes from the person's Senka session, where they asked for the res
       // Live voice (voice.js imports voice-live.js; voice-live.js loads the
       // worklet by URL through audioWorklet.addModule).
       '/voice-live.js': { file: 'voice-live.js', type: 'text/javascript; charset=utf-8' },
+      // Meeting recording (index.html imports it beside voice.js).
+      '/meeting.js': { file: 'meeting.js', type: 'text/javascript; charset=utf-8' },
       '/live-mic-worklet.js': { file: 'live-mic-worklet.js', type: 'text/javascript; charset=utf-8' },
       // Wake word (voice.js imports wake.js; wake.js starts wake-worker.js as a module worker).
       '/wake.js': { file: 'wake.js', type: 'text/javascript; charset=utf-8' },
@@ -17899,6 +18635,12 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   // research reads it from here, and the redactor knows every sealed value.
   useSealedKeys(mcpEnv);
   useKnownSecrets(Object.values(mcpEnv));
+  // And the one-click connectors' client ids, secrets and refresh tokens (src/connectors.ts).
+  const connectorsConfigPath = join(HERE, '..', 'config', 'connectors.json');
+  const connectorCatalog = await readCatalog(connectorsConfigPath);
+  if (!connectorCatalog.ok) console.error(`connectors: ${connectorCatalog.error}`);
+  const connectorEnv = sealNames(connectorCatalog.ok ? connectorSecretNames(connectorCatalog.catalog) : []);
+  useKnownSecrets(Object.values(connectorEnv));
   // Same for the Stvorio Copilot bridge's key.
   const bridgeConfigPath = join(HERE, '..', 'config', 'copilot-bridge.json');
   const bridgeEnv = await sealReferencedVars(bridgeConfigPath);
@@ -17922,6 +18664,22 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   // The chat column of the Senka window. A broken file is said; the window then has no chat button.
   const chat = loadChatConfig(join(HERE, '..', 'config', 'chat.json'));
   if (chat.problem !== null) console.error(`chat: ${chat.problem} -- the window shows no chat`);
+
+  // One hub serves both the /api/connectors routes and the roster's discovery.
+  let mcpRoster: McpRoster | undefined;
+  const connectors = env('MCP_ROSTER') !== '0'
+    ? new ConnectorHub({
+        catalogPath: connectorsConfigPath,
+        statePath: join(stateRoot, 'connectors.json'),
+        vaultScript: join(HERE, '..', 'scripts', 'connector-vault.ps1'),
+        env: () => connectorEnv,
+        log: (line) => console.error(`connectors: ${line}`),
+        onSecret: (value) => useKnownSecrets([value]),
+        onChange: () => void mcpRoster?.rediscover(),
+      })
+    : undefined;
+  // Every server Claude Code knows (src/mcp-roster.ts); SENKA_MCP_ROSTER=0 goes back to the two files above.
+  if (connectors !== undefined) mcpRoster = startRoster(home, mcpOwnConfigPath, mcpEnv, join(stateRoot, 'mcp-stopped.json'), lookupKey, connectorsConfigPath, () => connectors.activeEntries());
 
   const daemon = new Daemon({
     port: Number(env('PORT') ?? 7777),
@@ -17960,8 +18718,8 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     // there only as ${VAR}; run-daemon.ps1 puts the values in by reference.
     mcpOwnConfigPath,
     mcpEnv,
-    // Every server Claude Code knows (src/mcp-roster.ts); SENKA_MCP_ROSTER=0 goes back to the two files above.
-    ...(env('MCP_ROSTER') !== '0' ? { mcpRoster: startRoster(home, mcpOwnConfigPath, mcpEnv, join(stateRoot, 'mcp-stopped.json'), lookupKey) } : {}),
+    ...(mcpRoster !== undefined ? { mcpRoster } : {}),
+    ...(connectors !== undefined ? { connectors } : {}),
     ...('config' in bridge ? { copilotBridge: bridge.config } : {}),
     // A key not set yet is a step Settings offers (copilotSetup), not a startup fault.
     ...('problem' in bridge && bridge.setup === undefined ? { copilotBridgeProblem: bridge.problem } : {}),

@@ -99,6 +99,9 @@ export function buildOffer(reg: McpRegistry | null, shared: ReadonlySet<string>)
   if (reg === null) return [];
   const by = new Map<string, TeamTool[]>();
   for (const t of reg.tools) {
+    // One-click connectors are the owner's private accounts by construction and
+    // are never shared, whatever a tick says (they are not even tickable).
+    if (t.connector === true) continue;
     if (!shared.has(t.server)) continue;
     const list = by.get(t.server) ?? [];
     list.push({ name: t.bareName, description: t.description, inputSchema: t.parameters, ...(t.sessionArg === true ? { sessionArg: true } : {}) });

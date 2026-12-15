@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { MergeJobStore, MergeQueue, readRed, REFUSED, repairsSaid, landedJournalEntry, overdueShips, reactToMergeJob, repeatedStop, SHIP_FUSE_MS, TERMINAL, type MergeDeps, type MergeJob, type RedIntegration, type Resolution } from './merge-jobs.ts';
+import { MergeJobStore, MergeQueue, NO_ROOM_STOP, readRed, REFUSED, repairsSaid, landedJournalEntry, overdueShips, reactToMergeJob, repeatedStop, SHIP_FUSE_MS, TERMINAL, type MergeDeps, type MergeJob, type RedIntegration, type Resolution } from './merge-jobs.ts';
 
 interface Script {
   tips?: string[];
@@ -780,6 +780,8 @@ test('readRed: reads mq\'s DETAIL line, so red code, a cached verdict, a hiccup 
   assert.deepEqual(readRed(MQ_CACHED).files, ['src/a.test.ts']);
   assert.equal(readRed(MQ_TRANSIENT).kind, 'transient');
   assert.equal(readRed(MQ_PROVISION).kind, 'infra');
+  const noRoom = readRed(MQ_TRANSIENT.replace(/\(transient[^)]*\)/, '(no room)'));
+  assert.equal(noRoom.kind, 'no-room', 'no place in the line is not a red and not a hiccup to repeat');
   assert.equal(readRed(MQ_BUILD_AV).kind, 'transient', 'an access violation is the machine (mq says so itself)');
   const build = readRed(MQ_BUILD);
   assert.equal(build.kind, 'code');
@@ -1112,6 +1114,7 @@ test('a merge job rings the phone only when it lands; a repeated stop opens its 
     const fixes: string[] = [];
     reactToMergeJob(jobs, job, { fresh: o.fresh ?? true, permanentFixes: o.permanentFixes ?? true, seen: o.seen ?? new Set() }, {
       ringLanded: (j) => rang.push(j.id),
+      ringNoRoom: (j) => rang.push(`room:${j.id}`),
       openFix: (j, twin) => fixes.push(`${j.id}<-${twin.id}`),
     });
     return { rang, fixes };
@@ -1119,6 +1122,8 @@ test('a merge job rings the phone only when it lands; a repeated stop opens its 
   assert.deepEqual(run([a], a).rang, [], 'failed never rings: Senka retries it');
   assert.deepEqual(run([b], b).rang, [], 'needs-owner never rings either: the two-hour fuse speaks');
   assert.deepEqual(run([landed], landed).rang, ['l'], 'done rings');
+  const full = (id: string, sessionId: string) => ({ ...base, id, sessionId, branch: 'wip/x', state: 'failed' as const, reason: `${NO_ROOM_STOP}, so nothing was checked` });
+  assert.deepEqual(run([full('r1', 's4'), full('r2', 's5')], full('r2', 's5')), { rang: ['room:r2'], fixes: [] }, 'no room for the checks rings, and is never a fault to fix in code');
   assert.deepEqual(run([a, b], b).fixes, ['b<-a'], 'the same stop in two sessions opens the fix, no click');
   assert.deepEqual(run([a, b], b, { permanentFixes: false }).fixes, [], 'a daemon not told to opens nothing');
   assert.deepEqual(run([a, b], b, { fresh: false }), { rang: [], fixes: [] }, 'a restart re-reading old jobs does nothing');

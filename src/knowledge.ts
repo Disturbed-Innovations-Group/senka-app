@@ -230,6 +230,7 @@ export async function loadProjectRules(
  * process reads by the hundred; the two fields that matter are flat strings.
  */
 export function parseFrontmatter(text: string): { name: string; description: string; body: string } {
+  if (text.startsWith('\uFEFF---')) text = text.slice(1);
   if (!text.startsWith('---')) return { name: '', description: '', body: text };
   const end = text.indexOf('\n---', 3);
   if (end === -1) return { name: '', description: '', body: text };
@@ -238,7 +239,7 @@ export function parseFrontmatter(text: string): { name: string; description: str
   // `\n---` may be followed by \r\n, and authors leave a blank line after it.
   // Trimming only ONE newline left a leading blank, which then looked like the
   // body did not start where it does.
-  const body = text.slice(end + 4).replace(/^\r?\n+/, '');
+  const body = text.slice(end + 4).replace(/^(?:\r?\n)+/, '');
 
   const field = (key: string): string => {
     // Descriptions run long and wrap; take the line and any indented
@@ -305,14 +306,10 @@ async function loadDir(
     return [];
   }
 
-  const docs: Doc[] = [];
-  for (const entry of entries) {
-    const rel = pick(entry);
-    if (rel === null) continue;
-    const doc = await readDoc(join(dir, rel), skipped);
-    if (doc !== null) docs.push(doc);
-  }
-  return docs;
+  const rels = entries.map((entry) => pick(entry)).filter((rel) => rel !== null);
+  // One after another, a busy disk took minutes for one memory folder (2026-12-13).
+  const docs = await mapLimited(rels, 4, (rel) => readDoc(join(dir, rel), skipped));
+  return docs.filter((doc) => doc !== null);
 }
 
 export interface KnowledgePaths {
@@ -381,9 +378,12 @@ export async function loadSkills(dir: string, skipped: Skipped): Promise<Doc[]> 
 
   const top: Doc[] = [];
   const nested: { doc: Doc; mtime: number }[] = [];
-  for await (const f of skillFiles(dir, entries, skipped)) {
-    const doc = await readDoc(f.path, skipped);
-    if (doc === null) continue;
+  const files: { path: string; mtime?: number }[] = [];
+  for await (const f of skillFiles(dir, entries, skipped)) files.push(f);
+  const docs = await mapLimited(files, 4, (f) => readDoc(f.path, skipped));
+  for (const [i, f] of files.entries()) {
+    const doc = docs[i];
+    if (doc === null || doc === undefined) continue;
     if (f.mtime === undefined) top.push(doc);
     else nested.push({ doc, mtime: f.mtime });
   }
@@ -751,7 +751,7 @@ export interface ContextPack {
 }
 
 export interface RuleBlock {
-  readonly kind: 'base-system' | 'playbook' | 'standing-rules' | 'compass-note' | 'project-rules' | 'vault-project' | 'repo-map' | 'skill-index' | 'memories' | 'loaded-skill' | 'skipped';
+  readonly kind: 'base-system' | 'playbook' | 'standing-rules' | 'compass-note' | 'project-rules' | 'project-knowledge' | 'vault-project' | 'repo-map' | 'skill-index' | 'memories' | 'loaded-skill' | 'skipped';
   readonly title: string;
   /** A file on disk, or "builtin:<name>". */
   readonly source: string;
@@ -782,6 +782,46 @@ export interface PlaybookPins {
   readonly repos?: readonly string[];
   /** A problem with the Playbook itself the worker should be able to repeat. */
   readonly note?: string;
+  /** The Playbook's knowledge files, already read and cut to the budget (readKnowledgeFiles). */
+  readonly knowledge?: readonly { readonly path: string; readonly text: string }[];
+}
+
+/** Total bytes of Playbook knowledge files one turn carries. */
+export const KNOWLEDGE_BUDGET = 16_000;
+
+/**
+ * Read a Playbook's knowledge files (relative to `base`, or absolute) within
+ * one shared budget. A secret-looking path is refused, an unreadable file is
+ * said, never dropped silently.
+ * shortcut: files go in listed order, cut at the budget -- no relevance ranking; upgrade when a Playbook outgrows 16 KB.
+ */
+export async function readKnowledgeFiles(
+  files: readonly string[],
+  base: string,
+  budget = KNOWLEDGE_BUDGET,
+): Promise<{ path: string; text: string }[]> {
+  const out: { path: string; text: string }[] = [];
+  let left = budget;
+  for (const f of files) {
+    if (left <= 0) {
+      out.push({ path: f, text: '(not included: the 16 KB knowledge budget is used up)' });
+      continue;
+    }
+    if (looksSecret(f)) {
+      out.push({ path: f, text: '(refused: the path looks like a secret store)' });
+      continue;
+    }
+    try {
+      const body = await readFile(resolve(base, f), 'utf8');
+      const bytes = Buffer.byteLength(body, 'utf8');
+      const text = bytes <= left ? body : `${Buffer.from(body, 'utf8').subarray(0, left).toString('utf8')}\n(cut at the knowledge budget)`;
+      left -= Math.min(bytes, left);
+      out.push({ path: f, text });
+    } catch (e) {
+      out.push({ path: f, text: `(KNOWLEDGE FILE NOT LOADED: ${e instanceof Error ? e.message : String(e)})` });
+    }
+  }
+  return out;
 }
 
 /**
@@ -792,12 +832,14 @@ export interface PlaybookPins {
  * procedure that fails in the middle. Memories contribute their description
  * only: 257 of them are an index, not a library to recite.
  */
+export const DEFAULT_CONTEXT_BUDGET = 120_000;
+
 export function buildContext(
   knowledge: KnowledgeSet,
   request: string,
   baseSystem: string,
   pins?: PlaybookPins,
-  budgetBytes = 120_000,
+  budgetBytes = DEFAULT_CONTEXT_BUDGET,
 ): ContextPack {
   const parts: string[] = [baseSystem];
   const warnings: string[] = [];
@@ -835,6 +877,7 @@ export function buildContext(
     }
     if (pins.note !== undefined && pins.note !== '') lines.push(`NOTE: ${pins.note}`);
     if (pins.brief !== undefined && pins.brief !== '') lines.push(pins.brief);
+    for (const k of pins.knowledge ?? []) lines.push(`## Knowledge file: ${k.path}\n\n${k.text}`);
     add('playbook', `Playbook: ${pins.path}`, 'builtin:playbook', `# Playbook: ${pins.path}\n\n${lines.join('\n\n')}`);
   }
 

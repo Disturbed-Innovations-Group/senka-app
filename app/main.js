@@ -51,7 +51,7 @@ if (process.env.ELECTRON_RUN_AS_NODE !== undefined) {
   process.exit(1);
 }
 
-const { app, BaseWindow, WebContentsView, Tray, Notification, Menu, nativeImage, powerMonitor, ipcMain, session, shell, dialog } = require('electron');
+const { app, BaseWindow, WebContentsView, Tray, Notification, Menu, nativeImage, powerMonitor, ipcMain, session, shell, dialog, desktopCapturer } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const { join } = require('node:path');
 const { readFileSync, statSync } = require('node:fs');
@@ -195,6 +195,23 @@ function isDetachedPreview(url) {
   }
 }
 
+/**
+ * Whether `url` is a published Senka page (`/p/<id>`) opened as a standalone
+ * app window (`?app=1`). Runs in its own isolated Electron partition
+ * (`page:<id>`) so it shares no cookies, storage or token with the main window.
+ */
+function standalonePageId(url) {
+  if (!url.startsWith(`${origin}/p/`)) return null;
+  try {
+    const u = new URL(url);
+    if (u.searchParams.get('app') !== '1') return null;
+    const m = /^\/p\/([a-z0-9][a-z0-9-]{0,63})(?:\/|$)/.exec(u.pathname);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Schemes a link may hand to the operating system: never file: or an installed protocol handler. */
 const OUTSIDE_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
 
@@ -251,6 +268,27 @@ function guardContents(wc) {
           icon: join(__dirname, 'icon.png'),
           autoHideMenuBar: true,
           webPreferences: { ...WEB_PREFERENCES },
+        },
+      };
+    }
+    const pageId = standalonePageId(url);
+    if (pageId !== null) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1024,
+          height: 760,
+          minWidth: 360,
+          minHeight: 280,
+          resizable: true,
+          movable: true,
+          maximizable: true,
+          fullscreenable: true,
+          backgroundColor: '#171512',
+          title: `Senka — ${pageId}`,
+          icon: join(__dirname, 'icon.png'),
+          autoHideMenuBar: true,
+          webPreferences: { ...WEB_PREFERENCES, partition: `page:${pageId}` },
         },
       };
     }
@@ -492,6 +530,27 @@ function createWindow(offline = false) {
     const fromUs = asking.getURL().startsWith(`${origin}/`);
     // 'fullscreen' too: without it a video's own full-screen button did nothing (owner, 2026-11-24).
     callback(fromUs && (permission === 'media' || permission === 'audioCapture' || permission === 'fullscreen'));
+  });
+
+  // Meeting recording (web/meeting.js) asks getDisplayMedia for the computer's
+  // own sound -- the other people in an online call. Without a handler Electron
+  // refuses every such request. Our origin only; the screen is offered because
+  // the API needs a video source, and meeting.js stops that track at once.
+  // 'loopback' is the Windows system mix; where it is not offered, meeting.js
+  // finds no audio track and says it records the microphone only.
+  wc.session.setDisplayMediaRequestHandler((request, callback) => {
+    const url = request.frame?.url ?? request.securityOrigin ?? '';
+    if (!url.startsWith(`${origin}/`) && url !== origin) {
+      callback({});
+      return;
+    }
+    desktopCapturer
+      .getSources({ types: ['screen'] })
+      .then((sources) => callback(sources.length > 0 ? { video: sources[0], audio: 'loopback' } : {}))
+      .catch((e) => {
+        console.error(`display media: no screen source: ${String(e)}`);
+        callback({});
+      });
   });
 
   followFullScreen(page);

@@ -27,6 +27,7 @@ import {
   validateSkillName,
   writeSkill,
   createSkillFingerprint,
+  skillSha,
   CATALOGUE_BUDGET,
   type SkillEntry,
   type SkillIndexPaths,
@@ -590,4 +591,32 @@ test('a different name is a different fingerprint and must ask again', async () 
     createSkill: async () => ({ ok: true as const, path: 'x', replaced: false }),
   });
   assert.equal(stillBlocked.status, 'blocked', 'an approval for "a" does not cover "b"');
+});
+
+test('writeSkill refuses a body carrying a secret value, and nothing is written', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'skill-secret-'));
+  try {
+    const r = await writeSkill(dir, 'leaky', 'Calls the API.', 'Run with OPENAI_API_KEY=sk-' + 'proj-abcdefghijklmnopqrstuvwxyz0123456789', false);
+    assert.ok(!r.ok && /secret/.test(r.error));
+    assert.ok(!r.ok && !r.error.includes('sk-proj'), 'the refusal never repeats the value');
+    await assert.rejects(stat(join(dir, 'leaky', 'SKILL.md')));
+    assert.equal((await writeSkill(dir, 'clean', 'Calls the API.', 'Run with the OPENAI_API_KEY env variable set.', false)).ok, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('skillSha changes with the content and is null for a missing file', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'skill-sha-'));
+  try {
+    const r = await writeSkill(dir, 'pinned', 'd', 'step one', false);
+    assert.ok(r.ok);
+    const before = await skillSha(r.path);
+    assert.match(before ?? '', /^[0-9a-f]{64}$/);
+    await writeFile(r.path, `${await readFile(r.path, 'utf8')}step two\n`, 'utf8');
+    assert.notEqual(await skillSha(r.path), before);
+    assert.equal(await skillSha(join(dir, 'gone', 'SKILL.md')), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

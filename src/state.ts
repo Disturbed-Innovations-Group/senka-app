@@ -24,6 +24,7 @@ import type { ResultSchema } from './playbook-result.ts';
 import { linksOf, type GithubLink } from './github-ref.ts';
 import { isTurnNote } from './session-state.ts';
 import { worstState, type BranchState } from './branch-state.ts';
+import type { OwnershipFacts } from './main-senka.ts';
 
 /**
  * How one turn was routed: who classified it and what each said, which model
@@ -116,6 +117,8 @@ export type Record_ =
       readonly autoApprove?: boolean;
       readonly proveBeforeDone?: boolean;
       readonly planOnly?: true;
+      /** Opened through the panel: by the authenticated owner (true) or by someone else (false). Legacy, imported and Senka's own sessions have no mark. */
+      readonly localOwner?: boolean;
       /**
        * The Playbook this session was opened from, if any -- see `playbooks.ts`.
        *
@@ -236,6 +239,8 @@ export type Record_ =
       readonly callId?: string;
       readonly toolImageIds?: readonly string[];
       readonly toolImagesMissing?: number;
+      /** An isolated MCP App resource and the structured data it received. */
+      readonly app?: { readonly uri: string; readonly html: string; readonly data: unknown };
     }
   | {
       readonly t: 'approval';
@@ -351,6 +356,8 @@ export type Record_ =
        * when the turn made none, and on older records.
        */
       readonly media?: readonly { readonly url: string; readonly kind: 'image' | 'video' | 'audio' | 'file' | 'model' | 'page' | 'link'; readonly title?: string; readonly prompt?: string; readonly model?: string; readonly poster?: string }[];
+      /** Interactive MCP Apps that belong to this outcome. */
+      readonly apps?: readonly { readonly uri: string; readonly html: string; readonly data: unknown }[];
       /**
        * Five sentences above the choice when the reviewer's last word is
        * "no" (reject-brief.ts, owner 2026-10-18): what was done, the core of
@@ -550,6 +557,10 @@ export type Record_ =
     }
   | { readonly t: 'split-end'; readonly at: string; readonly child: string }
   | { readonly t: 'split-done'; readonly at: string; readonly stopped?: boolean }
+  /** A fixed, serial worker handoff. Restart never resumes it silently (daemon.ts). */
+  | { readonly t: 'handoff'; readonly at: string; readonly children: readonly string[]; readonly goal: string; readonly steps: readonly { readonly role: string; readonly instruction: string }[]; readonly by?: string }
+  | { readonly t: 'handoff-end'; readonly at: string; readonly child: string; readonly report: string; readonly status: string }
+  | { readonly t: 'handoff-done'; readonly at: string; readonly stopped?: boolean }
   /**
    * On a subtask: whether its task's branch `into` holds every commit of the
    * subtask's branch at `tip` (daemon.ts measureAdoption, `git cherry`) -- after
@@ -749,6 +760,7 @@ export type Record_ =
 
 export interface SessionSnapshot {
   readonly id: string;
+  readonly localOwner?: boolean;
   readonly title: string;
   /**
    * What the session is doing, in one line, when a rename record carried it.
@@ -992,6 +1004,7 @@ export class Store {
     /** The session this one is a sub-session of. */
     parent?: string,
     planOnly?: true,
+    localOwner?: boolean,
   ): Promise<string> {
     const id = randomUUID();
     await this.append(id, {
@@ -1006,6 +1019,7 @@ export class Store {
       autoApprove,
       proveBeforeDone,
       ...(planOnly === true ? { planOnly } : {}),
+      ...(localOwner !== undefined && origin === undefined ? { localOwner } : {}),
       ...(playbook === undefined
         ? {}
         : {
@@ -1081,15 +1095,16 @@ export class Store {
    */
   private readonly parsed = new Map<string, { size: number; mtimeMs: number; records: readonly Record_[]; corrupt: number }>();
 
-  private async readRecords(id: string): Promise<{ records: Record_[]; corrupt: number } | null> {
+  private async readRecords(id: string, strict = false): Promise<{ records: Record_[]; corrupt: number } | null> {
     // Measured BEFORE the read: an append landing between the two leaves a
     // key older than the bytes, which only costs one extra parse next time.
     // The other order could file old bytes under a new key, for good.
     let st: { size: number; mtimeMs: number };
     try {
       st = await stat(this.path(id));
-    } catch {
+    } catch (e) {
       this.parsed.delete(id);
+      if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       return null;
     }
     const hit = this.parsed.get(id);
@@ -1101,8 +1116,9 @@ export class Store {
     let raw: string;
     try {
       raw = await readFile(this.path(id), 'utf8');
-    } catch {
+    } catch (e) {
       this.parsed.delete(id);
+      if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       return null;
     }
 
@@ -1127,8 +1143,18 @@ export class Store {
     return { records: records.slice(), corrupt };
   }
 
-  async load(id: string): Promise<SessionSnapshot | null> {
+  /**
+   * The log as the conversation reads it (rewinds applied), without the
+   * snapshot `load` derives from it: the conversation search reads every
+   * session per query, and measured 2026-12-05 this is half of `load`'s cost.
+   */
+  async conversation(id: string): Promise<readonly Record_[] | null> {
     const read = await this.readRecords(id);
+    return read === null ? null : applyRewinds(read.records);
+  }
+
+  async load(id: string, strict = false): Promise<SessionSnapshot | null> {
+    const read = await this.readRecords(id, strict);
     if (read === null) return null;
     const records = applyRewinds(read.records);
     const rawNo = new Map(read.records.map((r, i) => [r, i] as const));
@@ -1152,6 +1178,8 @@ export class Store {
 
     const head = records.find((r) => r.t === 'session');
     if (head === undefined || head.t !== 'session') return null;
+    // Nobody's ownership can be read from such a log: it is left out, never a reason to refuse the rest.
+    if (strict && (head.id !== id || typeof head.title !== 'string' || typeof head.workDir !== 'string')) return null;
 
     // The LAST rename wins. Searched from the end rather than reduced over the
     // whole log: a session renamed once has one record and a session renamed
@@ -1349,6 +1377,7 @@ export class Store {
             ...(head.playbookResult === undefined ? {} : { playbookResult: head.playbookResult }),
           }),
       ...(typeof head.parent === 'string' && head.parent !== '' ? { parent: head.parent } : {}),
+      ...(typeof head.localOwner === 'boolean' && head.origin === undefined ? { localOwner: head.localOwner } : {}),
       records,
       // Each record's number in the log as read, so a rewind never renumbers
       // what a fold summary already cited ("#137"). applyRewinds keeps the
@@ -1403,18 +1432,19 @@ export class Store {
    * presentation rule and lives outside this file, which stays a faithful
    * reading of what the log says.
    */
-  async list(): Promise<readonly SessionListing[]> {
+  async list(strict = false): Promise<readonly SessionListing[]> {
     let files: string[];
     try {
       files = await readdir(join(this.root, 'sessions'));
-    } catch {
+    } catch (e) {
+      if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       return [];
     }
     const out: SessionListing[] = [];
     const adopted = new Set<string>();
     for (const f of files) {
       if (!f.endsWith('.jsonl')) continue;
-      const snap = await this.load(f.slice(0, -6));
+      const snap = await this.load(f.slice(0, -6), strict);
       if (snap === null) continue;
       const head = snap.records.find((r) => r.t === 'session');
       const first = snap.records.find((r) => r.t === 'user');
@@ -1445,6 +1475,7 @@ export class Store {
       if (snap.parent !== undefined && adoptionHolds(snap.records)) adopted.add(snap.id);
       const copied = snap.records.findLast((r) => r.t === 'copied');
       out.push({
+        ...ownershipFacts(snap),
         id: snap.id,
         title: snap.title,
         at: head?.at ?? '',
@@ -1472,7 +1503,6 @@ export class Store {
         ...((g) => (g.length > 0 ? { github: g } : {}))(
           linksOf(snap.records, resolve(snap.workDir) === resolve(this.root, 'cloud-results') ? snap.title : undefined),
         ),
-        ...(snap.parent !== undefined ? { parent: snap.parent } : {}),
         ...(copied === undefined ? {} : { copiedFrom: copied.fromSession }),
         contractDefined: snap.contract !== undefined,
         ...(delivery?.t === 'branch-state'
@@ -1500,6 +1530,20 @@ export class Store {
     }
     return out.sort((a, b) => b.at.localeCompare(a.at));
   }
+}
+
+/** Whose a session is, as its own log says it (main-senka.ts isOwnersSession). */
+export function ownershipFacts(snap: SessionSnapshot): OwnershipFacts {
+  const head = snap.records.find((r) => r.t === 'session');
+  const firstBy = snap.records.find((r) => r.t === 'user')?.by;
+  return {
+    id: snap.id,
+    workDir: snap.workDir,
+    ...(snap.localOwner !== undefined ? { localOwner: snap.localOwner } : {}),
+    ...(head?.t === 'session' && head.origin !== undefined ? { imported: true as const } : {}),
+    ...(firstBy !== undefined && firstBy !== '' ? { firstBy } : {}),
+    ...(snap.parent !== undefined ? { parent: snap.parent } : {}),
+  };
 }
 
 /** The latest adoption still covers the subtask: it found all of its work, and no message came after it (new work ends it). */
@@ -1530,6 +1574,11 @@ export function stopStillOpen(records: readonly Record_[], stopId: string): bool
 /** One row of `Store.list()`. */
 export interface SessionListing {
   readonly copiedFrom?: string;
+  readonly localOwner?: boolean;
+  /** Imported from a teammate's share. */
+  readonly imported?: true;
+  /** Who wrote the first message. */
+  readonly firstBy?: string;
   readonly id: string;
   readonly title: string;
   readonly at: string;

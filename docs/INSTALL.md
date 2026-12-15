@@ -28,16 +28,22 @@ GitHub nalog kolegi ne treba: instalacija i ažuriranje idu iz javnog
 repozitorijuma. Server (modeli, razmena u timu, Cloud) dobija samo član tvog
 tima; ko nije u timu, Senku koristi lokalno.
 
-1. Pošalji mu **`Senka-Setup.cmd`** (iz korena repoa) — preko Slack-a ili
-   zipovan; mejl često odbija `.cmd` priloge.
+1. Pošalji mu link za **`Senka-Setup.exe`**:
+   <https://github.com/Disturbed-Innovations-Group/senka-app/releases/download/setup/Senka-Setup.exe>
+   (pravi ga GitHub posle svakog `ship it`-a, workflow `.github/workflows/senka-setup.yml`;
+   ručno: `cd installer && npm install && npm run build:win`). Rezerva je
+   **`Senka-Setup.cmd`** iz korena repoa — preko Slack-a ili zipovan; mejl
+   često odbija `.cmd` priloge.
 2. Pošalji mu **pozivni kod** za tim (Settings → Team → New member code; radi
    jednom, važi 7 dana).
 
 ## Instalacija
 
-**Dupli klik na `Senka-Setup.cmd`.** Windows može da pita „Windows protected
-your PC" → *More info* → *Run anyway*; i da traži dozvolu dok instalira Git i
-Node.
+**Dupli klik na `Senka-Setup.exe`** (ili `Senka-Setup.cmd`). Otvori se prozor
+„Senka Setup" sa koracima. `Senka-Setup.exe` nije potpisan, pa Windows prvi put
+kaže „Windows protected your PC" → *More info* → *Run anyway*; i može da traži
+dozvolu dok instalira Git i Node. Sam `Senka-Setup.exe` se ne instalira i ne
+ostavlja ništa za sobom — sve radi isti `Senka-Setup.cmd` koji nosi u sebi.
 
 Traje nekoliko minuta (Electron je ~270 MB, jednom). Na kraju piše tabela —
 svaki korak sa `ok`, `skipped` (i zašto) ili `FAILED` (i šta da uradiš).

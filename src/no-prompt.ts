@@ -45,7 +45,9 @@ export const TIMEOUT_HINT =
   'or for a server that does not answer, or it is a recursive search walking a huge tree (grep -r over folders full of node_modules or repo copies -- ' +
   'piping through `grep -v node_modules` filters the output, not the walk): use the grep tool (it skips node_modules, .git and dist) on one narrow folder, ' +
   'or add --exclude-dir=node_modules. Work that really takes longer (a probe of every model, a full build or test suite) belongs in bg_start, ' +
-  'then bg_wait or bg_output -- bash cannot run it in the background. Do not run it again unchanged: the same timeout twice ends this run.';
+  'then bg_wait or bg_output -- bash cannot run it in the background. If it was a chain of quick look-ups, the machine is probably overloaded: ' +
+  'split it into separate calls and put `timeout 60` before each slow part (also inside `$(...)`). ' +
+  'Do not run it again unchanged: the same kind of command at its limit twice ends this run.';
 
 /**
  * Claude Code's own Bash tool takes `run_in_background`; Senka's bash does not.

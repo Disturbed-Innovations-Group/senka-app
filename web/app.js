@@ -1138,6 +1138,45 @@ function actionButtons(text) {
 }
 
 /**
+ * Interactive tables in an answer (like Apps in ChatGPT, list 2 item 1): a
+ * hidden `<!-- senka:table {"title":"..","columns":[..],"rows":[[..]]} -->`
+ * is drawn as a table whose columns sort on a click. Data only -- cells are
+ * text or numbers, never HTML. At most 2 tables, 12 columns, 200 rows; a
+ * broken marker is dropped. Pure (no DOM).
+ */
+function answerTables(text) {
+  const tables = [];
+  if (typeof text !== 'string') return { text: '', tables };
+  const out = text.replace(/[ \t]*<!-- senka:table (\{[\s\S]*?\}) -->/g, (_m, json) => {
+    try {
+      const o = JSON.parse(json);
+      const columns = Array.isArray(o?.columns) ? o.columns.slice(0, 12).map((c) => String(c).slice(0, 60)) : [];
+      const cell = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : String(v ?? '').slice(0, 300));
+      const rows = Array.isArray(o?.rows)
+        ? o.rows.filter(Array.isArray).slice(0, 200).map((r) => columns.map((_c, i) => cell(r[i])))
+        : [];
+      const title = typeof o?.title === 'string' ? o.title.trim().slice(0, 80) : '';
+      if (columns.length > 0 && rows.length > 0 && tables.length < 2) tables.push({ title, columns, rows });
+    } catch {
+      // Broken marker: no table, the text around it is untouched.
+    }
+    return '';
+  });
+  return { text: out, tables };
+}
+
+/** Rows sorted by one column: numbers as numbers, text in Serbian order. New array. */
+function sortRows(rows, col, desc) {
+  const key = (v) => (typeof v === 'number' ? v : Number.isFinite(Number(String(v).replace(',', '.'))) && String(v).trim() !== '' ? Number(String(v).replace(',', '.')) : null);
+  return [...rows].sort((a, b) => {
+    const x = key(a[col]);
+    const y = key(b[col]);
+    const c = x !== null && y !== null ? x - y : String(a[col]).localeCompare(String(b[col]), 'sr');
+    return desc ? -c : c;
+  });
+}
+
+/**
  * The owner's answers as the next message, in words a model reads with no
  * knowledge of the form. `answers[id] = { chosen: string[], other: string }`.
  * '' while any question is unanswered: the window never sends half.
@@ -1751,9 +1790,10 @@ export function mount(root, host) {
             Both narrow the same list and combine: a word AND a folder.
           -->
           <div class="fo-rail-filter">
+            <button class="fo-btn fo-main-senka-entry" type="button" data-main-senka-entry hidden></button>
             <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
                    name="senka-session-find" autocomplete="off"
-                   placeholder="Find a session" aria-label="Find a session by name" />
+                   placeholder="Find a session or a word in it" aria-label="Find a session by name or by what was said" />
             <div class="fo-rail-tags" data-rail-folders hidden></div>
             <div data-folder-status role="status"></div>
             <div class="fo-rail-tags" data-rail-tags hidden></div>
@@ -2033,7 +2073,7 @@ export function mount(root, host) {
             <button type="button" class="fo-pill fo-step" data-act="pill-rewind" aria-label="Rewind"
                     title="Take the conversation and the files back to before one of your messages">&#8630;<span class="fo-step-long fo-step-extra"> rewind</span></button>
             <button type="button" class="fo-pill fo-step" data-act="pill-share"
-                    aria-label="Share" title="Send this session, redacted, to one teammate">&#9993;<span class="fo-step-long fo-step-extra"> share&hellip;</span></button>
+                    aria-label="Share" title="Share this session: a read-only link, or send it to one teammate">&#9993;<span class="fo-step-long fo-step-extra"> share&hellip;</span></button>
             <span class="fo-step-sep" aria-hidden="true">&#9656;</span>
             <button type="button" class="fo-pill fo-step" data-act="pill-merge"
                     title="Merge this session's branch into the integration branch">
@@ -2117,8 +2157,12 @@ export function mount(root, host) {
             <button type="button" class="fo-pill fo-pill-preview" data-act="pill-preview"
                     title="Open the preview server in a new tab" aria-label="Open the preview">
               <span class="fo-preview-glyph" aria-hidden="true"></span>
-              <span class="fo-step-long">preview &#8599;</span>
               <span class="fo-preview-dot" data-preview-dot aria-hidden="true"></span>
+            </button>
+            <!-- Unhidden and wired by web/meeting.js, only where recording can work. -->
+            <button type="button" class="fo-pill fo-pill-meet" data-meet="start" hidden
+                    title="Record a meeting: transcript and summary" aria-label="Record a meeting: transcript and summary">
+              <span class="fo-meet-glyph" aria-hidden="true"></span>
             </button>
             </div>
             <!--
@@ -2224,6 +2268,7 @@ export function mount(root, host) {
                 <div class="fo-menu-panel" role="group" aria-label="Repository">
                   <div class="fo-repo-list" data-repo-list></div>
                   <button type="button" class="fo-btn fo-repo-add" data-act="repo-add">Add new…</button>
+                  <button type="button" class="fo-btn" data-act="project-knowledge">${tr('Project knowledge', 'Fajlovi znanja')}</button>
                   <div class="fo-repo-new" data-repo-new hidden>
                     <label class="fo-repo-label" for="fo-repo-path">Full path to the folder, on the computer running Senka</label>
                     <input id="fo-repo-path" class="fo-row-name fo-repo-input" data-repo-path type="text" spellcheck="false"
@@ -2323,7 +2368,7 @@ export function mount(root, host) {
                   <button type="button" class="fo-btn" data-act="ask-all" title="Ask every available model the same question. Nobody writes anything.">Ask all</button>
                   <button type="button" class="fo-btn" data-act="fan-out" title="Give every available model the same task, each in its own git worktree. Nothing is merged.">Fan out</button>
                   <button type="button" class="fo-btn" data-act="scatter" title="Split the work into different tasks (one instruction, or one task per line); every available model takes the next task in its own worktree until all are done.">Scatter</button>
-                  <button type="button" class="fo-btn" data-act="light-chat" title="Chat with the model picked beside the box: fast answers, it may read files, Obsidian and the web, it changes nothing. Stays on for this session.">Chat</button>
+                  <button type="button" class="fo-btn" data-act="light-chat" title="Chat with the model picked beside the box: fast answers straight from it, also while this session works. No tools; it changes nothing. Stays on for this session.">Chat</button>
                   <button type="button" class="fo-btn" data-act="light-research" title="A report from the public web with numbered sources. Reads no file, changes nothing.">Research</button>
                   <button type="button" class="fo-btn" data-act="light-review" title="A model of another vendor reads this session's changes against the integration branch and lists findings. Changes nothing.">Review</button>
                   <button type="button" class="fo-btn" data-act="light-debate" title="Two models answer each other in turn, then one writes the conclusion. No tools, nothing changes.">Debate</button>
@@ -2811,7 +2856,20 @@ export function mount(root, host) {
         if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
         if (previewHost.open(pg.share, pg.title || 'Page', 'page')) e.preventDefault();
       };
-      return a;
+      if (pg.sel === null) return a;
+      // A part of this page is marked for an edit: the badge opens the Pages
+      // panel (web/pages-ui.js), where the instruction is typed and sent.
+      const wrap = document.createElement('span');
+      wrap.style.cssText = 'display:flex;align-items:center;gap:4px;min-width:0';
+      const mark = document.createElement('button');
+      mark.type = 'button';
+      mark.textContent = '✎';
+      mark.title = 'Marked part waits for an edit -- click to open Pages: ' + pg.sel.slice(0, 120);
+      mark.setAttribute('aria-label', 'Marked part waits for an edit -- open Pages');
+      mark.style.cssText = 'font:inherit;cursor:pointer;border:1px solid var(--fo-line, #3c3c3c);border-radius:var(--fo-r, 6px);background:transparent;color:inherit;padding:0 6px';
+      mark.onclick = () => document.dispatchEvent(new CustomEvent('senka:open-pages'));
+      wrap.append(a, mark);
+      return wrap;
     }));
     sidePlan.hidden = !hasPlan;
     if (hasPlan) sidePlan.href = planPageShare;
@@ -2949,7 +3007,7 @@ export function mount(root, host) {
       pageDocSession = id;
       sessionPageList = (r.pages ?? [])
         .filter((p) => p.session === id && p.id !== planDocIdOf(id) && p.id !== planPageIdOf(id))
-        .map((p) => ({ id: p.id, title: String(p.title ?? ''), share: p.share, updatedAt: String(p.updatedAt ?? '') }));
+        .map((p) => ({ id: p.id, title: String(p.title ?? ''), share: p.share, updatedAt: String(p.updatedAt ?? ''), sel: p.selection != null ? String(p.selection.quote ?? '') : null }));
     } catch (e) {
       failed = String(e?.message ?? e);
       // A late failure for a session the person already left must not clear
@@ -4136,6 +4194,12 @@ export function mount(root, host) {
     }
 
     let acts = [];
+    let tables = [];
+    if ((kind === 'outcome' || kind === 'assistant') && typeof answerTables === 'function') {
+      const t = answerTables(text);
+      text = t.text;
+      tables = t.tables;
+    }
     // Guarded: one-work-card.test.ts runs turn() alone, without the rest of the page.
     if ((kind === 'outcome' || kind === 'assistant') && typeof actionButtons === 'function') {
       const r = actionButtons(text);
@@ -4374,6 +4438,53 @@ export function mount(root, host) {
         renderText(b, text);
       }
       if (COPYABLE.has(kind) && typeof text === 'string' && text.trim() !== '') b.append(copyButton(text));
+      for (const t of tables) {
+        const box = document.createElement('div');
+        box.className = 'fo-answer-table';
+        if (t.title !== '') {
+          const cap = document.createElement('div');
+          cap.className = 'fo-answer-table-title';
+          cap.textContent = t.title;
+          box.append(cap);
+        }
+        const tbl = document.createElement('table');
+        const head = document.createElement('tr');
+        const body = document.createElement('tbody');
+        const fill = (rows) => {
+          body.replaceChildren();
+          for (const r of rows) {
+            const tr = document.createElement('tr');
+            for (const v of r) {
+              const td = document.createElement('td');
+              td.textContent = String(v);
+              tr.append(td);
+            }
+            body.append(tr);
+          }
+        };
+        let sorted = { col: -1, desc: false };
+        t.columns.forEach((c, i) => {
+          const th = document.createElement('th');
+          th.textContent = c;
+          th.tabIndex = 0;
+          th.title = tr('Click to sort', 'Klikni za sortiranje');
+          const sortBy = () => {
+            sorted = { col: i, desc: sorted.col === i ? !sorted.desc : false };
+            for (const h of head.children) h.removeAttribute('aria-sort');
+            th.setAttribute('aria-sort', sorted.desc ? 'descending' : 'ascending');
+            fill(sortRows(t.rows, i, sorted.desc));
+          };
+          th.onclick = sortBy;
+          th.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); sortBy(); } };
+          head.append(th);
+        });
+        const thead = document.createElement('thead');
+        thead.append(head);
+        tbl.append(thead, body);
+        fill(t.rows);
+        box.append(tbl);
+        b.append(box);
+      }
       if (acts.length > 0) {
         const row = document.createElement('div');
         row.className = 'fo-actions';
@@ -5644,6 +5755,156 @@ export function mount(root, host) {
 
   // ------------------------------------------------------------------ status
 
+  const mainSenkaEntry = $('[data-main-senka-entry]');
+  let refreshMainSenka = null;
+  let mainSenkaDialog = null;
+  mainSenkaEntry.onclick = () => {
+    if (mainSenkaDialog !== null) {
+      mainSenkaDialog.showModal();
+      void refreshMainSenka();
+      return;
+    }
+    const dialog = document.createElement('dialog');
+    dialog.className = 'fo-main-senka';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-labelledby', 'fo-main-senka-title');
+    dialog.innerHTML = `
+      <header>
+        <h2 id="fo-main-senka-title">${tr('Main Senka', 'Glavna Senka')}</h2>
+        <button class="fo-btn" type="button" data-main-close>${tr('Close', 'Zatvori')}</button>
+      </header>
+      <p data-main-total role="status"></p>
+      <p class="fo-main-senka-note">${tr('Shows your sessions, older ones too. Left out: sessions someone else opened, and Copilot sessions not confirmed as yours.', 'Prikazane su tvoje sesije, i starije. Izostavljene su sesije koje je otvorio neko drugi i Copilot sesije za koje nije potvrđeno da su tvoje.')}</p>
+      <div class="fo-main-senka-rows" data-main-rows></div>
+      <p data-main-error role="status"></p>
+      <div class="fo-main-senka-chat" data-main-chat aria-live="polite"></div>
+      <form>
+        <input type="text" required maxlength="1000" aria-label="${tr('Ask Main Senka', 'Pitaj Glavnu Senku')}"
+               placeholder="${tr('What is waiting for me?', 'Šta čeka mene?')}">
+        <button class="fo-btn fo-primary" type="submit">${tr('Ask', 'Pitaj')}</button>
+      </form>`;
+    const part = (name) => dialog.querySelector(`[data-main-${name}]`);
+    const rows = part('rows');
+    const total = part('total');
+    const error = part('error');
+    const chat = part('chat');
+    const form = dialog.querySelector('form');
+    const input = form.querySelector('input');
+    const ask = form.querySelector('button');
+    let reading = false;
+    let opening = false;
+    let shown = '';
+    const formatTime = (at) => new Date(at).toLocaleTimeString(state.lang === 'sr' ? 'sr-Latn' : 'en', { hour: '2-digit', minute: '2-digit' });
+    const unavailable = () => tr('The source session is no longer available.', 'Izvorna sesija više nije dostupna.');
+    const openSource = async (id) => {
+      if (opening) return;
+      error.textContent = '';
+      opening = true;
+      try {
+        if (await openSession(id, { fromMainSenka: true })) dialog.close();
+        else {
+          error.textContent = unavailable();
+          void refresh();
+        }
+      } finally {
+        opening = false;
+      }
+    };
+    const sourceButton = (id, label, name) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fo-btn';
+      b.dataset.sourceId = id;
+      b.textContent = label;
+      if (name) b.setAttribute('aria-label', name);
+      b.onclick = () => void openSource(id);
+      return b;
+    };
+    const statusName = (status) => ({
+      running: tr('Running', 'Radi'), attention: tr('Needs attention', 'Traži pažnju'),
+      question: tr('Waiting for an answer', 'Čeka odgovor'), paused: tr('Paused', 'Pauzirano'),
+      exhausted: tr('Needs more steps', 'Traži još koraka'), done: tr('Finished', 'Završeno'),
+      'done-open': tr('Open steps', 'Ima otvorenih koraka'), idle: tr('Idle', 'Miruje'),
+    })[status] ?? status;
+    const refresh = async () => {
+      if (!dialog.open || reading) return;
+      reading = true;
+      try {
+        const next = await host.api('/api/main-senka');
+        if (!dialog.open) return;
+        const measured = formatTime(next.at);
+        total.textContent = tr(`${next.total} sessions · ${next.waiting} waiting · ${next.finishedToday} finished today · ${measured}`, `${next.total} sesija · ${next.waiting} čeka · ${next.finishedToday} završeno danas · ${measured}`);
+        const mark = JSON.stringify(next.rows);
+        if (mark === shown) return;
+        shown = mark;
+        const focusId = rows.contains(document.activeElement) ? document.activeElement.dataset.sourceId : undefined;
+        const list = document.createDocumentFragment();
+        for (const { row: r, depth } of nestSessions(next.rows)) {
+          const item = document.createElement('section');
+          item.className = 'fo-main-senka-row';
+          item.style.setProperty('--main-depth', String(depth));
+          const title = document.createElement('strong');
+          title.textContent = r.title;
+          const status = document.createElement('span');
+          status.textContent = statusName(r.state);
+          item.append(title, status);
+          if (r.question) {
+            const question = document.createElement('p');
+            question.textContent = r.question;
+            item.append(question);
+          }
+          const label = tr('Open source session', 'Otvori izvornu sesiju');
+          item.append(sourceButton(r.id, label, `${label}: ${r.title}`));
+          list.append(item);
+        }
+        if (!next.rows.length) list.append(tr('No sessions of yours yet.', 'Još nema tvojih sesija.'));
+        rows.replaceChildren(list);
+        if (focusId) [...rows.querySelectorAll('[data-source-id]')].find((b) => b.dataset.sourceId === focusId)?.focus();
+      } catch {
+        total.textContent = tr('Could not refresh. Retrying on the next poll.', 'Pregled trenutno nije osvežen. Pokušaću pri sledećem očitavanju.');
+      } finally {
+        reading = false;
+      }
+    };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const question = input.value.trim();
+      if (!question || ask.disabled) return;
+      ask.disabled = true;
+      error.textContent = '';
+      const response = document.createElement('p');
+      response.textContent = tr('Reading session status…', 'Čitam stanje sesija…');
+      const asked = document.createElement('strong');
+      asked.textContent = question;
+      const entry = document.createElement('div');
+      entry.append(asked, response);
+      chat.append(entry);
+      try {
+        const result = await host.api('/api/main-senka', { method: 'POST', body: JSON.stringify({ text: question }) });
+        response.textContent = `${result.answer} · ${formatTime(result.at)}`;
+        const cited = new Set([...result.answer.matchAll(/#([1-9]\d*)\b/g)].map((m) => Number(m[1])));
+        for (const ref of result.references) {
+          if (cited.has(ref.number)) entry.append(sourceButton(ref.id, `#${ref.number} ${ref.title}`));
+        }
+        input.value = '';
+      } catch (e) {
+        response.textContent = e?.status === 503
+          ? tr('No model is available right now.', 'Trenutno nema dostupnog modela.')
+          : e?.status === 409
+            ? tr('Main Senka is already answering.', 'Glavna Senka već odgovara na pitanje.')
+            : tr('Main Senka could not answer. Try again.', 'Glavna Senka nije mogla da odgovori. Pokušaj ponovo.');
+      } finally {
+        ask.disabled = false;
+      }
+    };
+    part('close').onclick = () => dialog.close();
+    mainSenkaDialog = dialog;
+    $('.fo-shell').append(dialog);
+    dialog.showModal();
+    refreshMainSenka = refresh;
+    void refresh();
+  };
+
   async function refreshStatus() {
     // When this poll was ASKED: its answer says nothing about a turn that
     // began after that. See phaseCheck.
@@ -5672,6 +5933,10 @@ export function mount(root, host) {
     state.status = s;
     if (setupChanged && typeof renderMcp === 'function' && $('[data-mcp]')) void renderMcp();
     state.lang = s.lang === 'sr' ? 'sr' : 'en';
+    labelIconPills();
+    mainSenkaEntry.hidden = s.mainSenka !== true;
+    mainSenkaEntry.textContent = tr('Main Senka', 'Glavna Senka');
+    void refreshMainSenka?.();
     if (railPoll > (state.railPollApplied ?? 0)) {
       state.railPollApplied = railPoll;
       // An in-flight poll or a cached snapshot can still carry the pre-write flag.
@@ -5880,9 +6145,10 @@ export function mount(root, host) {
    * match" would be testing the rail.
    *
    * The word matches the NAME as shown, including a derived one -- the owner
-   * is looking for the row they can see. It is not a search of the transcript,
-   * and the placeholder says "Find a session" rather than "Search" for that
-   * reason.
+   * is looking for the row they can see -- OR what was said in the session:
+   * the daemon's answer for that same word (state.textSearch, filled by
+   * openTextSearch from /api/sessions/search) adds its hits. They pass the
+   * same done/repo rules as a name match, over the same rows.
    */
   /** A pasted PR or issue (#123, owner/repo#123, a github.com pull or issues link), as github-ref.ts reads it, or null. */
   function githubRefOf(text) {
@@ -5932,8 +6198,16 @@ export function mount(root, host) {
       if (!showDone && s.done === true && s.id !== state.sessionId) return false;
       if (!inRepo(s)) return false;
       if (w === '') return true;
+      if (state.textSearch?.word === w && state.textSearch.hits?.has(s.id)) return true;
       return matches(s.title || s.id, state.personal?.tags?.[s.id] ?? []);
     });
+  }
+
+  /** The newest snippet a conversation search found in this session for the word in the box, or null. */
+  function textHitOf(id) {
+    const said = state.textSearch;
+    if (!said || said.word !== String(state.filterWord ?? '').trim().toLowerCase()) return null;
+    return said.hits?.get(id)?.[0] ?? null;
   }
 
   /** Your tags, the most used first: the chips under the find box and the suggestions. */
@@ -7286,7 +7560,9 @@ export function mount(root, host) {
     // If we have sessions from the daemon but NONE survive filters, automatically
     // fall back to "All" so the rail never goes blank due to stale filter state.
     const githubRef = typeof githubRefOf === 'function' ? githubRefOf(state.filterWord) : null;
-    if (shown.length === 0 && mine.length > 0 && state.selectedFolder == null && githubRef === null) {
+    // A word the daemon is searching (or has just searched) the conversations for is not stale.
+    const searched = state.textSearch?.word === state.filterWord.trim().toLowerCase();
+    if (shown.length === 0 && mine.length > 0 && state.selectedFolder == null && githubRef === null && !searched) {
       const hadWord = state.filterWord.trim() !== '';
       const hadRepo = state.filterRepo !== '';
       // A #tag word waits for the tags to load before it may be called stale.
@@ -7306,8 +7582,9 @@ export function mount(root, host) {
       // because an empty rail with a full store otherwise reads as data loss.
       const p = document.createElement('p');
       p.className = 'fo-hint';
-      p.textContent =
-        state.filterWord.trim() !== '' && state.filterRepo !== ''
+      p.textContent = searched && state.textSearch.pending
+        ? tr('Searching what was said…', 'Tražim kroz razgovore…')
+        : state.filterWord.trim() !== '' && state.filterRepo !== ''
           ? 'No sessions match that word in that folder.'
           : state.filterWord.trim() !== ''
             ? 'No sessions match that word.'
@@ -7714,7 +7991,7 @@ export function mount(root, host) {
       // It is never inferred from a worker's words or from a manually written field.
       // A finished session is never re-measured (daemon reportBranchState skips done ones),
       // so a merge newer than the measurement wins: the old "committed" must not hide "in dev".
-      const delivery = s.delivery && !(s.merge && typeof s.merge.at === 'string' && typeof s.delivery.at === 'string' && s.merge.at > s.delivery.at)
+      const delivery = s.delivery && !(s.merge && typeof s.merge.at === 'string' && typeof s.delivery.at === 'string' && s.merge.at > (s.delivery.checkedAt ?? s.delivery.at))
         ? s.delivery : null;
       if (delivery) {
         const d = document.createElement('span');
@@ -7730,10 +8007,27 @@ export function mount(root, host) {
                 : delivery.state === 'unmeasured' ? 'not measured'
                   : String(delivery.state).replaceAll('-', ' ');
         d.textContent = deliveryLandedButRunning ? `${deliveredText.replace(/^✓ /, '')} · still running` : deliveredText;
+        // The part a narrow rail hides (app.css .fo-row-checked): beside it the session's name had no room at all.
+        const more = document.createElement('span');
+        more.className = 'fo-row-checked';
+        // Not checked lately: grey and said so, never shown as the present (daemon deliveryChecked).
+        if (delivery.stale) {
+          d.className = 'fo-row-merge fo-job-stale';
+          more.textContent = ` · ${d.textContent}`;
+          d.textContent = 'stale';
+        }
+        // When it was really last checked (the tooltip has the full date at every width).
+        const checked = new Date(delivery.checkedAt ?? delivery.at);
+        if (Number.isFinite(checked.getTime())) {
+          const today = checked.toDateString() === new Date().toDateString();
+          more.textContent += ` · ${today ? checked.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : checked.toLocaleDateString([], { day: '2-digit', month: '2-digit' })}`;
+        }
+        d.append(more);
+        const checkedSaid = Number.isFinite(checked.getTime()) ? `checked ${checked.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}; ` : '';
         const evidence = delivery.evidence
           ? Object.entries(delivery.evidence).map(([name, proof]) => `${name}: ${proof.status === true ? 'yes' : proof.status === false ? 'no' : 'not measured'} (${proof.source})`).join('; ')
           : 'evidence fields are absent on this legacy measurement';
-        d.title = `${delivery.text}; ${evidence}`;
+        d.title = `${checkedSaid}${delivery.text}; ${evidence}`;
         end.append(d);
       }
 
@@ -7811,6 +8105,23 @@ export function mount(root, host) {
         pq.textContent = s.pendingPrompt.summary;
         open.append(pq);
       }
+      // Found by what was said: the words around the newest hit, the hit marked. DOM nodes only, never HTML.
+      const said = typeof textHitOf === 'function' ? textHitOf(s.id) : null;
+      if (said !== null) {
+        const line = document.createElement('div');
+        line.className = 'fo-row-said';
+        let pos = 0;
+        for (const [a, b] of said.mark) {
+          if (a < pos) continue;
+          line.append(document.createTextNode(said.snippet.slice(pos, a)));
+          const m = document.createElement('mark');
+          m.textContent = said.snippet.slice(a, b);
+          line.append(m);
+          pos = b;
+        }
+        line.append(document.createTextNode(said.snippet.slice(pos)));
+        open.append(line);
+      }
 
       // Who is working, on a running row: small dim second line.
       const wk = busy ? state.worker.get(s.id) : undefined;
@@ -7828,7 +8139,11 @@ export function mount(root, host) {
       open.title = busy
         ? `${new Date(s.at).toLocaleString()} — running now${used !== '' ? `, ${used} so far` : ''}`
         : `${new Date(s.at).toLocaleString()}${used !== '' ? ` — ${used}` : ''}`;
-      open.onclick = () => void openSession(s.id);
+      open.onclick = () => {
+        const hit = typeof textHitOf === 'function' ? textHitOf(s.id) : null;
+        if (hit === null) void openSession(s.id);
+        else void jumpToAt(s.id, hit.at);
+      };
 
       // Two-step delete rather than a confirm dialog: the first click arms it,
       // the second does it. A transcript is not recoverable, and a single
@@ -8872,6 +9187,7 @@ export function mount(root, host) {
     if ((multiNext === 'scatter' || multiNext === 'subtasks' || multiNext === 'chat') && multiFor !== null && id !== multiFor) setMultiNext(null);
     try {
       await showSession(id, seq, opts);
+      return seq === openSeq;
     } catch (e) {
       replaying = false;
       if (seq !== openSeq) {
@@ -8882,6 +9198,7 @@ export function mount(root, host) {
       }
       console.error('opening the session failed', id, e);
       failOpen(e);
+      return false;
     }
   }
 
@@ -9147,7 +9464,7 @@ export function mount(root, host) {
      * out of the cache, and walking down the list the oldest is exactly the
      * one being opened: measured 2026-09-26, every return missed.
      */
-    const kept = opts.all === true ? undefined : viewCache.get(id);
+    const kept = opts.all === true || opts.fromMainSenka === true ? undefined : viewCache.get(id);
     if (kept !== undefined) viewCache.delete(id);
     // The view being left is kept whole, for a quick way back.
     stashView();
@@ -9273,7 +9590,9 @@ export function mount(root, host) {
       // fetched per result on "show all"; see src/session-slim.ts.
       // Also given up for real at boundHost's read limit: a timed-out open
       // hands its connection back instead of keeping it for good.
-      host.api(`/api/session/${id}?slim=1`),
+      opts.fromMainSenka === true
+        ? host.api(`/api/session/${id}?slim=1&from=main-senka`)
+        : host.api(`/api/session/${id}?slim=1`),
       new Promise((_, reject) => {
         timer = setTimeout(
           () => reject(new Error(`the daemon did not answer in ${OPEN_TIMEOUT_MS / 1000} s`)),
@@ -9494,7 +9813,9 @@ export function mount(root, host) {
         // conversation rather than as one person talking to themselves.
         const mine = r.by === undefined || r.by === state.me;
         // A Copilot turn's `shown` is what the person typed; `text` is the worker's whole brief.
-        turn('user', mine ? 'you' : r.by, shownText(r), '', null, r.images ?? null);
+        const uel = turn('user', mine ? 'you' : r.by, shownText(r), '', null, r.images ?? null);
+        // Where a conversation-search hit lands (jumpToAt).
+        if (uel) uel.dataset.at = r.at;
       } else if (r.t === 'dropped' && Array.isArray(r.ats) && r.ats.length > 0) {
         // Same words as live (daemon.ts stop): the message above stays drawn,
         // and this says the worker never got it.
@@ -9547,6 +9868,7 @@ export function mount(root, host) {
         const into = laneFor(r.provider);
         const el = turn('assistant', into === null ? r.provider : '', r.text, '', into);
         proseText.set(el, r.text);
+        if (el) el.dataset.at = r.at;
         if (into === null) replayProse = el;
       } else if (r.t === 'outcome') {
         // The outcome closes the run and sits under it, as the summary of the
@@ -9583,8 +9905,10 @@ export function mount(root, host) {
         const fv = failureView(`${r.provider} · ${r.status}${proven}${openStepsLabel(r.openSteps)}`, withPlan(r.report, r.plan), r.status, r.brief);
         const box = drawAnswer(fv.label, fv.report, r.status, replayProse, r.reportWasStreamed);
         replayProse = null;
+        if (box?.dataset) box.dataset.at = r.at;
         appendFailureDetail(box, fv.detail);
         appendOpenSteps(box, r.openSteps);
+        appendApps(box, r.apps);
         appendMedia(box, r.media);
         appendSessionPages(box, r);
         if (r.reviewDue === true) holdForReview(box);
@@ -10509,8 +10833,20 @@ export function mount(root, host) {
         return;
       case 'aside':
         // A side question and its answer (docs/PLAN-usputno-pitanje.md): marked apart, never part of the worker's conversation.
-        turn('trace', '', `${tr('Side question', 'Usputno pitanje')} · ${e.provider}\n${e.question}\n\n${e.answer}`, e.failed ? 'fo-aside fo-err' : 'fo-aside');
+        settleAside(asideBox(e.question), e.provider, e.answer, e.failed === true);
+        asideOpen = null;
         return;
+      case 'aside-delta': {
+        // Its answer while the model writes it; 'aside' replaces the whole of it.
+        if (replaying) return;
+        const stick = atBottom();
+        const el = asideBox(e.question);
+        el.querySelector('.fo-who').textContent = e.provider;
+        el.dataset['text'] = `${el.dataset['text'] ?? ''}${String(e.text ?? '')}`;
+        el.querySelector('.fo-aside').textContent = el.dataset['text'];
+        if (stick) pinLog();
+        return;
+      }
       case 'queued-turn':
         // Messages added after the last step of the previous turn start a turn
         // of their own. They are on screen already; only the turn begins.
@@ -10575,7 +10911,7 @@ export function mount(root, host) {
         if (replaying) return;
         const stick = atBottom();
         if (chatDraft === null || !chatDraft.isConnected) {
-          working(false);
+          // Still running: the composer must know it, or a second question is refused and Stop is gone.
           chatDraft = turn('assistant', e.provider, '', 'fo-draft', into);
           chatDraft.querySelector('.fo-bubble').style.whiteSpace = 'pre-wrap';
           chatDraft.dataset['text'] = '';
@@ -10829,6 +11165,7 @@ export function mount(root, host) {
         const bits = [];
         if (e.skills?.length) bits.push(`skills: ${e.skills.join(', ')}`);
         if (e.memories?.length) bits.push(`${e.memories.length} memories`);
+        if (e.projectSources?.length) bits.push(`${tr('Project knowledge', 'Fajlovi znanja')}: ${e.projectSources.join(', ')}`);
         bits.push(`${Math.round(e.bytes / 1024)} KB`);
         if (e.warnings?.length) bits.push(`⚠ ${e.warnings.join('; ')}`);
         return void turn('trace', '', bits.join(' · '), e.warnings?.length ? 'fo-err' : '');
@@ -11503,6 +11840,45 @@ export function mount(root, host) {
     chatDraft = null;
   };
 
+  /** The side question being answered now, as drawn when it was sent. */
+  let asideOpen = null;
+  /**
+   * The box of one side question: the words asked, then the answer. NOT turn('user'):
+   * that starts a new task -- it clears the running turn's plan and its card -- and
+   * not .fo-assistant, which the next tool step folds into the work card.
+   */
+  function asideBox(question) {
+    if (!replaying && asideOpen !== null && asideOpen.isConnected && asideOpen.dataset['question'] === question) return asideOpen;
+    empty?.remove();
+    empty = null;
+    const stick = !replaying && atBottom();
+    const el = document.createElement('div');
+    el.className = 'fo-turn fo-side-chat';
+    el.dataset['question'] = question;
+    const asked = document.createElement('div');
+    asked.className = 'fo-bubble fo-side-asked';
+    asked.textContent = question;
+    const who = document.createElement('div');
+    who.className = 'fo-who';
+    const words = document.createElement('div');
+    words.className = 'fo-bubble fo-aside';
+    words.textContent = '…';
+    el.append(asked, who, words);
+    const dots = log.querySelector(':scope > [data-working]');
+    if (dots) log.insertBefore(el, dots);
+    else log.append(el);
+    if (!replaying) asideOpen = el;
+    if (stick) pinLog();
+    return el;
+  }
+  function settleAside(el, who, answer, failed) {
+    el.querySelector('.fo-who').textContent = who;
+    const words = el.querySelector('.fo-aside');
+    words.classList.toggle('fo-err', failed);
+    words.replaceChildren();
+    renderText(words, answer);
+  }
+
   function renderPlan(steps, into) {
     const list = Array.isArray(steps) ? steps : [];
     if (list.length === 0) {
@@ -11744,7 +12120,7 @@ export function mount(root, host) {
     el.dataset['state'] = String(r.state ?? '');
     if (r.partial === true) el.dataset['partial'] = '1';
     const t = new Date(r.at);
-    const when = Number.isNaN(t.getTime()) ? '' : ` (izmereno ${t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
+    const when = Number.isFinite(t.getTime()) ? ` (izmereno ${t.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})` : '';
     el.textContent = `Gde je rad${when}: ${String(r.text ?? '')}`;
     log.append(el);
   }
@@ -12384,6 +12760,48 @@ export function mount(root, host) {
   }
 
   /**
+   * An MCP App stays inside an opaque iframe: its HTML cannot inspect Senka,
+   * navigate the parent, open a popup or reach the network. The structured
+   * result is available before its inline script starts and once more as a
+   * same-frame message, which is enough for a compact table/filter/detail app.
+   */
+  function appendApps(box, apps) {
+    if (!Array.isArray(apps)) return;
+    for (const app of apps) {
+      if (!app || typeof app.uri !== 'string' || !app.uri.startsWith('ui://') || typeof app.html !== 'string' || app.html.length > 262144) continue;
+      let data;
+      try {
+        data = JSON.stringify(app.data).replace(/</g, '\\u003c');
+      } catch {
+        continue;
+      }
+      if (data.length > 262144) continue;
+      const wrap = document.createElement('section');
+      wrap.className = 'fo-mcp-app';
+      const frame = document.createElement('iframe');
+      frame.className = 'fo-mcp-app-frame';
+      frame.title = 'Interactive MCP app';
+      frame.sandbox = 'allow-scripts';
+      frame.referrerPolicy = 'no-referrer';
+      const doc = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">' +
+        '<script>window.__SENKA_MCP_APP_DATA__=' + data + ';</script>' + app.html;
+      frame.addEventListener('load', () => frame.contentWindow?.postMessage({ type: 'senka:mcp-app-result', data: app.data }, '*'));
+      wrap.append(frame);
+      box.append(wrap);
+      // Opened once, when the card first comes into view (owner, 2026-12-03): no
+      // srcdoc until then, so an answer below the fold runs nothing.
+      const open = () => { if (!frame.srcdoc) frame.srcdoc = doc; };
+      if (typeof IntersectionObserver !== 'function') { open(); continue; }
+      const seen = new IntersectionObserver((entries) => {
+        if (!entries.some((x) => x.isIntersecting)) return;
+        seen.disconnect();
+        open();
+      });
+      seen.observe(wrap);
+    }
+  }
+
+  /**
    * The session's own pages an answer points at -- the session page with its
    * evidence, and the Plan page -- as buttons under it (owner, 2026-11-29).
    */
@@ -12640,6 +13058,7 @@ export function mount(root, host) {
     paintChip(el, e);
     appendFailureDetail(el, fv.detail);
     appendOpenSteps(el, e.openSteps);
+    appendApps(el, e.apps);
     appendMedia(el, e.media);
     appendSessionPages(el, e);
     if (e.reviewDue === true) holdForReview(el);
@@ -13906,19 +14325,46 @@ export function mount(root, host) {
    * own short call, not a message to the worker. The answer arrives over the
    * event stream as an 'aside' line; only a refusal is drawn from here.
    */
-  async function askAside(question) {
+  async function askAside(question, chat = false) {
     const id = state.sessionId;
-    if (id === null || question.trim() === '') return false;
+    question = question.trim();
+    if (id === null || question === '') return false;
     const prefer = (settings !== null ? settings.load()?.preferAside : '') || undefined;
+    const body = chat
+      ? { text: question, chat: true, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value }
+      : { text: question, ...(prefer ? { prefer } : {}) };
     input.value = '';
     grow();
-    turn('trace', '', `${tr('Side question', 'Usputno pitanje')}: ${question.trim()} -- ${tr('the worker carries on', 'radnik nastavlja')}`, 'fo-aside', null, null, 'join');
+    updateResume();
+    const before = asideOpen;
+    const el = asideBox(question);
+    pinLog(); // your act: the view follows it (see send)
     try {
-      await host.api(`/api/session/${id}/btw`, { method: 'POST', body: JSON.stringify({ text: question, ...(prefer ? { prefer } : {}) }) });
+      await host.api(`/api/session/${id}/btw`, { method: 'POST', body: JSON.stringify(body) });
+      return true;
     } catch (err) {
-      turn('trace', '', `${tr('Side question not answered', 'Usputno pitanje bez odgovora')}: ${err instanceof Error ? err.message : String(err)}`, 'fo-err');
+      const why = `${tr('Side question not answered', 'Usputno pitanje bez odgovora')}: ${err instanceof Error ? err.message : String(err)}`;
+      // 502: it was taken and the model failed. Any other status: refused, so the words come back (see send).
+      if (typeof err?.status !== 'number' || err.status === 502) {
+        if (asideOpen === el) settleAside(el, '', why, true);
+        return true;
+      }
+      // Refused because another one is still being answered: that one keeps its box.
+      if (el !== before) {
+        el.remove();
+        asideOpen = before;
+      }
+      if (state.sessionId !== id) return false;
+      // Something else is being typed already: the refused words stay readable in the line below.
+      const typing = input.value !== '';
+      if (!typing) {
+        input.value = question;
+        grow();
+        updateResume();
+      }
+      turn('trace', '', typing ? why + ' -- ' + question : why, 'fo-err');
+      return false;
     }
-    return true;
   }
 
   /** Sends the composer. True only when the daemon took the message. */
@@ -14096,17 +14542,20 @@ export function mount(root, host) {
       if (!ok) return;
     }
 
-    const id = await ensureSession();
+    // Emptied on the click, before any network call; the words come back if the daemon refuses them.
     input.value = '';
     grow();
-    turn('user', 'you', text);
-    pinLog(); // your act: the view follows it (see send)
-    if (state.sessionTaskStored === null) {
-      state.sessionTask = shortTask(text);
-      renderContext();
-    }
-    working(true);
+    let id = null;
+    let drawn = null;
     try {
+      id = await ensureSession();
+      drawn = turn('user', 'you', text);
+      pinLog(); // your act: the view follows it (see send)
+      if (state.sessionTaskStored === null) {
+        state.sessionTask = shortTask(text);
+        renderContext();
+      }
+      working(true);
       await host.api(`/api/session/${id}/fanout`, {
         method: 'POST',
         // A light mode runs on the model picked beside the box (empty = Auto).
@@ -14114,6 +14563,13 @@ export function mount(root, host) {
       });
     } catch (err) {
       working(false);
+      // Not after a broken connection: the daemon may have taken it (see send).
+      if (input.value === '' && state.sessionId === id && (drawn === null || typeof err?.status === 'number')) {
+        drawn?.remove();
+        input.value = text;
+        grow();
+        updateResume();
+      }
       turn('trace', '', String(err), 'fo-err');
       phaseFinish('bad', `did not start — ${String(err?.message ?? err)}`, true);
     }
@@ -14594,7 +15050,7 @@ export function mount(root, host) {
     fanout: 'Fan out: the same task to every available model, each in its own branch.',
     scatter: 'Scatter: one instruction (e.g. "do 20 to-do items") is split into tasks, or type one task per line. Every model takes the next task until all are done.',
     subtasks: 'Subtasks: say in your own words that the work should be done ("podeli ovo i uradi") and it becomes subtasks under this session, on different models at once.',
-    chat: 'Chat: talk with the picked model -- fast answers, it may look things up (files, Obsidian, web), it changes nothing.',
+    chat: 'Chat: talk with the picked model -- fast answers straight from it, also while this session works. No tools; it changes nothing.',
     research: 'Research: a question answered from the web, with numbered sources.',
     review: 'Review: Send (empty is fine) and a model of another vendor reviews this session\x27s changes.',
     debate: 'Debate: a question two models argue in turns, then a conclusion.',
@@ -14618,6 +15074,11 @@ export function mount(root, host) {
   /** Enter and the Send button: an ordinary turn, or the armed Multi verb. */
   async function sendFromComposer() {
     if (multiNext === null) return send();
+    // Chat while a turn runs is answered at once, beside it (askAside): it used to stay in the box with no word.
+    if (multiNext === 'chat' && state.busy && state.sessionId !== null) {
+      multiFor = state.sessionId;
+      return askAside(input.value, true);
+    }
     // Nothing to send yet, or a turn running: stay armed, as askAll would
     // refuse it anyway and the owner has not changed their mind.
     if ((input.value.trim() === '' && multiNext !== 'review' && multiNext !== 'verify') || state.busy) return false;
@@ -15018,7 +15479,20 @@ export function mount(root, host) {
     const btn = root.querySelector('[data-act="pill-preview"]');
     if (!btn) return;
     btn.disabled = reason !== null;
-    btn.title = reason ?? 'Open the preview server in a new tab';
+    btn.title = reason ?? tr('Open the preview in the browser', 'Otvori preview u browseru');
+  }
+
+  /** The two icon pills have no words: their hover text is all that names them. */
+  function labelIconPills() {
+    const name = (sel, text) => {
+      const btn = root.querySelector(sel);
+      // A dimmed preview keeps its reason on hover.
+      if (!btn || btn.disabled) return;
+      btn.title = text;
+      btn.setAttribute('aria-label', text);
+    };
+    name('[data-act="pill-preview"]', tr('Open the preview in the browser', 'Otvori preview u browseru'));
+    name('[data-meet="start"]', tr('Record a meeting: transcript and summary', 'Snimi sastanak: zapis i sažetak'));
   }
 
   /**
@@ -16011,7 +16485,186 @@ export function mount(root, host) {
   $('[data-act="pill-share"]').onclick = () => void pillShare();
 
   /**
-   * Share this session with one teammate (src/team-routes.ts).
+   * The public read-only link (src/public-link.ts). Create stays off until the
+   * preview was shown, and goes off again when anything changes: the daemon is
+   * sent the preview's digest, so only what was looked at is published.
+   */
+  async function publicLinkSection(menu, id, old) {
+    const box = document.createElement('div');
+    box.className = 'fo-share-public';
+    box.dataset['publicLink'] = '';
+    if (old) old.replaceWith(box);
+    else menu.append(box);
+    const line = (text, cls = 'fo-rewind-note') => {
+      const d = document.createElement('div');
+      d.className = cls;
+      d.textContent = text;
+      return d;
+    };
+    const route = `/api/session/${id}/public-link`;
+    let state0;
+    try {
+      state0 = await host.api(route);
+    } catch (err) {
+      box.append(line(`${tr('Public link is not available', 'Javni link nije dostupan')}: ${String(err?.message ?? err)}`));
+      return;
+    }
+    const link = state0?.link ?? null;
+    const button = (label) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fo-rewind-row';
+      b.textContent = label;
+      return b;
+    };
+    const select = (options, chosen) => {
+      const sel = document.createElement('select');
+      sel.className = 'fo-set-select';
+      for (const [value, label] of options) {
+        const o = document.createElement('option');
+        o.value = value;
+        o.textContent = label;
+        sel.append(o);
+      }
+      if (options.some(([value]) => value === chosen)) sel.value = chosen;
+      return sel;
+    };
+    const scope = select(
+      [['', tr('Whole conversation', 'Ceo razgovor')], ...(state0?.messages ?? []).map((m) => [m.at, `${tr('Up to', 'Do poruke')}: ${m.text}`])],
+      link?.untilAt ?? '',
+    );
+    const days = select(
+      [
+        ...(link ? [['keep', tr('Keep the current end', 'Rok ostaje isti')]] : []),
+        ['0', tr('Until turned off', 'Dok ga ne ugasim')],
+        ['7', tr('7 days', '7 dana')],
+        ['30', tr('30 days', '30 dana')],
+      ],
+      link ? 'keep' : '0',
+    );
+    const online = document.createElement('input');
+    online.type = 'checkbox';
+    online.checked = Boolean(link?.online);
+    online.disabled = Boolean(link?.online);
+    const onlineRow = document.createElement('label');
+    onlineRow.className = 'fo-rewind-note';
+    onlineRow.append(online, ` ${tr('Also online, on the team web host (anyone with the link can open it)', 'I online, na timskom serveru (otvara ga svako ko ima link)')}`);
+    if (state0?.team !== true) onlineRow.hidden = true;
+    const summary = line('');
+    const frame = document.createElement('iframe');
+    frame.className = 'fo-share-preview';
+    frame.setAttribute('sandbox', '');
+    frame.title = tr('Preview of the public page', 'Pregled javne stranice');
+    frame.hidden = true;
+    const previewBtn = button(tr('Preview the public page', 'Pregledaj javnu stranicu'));
+    const createBtn = button(link ? tr('Update snapshot', 'Osveži snimak') : tr('Create link', 'Napravi link'));
+    const saveBtn = button(tr('Download .html', 'Preuzmi .html'));
+    createBtn.disabled = true;
+    saveBtn.disabled = true;
+    let seen = null;
+    const stale = () => {
+      seen = null;
+      createBtn.disabled = true;
+      saveBtn.disabled = true;
+      frame.hidden = true;
+      summary.textContent = '';
+    };
+    scope.onchange = stale;
+    const ask = (more) =>
+      host.api(route, { method: 'POST', body: JSON.stringify({ ...(scope.value ? { untilAt: scope.value } : {}), ...more }) });
+    const redraw = () => void publicLinkSection(menu, id, box);
+    previewBtn.onclick = async () => {
+      stale();
+      try {
+        const p = await ask({});
+        if (p?.preview !== true || typeof p.html !== 'string') {
+          summary.textContent = tr('The daemon did not return a preview', 'Senka nije vratila pregled');
+          return;
+        }
+        seen = p;
+        frame.srcdoc = p.html;
+        frame.hidden = false;
+        summary.textContent = `${tr('Records', 'Zapisa')}: ${p.records} · ${Number.isFinite(p.bytes) ? (p.bytes / 1024).toFixed(1) : '?'} KB · ${tr('hidden details', 'sakrivenih podataka')}: ${p.redactedCount}`;
+        createBtn.disabled = false;
+        saveBtn.disabled = false;
+      } catch (err) {
+        summary.textContent = String(err?.message ?? err);
+      }
+    };
+    createBtn.onclick = async () => {
+      if (!seen) return;
+      createBtn.disabled = true;
+      summary.textContent = tr('Publishing…', 'Objavljujem…');
+      try {
+        const r = await ask({
+          confirm: true,
+          digest: seen.digest,
+          ...(days.value === 'keep' ? {} : { days: Number(days.value) }),
+          ...(online.checked ? { online: true } : {}),
+        });
+        if (typeof r?.link?.share !== 'string') {
+          summary.textContent = tr('The daemon did not confirm the link', 'Senka nije potvrdila link');
+          return;
+        }
+        if (r.deployError || r.saveError) turn('trace', '', `${tr('Public link saved, with a warning', 'Javni link je sačuvan, uz upozorenje')}: ${r.saveError ?? r.deployError}`, 'fo-err');
+        redraw();
+      } catch (err) {
+        summary.textContent = String(err?.message ?? err);
+      }
+    };
+    saveBtn.onclick = () => {
+      if (!seen) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([seen.html], { type: 'text/html' }));
+      a.download = 'razgovor-iz-senke.html';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    box.append(
+      line(tr('Public link, read-only', 'Javni link, samo za čitanje'), 'fo-share-title'),
+      line(tr('Your messages, the answers and the plan. No tool output; keys, paths and e-mails are hidden. Names and numbers in the text are not: look at the preview.', 'Tvoje poruke, odgovori i plan. Bez ispisa alata; ključevi, putanje i e-mail adrese su sakriveni. Imena i brojevi u tekstu nisu: pogledaj pregled.')),
+    );
+    if (state0?.team !== true) box.append(line(tr('Without a team: a local link and the .html file; nothing is sent to a server.', 'Bez tima: lokalni link i .html fajl; ništa se ne šalje na server.')));
+    if (link) {
+      const url = new URL(link.share, location.origin).toString();
+      const copy = (label, value) => {
+        const b = button(label);
+        b.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            b.textContent = tr('Copied', 'Kopirano');
+          } catch {
+            window.prompt(label, value);
+          }
+        };
+        return b;
+      };
+      if (link.turningOff) box.append(line(tr('Being turned off: the web host has not dropped it yet.', 'Gasi se: server ga još nije uklonio.')));
+      box.append(line(link.expired ? tr('The link has ended.', 'Link je istekao.') : link.expiresAt ? `${tr('Active until', 'Aktivan do')} ${new Date(link.expiresAt).toLocaleDateString()}` : tr('Active until you turn it off.', 'Aktivan dok ga ne ugasiš.')));
+      box.append(copy(tr('Copy local link', 'Kopiraj lokalni link'), url));
+      if (link.online) {
+        box.append(copy(tr('Copy online link', 'Kopiraj online link'), link.online.url));
+        if (!link.online.live) box.append(line(tr('The site has not picked it up yet.', 'Sajt ga još nije preuzeo.')));
+      }
+      const off = button(tr('Turn off link', 'Ugasi link'));
+      off.onclick = async () => {
+        off.disabled = true;
+        try {
+          const r = await host.api(route, { method: 'DELETE' });
+          if (r?.offline === false) turn('trace', '', `${tr('Turned off here; the site is still updating', 'Ugašen ovde; sajt se još osvežava')}: ${r.deployError ?? ''}`, 'fo-err');
+          redraw();
+        } catch (err) {
+          summary.textContent = String(err?.message ?? err);
+          off.disabled = false;
+        }
+      };
+      box.append(off);
+    }
+    box.append(scope, days, onlineRow, previewBtn, summary, frame, createBtn, saveBtn);
+  }
+
+  /**
+   * Share this session: a public read-only link (above), or with one teammate (src/team-routes.ts).
    *
    * Preview first, always: the daemon redacts the session and answers what
    * WOULD be sent -- records, bytes, how many secrets it replaced -- and
@@ -16030,6 +16683,18 @@ export function mount(root, host) {
     }
     if (!state.sessionId) return;
     const id = state.sessionId;
+    const menu = document.createElement('div');
+    menu.className = 'fo-rewind-menu';
+    menu.dataset['shareMenu'] = '';
+    root.querySelector('[data-branch]')?.after(menu);
+    void publicLinkSection(menu, id);
+    // The teammate half says why it is unavailable under the public link, which needs no team.
+    const cannot = (why) => {
+      const n = document.createElement('div');
+      n.className = 'fo-rewind-note';
+      n.textContent = `cannot send to a teammate: ${why}`;
+      menu.append(n);
+    };
     let shares;
     let roster;
     try {
@@ -16043,24 +16708,21 @@ export function mount(root, host) {
               : shares.reason === 'no-team-selected'
                 ? 'this Senka has no team selected -- pick one in Settings → Team'
                 : 'sharing needs a team -- join or create one in Settings → Team';
-        turn('trace', '', `cannot share: ${why}`, 'fo-err');
+        cannot(why);
         return;
       }
       roster = (await host.api('/api/cloud/members'))?.members ?? [];
     } catch (err) {
-      turn('trace', '', `cannot share: ${String(err?.message ?? err)}`, 'fo-err');
+      cannot(String(err?.message ?? err));
       return;
     }
     const me = shares?.cloud?.userId ?? null;
     const mates = roster.filter((m) => m.user_id !== me);
     if (mates.length === 0) {
-      turn('trace', '', 'cannot share: nobody else is on your team yet', 'fo-err');
+      cannot('nobody else is on your team yet');
       return;
     }
 
-    const menu = document.createElement('div');
-    menu.className = 'fo-rewind-menu';
-    menu.dataset['shareMenu'] = '';
     const note = document.createElement('div');
     note.className = 'fo-rewind-note';
     note.textContent = 'Redacted before it leaves (titles, folders, keys, long tool output). Goes to one teammate, expires in 7 days, revocable in Settings → Team.';
@@ -16141,7 +16803,6 @@ export function mount(root, host) {
       uploadBtn.disabled = false;
     };
     menu.append(note, pick, msg, previewBtn, summary, uploadBtn);
-    root.querySelector('[data-branch]')?.after(menu);
   }
 
   /**
@@ -17218,6 +17879,179 @@ export function mount(root, host) {
     turn('trace', '', `next session will work in ${p === '.' ? state.repoCwd || '.' : p}`);
   }
 
+  let repoRegistration = Promise.resolve();
+
+  async function openProjectKnowledge() {
+    const trigger = $('[data-act="project-knowledge"]');
+    const folder = pickedRepo();
+    const url = '/api/project-knowledge?folder=' + encodeURIComponent(folder);
+    const title = tr('Project knowledge', 'Fajlovi znanja');
+    const dialog = document.createElement('dialog');
+    dialog.className = 'fo-folder-dialog fo-knowledge';
+    dialog.setAttribute('aria-labelledby', 'fo-knowledge-title');
+    dialog.setAttribute('aria-describedby', 'fo-knowledge-description');
+    dialog.innerHTML = `
+      <header class="fo-knowledge-head">
+        <div><h2 id="fo-knowledge-title">${title}</h2><p data-knowledge-project></p></div>
+        <button type="button" class="fo-btn" data-knowledge-close autofocus>${tr('Close', 'Zatvori')}</button>
+      </header>
+      <p id="fo-knowledge-description">${tr('The model receives the base file and relevant excerpts in this project’s conversations. Leave credentials out.', 'Model dobija osnovni fajl i relevantne odlomke u razgovorima ovog projekta. Izostavite tajne i ključeve.')}</p>
+      <p data-knowledge-summary role="status">${tr('Opening project…', 'Otvaram projekat…')}</p>
+      <ul data-knowledge-list class="fo-knowledge-list" aria-label="${tr('Knowledge files', 'Fajlovi znanja')}"></ul>
+      <form data-knowledge-form hidden>
+        <label data-knowledge-preview-label hidden>${tr('File preview', 'Pregled fajla')}<textarea class="fo-knowledge-preview" data-knowledge-preview readonly rows="4"></textarea></label>
+        <label>${tr('Add or replace a file', 'Dodaj ili zameni fajl')}<input data-knowledge-upload type="file" accept=".md,.txt,text/plain,text/markdown"></label>
+        <label class="fo-knowledge-base"><input type="checkbox" data-knowledge-base> ${tr('Use as base file (up to 2 KiB)', 'Koristi kao osnovni fajl (do 2 KiB)')}</label>
+        <div class="fo-knowledge-actions">
+          <button type="submit" class="fo-btn fo-primary" data-knowledge-save>${tr('Add file', 'Dodaj fajl')}</button>
+          <button type="button" class="fo-btn" data-knowledge-new hidden>${tr('New file', 'Novi fajl')}</button>
+          <button type="button" class="fo-btn fo-btn-danger" data-knowledge-remove hidden>${tr('Remove', 'Ukloni')}</button>
+        </div>
+      </form>
+      <p data-knowledge-error role="alert"></p>
+      <button type="button" class="fo-btn" data-knowledge-reload hidden>${tr('Refresh files', 'Osveži fajlove')}</button>`;
+    const get = (name) => dialog.querySelector(`[data-knowledge-${name}]`);
+    const form = get('form');
+    const list = get('list');
+    const summary = get('summary');
+    const upload = get('upload');
+    const base = get('base');
+    const save = get('save');
+    const add = get('new');
+    const remove = get('remove');
+    const error = get('error');
+    const reload = get('reload');
+    let data;
+    let current = null;
+    let armed = false;
+    let busy = false;
+    const size = (n) => {
+      if (!Number.isFinite(n) || n < 0) return '—';
+      return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`;
+    };
+
+    function select(file) {
+      current = file;
+      armed = false;
+      upload.value = '';
+      base.checked = file?.base === true;
+      get('preview-label').hidden = file === null;
+      get('preview').value = file?.text ?? '';
+      add.hidden = remove.hidden = file === null;
+      remove.textContent = tr('Remove', 'Ukloni');
+      save.textContent = file === null ? tr('Add file', 'Dodaj fajl') : tr('Save changes', 'Sačuvaj izmene');
+      for (const row of list.querySelectorAll('button')) row.setAttribute('aria-pressed', String(row.dataset.id === file?.id));
+    }
+
+    function render(result) {
+      data = result;
+      get('project').textContent = result.name;
+      const count = result.files.length;
+      const total = result.files.reduce((n, file) => n + file.bytes, 0);
+      summary.textContent = count === 0
+        ? tr('No files yet. Add a Markdown or text file.', 'Još nema fajlova. Dodajte Markdown ili tekstualni fajl.')
+        : tr(`${count} of 16 files · ${size(total)}`, `${count} od 16 fajlova · ${size(total)}`);
+      list.replaceChildren();
+      for (const file of result.files) {
+        const item = document.createElement('li');
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'fo-btn fo-knowledge-row';
+        row.dataset.id = file.id;
+        const name = document.createElement('span');
+        name.textContent = file.name;
+        const details = document.createElement('span');
+        details.textContent = file.base ? `${tr('Base file', 'Osnovni fajl')} · ${size(file.bytes)}` : size(file.bytes);
+        row.append(name, details);
+        row.onclick = () => void act(async () => {
+          const response = await host.api(url + '&id=' + encodeURIComponent(file.id));
+          render(response);
+          select(response.file);
+          list.querySelector('button[aria-pressed="true"]')?.focus();
+        });
+        item.append(row);
+        list.append(item);
+      }
+      select(null);
+      form.hidden = false;
+    }
+
+    async function act(action) {
+      if (busy) return;
+      busy = true;
+      error.textContent = '';
+      reload.hidden = true;
+      dialog.setAttribute('aria-busy', 'true');
+      for (const control of form.elements) control.disabled = true;
+      try {
+        await action();
+      } catch (e) {
+        error.textContent = e.message || String(e);
+        if (data === undefined) summary.textContent = '';
+        reload.hidden = data !== undefined && e.status !== 409;
+      } finally {
+        busy = false;
+        dialog.removeAttribute('aria-busy');
+        for (const control of form.elements) control.disabled = false;
+      }
+    }
+
+    async function refresh() {
+      await repoRegistration;
+      render(await host.api(url));
+    }
+
+    async function saveChange(change) {
+      render(await host.api(url, {
+        method: 'POST',
+        body: JSON.stringify({ project: data.project, revision: data.revision, ...change }),
+      }));
+    }
+
+    form.onsubmit = (ev) => {
+      ev.preventDefault();
+      void act(async () => {
+        const chosen = upload.files[0];
+        if (!chosen && current === null) throw new Error(tr('Choose a Markdown or text file.', 'Izaberite Markdown ili tekstualni fajl.'));
+        if (chosen && chosen.size > (base.checked ? 2048 : 65536)) {
+          throw new Error(tr('The file is too large.', 'Fajl je prevelik.'));
+        }
+        let text = current?.text;
+        if (chosen) {
+          const input = await chosen.arrayBuffer();
+          try { text = new TextDecoder('utf-8', { fatal: true }).decode(input); }
+          catch { throw new Error(tr('The file must be valid UTF-8.', 'Fajl mora biti u važećem UTF-8 formatu.')); }
+        }
+        await saveChange({ id: current?.id, name: chosen?.name ?? current?.name, text, base: base.checked });
+        summary.focus();
+      });
+    };
+    add.onclick = () => { select(null); upload.focus(); };
+    remove.onclick = () => {
+      if (current === null || busy) return;
+      if (!armed) {
+        armed = true;
+        remove.textContent = tr('Confirm removal', 'Potvrdi uklanjanje');
+        return;
+      }
+      const id = current.id;
+      void act(async () => { await saveChange({ id, remove: true }); summary.focus(); });
+    };
+    summary.tabIndex = -1;
+    reload.onclick = () => void act(refresh);
+    get('close').onclick = () => dialog.close();
+    dialog.onclose = () => {
+      dialog.remove();
+      $('[data-repo-face]').focus();
+    };
+    trigger.closest('details').open = false;
+    $('.fo-shell').append(dialog);
+    dialog.showModal();
+    await act(refresh);
+  }
+
+  $('[data-act="project-knowledge"]').onclick = () => void openProjectKnowledge();
+
   $('[data-act="repo-add"]').onclick = () => {
     const box = repoNew();
     box.hidden = !box.hidden;
@@ -17254,7 +18088,7 @@ export function mount(root, host) {
     chooseRepo(p);
     // Remember it for next time. Fire-and-forget: the picker already shows it,
     // and a failed save is a convenience lost, not a session refused.
-    void host.api('/api/repos', { method: 'POST', body: JSON.stringify({ repo: p }) }).catch(() => {});
+    repoRegistration = host.api('/api/repos', { method: 'POST', body: JSON.stringify({ repo: p }) }).catch(() => {});
   }
 
   $('[data-act="repo-use"]').onclick = () => void useTypedRepo();
@@ -17288,14 +18122,49 @@ export function mount(root, host) {
     state.githubSearch = null;
     try { localStorage.setItem(key('session-filter-word'), state.filterWord); } catch {}
     saveRail({ word: state.filterWord });
+    // Before the draw: a word being searched must not be cleared as stale by renderSessions.
+    scheduleTextSearch(false);
     renderSessions();
     if (e.inputType === 'insertFromPaste') void openGithubSearch();
   };
   $('[data-session-find]').onkeydown = (e) => {
-    if (e.key !== 'Enter' || githubRefOf(state.filterWord) === null) return;
+    if (e.key !== 'Enter') return;
     e.preventDefault();
-    void openGithubSearch();
+    if (githubRefOf(state.filterWord) !== null) void openGithubSearch();
+    else scheduleTextSearch(true);
   };
+
+  /**
+   * The conversation search behind the find box (session-search.ts): asked
+   * 350 ms after the last key, or at once on Enter. An answer for a word no
+   * longer in the box is dropped, like openGithubSearch's.
+   */
+  let textSearchTimer = null;
+  function scheduleTextSearch(now) {
+    if (textSearchTimer !== null) clearTimeout(textSearchTimer);
+    textSearchTimer = null;
+    const w = state.filterWord.trim().toLowerCase();
+    if (w.length < 2 || w.length > 200 || w.includes('#') || githubRefOf(w) !== null) {
+      state.textSearch = null;
+      return;
+    }
+    if (state.textSearch?.word === w && !state.textSearch.pending && !now) return;
+    state.textSearch = { word: w, hits: state.textSearch?.word === w ? state.textSearch.hits : new Map(), pending: true };
+    textSearchTimer = setTimeout(() => void openTextSearch(w), now ? 0 : 350);
+  }
+
+  async function openTextSearch(w) {
+    try {
+      const result = await host.api(`/api/sessions/search?q=${encodeURIComponent(w)}`);
+      if (state.textSearch?.word !== w) return;
+      state.textSearch = { word: w, hits: new Map(result.sessions.map((x) => [x.id, x.top])), pending: false };
+    } catch (err) {
+      if (state.textSearch?.word !== w) return;
+      state.textSearch = { word: w, hits: new Map(), pending: false };
+      turn('trace', '', `${tr('Conversation search failed', 'Pretraga razgovora nije uspela')}: ${String(err?.message ?? err)}`, 'fo-err');
+    }
+    renderSessions();
+  }
 
   async function openGithubSearch() {
     const word = state.filterWord;
@@ -18298,6 +19167,23 @@ export function mount(root, host) {
     }
     const first = log.querySelector(':scope > .fo-turn.fo-user') ?? log.querySelector(':scope > .fo-turn');
     if (first === null) return;
+    await holdOnTop(first);
+  }
+
+  /**
+   * A conversation-search hit (textHitOf): the session drawn whole, then the
+   * turn written at `at` put on top -- else the last one before it, since an
+   * answer that took in its narration carries the outcome's time.
+   */
+  async function jumpToAt(id, at) {
+    await openSession(id, { all: true, fromBottom: 1 });
+    if (state.sessionId !== id) return;
+    let target = null;
+    for (const el of log.querySelectorAll('[data-at]')) if (el.dataset.at <= at) target = el;
+    if (target !== null) await holdOnTop(target);
+  }
+
+  async function holdOnTop(first) {
     // Repeated until it holds: the earlier-page loader restores its own scroll a
     // frame later, and content-visibility turns change height once drawn.
     const behavior = log.style.scrollBehavior;

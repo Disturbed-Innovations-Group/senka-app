@@ -236,7 +236,7 @@ export const PROPOSAL_TITLE_PREFIX = 'Proposal — ';
 
 /** Action-button markers (see actionButtons in web/app.js) are for the chat; the pages show only the words. */
 export function noActionMarks(text: string): string {
-  return text.replace(/[ \t]*<!-- senka:(?:action|form) \{[\s\S]*?\} -->/g, '');
+  return text.replace(/[ \t]*<!-- senka:(?:action|form|table) \{[\s\S]*?\} -->/g, '');
 }
 
 /** Whether a report is worth a section of its own: anything but blank. */

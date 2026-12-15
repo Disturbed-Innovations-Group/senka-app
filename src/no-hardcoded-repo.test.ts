@@ -71,7 +71,9 @@ async function recorder(dir: string, name: string, reply: string): Promise<{ pat
 /** A merge answer that queued a job: wait for the job to finish and return it. */
 async function settle(base: string, r: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (typeof r['jobId'] !== 'string' || r['queued'] !== true) return r;
-  for (let i = 0; i < 1200; i++) {
+  // Patience by the clock, not a limit under test: a real merge took longer than this allowed at 100% CPU (2026-12-13).
+  const until = Date.now() + 480_000;
+  while (Date.now() < until) {
     const j = (await (await fetch(`${base}/api/merge-jobs/${r['jobId']}`)).json()) as Record<string, unknown>;
     if (['merged', 'already-merged', 'needs-owner', 'failed'].includes(String(j['state']))) return j;
     await new Promise((res) => setTimeout(res, 100));

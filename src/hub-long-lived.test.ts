@@ -51,7 +51,7 @@ async function hubWith(env: Record<string, string>, opts: { probeOut?: string; h
     fake,
     `import { appendFileSync } from 'node:fs';
 const probe = process.argv.includes('Reply with the single word: ok');
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ token: process.env.${CLAUDE_TOKEN_ENV} ?? null, probe, codex: process.argv.includes('exec') }) + '\\n');
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ token: process.env.${CLAUDE_TOKEN_ENV} ?? null, probe, codex: process.argv.includes('exec') || process.argv.includes('app-server') }) + '\\n');
 // A CLI that prints the sign-in it was given -- the real one has no reason to; should it, the hub must not pass it on.
 const token = process.env.${CLAUDE_TOKEN_ENV} ?? 'none';
 process.stderr.write('debug: bearer ' + token.slice(0, 9));
@@ -108,7 +108,8 @@ test('set: proven by a real turn at start, given to Claude only, and an expired 
     await runOnHub(target, { cli: 'codex', mode: 'plain', model: 'gpt-5.6-sol', system: 's' }, 'hi', 20_000, undefined, 'codex');
     const seen = s.seen();
     assert.deepEqual(seen.filter((x) => !x.codex).map((x) => x.token), [SECRET, SECRET], 'the start check and the Claude run both had it');
-    assert.deepEqual(seen.filter((x) => x.codex).map((x) => x.token), [null], 'Codex is never handed Claude\'s sign-in');
+    // The run, and sometimes the limits read beside it (`codex app-server`), which was counted as Claude's here.
+    assert.deepEqual([...new Set(seen.filter((x) => x.codex).map((x) => x.token))], [null], 'Codex is never handed Claude\'s sign-in');
 
     const told = await logins(s.base);
     assert.deepEqual((told['claudeLongLived'] as { expiresAt: string }).expiresAt, '2027-11-25T00:00:00.000Z');

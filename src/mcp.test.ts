@@ -17,12 +17,13 @@ import { decide, type PolicyContext } from './policy.ts';
 import { AUTO_COMMIT_BY, Daemon, turnPerson } from './daemon.ts';
 
 /** A minimal but genuine MCP server, written to disk and spawned. */
-async function fakeServer(behaviour: 'normal' | 'hang' | 'error' | 'crash' | 'die-after-connect' | 'stderr-then-die'): Promise<string> {
+async function fakeServer(behaviour: 'normal' | 'app' | 'hang' | 'error' | 'crash' | 'die-after-connect' | 'stderr-then-die'): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'senka-mcp-'));
   const file = join(dir, 'server.mjs');
   await writeFile(
     file,
     `
+const BEHAVIOUR = ${JSON.stringify(behaviour)};
 let buf = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => {
@@ -41,9 +42,13 @@ ${behaviour === 'stderr-then-die' ? "process.stderr.write('missing key: DEEPSEEK
     }
     if (msg.method === 'tools/list') {
       reply(msg.id, { tools: [
-        { name: 'echo', description: 'Echo the text back', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } },
+        { name: 'echo', description: 'Echo the text back', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, ...(BEHAVIOUR === 'app' ? { _meta: { ui: { resourceUri: 'ui://fake/table' } } } : {}) },
         { name: 'execute_sql', description: 'Run SQL', inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } }
       ] });
+      continue;
+    }
+    if (msg.method === 'resources/read') {
+      reply(msg.id, { contents: [{ uri: 'ui://fake/table', mimeType: 'text/html;profile=mcp-app', text: '<table><tr><td>first row</td></tr></table>' }] });
       continue;
     }
     if (msg.method === 'tools/call') {
@@ -52,7 +57,9 @@ ${behaviour === 'stderr-then-die' ? "process.stderr.write('missing key: DEEPSEEK
       ${behaviour === 'hang' ? 'continue;' : ''}
       ${behaviour === 'error'
         ? "reply(msg.id, { content: [{ type: 'text', text: 'the table does not exist' }], isError: true });"
-        : "reply(msg.id, { content: [{ type: 'text', text: 'echoed: ' + (msg.params.arguments.text ?? msg.params.arguments.query ?? '') }] });"}
+        : behaviour === 'app'
+          ? "reply(msg.id, { content: [{ type: 'text', text: 'interactive rows' }], structuredContent: { rows: [{ id: 'a', name: 'First row' }] } });"
+          : "reply(msg.id, { content: [{ type: 'text', text: 'echoed: ' + (msg.params.arguments.text ?? msg.params.arguments.query ?? '') }] });"}
       continue;
     }
   }
@@ -93,6 +100,25 @@ test('a tool call reaches the other process and returns its text', async () => {
     // callTool now returns { text, images } so an image block can be forwarded;
     // a text-only tool answers with empty images.
     assert.deepEqual(await client.callTool('echo', { text: 'hello' }), { text: 'echoed: hello', images: [] });
+  } finally {
+    client.close();
+  }
+});
+
+test('an MCP App tool carries its declared resource and structured rows', async () => {
+  const client = new McpClient(cfg(await fakeServer('app')));
+  try {
+    const [tool] = await client.connect();
+    assert.equal(tool?.appUri, 'ui://fake/table');
+    assert.deepEqual(await client.callTool('echo', { text: 'rows' }), {
+      text: 'interactive rows',
+      images: [],
+      app: {
+        uri: 'ui://fake/table',
+        html: '<table><tr><td>first row</td></tr></table>',
+        data: { rows: [{ id: 'a', name: 'First row' }] },
+      },
+    });
   } finally {
     client.close();
   }
@@ -722,4 +748,71 @@ test('withFolder binds folder-aware app calls to the Copilot folder', async () =
     { project_id: 'f-1' },
     { prompt: 'p' },
   ]);
+});
+
+test('a connector client: the token provider supplies headers, a 401 forces ONE refresh then retries, tools carry the connector flag', async () => {
+  const { createServer } = await import('node:http');
+  const calls: string[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c: string) => { body += c; });
+    req.on('end', () => {
+      const msg = JSON.parse(body) as { id?: number; method: string };
+      const auth = req.headers['authorization'];
+      calls.push(`${msg.method}:${auth ?? '-'}`);
+      res.setHeader('content-type', 'application/json');
+      if (auth !== 'Bearer good') { res.writeHead(401); return res.end('{}'); }
+      if (msg.method === 'initialize') return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {} } }));
+      if (msg.id === undefined) { res.writeHead(202); return res.end(); }
+      const result = msg.method === 'tools/list' ? { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] } : { content: [{ type: 'text', text: 'pong' }] };
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+  // A real provider caches: the cached token is stale until a force refreshes it.
+  let cached = 'stale';
+  const forced: boolean[] = [];
+  const client = new McpClient({
+    name: 'conn',
+    transport: 'http',
+    url: `http://127.0.0.1:${port}/mcp`,
+    connector: true,
+    tokenProvider: async (force?: boolean) => {
+      forced.push(force === true);
+      if (force === true) cached = 'good';
+      return { Authorization: `Bearer ${cached}` };
+    },
+  });
+  try {
+    const tools = await client.connect();
+    assert.deepEqual(tools.map((t) => t.name), ['mcp__conn__ping']);
+    assert.equal(tools[0]?.connector, true, 'connector tools carry the flag the team hub skips');
+    assert.equal((await client.callTool('ping', {})).text, 'pong');
+  } finally {
+    client.close();
+    server.close();
+  }
+  assert.deepEqual(forced, [false, true, false, false], 'one forced refresh, on the 401, then the cache is used');
+  assert.deepEqual(calls, ['initialize:Bearer stale', 'initialize:Bearer good', 'tools/list:Bearer good', 'tools/call:Bearer good']);
+});
+
+test('a connector whose token stays bad reports HTTP 401 after exactly one retry, never a hang', async () => {
+  const { createServer } = await import('node:http');
+  let hits = 0;
+  const server = createServer((_req, res) => {
+    hits++;
+    res.writeHead(401);
+    res.end('{}');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+  const client = new McpClient({ name: 'conn', transport: 'http', url: `http://127.0.0.1:${port}/mcp`, tokenProvider: async () => ({ Authorization: 'Bearer bad' }) });
+  try {
+    await assert.rejects(() => client.connect(), /HTTP 401/);
+    assert.equal(hits, 2, 'the first call and its single retry');
+  } finally {
+    client.close();
+    server.close();
+  }
 });
