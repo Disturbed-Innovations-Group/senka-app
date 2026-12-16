@@ -203,6 +203,8 @@ function outcomeChip(e, asked) {
     if (open > 0) return ['warn', `${open} open`, `${open} otvoreno`];
     if (proof === 'pass') return ['ok', 'Done · proven', 'Gotovo · dokazano'];
     if (proof === 'unavailable') return ['warn', 'Not verified', 'Nije provereno'];
+    if (proof === 'checking') return ['warn', 'Checking', 'Provera te\u010De'];
+    if (proof === 'unverified') return ['warn', 'Not confirmed', 'Nije potvr\u0111eno'];
     return ['ok', 'Done', 'Gotovo'];
   }
   if (['accepted', 'merge-landed'].includes(e?.status)) return ['ok', 'Done', 'Gotovo'];
@@ -516,6 +518,29 @@ function branchVerdict(info, ctx) {
 function openStepsLabel(steps) {
   const n = Array.isArray(steps) ? steps.length : 0;
   return n === 0 ? '' : ` · ${n} plan step${n === 1 ? '' : 's'} open`;
+}
+
+/**
+ * The code check's word under an answer, as [state, English, Serbian]: still running, or one
+ * of three ends. Null when no check ran. Pure, so a test can walk it.
+ */
+function checkWords(e) {
+  const kind = e?.proof?.kind ?? e?.proof;
+  const why = e?.proof?.why ?? e?.proofWhy;
+  const step = e?.proof?.step ?? e?.proofStep;
+  if (kind === 'checking') return ['run', 'Code check still running…', 'Provera koda jo\u0161 te\u010De…'];
+  if (kind === 'pass') return ['ok', 'Code check: confirmed', 'Provera koda: potvr\u0111eno'];
+  if (kind === 'fail') return ['bad', `Code check: failed${step ? ` (${step})` : ''} — fixing it`, `Provera koda: palo${step ? ` (${step})` : ''} — popravka ide dalje`];
+  if (kind !== 'unverified') return null;
+  const at = step ? ` (${step})` : '';
+  const [en, sr] = {
+    busy: ['the computer is busy, the check did not start', 'ra\u010Dunar je zauzet, provera nije krenula'],
+    timeout: [`the computer is busy, the check did not finish in time${at}`, `ra\u010Dunar je zauzet, provera nije stigla do kraja${at}`],
+    stopped: ['you stopped it', 'prekinuta je na tvoj zahtev'],
+    message: ['your message cut it', 'prekinula ju je tvoja poruka'],
+    restart: ['Senka restarted while it ran', 'Senka se ugasila dok je trajala'],
+  }[why] ?? ['it gave no verdict', 'nije dala ishod'];
+  return ['warn', `Code check: not confirmed \u2014 ${en}`, `Provera koda: nije potvr\u0111eno \u2014 ${sr}`];
 }
 
 function appendOpenSteps(box, steps) {
@@ -9694,7 +9719,12 @@ export function mount(root, host) {
     // after it (auto-commit-skipped) is not its ending, and a message sent
     // after it means the owner has already moved on (src/fix-it.ts, same rule).
     let lastTurnEnd = null;
+    // The answer whose code check is still running (state.ts answerBeingProven, same rule).
+    let beingProven = null;
+    early = null;
     for (const r of snap.records ?? []) {
+      if (r.t === 'answer') beingProven = r;
+      else if (['tool', 'result', 'assistant', 'outcome', 'flush'].includes(r.t) || (r.t === 'user' && r.midTurn !== true)) beingProven = null;
       if (r.t === 'tool' && r.name === 'plan' && r.callId) planCalls.add(r.callId);
       if (r.t === 'user' || r.t === 'flush') lastTurnEnd = null;
       if (r.t === 'outcome' && !String(r.status).endsWith('-skipped')) lastTurnEnd = r;
@@ -9870,6 +9900,11 @@ export function mount(root, host) {
         proseText.set(el, r.text);
         if (el) el.dataset.at = r.at;
         if (into === null) replayProse = el;
+      } else if (r.t === 'answer') {
+        if (r === beingProven) {
+          showEarly(r, replayProse);
+          replayProse = null;
+        }
       } else if (r.t === 'outcome') {
         // The outcome closes the run and sits under it, as the summary of the
         // whole thing rather than as one more worker's output.
@@ -9895,7 +9930,7 @@ export function mount(root, host) {
           replayProse = null;
           if (commitOutcome(r)) continue;
         }
-        const proven = r.proof === 'pass' ? ' · proven' : r.proof === 'unavailable' ? ' · NOT verified' : '';
+        const proven = r.proof === 'pass' ? ' · proven' : r.proof === 'unavailable' ? ' · NOT verified' : r.proof === 'unverified' ? ' · not confirmed' : '';
         // Same as live (renderOutcome): a plan answer never takes in the
         // work's narration.
         if (typeof r.plan === 'string' && r.plan.trim() !== '' && replayProse) {
@@ -9911,6 +9946,7 @@ export function mount(root, host) {
         appendApps(box, r.apps);
         appendMedia(box, r.media);
         appendSessionPages(box, r);
+        if (r.status === 'done') drawCheck(box, r);
         if (r.reviewDue === true) holdForReview(box);
         const waiting = pendingOf.get(r);
         const pending = waiting !== undefined && !granted.has(waiting.fingerprint) ? waiting : null;
@@ -11264,6 +11300,19 @@ export function mount(root, host) {
         return;
       case 'proposal-resolved':
         return void turn('trace', '', `${e.accepted ? 'applied' : 'rejected'} ${e.path}${e.ok === false ? ` — ${e.detail}` : ''}`, e.ok === false ? 'fo-err' : '');
+      case 'answer':
+        if (e.worker || systemTurn === 'auto-commit' || typeof e.answer?.report !== 'string') return;
+        dropDraft();
+        showEarly({ provider: e.provider, ...e.answer }, lastProse);
+        lastProse = null;
+        return;
+      case 'check':
+        if (early === null) return;
+        drawCheck(early.el, { proof: 'fail', proofStep: e.detail });
+        early.el.dataset['tone'] = 'bad';
+        early.el.dataset['chip'] = tr('Check failed', 'Provera pala');
+        early = null;
+        return;
       case 'outcome':
         dropDraft();
         delegating = 0;
@@ -13016,6 +13065,41 @@ export function mount(root, host) {
     return grid;
   }
 
+  /** The answer on screen while its code check still runs: {el, text, prose}. The outcome takes the same box over. */
+  let early = null;
+  function showEarly(a, prose) {
+    const text = withPlan(a.report, a.plan);
+    const el = drawAnswer(`${a.provider} \u00B7 done`, text, 'done', prose, a.streamed);
+    paintChip(el, { status: 'done', report: a.report, proof: 'checking' });
+    drawCheck(el, { proof: 'checking' });
+    early = { el, text, prose };
+  }
+
+  function drawCheck(el, e) {
+    const words = checkWords(e);
+    if (words === null) return;
+    let line = el.querySelector(':scope > .fo-check');
+    if (line === null) {
+      line = document.createElement('div');
+      line.className = 'fo-check';
+      line.setAttribute('role', 'status');
+      el.append(line);
+    }
+    line.dataset['s'] = words[0];
+    line.textContent = tr(words[1], words[2]);
+  }
+
+  /** The box showEarly drew, when this outcome is the same answer; otherwise that box goes and null. */
+  function takeEarly(text, status) {
+    const was = early;
+    early = null;
+    if (was === null) return null;
+    if (status === 'done' && was.text === text && was.el.isConnected) return was.el;
+    was.el.remove();
+    lastProse ??= was.prose;
+    return null;
+  }
+
   function renderOutcome(e) {
     // "done" and "done, and it builds" are different claims. Saying only the
     // first when the second is what was checked is the flattening this whole
@@ -13026,7 +13110,9 @@ export function mount(root, host) {
         ? ' · proven'
         : e.proof?.kind === 'unavailable'
           ? ' · NOT verified'
-          : '';
+          : e.proof?.kind === 'unverified'
+            ? ' · not confirmed'
+            : '';
     /**
      * The final answer lives INSIDE this box, once.
      *
@@ -13053,9 +13139,10 @@ export function mount(root, host) {
       lastProse = null;
     }
     const fv = failureView(`${e.provider} · ${e.status}${proofLabel}${openStepsLabel(e.openSteps)}`, withPlan(e.report, e.plan), e.status, e.brief);
-    const el = drawAnswer(fv.label, fv.report, e.status, lastProse, e.reportWasStreamed);
+    const el = takeEarly(fv.report, e.status) ?? drawAnswer(fv.label, fv.report, e.status, lastProse, e.reportWasStreamed);
     lastProse = null;
     paintChip(el, e);
+    if (e.status === 'done') drawCheck(el, e);
     appendFailureDetail(el, fv.detail);
     appendOpenSteps(el, e.openSteps);
     appendApps(el, e.apps);
@@ -19257,6 +19344,7 @@ export function mount(root, host) {
 // For the test, which has no DOM to mount into; see branchVerdict.
 mount.branchVerdict = branchVerdict;
 mount.outcomeChip = outcomeChip;
+mount.checkWords = checkWords;
 mount.boundHost = boundHost;
 mount.shortBranch = shortBranch;
 mount.pickPinnedUser = pickPinnedUser;

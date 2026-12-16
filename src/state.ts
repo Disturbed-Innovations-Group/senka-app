@@ -252,6 +252,14 @@ export type Record_ =
       readonly call?: string;
     }
   | {
+      /** The finished answer, written when its proof STARTS: what is on screen while the proof runs (agent-loop.ts gateProof). */
+      readonly t: 'answer';
+      readonly at: string;
+      readonly provider: string;
+      readonly report: string;
+      readonly plan?: string;
+    }
+  | {
       readonly t: 'outcome';
       readonly at: string;
       readonly provider: string;
@@ -268,13 +276,16 @@ export type Record_ =
       readonly proposalId?: string;
       readonly proposalPath?: string;
       /**
-       * What the proof said, when one ran: 'pass' or 'unavailable'. A 'fail'
-       * never reaches an outcome -- the loop keeps working instead.
+       * What the proof said, when one ran: 'pass', 'unavailable', or 'unverified'
+       * (it gave no verdict; proofWhy says why). A 'fail' never reaches an
+       * outcome -- the loop keeps working instead.
        *
        * Absent means no proof was run at all, which is a THIRD state and must
        * not be read as either of the others.
        */
       readonly proof?: string;
+      readonly proofWhy?: string;
+      readonly proofStep?: string;
       /**
        * Plan steps still open when the run ended after its automatic continues.
        * Carried onto the outcome record itself (not just the in-memory result)
@@ -1632,6 +1643,16 @@ export function unfinished(snap: SessionSnapshot): boolean {
   return sawUser;
 }
 
+/** The answer whose proof was still running when the log ends, or null. Anything the worker did after it means the proof had ended. */
+export function answerBeingProven(records: readonly Record_[]): Extract<Record_, { t: 'answer' }> | null {
+  let answer: Extract<Record_, { t: 'answer' }> | null = null;
+  for (const r of records) {
+    if (r.t === 'answer') answer = r;
+    else if (r.t === 'tool' || r.t === 'result' || r.t === 'assistant' || r.t === 'outcome' || r.t === 'flush' || (r.t === 'user' && r.midTurn !== true)) answer = null;
+  }
+  return answer;
+}
+
 /**
  * Has the turn begun by the user record stamped `at` ended -- its outcome
  * written, or a later turn begun? Asked when a detached `/send` fails after it
@@ -1740,6 +1761,22 @@ export async function closeInterrupted(store: Store): Promise<readonly string[]>
     const snap = await store.load(id);
     if (snap === null || !unfinished(snap)) continue;
 
+    // The answer was finished and only its proof was cut: the answer stands, unconfirmed.
+    const answer = answerBeingProven(snap.records);
+    if (answer !== null) {
+      await store.append(id, {
+        t: 'outcome',
+        at: new Date().toISOString(),
+        provider: answer.provider,
+        status: 'done',
+        report: answer.report,
+        ...(answer.plan !== undefined ? { plan: answer.plan } : {}),
+        proof: 'unverified',
+        proofWhy: 'restart',
+      });
+      continue;
+    }
+
     await store.append(id, {
       t: 'outcome',
       at: new Date().toISOString(),
@@ -1768,6 +1805,7 @@ const TURN_RECORDS: ReadonlySet<Record_['t']> = new Set<Record_['t']>([
   'assistant',
   'tool',
   'result',
+  'answer',
   'outcome',
   'route',
   'provider',

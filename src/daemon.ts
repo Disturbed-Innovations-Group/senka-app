@@ -4494,9 +4494,17 @@ export class Daemon {
     // A token count is for the live display. Stored, it would fall through to
     // the `result` branch below and replay to the model as a tool_result with
     // no call to pair with.
-    if (e.type === 'usage') return Promise.resolve();
+    // A red proof is stored by the result beside it.
+    if (e.type === 'usage' || e.type === 'check') return Promise.resolve();
 
     const at = new Date().toISOString();
+
+    if (e.type === 'answer') {
+      if (e.answer === undefined) return Promise.resolve();
+      return this.store
+        .append(sessionId, { t: 'answer', at, provider, report: e.answer.report, ...(e.answer.plan !== undefined ? { plan: e.answer.plan } : {}) })
+        .catch((err: unknown) => console.error(`session ${sessionId}: the answer shown before its proof was not stored -- ${String(err)}`));
+    }
 
     // A plan event with no steps is a programming error, not a data case, and
     // `?? []` would turn it into a valid-looking empty plan on disk -- a
@@ -6583,7 +6591,8 @@ export class Daemon {
         // guard ended started an auto-commit that committed an unrelated
         // package-lock.json and reported the request done while its own edits
         // sat uncommitted. Same rule as the work log below (`finished` there).
-        finished = result.outcome.status === 'done' && result.outcome.asked !== true;
+        // An unconfirmed answer commits and merges nothing by itself (owner, 2026-12-14).
+        finished = result.outcome.status === 'done' && result.outcome.asked !== true && result.outcome.proof?.kind !== 'unverified';
         // Cost is recorded from what the vendor reported, never estimated. A turn
         // that consumed nothing (a test double) is not priced at all, so a zero
         // never means "we did not look".
@@ -6671,7 +6680,10 @@ export class Daemon {
             : supervised || (kind === undefined && readSupervisor(this.opts.stateRoot, this.opts.providers === undefined ? undefined : { everyTask: false, provider: '', model: '' }).everyTask),
           // Visual work, and a claim that nothing visible changed, is reviewed even when no file of the folder changed: a scene and its renders are saved elsewhere.
           requested: (creative && (reviewAsked || fixRound !== undefined)) || (!creative && result.outcome.visual !== undefined),
-          status: result.outcome.status,
+          // Stop cut the check: no review starts behind the person's back. A new
+          // message is reviewed as before (owner-word-wins): a FIX starts no round
+          // and its findings go to the message's own turn.
+          status: result.outcome.proof?.kind === 'unverified' && result.outcome.proof.why === 'stopped' ? 'stopped' : result.outcome.status,
           asked: result.outcome.asked === true,
           ownFiles: work === null ? null : work.files.length,
           callsMayHaveWritten: touched.size > 0 || startedBackground,
@@ -6700,7 +6712,7 @@ export class Daemon {
         if (!finished && work !== null && work.uncommitted && work.files.length > 0) {
           unfinished = {
             provider: result.provider,
-            status: result.outcome.asked === true ? 'asked' : result.outcome.status,
+            status: result.outcome.asked === true ? 'asked' : result.outcome.proof?.kind === 'unverified' ? 'before its code check gave a verdict' : result.outcome.status,
             branch,
             files: work.files.length,
             names: work.files.slice(0, 8).map((f) => f.path),
@@ -6813,6 +6825,7 @@ export class Daemon {
           // Recorded rather than only broadcast, so the distinction survives a
           // reload and is there when someone decides whether to merge.
           ...(result.outcome.proof !== undefined ? { proof: result.outcome.proof.kind } : {}),
+          ...(result.outcome.proof?.kind === 'unverified' ? { proofWhy: result.outcome.proof.why, ...(result.outcome.proof.step !== undefined ? { proofStep: result.outcome.proof.step } : {}) } : {}),
           // Plan steps still open when the run finished after its automatic
           // continues. Recorded so the rail's icon, reading this back through
           // Store.list() after a reload, does not draw "done" as finished.

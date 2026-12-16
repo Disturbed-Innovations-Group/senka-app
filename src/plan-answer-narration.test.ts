@@ -54,6 +54,8 @@ test('a short requested plan stays the final answer without earlier diagnostic n
     const appendSessionPages = () => {};
     const answerCompass = () => {};
     const paintChip = () => {};
+    const takeEarly = () => null;
+    const drawCheck = () => {};
     ${functionSource('withPlan')}
     ${functionSource('drawAnswer')}
     ${functionSource('renderOutcome')}

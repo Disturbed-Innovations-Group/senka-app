@@ -29,6 +29,7 @@ import {
   type Tuning,
 } from './providers.ts';
 import { runAgentLoop, type LoopEvent, type LoopOutcome, type LoopOptions } from './agent-loop.ts';
+import { turnState } from './work-probe.ts';
 import type { ReplyLang } from './reply-lang.ts';
 import type { PolicyContext } from './policy.ts';
 import type { McpRegistry } from './mcp.ts';
@@ -559,6 +560,11 @@ export class Router {
     let settled: string | undefined;
     const switchKey = (t: { provider: string; tuning?: Tuning }): string => `${t.provider}/${t.tuning?.model ?? ''}`;
     let pos = -1;
+    // Once for the turn, before any worker: what the first one changed is still a change after a hand-over.
+    const startState =
+      req.proveBeforeDone === true && req.creative !== true
+        ? turnState(((): string => { try { return req.ctx.workRoot?.() || req.ctx.workDir; } catch { return req.ctx.workDir; } })())
+        : undefined;
     for (const base of order) {
       pos += 1;
       // Fresh per attempt and before anything that can throw, so no attempt
@@ -667,6 +673,7 @@ export class Router {
           ...(req.shouldStop !== undefined ? { shouldStop: req.shouldStop } : {}),
           ...(req.contextSink !== undefined ? { contextSink: req.contextSink } : {}),
           ...(req.proveBeforeDone !== undefined ? { proveBeforeDone: req.proveBeforeDone } : {}),
+          ...(startState !== undefined ? { startState } : {}),
           ...(req.creative === true ? { creative: true } : {}),
           ...(req.delegateTo !== undefined ? { delegateTo: req.delegateTo } : {}),
           ...(req.adopt !== undefined ? { adopt: req.adopt } : {}),

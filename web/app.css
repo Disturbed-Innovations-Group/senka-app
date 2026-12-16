@@ -1891,6 +1891,11 @@ div.fo-copilot-group::before { content: none; }
 
 .fo-static { padding: 7px 10px; font: 12px/1.45 var(--fo-mono); color: var(--fo-dim); }
 .fo-hint { font: 11.5px/1.5 var(--fo-mono); color: var(--fo-dim); margin: 0; padding: 6px 4px; }
+/* The code check's word under an answer (app.js checkWords). */
+.fo-check { font: 11.5px/1.5 var(--fo-mono); color: var(--fo-dim); padding: 6px 4px; }
+.fo-check[data-s="ok"] { color: var(--fo-ok); }
+.fo-check[data-s="warn"] { color: var(--fo-warn); }
+.fo-check[data-s="bad"] { color: var(--fo-bad); }
 
 /* Merge list: one row per merge, in the rail's own type and colours. The
    mark carries the state (✓ done, … moving, ! needs you, ✕ failed); only a

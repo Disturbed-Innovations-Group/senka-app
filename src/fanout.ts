@@ -601,7 +601,8 @@ async function runOneBody(
       // Consensus never proves: nobody writes anything, so there is nothing
       // to build and a test run per advisor would be pure cost.
       ...((opts.mode === 'fanout' || opts.mode === 'scatter') && opts.proveBeforeDone === true ? { proveBeforeDone: true } : {}),
-      ...(opts.onEvent !== undefined ? { onEvent: (e: LoopEvent) => opts.onEvent!(p.id, e) } : {}),
+      // A lane shows its answer when the worker is done; 'answer' and 'check' belong to a single worker's turn.
+      ...(opts.onEvent !== undefined ? { onEvent: (e: LoopEvent) => { if (e.type !== 'answer' && e.type !== 'check') opts.onEvent!(p.id, e); } } : {}),
     });
 
     // AFTER the loop, so it sees everything the worker wrote, including

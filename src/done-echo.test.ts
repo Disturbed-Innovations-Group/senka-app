@@ -139,8 +139,10 @@ test('both done paths flag, not just one', async () => {
   // and an earlier version of this change touched only the path it happened to
   // exercise. Pinned in source because reaching the proof path needs a repo.
   const src = await readFile(join(process.cwd(), 'src', 'agent-loop.ts'), 'utf8');
+  // Plus a third: the answer shown before its proof runs (gateProof's `streamed`).
   const flags = src.match(/echoesSpeech\(r\.content, saidAloud\)/g) ?? [];
-  assert.equal(flags.length, 2, `both done returns compare; found ${flags.length}`);
+  assert.equal(flags.length, 3, `both done returns and the early answer compare; found ${flags.length}`);
+  assert.match(src, /gateProof\([^\n]*echoesSpeech\(r\.content, saidAloud\) \? \{ streamed: true \}/, 'the early answer is flagged too');
 });
 
 test('a report that paraphrases the speech is flagged as already shown (GPT, 2026-10-10)', () => {

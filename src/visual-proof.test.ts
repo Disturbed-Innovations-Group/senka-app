@@ -30,9 +30,10 @@ async function setup() {
 type Setup = Awaited<ReturnType<typeof setup>>;
 
 /** One run whose worker makes these calls, one per step; `before` runs ahead of the step it names. */
-async function run(s: Setup, calls: readonly Call[], before: Readonly<Record<number, () => Promise<unknown>>> = {}): Promise<{ out: LoopOutcome; backs: string[] }> {
+async function run(s: Setup, calls: readonly Call[], before: Readonly<Record<number, () => Promise<unknown>>> = {}, stepBudget?: { limit: number; used: number }): Promise<{ out: LoopOutcome; backs: string[] }> {
   let step = 0;
   const out = await runAgentLoop({
+    ...(stepBudget !== undefined ? { stepBudget } : {}),
     system: 't',
     task: 'x',
     ctx: { workDir: s.workDir, scope: [], downloads: { root: s.dl, dir: async () => s.dir, dirs: async () => [s.dir] } },
@@ -71,6 +72,19 @@ test('a render nobody was shown is sent back twice with the list, then ends as n
   assert.match(backs[0] ?? '', /`visual` names nothing/);
   assert.ok((out.openSteps?.length ?? 0) > 0, 'never a plain done');
   assert.match(out.report, /Not finished/);
+});
+
+// Session 2394711c (2026-12-16): a finished, merged menu change sent back for pictures on its LAST step
+// ended "reached its 60 steps limit; the work is larger than estimated" -- the worker's answer was lost.
+test('done on the last steps is not sent back for pictures: it lands with the visual line open', async () => {
+  const s = await setup();
+  const css: Call = { name: 'write', input: { path: 'web/style.css', content: 'a{}\n' } };
+  const { out, backs } = await run(s, [css, done(), done()], {}, { limit: 3, used: 0 });
+  assert.deepEqual(backs, []);
+  assert.doesNotMatch(out.report, /larger than estimated/);
+  assert.match(out.report, /^gotovo/);
+  assert.match(out.report, /Not finished/);
+  assert.ok((out.openSteps?.length ?? 0) > 0, 'never a plain done');
 });
 
 test('each omission is named: not opened, not on a page', async () => {

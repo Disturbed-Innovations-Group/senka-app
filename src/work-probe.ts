@@ -27,7 +27,7 @@ import { gitBin } from './git-bin.ts';
 /** A probe that takes longer than this is abandoned: it sits between every two tool calls. */
 export const PROBE_TIMEOUT_MS = 10_000;
 
-function porcelain(dir: string): Promise<string | null> {
+function porcelain(dir: string, timeoutMs: number): Promise<string | null> {
   return new Promise((done) => {
     let settled = false;
     const finish = (v: string | null): void => {
@@ -46,7 +46,7 @@ function porcelain(dir: string): Promise<string | null> {
     const timer = setTimeout(() => {
       child.kill();
       finish(null);
-    }, PROBE_TIMEOUT_MS);
+    }, timeoutMs);
     let out = '';
     child.stdout.on('data', (d: Buffer) => (out += d.toString()));
     child.on('error', () => finish(null));
@@ -74,8 +74,8 @@ export function repoTop(dir: string): Promise<string | null> {
  * the path git names (relative to the repository's top). Null when git cannot
  * say. Never throws.
  */
-export async function workPrints(dir: string, top: string = dir): Promise<ReadonlyMap<string, string> | null> {
-  const text = await porcelain(dir);
+export async function workPrints(dir: string, top: string = dir, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<ReadonlyMap<string, string> | null> {
+  const text = await porcelain(dir, timeoutMs);
   if (text === null) return null;
   const lines = text.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l !== '');
   // Stat'ed in parallel: one after another, a tree with hundreds of untracked
@@ -101,6 +101,26 @@ export async function workPrints(dir: string, top: string = dir): Promise<Readon
 export async function workFingerprint(dir: string): Promise<string | null> {
   const prints = await workPrints(dir);
   return prints === null ? null : [...prints.values()].join('\n');
+}
+
+/** Longer than a probe: asked once at each end of a turn, and no answer costs a whole proof. */
+const STATE_TIMEOUT_MS = 60_000;
+
+/**
+ * The folder's commit and every uncommitted change as one text, or null when
+ * git cannot say. The same text at both ends of a turn means the turn left
+ * nothing to prove. Never throws.
+ */
+export async function turnState(dir: string): Promise<string | null> {
+  const top = await repoTop(dir).catch(() => null);
+  if (top === null) return null;
+  const [head, prints] = await Promise.all([
+    new Promise<string | null>((done) => {
+      execFile(gitBin(), ['rev-parse', 'HEAD'], { cwd: dir, windowsHide: true, timeout: STATE_TIMEOUT_MS }, (e, out) => done(e === null ? String(out).trim() : null));
+    }),
+    workPrints(dir, top, STATE_TIMEOUT_MS),
+  ]);
+  return head === null || prints === null ? null : [head, ...prints.values()].join('\n');
 }
 
 /**

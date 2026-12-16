@@ -12,11 +12,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentLoop, type LoopEvent } from './agent-loop.ts';
 import { runProof, findProof, proofMessage } from './proof.ts';
+import { turnState } from './work-probe.ts';
+import { closeInterrupted, type Record_, type Store } from './state.ts';
 import type { Provider, Turn } from './providers.ts';
 
 /**
@@ -90,106 +94,132 @@ test('a FAILING proof does not end the turn', async () => {
   assert.equal(out.proof?.kind, 'fail');
 });
 
-test('a step-capped turn whose last proof found no room in the check budget does not say the proof FAILED (session 99ad8c83)', async () => {
-  // 2026-11-28: the done gate waited 19 min for check threads, ran nothing, and the
-  // exhausted report told the owner and the next worker "The last proof FAILED".
-  const noRoom = "check-budget: no room for 8 thread(s) after 1137 s\nFAIL  no room in the check budget (nothing ran on this computer)\nOK    markdown sanity\n\nPROOF FAIL\n  - no room in this computer's check budget within the wait -- other checks hold it. Nothing ran on this computer, so this says nothing about the code; call done again when they end";
-  // One done, then other steps: the step a proof without a verdict hands back is spent, and the cap ends the turn.
-  const doneThenList = (): Provider => {
-    let n = 0;
-    return {
-      id: 'lister',
-      capabilities: ['shell', 'write'],
-      send: async (): Promise<Turn> => (n++ === 0 ? done('I finished the work') : { text: '', toolCalls: [{ id: `l${n}`, name: 'list', input: { path: '.' } }], stop: 'tools' }),
-    };
-  };
-  const run = async (prints: string) => runAgentLoop({
-    provider: doneThenList(),
-    ctx: { workDir: await repoWithProof(1, prints), scope: [] },
-    system: 's',
-    task: 'do it',
-    proveBeforeDone: true,
-    stepBudget: { limit: 1, used: 0 },
-  });
-
-  const idle = await run(noRoom);
-  assert.equal(idle.status, 'exhausted');
-  assert.doesNotMatch(idle.report, /proof FAILED/);
-  assert.match(idle.report, /last proof could not run: no room in this computer's check budget/);
-
-  const cut = await run(UNFINISHED);
-  assert.equal(cut.status, 'exhausted');
-  assert.match(cut.report, /last proof did not finish in time/);
-  assert.doesNotMatch(cut.report, /proof FAILED/);
-
-  const real = await run(`${noRoom}\n  - typecheck failed`);
-  assert.match(real.report, /The last proof FAILED\./, 'a real failure beside it is still a failure');
-});
-
-test('a done gate proof that found no room is not "fix this" and the unchanged done again is not a repeat (session 32c78d01)', async () => {
-  // 2026-12-05: eight proofs waited ~19 min each and ran nothing; the worker was told
-  // "Fix this and call done again", did exactly that, and was ended as "asked for the same thing 5 times".
-  const dir = await mkdtemp(join(tmpdir(), 'senka-proof-'));
-  await writeFile(
-    join(dir, 'probe.js'),
-    "console.log(`check-budget: waiting for 8 of 8 thread(s) -- behind pid ${process.pid}. Max 1137 s.\\nFAIL  no room in the check budget (nothing ran on this computer)\\n\\nPROOF FAIL\\n  - no room in this computer's check budget within the wait -- other checks hold it. Nothing ran on this computer, so this says nothing about the code; call done again when they end`);\nprocess.exit(1);\n",
-    'utf8',
-  );
-  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'probe', scripts: { proof: 'node probe.js' } }), 'utf8');
-  const told: string[] = [];
-  const out = await runAgentLoop({
-    provider: alwaysDone(),
-    ctx: { workDir: dir, scope: [] },
-    system: 's',
-    task: 'do it',
-    proveBeforeDone: true,
-    onEvent: (e: LoopEvent) => { if (e.type === 'result' && e.full !== undefined) told.push(e.full); },
-  });
-
-  assert.equal(out.status, 'failed');
-  assert.doesNotMatch(out.report, /same thing/);
-  assert.match(out.report, /could not run 3 times in a row: no room in this computer's check budget/);
-  assert.ok(told.length > 0 && told.every((t) => /^PROOF DID NOT RUN/.test(t) && !/Fix this/.test(t)), told.join('\n---\n'));
-});
-
 /** What scripts/proof.ps1 prints when a stage is cut by its own clock. */
 const UNFINISHED = 'FAIL  npm run test (no end after 2260 s; process tree killed)\n\nPROOF FAIL\n  - npm run test did not finish in 2260 s -- process tree killed; the proof lock is released (a hung test, or SENKA_PROOF_STAGE_SEC / SENKA_PROOF_TYPECHECK_SEC too low)';
+const NO_ROOM = "check-budget: no room for 8 thread(s) after 1137 s\nFAIL  no room in the check budget (nothing ran on this computer)\nOK    markdown sanity\n\nPROOF FAIL\n  - no room in this computer's check budget within the wait -- other checks hold it. Nothing ran on this computer, so this says nothing about the code; call done again when they end";
 
-/** A repository whose proof prints `first` and exits 1 on its first run, and passes after that. */
-async function repoProvenSecondTime(first: string): Promise<string> {
-  const dir = await repoWithProof(0);
-  await writeFile(
-    join(dir, 'probe.js'),
-    `const fs = require('node:fs');\nif (fs.existsSync('ran')) process.exit(0);\nfs.writeFileSync('ran', '');\nconsole.log(${JSON.stringify(first)});\nprocess.exit(1);\n`,
-    'utf8',
-  );
-  return dir;
+test('a proof that gave no verdict is tried ONCE: the answer stands, unconfirmed, and nobody is told to fix anything', async () => {
+  // Sessions 99ad8c83, 32c78d01, f7d0e798 and 6a79f608: proofs that judged nothing were reported
+  // as FAILED, sent the worker to call done again, and cost the owner 20-40 min a round.
+  const run = async (prints: string) => {
+    const told: string[] = [];
+    const out = await runAgentLoop({
+      provider: alwaysDone(),
+      ctx: { workDir: await repoWithProof(1, prints), scope: [] },
+      system: 's',
+      task: 'do it',
+      proveBeforeDone: true,
+      stepBudget: { limit: 1, used: 0 },
+      onEvent: (e: LoopEvent) => { if (e.type === 'result' && e.full !== undefined) told.push(e.full); },
+    });
+    return { out, told };
+  };
+
+  const idle = await run(NO_ROOM);
+  assert.equal(idle.out.status, 'done', idle.out.report);
+  assert.equal(idle.out.proof?.kind === 'unverified' ? idle.out.proof.why : idle.out.proof?.kind, 'busy');
+  assert.equal(idle.told.length, 1);
+  assert.match(idle.told[0]!, /^PROOF DID NOT RUN/);
+  assert.doesNotMatch(idle.told[0]!, /Fix this|call done again with/);
+
+  const late = await run(UNFINISHED);
+  assert.equal(late.out.status, 'done');
+  assert.deepEqual(late.out.proof?.kind === 'unverified' ? [late.out.proof.why, late.out.proof.step] : late.out.proof?.kind, ['timeout', 'test']);
+  assert.equal(late.told.length, 1);
+
+  for (const real of [NO_ROOM + '\n  - typecheck failed', UNFINISHED + '\n  - npm run typecheck exited 2']) {
+    const red = await run(real);
+    assert.equal(red.out.status, 'exhausted', 'a real failure beside it is still a failure');
+    assert.match(red.out.report, /The last proof FAILED\./);
+  }
+});
+
+test('the answer is shown before its proof runs, and a red proof says its step before the work goes on', async () => {
+  const kinds = async (exit: number) => {
+    const seen: LoopEvent[] = [];
+    await runAgentLoop({
+      provider: alwaysDone(),
+      ctx: { workDir: await repoWithProof(exit, 'PROOF FAIL\n  - npm run typecheck exited 2'), scope: [] },
+      system: 's', task: 'do it', proveBeforeDone: true,
+      onEvent: (e: LoopEvent) => { if (['answer', 'check', 'done'].includes(e.type)) seen.push(e); },
+    });
+    return seen;
+  };
+  const green = await kinds(0);
+  assert.deepEqual(green.map((e) => e.type), ['answer', 'done']);
+  assert.equal(green[0]!.answer?.report, 'I finished the work');
+  const red = await kinds(1);
+  assert.deepEqual(red.map((e) => e.type).slice(0, 2), ['answer', 'check']);
+  assert.equal(red[1]!.detail, 'npm run typecheck exited 2');
+  assert.equal(red.some((e) => e.type === 'done'), false);
+});
+
+for (const how of ['message', 'stopped'] as const) {
+  test(`${how === 'message' ? 'a new message' : 'Stop'} cuts a running proof at once and leaves no process behind`, async () => {
+    const dir = await repoWithProof(0);
+    await writeFile(join(dir, 'probe.js'), "require('node:fs').writeFileSync('pid', String(process.pid));\nsetTimeout(() => {}, 120000);\n", 'utf8');
+    const running = () => existsSync(join(dir, 'pid'));
+    const began = Date.now();
+    const out = await runAgentLoop({
+      provider: alwaysDone(), ctx: { workDir: dir, scope: [] }, system: 's', task: 'do it', proveBeforeDone: true,
+      ...(how === 'message' ? { messageWaiting: running } : { shouldStop: running }),
+    });
+    assert.equal(out.status, 'done', 'the answer was finished');
+    assert.equal(out.report, 'I finished the work');
+    assert.equal(out.proof?.kind === 'unverified' ? out.proof.why : out.proof?.kind, how);
+    assert.ok(Date.now() - began < 60_000, 'did not wait the proof out');
+    const pid = Number(await readFile(join(dir, 'pid'), 'utf8'));
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (let i = 0; i < 120 && alive(); i++) await new Promise((r) => setTimeout(r, 250));
+    assert.equal(alive(), false, 'the proof process is gone');
+  });
 }
 
-test('a done on the LAST step whose proof was cut before a verdict does not end the turn as "larger than estimated" (session f7d0e798)', async () => {
-  // 2026-12-13: the change was written and its tests green; the done gate's proof ran
-  // 2311 s beside other sessions' suites and was cut at 40 min. That `done` was step 60 of 60.
-  const run = async (dir: string) => runAgentLoop({
-    provider: alwaysDone(),
-    ctx: { workDir: dir, scope: [] },
-    system: 's',
-    task: 'do it',
-    proveBeforeDone: true,
-    stepBudget: { limit: 1, used: 0 },
-  });
+/** A git repository whose proof passes and leaves a mark outside the repository. */
+async function countedRepo(): Promise<{ dir: string; ran: () => boolean; git: (...a: string[]) => void }> {
+  const dir = await repoWithProof(0);
+  const mark = join(await mkdtemp(join(tmpdir(), 'senka-proof-mark-')), 'ran');
+  await writeFile(join(dir, 'probe.js'), `require('node:fs').writeFileSync(${JSON.stringify(mark)}, '');\n`, 'utf8');
+  const git = (...a: string[]): void => void execFileSync('git', ['-C', dir, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { stdio: 'ignore' });
+  git('init', '-q', '-b', 'main');
+  git('add', 'probe.js', 'package.json');
+  git('commit', '-qm', 'init');
+  return { dir, ran: () => existsSync(mark), git };
+}
 
-  const retried = await run(await repoProvenSecondTime(UNFINISHED));
-  assert.equal(retried.status, 'done', retried.report);
-  assert.equal(retried.proof?.kind, 'pass');
+test('a turn that changed nothing runs no proof and claims none; an edit, a commit, or an earlier worker\'s change does run it', async () => {
+  const turn = async (dir: string, first?: Turn, extra: object = {}) => {
+    let n = 0;
+    return runAgentLoop({
+      provider: { id: 'w', capabilities: ['shell', 'write'], send: async (): Promise<Turn> => (n++ === 0 && first !== undefined ? first : done('answered')) },
+      ctx: { workDir: dir, scope: [] }, system: 's', task: 'a question', proveBeforeDone: true, ...extra,
+    });
+  };
+  const write: Turn = { text: '', toolCalls: [{ id: 'w1', name: 'write', input: { path: 'note.txt', content: 'x' } }], stop: 'tools' };
 
-  const never = await run(await repoWithProof(1, UNFINISHED));
-  assert.equal(never.status, 'failed', 'endless retries still end');
-  assert.match(never.report, /did not finish 3 times in a row/);
-  assert.doesNotMatch(never.report, /larger than estimated|proof FAILED/);
+  const asked = await countedRepo();
+  // Someone's loose file was there before the turn: still nothing of this turn's.
+  await writeFile(join(asked.dir, 'loose.txt'), 'x', 'utf8');
+  const quiet = await turn(asked.dir);
+  assert.equal(quiet.status, 'done');
+  assert.equal(quiet.proof, undefined, 'not pass: nothing was proven');
+  assert.equal(asked.ran(), false);
 
-  const red = await run(await repoProvenSecondTime(`${UNFINISHED}\n  - npm run typecheck exited 2`));
-  assert.equal(red.status, 'exhausted', 'a real failure beside it is charged as before');
-  assert.match(red.report, /The last proof FAILED\./);
+  const edited = await countedRepo();
+  assert.equal((await turn(edited.dir, write)).proof?.kind, 'pass');
+  assert.equal(edited.ran(), true);
+
+  // Clean at both ends, but the commit moved.
+  const committed = await countedRepo();
+  const before = turnState(committed.dir);
+  await before;
+  await writeFile(join(committed.dir, 'b.txt'), 'x', 'utf8');
+  committed.git('add', 'b.txt');
+  committed.git('commit', '-qm', 'b');
+  assert.equal((await turn(committed.dir, undefined, { startState: before })).proof?.kind, 'pass', 'the turn began before the commit');
+
+  const blind = await countedRepo();
+  assert.equal((await turn(blind.dir, undefined, { startState: Promise.resolve(null) })).proof?.kind, 'pass', 'a state git could not read counts as changed');
 });
 
 test('a proof that found no room and was killed before its summary is still "did not run", not "fix this"', async () => {
@@ -458,4 +488,20 @@ test('only the END of a long output is kept', async () => {
   const r = await runProof({ workDir: dir });
   assert.equal(r.kind, 'fail');
   assert.match(r.kind === 'fail' ? r.output : '', /THE ACTUAL ERROR/);
+});
+
+test('a restart while the proof ran keeps the finished answer, unconfirmed; a restart after a red proof is an interrupted turn', async () => {
+  const at = '2026-12-14T10:00:00.000Z';
+  const end = async (more: object[]) => {
+    const records = [{ t: 'user', at, text: 'do it' }, { t: 'answer', at, provider: 'w', report: 'I finished the work' }, ...more] as Record_[];
+    const wrote: Record_[] = [];
+    const store = { list: async () => [{ id: 's' }], load: async () => ({ records }), append: async (_: string, r: Record_) => void wrote.push(r) } as unknown as Store;
+    return { closed: await closeInterrupted(store), last: wrote[0] as Extract<Record_, { t: 'outcome' }> };
+  };
+  const kept = await end([]);
+  assert.deepEqual([kept.last.status, kept.last.report, kept.last.proof, kept.last.proofWhy], ['done', 'I finished the work', 'unverified', 'restart']);
+  assert.deepEqual(kept.closed, [], 'a finished answer is not resumed as interrupted work');
+  const red = await end([{ t: 'result', at, ok: false, detail: 'PROOF FAILED' }]);
+  assert.equal(red.last.status, 'interrupted');
+  assert.deepEqual(red.closed, ['s']);
 });

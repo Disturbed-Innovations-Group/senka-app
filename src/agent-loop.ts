@@ -21,7 +21,7 @@ import { ANSWER_POINTS } from './turn-summary.ts';
 import { decide, fingerprint as approvalFingerprint, copilotUnscopedTool, type PolicyContext } from './policy.ts';
 import { learnRunSecrets } from './secret-learn.ts';
 import { releaseParked } from './cli-live.ts';
-import { FAST_PROOF_ENV, runProof, proofMessage, proofFoundNoRoom, proofUnfinished, type ProofResult } from './proof.ts';
+import { FAST_PROOF_ENV, failedStep, findProof, gateVerdict, runProof, proofMessage, type GateVerdict } from './proof.ts';
 import { creativeProof } from './creative.ts';
 import { filesSince, strayPath } from './downloads.ts';
 import { VisualWork, visualMessage, visualOpenLine, visualVerdict, type VisualVerdict } from './visual-proof.ts';
@@ -34,7 +34,7 @@ import type { Record_ } from './state.ts';
 import { HISTORY_TOOL, historyText } from './history-tool.ts';
 import { COPILOT_LOG_TOOL } from './copilot-scope.ts';
 import { toolImageData, type ToolImageLoad } from './images.ts';
-import { workPrints, changedPaths, changedTracked, readOnlyShell, repoTop } from './work-probe.ts';
+import { workPrints, changedPaths, changedTracked, readOnlyShell, repoTop, turnState } from './work-probe.ts';
 import { StallGuard, failedRunKey, readTargets, readRange, readQuery, readsFiles, type FileRead } from './stall-guard.ts';
 import { canonicalPath, integrationBranch } from './worktree.ts';
 import { lineEndingRewrite, lineEndingRewriteMessage } from './line-ending-rewrite.ts';
@@ -415,7 +415,10 @@ export function withIdentity(
 }
 
 export interface LoopEvent {
-  readonly type: 'text' | 'tool' | 'result' | 'approval' | 'proposal' | 'done' | 'error' | 'plan' | 'usage';
+  /** 'answer': the finished answer, shown while its proof still runs. 'check': that proof went red (detail: the step); the work goes on. */
+  readonly type: 'text' | 'tool' | 'result' | 'approval' | 'proposal' | 'done' | 'error' | 'plan' | 'usage' | 'answer' | 'check';
+  /** On an 'answer' event. 'streamed': the same words are already on screen as prose. */
+  readonly answer?: { readonly report: string; readonly plan?: string; readonly streamed?: boolean };
   readonly provider: string;
   readonly detail: string;
   /**
@@ -548,7 +551,7 @@ export interface LoopOutcome {
    * "done, nothing verified" are different claims and must not read the same to
    * whoever is deciding whether to merge.
    */
-  readonly proof?: ProofResult;
+  readonly proof?: GateVerdict;
   /**
    * The run ended by asking the owner (ask_owner). `status` is 'done' so the
    * rail shows a question, but the WORK is not finished: the daemon must not
@@ -723,6 +726,11 @@ export interface LoopOptions {
    * for a test run on every answer.
    */
   readonly proveBeforeDone?: boolean;
+  /**
+   * The folder as it was when the TURN began (work-probe.ts turnState), so a worker that took
+   * the turn over is held to the first one's changes too. Absent: taken when this run starts.
+   */
+  readonly startState?: Promise<string | null>;
   /**
    * Creative work without code (creative.ts): every `done` and prose ending is
    * proven by the scene the worker saved -- read back from disk here -- and a
@@ -1466,17 +1474,6 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   let lastProofFailure: string | null = null;
   let repeatedProofFailures = 0;
   /**
-   * Gate proofs in a row that gave no verdict: no room in the check budget (proofFoundNoRoom),
-   * or cut by a clock (proofUnfinished). Nothing was judged, so the worker's unchanged
-   * `done` again is waiting for the computer, not circling (session 32c78d01, 2026-12-05:
-   * ended as "asked for the same thing" after 8 proofs of ~19 min that never started).
-   * Own bound, ended as what it is.
-   */
-  let noVerdictProofs = 0;
-  let doneGotNoVerdict = false;
-  const NO_VERDICT_LIMIT = 3;
-
-  /**
    * The last step's tool calls, and how many times they have repeated exactly.
    *
    * The second shape of endless loop, and the same principle as the proof one
@@ -1508,8 +1505,6 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
    * in 45 minutes while its proof queued 30 minutes a try for a test slot.
    */
   let freeWaitMs = 0;
-  /** Whether the step being handled was charged to the step budget. */
-  let stepCharged = false;
   let lastSendAt = Date.now();
   const FREE_WAIT_MS = 3 * 60 * 60_000;
   /**
@@ -1589,6 +1584,23 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
    * something: a question answered through `done` must not pay for a test run.
    */
   const prove = (): boolean => approvedExecution || opts.creative === true || (opts.proveBeforeDone === true && !(priced && !wroteFiles)) || (loopOn && wroteFiles);
+  /** The folder when the turn began; waited for before the first tool runs, so it is never read after a change. */
+  const startState =
+    opts.startState ?? (opts.creative !== true && (opts.proveBeforeDone === true || loopOn) ? turnState(currentWorkDir(opts.ctx).dir) : Promise.resolve(null));
+  /**
+   * Whether this ending has something to prove. A turn that leaves the folder exactly as it
+   * found it has not (2026-12-13: 219 of 513 proofs in two weeks, ~22 h); a state git could not
+   * read counts as changed. An approved continuation answers for earlier turns' files too.
+   */
+  const mustProve = async (): Promise<boolean> => {
+    if (!prove()) return false;
+    if (approvedExecution || opts.creative === true) return true;
+    const root = currentWorkDir(opts.ctx);
+    const began = await startState;
+    if (root.error !== undefined || began === null || began !== (await turnState(root.dir))) return true;
+    emit({ type: 'tool', provider: opts.provider.id, detail: 'proof: not run -- this turn changed nothing in the folder', toolName: 'proof' });
+    return false;
+  };
   let workTicks = 0;
   let lastPushTicks = -1;
   let stalls = 0;
@@ -1692,7 +1704,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
 
   // The last proof this turn ran, carried so an EXHAUSTED outcome can still say
   // what the last verdict was rather than looking unverified by omission.
-  let proved: ProofResult | undefined;
+  let proved: GateVerdict | undefined;
 
   const exhausted = (usage?: LoopOutcome['usage']): LoopOutcome => {
     const limit = opts.stepBudget?.limit ?? maxSteps;
@@ -1701,43 +1713,15 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       status: 'exhausted',
       report:
         opts.stepBudget !== undefined
-          ? `This turn reached its ${cap} limit; the work is larger than estimated and is not finished. Continue (Nastavi) resumes at the next class with the conversation, files and plan preserved.${proved === undefined || proved.kind !== 'fail' ? '' : proofFoundNoRoom(proved) ? " The last proof could not run: no room in this computer's check budget, so the code is not checked yet (not failed)." : proofUnfinished(proved) ? ' The last proof did not finish in time, so the code is not checked yet (not failed).' : ' The last proof FAILED.'}`
+          ? `This turn reached its ${cap} limit; the work is larger than estimated and is not finished. Continue (Nastavi) resumes at the next class with the conversation, files and plan preserved.${proved?.kind === 'fail' ? ' The last proof FAILED.' : ''}`
           : proved?.kind === 'fail'
-            ? proofFoundNoRoom(proved)
-              ? `Stopped at the ${cap} this run was given. The last proof could not run (no room in this computer's check budget), so the work is not checked yet.`
-              : proofUnfinished(proved)
-                ? `Stopped at the ${cap} this run was given. The last proof did not finish in time, so the work is not checked yet.`
-                : `Stopped at the ${cap} this run was given. The last proof run FAILED, so the work is not finished.`
+            ? `Stopped at the ${cap} this run was given. The last proof run FAILED, so the work is not finished.`
             : `Stopped at the ${cap} this run was given, without calling done.`,
       ...(proved !== undefined ? { proof: proved } : {}),
       ...(apps.length > 0 ? { apps } : {}),
       messages,
       steps: opts.stepBudget?.used ?? maxSteps,
       ...(usage !== undefined ? { usage } : {}),
-    };
-  };
-
-  /**
-   * After a gate proof that gave no verdict (noVerdictProofs). The step that asked for it is
-   * handed back to the step budget: like a live wait it was time, not work, and on the last
-   * step it ended a finished change as "larger than estimated" (session f7d0e798, 2026-12-13).
-   * Returns the turn's ending once NO_VERDICT_LIMIT is reached, so the retries are bounded.
-   */
-  const afterNoVerdict = (verdict: ProofResult, steps: number): LoopOutcome | undefined => {
-    if (opts.stepBudget !== undefined && stepCharged) opts.stepBudget.used--;
-    noVerdictProofs++;
-    if (noVerdictProofs < NO_VERDICT_LIMIT) return undefined;
-    return {
-      status: 'failed',
-      report: proofFoundNoRoom(verdict)
-        ? `The proof could not run ${noVerdictProofs} times in a row: no room in this computer's check budget -- other checks held it. ` +
-          `Nothing ran, so the work is not checked yet (not failed); continue when the computer is less busy.`
-        : `The proof did not finish ${noVerdictProofs} times in a row: it was cut at its time limit before a verdict. ` +
-          `The work is not checked yet (not failed); continue when the computer is less busy, or look for a test that hangs.`,
-      proof: verdict,
-      messages,
-      steps,
-      usage: tally,
     };
   };
 
@@ -1788,7 +1772,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
    * Either way the reason is put on the trace, so "why did it run the suite
    * again" has an answer.
    */
-  const gateProof = async (dir: string): Promise<ProofResult> => {
+  const gateProof = async (dir: string, answer: NonNullable<LoopEvent['answer']>): Promise<GateVerdict> => {
     if (opts.creative === true) {
       emit({ type: 'tool', provider: opts.provider.id, detail: 'proof: creative work -- the saved scene read back from disk and a render opened with view_media', toolName: 'proof' });
       return creativeProof(creativeDone, viewedMedia, runStartedMs, dir);
@@ -1810,11 +1794,25 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     }
     emit({ type: 'tool', provider: opts.provider.id, detail: `proof: ${verdict.reuse ? 'not re-run' : 'running the suite'} -- ${verdict.why}`, toolName: 'proof' });
     if (verdict.reuse) return { kind: 'pass', command: 'reused', output: '', ms: 0, reused: true };
+    // The person reads the answer now; the proof's word follows under it (owner, 2026-12-14).
+    if ((await findProof(dir)) !== null) emit({ type: 'answer', provider: opts.provider.id, detail: '', answer });
     const startMs = Date.now();
     // The fast proof: only the tests this change can reach (scripts/proof.ps1,
     // affected-tests.mjs). The merge queue still proves the whole suite on the
     // merged tree before development moves (owner's choice 2026-10-23).
-    const result = await runProof({ workDir: dir, env: FAST_PROOF_ENV });
+    // Stop and a new message cut it: until 2026-12-14 "stani" waited 53 minutes behind two of these.
+    let cutBy: 'stopped' | 'message' = 'stopped';
+    const ran = await untilStopped(
+      (signal) => runProof({ workDir: dir, env: FAST_PROOF_ENV, signal }),
+      () => {
+        if (opts.shouldStop?.() === true) return true;
+        if (!messageWaits(opts.messageWaiting)) return false;
+        cutBy = 'message';
+        return true;
+      },
+    );
+    if (ran.stopped) return { kind: 'unverified', why: cutBy, output: '' };
+    const result = gateVerdict(ran.value);
     // The gate's own green run is a run too: without it, a prose-ending gate
     // that proved the tree would make the done gate after it prove it again.
     // Only when findProof chose the repo's scripts/proof.ps1 -- the one file
@@ -2142,8 +2140,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           // its proof waited for a test slot). Bounded, so endless waiting still ends.
           const sentAt = Date.now();
           if (opts.stepBudget !== undefined) {
-            stepCharged = !(freeWaitMs < FREE_WAIT_MS && waitedOnLiveProcess(messages));
-            if (stepCharged) opts.stepBudget.used++;
+            if (!(freeWaitMs < FREE_WAIT_MS && waitedOnLiveProcess(messages))) opts.stepBudget.used++;
             else freeWaitMs += sentAt - lastSendAt;
           }
           lastSendAt = sentAt;
@@ -2281,7 +2278,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
 
       // Visual work that ends in prose is shown like any other (visual-proof.ts).
       visualNow = await judgeVisual(null);
-      if (visualNow.missing.length > 0 && visualSendBacks < 2) {
+      if (visualNow.missing.length > 0 && visualSendBacks < 2 && !onLastSteps) {
         visualSendBacks++;
         emit({ type: 'tool', provider: opts.provider.id, detail: 'prose ending refused: visual work that is not shown', toolName: 'stop-check' });
         messages.push({ role: 'user', content: visualMessage(visualNow.missing) });
@@ -2344,25 +2341,20 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           emit({ type: 'error', provider: opts.provider.id, detail: `loop: ${loopPushes} pushes used up -- this ending was not checked against the task` });
           finishCheckTicks = workTicks;
         }
-        if (prove()) {
+        if (await mustProve()) {
           const proofRoot = currentWorkDir(opts.ctx);
           // A prose ending names no scene or render: in creative work it is refused toward `done`.
           creativeDone = undefined;
-          const verdict: ProofResult =
+          const verdict: GateVerdict =
             proofRoot.error !== undefined
               ? { kind: 'unavailable', why: proofRoot.error }
-              : await gateProof(proofRoot.dir);
+              : await gateProof(proofRoot.dir, { report: turn.text, streamed: true });
           proved = verdict;
           if (verdict.kind === 'fail') {
             const msg = proofMessage(verdict);
             emit({ type: 'tool', provider: opts.provider.id, detail: `prose ending refused: ${msg.slice(0, 240)}`, toolName: 'proof' });
             messages.push({ role: 'user', content: msg });
-            if (proofFoundNoRoom(verdict) || proofUnfinished(verdict)) {
-              const ended = afterNoVerdict(verdict, step + 1);
-              if (ended !== undefined) return ended;
-              continue;
-            }
-            noVerdictProofs = 0;
+            if (opts.creative !== true) emit({ type: 'check', provider: opts.provider.id, detail: failedStep(verdict.output), ok: false });
             // The same repeat detection as the `done` path, sharing its counter:
             // a model alternating prose and `done` over one unchanged failure is
             // still one loop.
@@ -2497,9 +2489,6 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           usage: tally,
         };
       }
-    } else if (signature === lastCallSignature && doneGotNoVerdict) {
-      // The same `done` after a proof without a verdict: bounded by NO_VERDICT_LIMIT at the gate.
-      liveWaits = 0;
     } else if (signature === lastCallSignature) {
       repeatedCalls++;
       liveWaits = 0;
@@ -2521,8 +2510,6 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         usage: tally,
       };
     }
-    doneGotNoVerdict = false;
-
     // Consecutive `delegate` calls of this step run concurrently (see the
     // delegate branch); keyed by call id and awaited in order, so results keep
     // the calls' order and every other tool keeps its sequential turn.
@@ -2540,6 +2527,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
        * Here the wait is one tool call. Whatever has already run has already
        * run and is reported; what has not started does not start.
        */
+      await startState;
       if (opts.shouldStop?.() === true) {
         return {
           status: 'stopped',
@@ -3665,9 +3653,11 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         }
       }
       // Visual work is done only once it is shown (visual-proof.ts): sent back twice with the exact list, then it ends as not finished.
+      // Never on the last steps: no step is left to make the pictures, and the send-back turned a finished answer
+      // into "larger than estimated" (session 2394711c). visualEnd keeps the missing pictures open instead.
       if (call.name === 'done' && r.ok) {
         visualNow = await judgeVisual(call.input);
-        if (visualNow.missing.length > 0 && visualSendBacks < 2) {
+        if (visualNow.missing.length > 0 && visualSendBacks < 2 && !onLastSteps) {
           visualSendBacks++;
           const back = visualMessage(visualNow.missing);
           emit({ type: 'result', provider: opts.provider.id, detail: back.slice(0, 300), callId: call.id, ok: false, full: back });
@@ -3675,7 +3665,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           continue;
         }
       }
-      if (call.name === 'done' && r.ok && prove()) {
+      if (call.name === 'done' && r.ok && (await mustProve())) {
         // Proven where the work IS: after a move, that is the worktree.
         // Not run at all when the folder is unknown: the proof writes its token
         // into the folder it runs in, and the fallback is the shared checkout.
@@ -3694,23 +3684,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           }
         }
         creativeDone = call.input;
-        const verdict: ProofResult =
+        const verdict: GateVerdict =
           proofRoot.error !== undefined
             ? { kind: 'unavailable', why: proofRoot.error }
-            : await gateProof(proofRoot.dir);
+            : await gateProof(proofRoot.dir, { report: r.content, ...donePlan(call.input), ...(echoesSpeech(r.content, saidAloud) ? { streamed: true } : {}) });
         proved = verdict;
 
-        if (proofFoundNoRoom(verdict) || proofUnfinished(verdict)) {
-          // No verdict: not a failed run (stall), not a repeat -- the computer was busy.
-          const msg = proofMessage(verdict);
-          emit({ type: 'result', provider: opts.provider.id, detail: msg.slice(0, 300), callId: call.id, ok: false, full: msg });
-          messages.push({ role: 'tool', content: msg, toolCallId: call.id });
-          doneGotNoVerdict = true;
-          const ended = afterNoVerdict(verdict, step + 1);
-          if (ended !== undefined) return ended;
-          continue;
-        }
-        noVerdictProofs = 0;
         if (verdict.kind === 'fail') {
           const msg = proofMessage(verdict);
           // The most authoritative proof in the loop: it counts toward "failed
@@ -3721,6 +3700,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           // the proof named.
           emit({ type: 'result', provider: opts.provider.id, detail: msg.slice(0, 300), callId: call.id, ok: false, full: msg });
           messages.push({ role: 'tool', content: msg, toolCallId: call.id });
+          if (opts.creative !== true) emit({ type: 'check', provider: opts.provider.id, detail: failedStep(verdict.output), ok: false });
 
           /**
            * A model that says "done" again, and changes NOTHING, is not fixing.

@@ -85,7 +85,7 @@ test('a full proof the worker just ran, tree unchanged: done does not run it aga
   const { dir, counter } = await gatedRepo();
   const lines: string[] = [];
   const out = await runAgentLoop({
-    provider: scripted([bash(PROOF)]),
+    provider: scripted([{ text: '', toolCalls: [{ id: 'w0', name: 'write', input: { path: 'a.txt', content: 'this turn changed it\n' } }], stop: 'tools' }, bash(PROOF)]),
     ctx: { workDir: dir, scope: [] },
     system: 's',
     task: 'do it',
@@ -120,7 +120,7 @@ test('a file changed after the proof: done runs the suite again', { skip: !haveH
 test('no proof run in the turn: done runs the suite, as before', { skip: !haveHook && 'no commit hook on this machine' }, async () => {
   const { dir, counter } = await gatedRepo();
   const out = await runAgentLoop({
-    provider: scripted([]),
+    provider: scripted([{ text: '', toolCalls: [{ id: 'w1', name: 'write', input: { path: 'a.txt', content: 'changed\n' } }], stop: 'tools' }]),
     ctx: { workDir: dir, scope: [] },
     system: 's',
     task: 'do it',

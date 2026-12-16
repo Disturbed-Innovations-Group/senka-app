@@ -240,11 +240,14 @@ async function handleRun(req, res, url) {
   const mirror = mirrorOf(repo);
   let child = null;
   let clientGone = false;
+  // The GROUP is killed even when bash itself has exited: servers and workers a
+  // test started stay in it and otherwise live on (measured 2026-12-15: 964
+  // leftovers, 26-35 days old, holding ~11 GB of a 24 GB container).
   const killTree = (why) => {
-    if (child && child.exitCode === null && child.signalCode === null) {
-      console.log(`killing command (${why})`);
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
-    }
+    if (!child) return;
+    const running = child.exitCode === null && child.signalCode === null;
+    if (running) console.log(`killing command (${why})`);
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { if (running) { try { child.kill('SIGKILL'); } catch { /* already gone */ } } }
   };
   // A client that went away (killed, timed out, lost the tunnel) must not leave
   // a command running on a billed machine that then refuses every other job.

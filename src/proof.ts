@@ -43,6 +43,20 @@ export type ProofResult =
   | { readonly kind: 'fail'; readonly command: string; readonly exitCode: number; readonly output: string; readonly ms: number; /** Cut by this gate's own timeout. */ readonly timedOut?: true }
   | { readonly kind: 'unavailable'; readonly why: string };
 
+/**
+ * The gate's proof ended without saying anything about the code: the computer was busy, a
+ * clock ran out, or it was cut. Neither proven nor failed -- the answer stands and says so.
+ */
+export interface UnverifiedProof {
+  readonly kind: 'unverified';
+  readonly why: 'busy' | 'timeout' | 'stopped' | 'message' | 'restart';
+  /** The stage whose clock ran out, when the proof named it. */
+  readonly step?: string;
+  readonly output: string;
+}
+
+export type GateVerdict = ProofResult | UnverifiedProof;
+
 export interface ProofOptions {
   readonly workDir: string;
   /** Milliseconds of work before the run is abandoned; waiting its turn in the computer's line does not count. */
@@ -345,6 +359,21 @@ export function proofUnfinished(r: ProofResult): boolean {
   return failures.length > 0 ? failures.every((line) => /^- npm run \S+ did not finish in \d+ s\b/.test(line)) : r.timedOut === true;
 }
 
+/** What a finished run says about the code: a red that judged nothing is 'unverified', never 'fail'. */
+export function gateVerdict(r: ProofResult): GateVerdict {
+  if (r.kind !== 'fail') return r;
+  if (proofFoundNoRoom(r)) return { kind: 'unverified', why: 'busy', output: r.output };
+  if (!proofUnfinished(r)) return r;
+  const step = /^\s*- npm run (\S+) did not finish/m.exec(r.output)?.[1];
+  return { kind: 'unverified', why: 'timeout', ...(step !== undefined ? { step } : {}), output: r.output };
+}
+
+/** The step a red proof died in, for the line under the answer: its first listed failure, else its last FAIL line. */
+export function failedStep(output: string): string {
+  const line = listedFailures(output)[0] ?? output.split(/\r?\n/).findLast((l) => /\bFAIL(ED)?\b/.test(l)) ?? '';
+  return line.trim().replace(/^(- |proof: )/, '').slice(0, 160);
+}
+
 /**
  * What the model is told when it tries to finish.
  *
@@ -352,29 +381,24 @@ export function proofUnfinished(r: ProofResult): boolean {
  * the next step can fix the actual error, and an unavailable one says plainly
  * that nothing was verified rather than implying everything is fine.
  */
-export function proofMessage(r: ProofResult): string {
+export function proofMessage(said: GateVerdict): string {
+  const r = said.kind === 'unverified' ? said : gateVerdict(said);
   switch (r.kind) {
+    case 'unverified':
+      return [
+        r.why === 'busy'
+          ? "PROOF DID NOT RUN: no room in this computer's check budget -- other checks hold it."
+          : r.why === 'timeout'
+            ? 'PROOF DID NOT FINISH: it was cut at its time limit before it gave a verdict.'
+            : 'PROOF STOPPED by the person before it gave a verdict.',
+        'This says nothing about your code: it is not confirmed, and not failed. Your answer stands and says so.',
+        '',
+        r.output.trim(),
+      ].join('\n');
     case 'pass':
       if (r.reused === true) return 'PROOF PASSED (not re-run: the full proof you ran in this turn already proves this exact tree). You may finish.';
       return `PROOF PASSED (${r.command}, ${Math.round(r.ms / 1000)}s). You may finish.`;
     case 'fail':
-      // Nothing ran (session 32c78d01, 2026-12-05): "Fix this" sent the worker to resubmit unchanged until the repeat guard ended it.
-      if (proofFoundNoRoom(r)) {
-        return [
-          "PROOF DID NOT RUN: no room in this computer's check budget -- other checks hold it.",
-          'This says nothing about your code: change nothing for it. Call done again with the same report and the proof is tried again.',
-          '',
-          r.output.trim(),
-        ].join('\n');
-      }
-      if (proofUnfinished(r)) {
-        return [
-          'PROOF DID NOT FINISH: it was cut at its time limit before it gave a verdict, so your code is neither proven nor failed.',
-          'Read the output below: if it names a test your change broke or hangs, fix that. Otherwise the computer was too busy: change nothing and call done again with the same report.',
-          '',
-          r.output.trim(),
-        ].join('\n');
-      }
       return [
         `PROOF FAILED: ${r.command} exited ${r.exitCode}.`,
         'You are NOT done. Fix this and call done again -- the proof runs every time.',

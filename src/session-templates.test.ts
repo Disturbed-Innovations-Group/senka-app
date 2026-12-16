@@ -11,7 +11,7 @@ import { join } from 'node:path';
 
 type Chip = [string, string, string];
 const { mount } = (await import('../web/app.js' as string)) as {
-  mount: { outcomeChip: (e: unknown, asked: boolean) => Chip };
+  mount: { outcomeChip: (e: unknown, asked: boolean) => Chip; checkWords: (e: unknown) => Chip | null };
 };
 const app = async () => (await readFile(join(process.cwd(), 'web', 'app.js'), 'utf8')).replace(/\r\n/g, '\n');
 
@@ -24,6 +24,19 @@ test('the header chip says the state in a word', () => {
   assert.deepEqual(c({ status: 'done' }, true)[2], 'Čeka tebe');
   assert.deepEqual(c({ status: 'failed' }, false)[0], 'bad');
   assert.deepEqual(c({ status: 'blocked' }, false)[0], 'warn');
+});
+
+test('the line under an answer says what the code check found, live and after a reload', () => {
+  const w = mount.checkWords;
+  assert.equal(w({ status: 'done' }), null, 'no check ran: nothing is claimed');
+  assert.deepEqual(w({ proof: 'checking' }), ['run', 'Code check still running…', 'Provera koda još teče…']);
+  assert.equal(w({ proof: { kind: 'pass' } })![2], 'Provera koda: potvrđeno');
+  assert.equal(w({ proof: 'fail', proofStep: 'typecheck' })![2], 'Provera koda: palo (typecheck) — popravka ide dalje');
+  const late = 'Provera koda: nije potvrđeno — računar je zauzet, provera nije stigla do kraja (test)';
+  assert.equal(w({ proof: { kind: 'unverified', why: 'timeout', step: 'test' } })![2], late);
+  assert.equal(w({ proof: 'unverified', proofWhy: 'timeout', proofStep: 'test' })![2], late);
+  for (const proofWhy of ['busy', 'stopped', 'message', 'restart', 'unknown']) assert.equal(w({ proof: 'unverified', proofWhy })![0], 'warn');
+  assert.deepEqual(mount.outcomeChip({ status: 'done', proof: 'unverified' }, false), ['warn', 'Not confirmed', 'Nije potvrđeno']);
 });
 
 test('folding older answers is one switch, and skips a waiting approval', async () => {

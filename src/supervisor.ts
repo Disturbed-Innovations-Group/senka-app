@@ -180,7 +180,7 @@ export function reviewPrompt(r: ReviewInput): string {
           ...foreign.slice(0, 15).map((f) => `  ${f}`),
         ]
       : []),
-    `PROOF: ${r.proof === 'pass' ? 'tests/typecheck passed' : r.proof === 'unavailable' ? 'no proof command in this repo' : 'no proof was run'}`,
+    `PROOF: ${r.proof === 'pass' ? 'tests/typecheck passed' : r.proof === 'unavailable' ? 'no proof command in this repo' : r.proof === 'unverified' ? 'the proof gave no verdict (computer busy or cut short): not confirmed, not failed' : 'no proof was run'}`,
     '',
     ...(earlier.length > 0
       ? [

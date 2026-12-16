@@ -78,10 +78,19 @@ On the models with audio, end with one short clause for sound ("natural ambient 
 
 One card per exact model id. A card says only what differs from the family rules above.
 
+### `kling-4.5-preview`
+- Name: Kling 4.5 Preview
+- Status: active
+- Differs: 3 to 45 seconds in one-second steps. Text to video or image to video with a first frame and optional last frame. Pick 480p for a draft or 1080p for a direct render. The provider supports a separately billed 1080p conversion for 14 days after the draft succeeds. Precision requires provider approval. Use only the controls the live Stvorio brief offers. Describe dialogue, music and sound effects in the prompt.
+- Pick it for: a longer scene with successive story beats, or a quick lower-resolution draft.
+- Check: asked for a 40-second draft from a first frame, a correct answer keeps Kling 4.5 Preview, chooses 40 seconds and 480p, and keeps the first frame.
+- Checked: 2026-12-16 (vendor)
+- Source: [Kling API](https://kling.ai/document-api/api/video/4-5-preview/image-to-video)
+
 ### `kling-4.0`
 - Name: Kling 4.0
 - Status: active
-- Differs: the newest Kling, on the Omni panel. 3 to 30 s in one pass, every second; 16:9, 9:16, 1:1, 21:9; 720p and 1080p. Sound is ALWAYS made; there is no sound switch. Besides a start and an end frame it takes up to 8 keyframes between them (cited as `#key1`...), up to 3 voices from Kling's voice library (`#voice1`...), reference images and Elements (`#ref1`...; at most 10 images with the frames counted in, and 7 Elements), and one video, either as a motion and style reference or as the clip to edit. Prompt up to 11000 characters. The family's short one-take form was learned on the earlier models; for a long clip add beats in order rather than headings, and cite only the tags the brief lists.
+- Differs: Kling 4.0 on the Omni panel. 3 to 30 s in one pass, every second; 16:9, 9:16, 1:1, 21:9; 720p and 1080p. Sound is ALWAYS made; there is no sound switch. Besides a start and an end frame it takes up to 8 keyframes between them (cited as `#key1`...), up to 3 voices from Kling's voice library (`#voice1`...), reference images and Elements (`#ref1`...; at most 10 images with the frames counted in, and 7 Elements), and one video, either as a motion and style reference or as the clip to edit. Prompt up to 11000 characters. The family's short one-take form was learned on the earlier models; for a long clip add beats in order rather than headings, and cite only the tags the brief lists.
 - Pick it for: anything over 15 s on Kling, a path through several keyframes, a character speaking with a library voice, editing a clip.
 - Check: asked to "turn the sound off" while this model is active, a correct answer says Kling 4.0 always makes sound and has no switch, writes the wanted sound into the prompt (or "no dialogue, quiet room tone"), and offers Kling 2.5 Pro for a silent clip.
 - Checked: 2026-11-13 (page)
