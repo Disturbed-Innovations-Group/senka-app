@@ -13050,9 +13050,13 @@ export function mount(root, host) {
       frame.setAttribute('aria-label', `${tr('Open', 'Otvori')} ${badge.textContent}: ${items[i].name}`);
       const cap = document.createElement('figcaption');
       cap.className = 'fo-tile-cap';
-      const text = document.createElement('span');
-      text.className = 'fo-tile-prompt';
-      text.textContent = m.prompt || m.model || m.url.split('/').pop();
+      const text = document.createElement('div');
+      text.className = 'fo-tile-details';
+      const model = document.createElement('div');
+      model.textContent = `${tr('Model', 'Model')}: ${m.model || tr('not recorded', 'nije zabeležen')}`;
+      const prompt = document.createElement('div');
+      prompt.textContent = `${tr('Description', 'Opis')}: ${m.prompt || m.title || tr('not recorded', 'nije zabeležen')}`;
+      text.append(model, prompt);
       const edit = document.createElement('button');
       edit.type = 'button';
       edit.className = 'fo-btn fo-tile-edit';
