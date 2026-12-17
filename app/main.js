@@ -51,10 +51,10 @@ if (process.env.ELECTRON_RUN_AS_NODE !== undefined) {
   process.exit(1);
 }
 
-const { app, BaseWindow, WebContentsView, Tray, Notification, Menu, nativeImage, powerMonitor, ipcMain, session, shell, dialog, desktopCapturer } = require('electron');
+const { app, BaseWindow, BrowserWindow, WebContentsView, Tray, Notification, Menu, nativeImage, powerMonitor, ipcMain, session, shell, dialog, desktopCapturer } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const { join } = require('node:path');
-const { readFileSync, statSync } = require('node:fs');
+const { readFileSync, statSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
 const http = require('node:http');
 const https = require('node:https');
@@ -142,6 +142,8 @@ let quitting = false;
  * storage knew nothing of the preview and said "the preview is back in Senka").
  */
 let previewWin = null;
+/** Senka's figure in the corner of the screen (web/figure.html), or null. */
+let figure = null;
 
 /**
  * What the page view shows: 'senka' (the daemon's page), 'offline' (the
@@ -644,6 +646,213 @@ function createWindow(offline = false) {
     // Closing Senka closes its preview too: the preview window alone would
     // keep the app running with nothing to dock back into.
     if (previewWin !== null && !previewWin.isDestroyed()) previewWin.close();
+    // Without the page nothing would speak through the figure, and it would keep the app alive.
+    if (figure !== null && !figure.isDestroyed()) figure.close();
+  });
+  if (figure === null) createFigure();
+}
+
+// ---------------------------------------------------------------- the figure in the corner
+
+/** The corner window: the icon on the right, its line of text to the left. */
+const CORNER_WIDTH = 340;
+const CORNER_LOOKS = { senka: 'Senka (senka)', krug: 'Krug', talasi: 'Talasi', lik: 'Lik' };
+const HOTKEYS = ['Control+Shift+Space', 'Control+Alt+Space'];
+/** Where the owner put it (its bottom-right corner) and the look he picked. */
+const cornerFile = () => join(app.getPath('userData'), 'corner.json');
+let corner = null;
+let cornerDrag = null;
+let hotkey = null;
+
+function cornerPrefs() {
+  if (corner !== null) return corner;
+  try {
+    corner = JSON.parse(readFileSync(cornerFile(), 'utf8'));
+  } catch {
+    corner = {}; // first run
+  }
+  return corner;
+}
+
+function saveCorner(change) {
+  corner = { ...cornerPrefs(), ...change };
+  try {
+    writeFileSync(cornerFile(), JSON.stringify(corner));
+  } catch (e) {
+    console.warn(`Senka icon: its place and look were not saved (${e.message})`);
+  }
+}
+
+const look = () => (Object.hasOwn(CORNER_LOOKS, cornerPrefs().look) ? cornerPrefs().look : 'senka');
+const cornerHeight = () => (look() === 'lik' ? 180 : 96);
+
+/** Say a line beside the icon. */
+function cornerNote(text) {
+  if (figure === null || figure.isDestroyed()) return;
+  figure.webContents.executeJavaScript(`window.senkaNote?.(${JSON.stringify(text)})`).catch(() => {});
+}
+
+/** Start or stop talking: the page does it, as if its own button was pressed. */
+function talk() {
+  if (win === null || page === null || showing !== 'senka') {
+    showWindow();
+    return;
+  }
+  page.webContents.setBackgroundThrottling(false); // it talks while the window is hidden
+  page.webContents.executeJavaScript("window.dispatchEvent(new Event('senka-talk'))", true).catch(() => cornerNote('Senka još ne odgovara.'));
+}
+
+function typeToSenka() {
+  showWindow();
+  page?.webContents.focus();
+  page?.webContents.executeJavaScript("document.querySelector('[data-input]')?.focus()").catch(() => {});
+}
+
+function cornerMenu() {
+  Menu.buildFromTemplate([
+    { label: 'Razgovaraj', accelerator: hotkey ?? undefined, registerAccelerator: false, click: talk },
+    { label: 'Kucaj Senki', click: typeToSenka },
+    { type: 'separator' },
+    {
+      label: 'Izgled',
+      submenu: Object.entries(CORNER_LOOKS).map(([id, label]) => ({
+        label,
+        type: 'radio',
+        checked: look() === id,
+        click: () => {
+          saveCorner({ look: id });
+          figure?.webContents.executeJavaScript(`window.senkaLook?.(${JSON.stringify(id)})`).catch(() => {});
+          placeFigure();
+        },
+      })),
+    },
+    { label: 'Vrati u donji desni ugao', click: () => (saveCorner({ right: undefined, bottom: undefined }), placeFigure()) },
+    { label: 'Sakrij ikonicu do sledećeg paljenja', click: () => figure?.hide() },
+  ]).popup({ window: figure });
+}
+
+/** A press on the icon is a click unless the pointer travels: then the window follows it. */
+function cornerPress() {
+  if (figure === null || cornerDrag !== null) return;
+  const { screen } = require('electron');
+  const from = screen.getCursorScreenPoint();
+  const [x, y] = figure.getPosition();
+  const drag = { moved: false, timer: null };
+  drag.timer = setInterval(() => {
+    const at = screen.getCursorScreenPoint();
+    if (!drag.moved && Math.hypot(at.x - from.x, at.y - from.y) < 5) return;
+    drag.moved = true;
+    figure?.setBounds({ x: x + at.x - from.x, y: y + at.y - from.y, width: CORNER_WIDTH, height: cornerHeight() });
+  }, 16);
+  cornerDrag = drag;
+}
+
+function cornerRelease() {
+  if (cornerDrag === null) return;
+  clearInterval(cornerDrag.timer);
+  const { moved } = cornerDrag;
+  cornerDrag = null;
+  if (!moved) return talk();
+  if (figure === null) return;
+  const b = figure.getBounds();
+  saveCorner({ right: b.x + b.width, bottom: b.y + b.height });
+  placeFigure();
+}
+
+/** Only the corner window may ask for these. */
+const fromCorner = (fn) => (e, ...args) => {
+  if (figure !== null && !figure.isDestroyed() && e.sender === figure.webContents) fn(...args);
+};
+ipcMain.on('senka-corner:press', fromCorner(cornerPress));
+ipcMain.on('senka-corner:release', fromCorner(cornerRelease));
+ipcMain.on('senka-corner:menu', fromCorner(cornerMenu));
+// Clicks pass through everywhere but over the icon itself.
+ipcMain.on('senka-corner:hover', fromCorner((over) => figure.setIgnoreMouseEvents(over !== true, { forward: true })));
+
+/** The key that calls Senka from any program. Said beside the icon when another program holds it. */
+function claimHotkey() {
+  // A second daemon's window (preview, a test) must not take the key from the real one.
+  if (PORT !== 7777) return;
+  const { globalShortcut } = require('electron');
+  hotkey = HOTKEYS.find((k) => globalShortcut.register(k, talk)) ?? null;
+  app.on('will-quit', () => globalShortcut.unregisterAll());
+  if (hotkey === HOTKEYS[0]) return;
+  const say = hotkey === null ? 'Ctrl+Shift+Space je zauzet. Zovi me klikom na ikonicu.' : 'Ctrl+Shift+Space je zauzet. Koristim Ctrl+Alt+Space.';
+  console.warn(`Senka icon: ${say}`);
+  figure?.webContents.once('did-finish-load', () => cornerNote(say));
+}
+
+/**
+ * Senka's figure, always on screen in the bottom-right corner (owner,
+ * 2026-12-17). It never takes focus (`focusable: false`), and lets clicks
+ * through everywhere but on the icon: a click starts the talk, dragging moves
+ * it, the right button picks a look. The page (the daemon's figure.html) hears
+ * the main page over a BroadcastChannel; corner-preload.js carries the mouse.
+ */
+function createFigure() {
+  figure = new BrowserWindow({
+    width: CORNER_WIDTH,
+    height: cornerHeight(),
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: false,
+    alwaysOnTop: true,
+    title: 'Senka figure',
+    webPreferences: { ...WEB_PREFERENCES, preload: join(__dirname, 'corner-preload.js') },
+  });
+  figure.setIgnoreMouseEvents(true, { forward: true });
+  figure.setAlwaysOnTop(true, 'screen-saver'); // above full-screen programs too
+  figure.webContents.on('did-finish-load', () => {
+    figure?.webContents.executeJavaScript(`window.senkaLook?.(${JSON.stringify(look())})`).catch(() => {});
+  });
+  placeFigure();
+  figure.once('ready-to-show', () => figure?.showInactive());
+  figure.on('closed', () => {
+    figure = null;
+  });
+  // A daemon that was not answering yet, or a restart under the window: try again,
+  // so the figure does not stay empty until the next outage happens to reload it.
+  figure.webContents.on('did-fail-load', (_e, code, why) => {
+    if (code === -3) return; // aborted by the next load, not a failure
+    console.warn(`Senka figure: ${origin}/figure.html did not load (${why}); trying again in 5 s`);
+    setTimeout(loadFigure, 5000);
+  });
+  loadFigure();
+}
+
+/**
+ * Where the owner left it, or the bottom-right of the main screen's work area
+ * (never on the taskbar). A place on a screen that is gone falls back there.
+ */
+function placeFigure() {
+  if (figure === null || figure.isDestroyed()) return;
+  // Read here, not at the top: the screen module is usable only once the app is ready.
+  const { screen } = require('electron');
+  const height = cornerHeight();
+  let { right, bottom } = cornerPrefs();
+  const onScreen = typeof right === 'number' && typeof bottom === 'number' && screen.getAllDisplays().some(({ workArea: a }) => right > a.x + 96 && right <= a.x + a.width + 20 && bottom > a.y + 40 && bottom <= a.y + a.height + 20);
+  if (!onScreen) {
+    const a = screen.getPrimaryDisplay().workArea;
+    right = a.x + a.width - 8;
+    bottom = a.y + a.height - 6;
+  }
+  figure.setBounds({ x: right - CORNER_WIDTH, y: bottom - height, width: CORNER_WIDTH, height });
+}
+
+/** (Re)load the figure from the daemon -- also after the daemon came back on another port. */
+function loadFigure() {
+  if (figure === null || figure.isDestroyed()) return;
+  figure.webContents.loadURL(`${origin}/figure.html`).catch(() => {
+    /* said and retried by the did-fail-load handler in createFigure */
   });
 }
 
@@ -744,6 +953,7 @@ async function backToSenka(ask) {
   }
   showing = 'senka';
   page.webContents.loadURL(origin).catch(() => {});
+  loadFigure();
 }
 
 /** Wait, as long as it takes, for the daemon to answer again, then go back to it. One loop at a time. */
@@ -1375,6 +1585,7 @@ app.whenReady().then(async () => {
   // 50 s with nothing on screen and then quit, which left no way to repair it.
   createWindow(found === null);
   if (found === null) void bringUp();
+  claimHotkey();
 
   // The daemon's messages for the corner of the screen, and the chat column's
   // config. Asked rather than streamed: a daemon is restarted under an open
@@ -1401,6 +1612,8 @@ app.whenReady().then(async () => {
   setInterval(attention, 10_000);
 
   app.on('activate', showWindow);
+  // A screen added, removed or rescaled: back into the corner of the work area.
+  for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) require('electron').screen.on(ev, placeFigure);
 });
 
 app.on('window-all-closed', () => {

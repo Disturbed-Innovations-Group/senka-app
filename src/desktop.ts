@@ -6,17 +6,22 @@
  * it in plan mode, or (Phase 3) auto-approve it -- none of which it could do
  * to a PowerShell one-liner hidden inside a shell string.
  *
- * Each call is one run of scripts/desktop.ps1 with the request as JSON on
- * stdin, through proc.ts, so the brake from Phase 1 applies here too: a
- * helper that hangs is killed with its whole tree.
+ * One scripts/desktop.ps1 stays running (`serve`): a JSON line in, a JSON line
+ * out, one at a time, so an action costs no PowerShell start. It is killed when
+ * it hangs or is aborted, and ends by itself when the daemon does (stdin
+ * closes). It holds the brake: Esc twice stops the hands, a real mouse move
+ * pauses them, and SEND/PAY/DELETE/INSTALL wait for a real click
+ * (desktop-guard.ts).
  *
  * Windows only. Elsewhere the tools are not offered at all (see tools.ts),
  * and a call that arrives anyway -- replayed history -- is refused by name.
  */
 
 import { fileURLToPath } from 'node:url';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import type { ToolDefinition, ToolResult } from './tools.ts';
-import { runProcess, killedMessage } from './proc.ts';
+import { clickNeedsYes, keyNeedsYes, type Element } from './desktop-guard.ts';
 
 /** Where the helper lives, resolved from this file rather than from cwd. */
 const HELPER = fileURLToPath(new URL('../scripts/desktop.ps1', import.meta.url));
@@ -26,6 +31,12 @@ const HELPER = fileURLToPath(new URL('../scripts/desktop.ps1', import.meta.url))
  * hung helper holds the whole turn.
  */
 const DESKTOP_TIMEOUT_MS = 30_000;
+/** The confirmation window closes itself after 60 s; this only catches a hung one. */
+const CONFIRM_TIMEOUT_MS = 75_000;
+/** An idle helper is let go, hooks and all. */
+const IDLE_MS = 5 * 60_000;
+
+const screenProp = { type: 'integer', description: 'Monitor: 0 primary (default), 1, 2... others' } as const;
 
 const xy = {
   x: { type: 'number', description: 'Horizontal pixel in the latest screenshot' },
@@ -46,26 +57,28 @@ export const DESKTOP_TOOL_DEFS: readonly ToolDefinition[] = [
   {
     name: 'screenshot',
     description:
-      'Capture the primary screen and return it as an image. Take one before clicking: every desktop coordinate is a pixel in the latest screenshot. (Aim verified at 100% display scaling only.) The desktop tools move the person\'s real mouse and keyboard, so they cannot use the computer meanwhile: when the job can be done without the screen -- PowerShell/COM through bash (e.g. Outlook mail via the Outlook.Application COM object), an API, or the built-in browser -- do it that way, in the background, and click only when there is no such route.',
-    parameters: { type: 'object', properties: {} },
+      'Capture a screen (the primary one unless `screen` says otherwise) and return it as an image. Take one before clicking: every desktop coordinate is a pixel in the latest screenshot. (Aim verified at 100% display scaling only.) The desktop tools move the person\'s real mouse and keyboard, so they cannot use the computer meanwhile: when the job can be done without the screen -- PowerShell/COM through bash (e.g. Outlook mail via the Outlook.Application COM object), an API, or the built-in browser -- do it that way, in the background, and click only when there is no such route.',
+    parameters: { type: 'object', properties: { screen: screenProp } },
   },
   {
     name: 'click',
-    description: 'Click at a point in the latest screenshot.',
+    description: 'Click at a point in the latest screenshot, or on a control by its `name` (give x and y only when it has none). Send, pay, delete and install wait for the person to confirm.',
     parameters: {
       type: 'object',
       properties: {
         ...xy,
         button: { type: 'string', enum: ['left', 'right', 'middle'] },
         double: { type: 'boolean', description: 'Double-click' },
+        name: { type: 'string', description: "The control's visible name, e.g. \"Save\"" },
+        window: { type: 'string', description: 'With name: part of the window title; default the window in front' },
+        screen: screenProp,
       },
-      required: ['x', 'y'],
     },
   },
   {
     name: 'mouse_move',
     description: 'Move the pointer without clicking, e.g. to hover.',
-    parameters: { type: 'object', properties: { ...xy }, required: ['x', 'y'] },
+    parameters: { type: 'object', properties: { ...xy, screen: screenProp }, required: ['x', 'y'] },
   },
   {
     name: 'type',
@@ -82,7 +95,7 @@ export const DESKTOP_TOOL_DEFS: readonly ToolDefinition[] = [
     description: 'Scroll by notches. Positive dy scrolls down, positive dx right. Optionally at a point first.',
     parameters: {
       type: 'object',
-      properties: { dy: { type: 'integer' }, dx: { type: 'integer' }, ...xy },
+      properties: { dy: { type: 'integer' }, dx: { type: 'integer' }, ...xy, screen: screenProp },
     },
   },
   {
@@ -99,46 +112,145 @@ export const DESKTOP_TOOL_DEFS: readonly ToolDefinition[] = [
 
 type Helper = Record<string, unknown> & { ok?: boolean; error?: string };
 
+interface Running {
+  readonly child: ChildProcess;
+  answer: ((h: Helper) => void) | null;
+  idle: NodeJS.Timeout | null;
+}
+
+let running: Running | null = null;
+let queue: Promise<unknown> = Promise.resolve();
+const stopListeners = new Set<() => void>();
+
+/** Told when the owner presses Esc twice while the hands are running. */
+export function onOwnerStop(listener: () => void): () => void {
+  stopListeners.add(listener);
+  return () => stopListeners.delete(listener);
+}
+
+/** A new message from the owner lifts a stop or a pause. */
+export function resumeDesktop(): void {
+  if (running !== null) void callHelper({ action: 'resume' });
+}
+
+export function closeDesktopHelper(): void {
+  if (running?.idle) clearTimeout(running.idle);
+  running?.child.kill();
+  running = null;
+}
+
+function start(): Running {
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', HELPER, 'serve'], {
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const r: Running = { child, answer: null, idle: null };
+  let trouble = '';
+  child.stderr?.on('data', (d) => (trouble = (trouble + String(d)).slice(-800)));
+  child.stdin?.on('error', () => {});
+  createInterface({ input: child.stdout! }).on('line', (line) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      trouble = (trouble + line).slice(-800);
+      return;
+    }
+    if (parsed === null || typeof parsed !== 'object') return;
+    if ((parsed as { event?: unknown }).event === 'stop') {
+      for (const l of stopListeners) l();
+      return;
+    }
+    r.answer?.(parsed as Helper);
+  });
+  const gone = (why: string): void => {
+    if (running === r) running = null;
+    r.answer?.({ ok: false, error: `desktop helper gave no answer (${why}): ${trouble}` });
+  };
+  child.on('error', (e) => gone(e.message));
+  child.on('exit', (code) => gone(`exit ${String(code)}`));
+  // It must never keep the daemon (or a test) alive on its own.
+  child.unref();
+  for (const s of [child.stdin, child.stdout, child.stderr]) (s as unknown as { unref?: () => void } | null)?.unref?.();
+  return r;
+}
+
+function send(request: Record<string, unknown>, signal?: AbortSignal): Promise<Helper> {
+  if (signal?.aborted) return Promise.resolve({ ok: false, error: 'desktop helper aborted' });
+  const r = (running ??= start());
+  if (r.idle) clearTimeout(r.idle);
+  const limit = request['action'] === 'confirm' ? CONFIRM_TIMEOUT_MS : DESKTOP_TIMEOUT_MS;
+  return new Promise((resolve) => {
+    const done = (h: Helper): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      r.answer = null;
+      r.idle = setTimeout(() => running === r && closeDesktopHelper(), IDLE_MS);
+      r.idle.unref();
+      resolve(h);
+    };
+    const drop = (why: string): void => {
+      done({ ok: false, error: why });
+      r.child.kill();
+      if (running === r) running = null;
+    };
+    const abort = (): void => drop('desktop helper aborted');
+    const timer = setTimeout(() => drop(`desktop helper timed out after ${limit / 1000} s`), limit);
+    signal?.addEventListener('abort', abort, { once: true });
+    r.answer = done;
+    r.child.stdin?.write(`${JSON.stringify(request)}\n`);
+  });
+}
+
 /**
  * Run one helper action. Exported for tests, which need the `cursor` action
  * that no worker is offered.
  */
-export async function callHelper(request: Record<string, unknown>, signal?: AbortSignal): Promise<Helper> {
+export function callHelper(request: Record<string, unknown>, signal?: AbortSignal): Promise<Helper> {
   if (process.platform !== 'win32') {
-    return { ok: false, error: 'desktop control is only available on Windows' };
+    return Promise.resolve({ ok: false, error: 'desktop control is only available on Windows' });
   }
-  const out = await runProcess(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', HELPER],
-    {
-      stdin: JSON.stringify(request),
-      timeoutMs: DESKTOP_TIMEOUT_MS,
-      ...(signal !== undefined ? { signal } : {}),
-    },
-  );
+  const next = queue.then(() => send(request, signal));
+  queue = next;
+  return next;
+}
 
-  const killed = killedMessage(out, DESKTOP_TIMEOUT_MS);
-  if (killed !== null) return { ok: false, error: `desktop helper ${killed}` };
+/** Ask what is there; an answer that did not come is "unknown", which asks. */
+async function probe(at: Record<string, unknown>, signal?: AbortSignal): Promise<Element | null> {
+  const h = await callHelper({ action: 'probe', ...at }, signal);
+  const e = h.ok === true ? (h['element'] as Partial<Element> | null | undefined) : null;
+  if (e === null || e === undefined) return null;
+  return { name: String(e.name ?? ''), type: String(e.type ?? ''), window: String(e.window ?? '') };
+}
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(out.stdout.toString('utf8'));
-  } catch {
-    // Not JSON means the helper died before answering -- a parse error in the
-    // script, or PowerShell itself missing. Its own words are the evidence.
-    return { ok: false, error: `desktop helper gave no answer (exit ${out.code}): ${out.text.slice(0, 800)}` };
-  }
-  if (parsed === null || typeof parsed !== 'object') {
-    return { ok: false, error: `desktop helper answered with ${typeof parsed}` };
-  }
-  const h = parsed as Helper;
-  // The exit code and the answer must agree. A zero exit with ok:false, or
-  // the reverse, is a helper bug -- reported, never resolved in either
-  // direction by guessing.
-  if ((out.code === 0) !== (h.ok === true)) {
-    return { ok: false, error: `desktop helper contradicted itself (exit ${out.code}, ok ${String(h.ok)}): ${h.error ?? ''}` };
-  }
-  return h;
+/**
+ * The owner's yes before SEND, PAY, DELETE or INSTALL. Null when the action may
+ * go ahead; otherwise why it did not.
+ */
+async function gate(req: Record<string, unknown>, signal?: AbortSignal): Promise<string | null> {
+  let at: Record<string, unknown> = {};
+  let decide: (el: Element | null) => string | null;
+  if (req['action'] === 'click') {
+    at = { x: req['x'], y: req['y'], ...(req['screen'] !== undefined ? { screen: req['screen'] } : {}) };
+    decide = clickNeedsYes;
+  } else if (req['action'] === 'key') {
+    const combo = String(req['combo']);
+    if (!/enter|return|space|del|backspace|alt\s*\+\s*s/i.test(combo)) return null;
+    decide = (el) => keyNeedsYes(combo, el);
+  } else if (req['action'] === 'type' && String(req['text']).includes('\n')) {
+    decide = (el) => keyNeedsYes('enter', el);
+  } else return null;
+
+  const before = await probe(at, signal);
+  const why = decide(before);
+  if (why === null) return null;
+  const where = before?.window ? `\nProzor: ${before.window.slice(0, 120)}` : '';
+  const text = req['action'] === 'type' ? `\nTekst: ${String(req['text']).slice(0, 200)}` : '';
+  const h = await callHelper({ action: 'confirm', text: `Senka hoće: ${why}.${where}${text}` }, signal);
+  if (h.ok !== true || h['confirmed'] !== true) return `not done: the person did not confirm (${why}). Do not try another way; ask them.`;
+  const after = await probe(at, signal);
+  if (JSON.stringify(after) !== JSON.stringify(before)) return 'not done: the screen changed while the person was confirming. Look again, then ask again.';
+  return null;
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -148,20 +260,26 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
  * model writes the input; the helper should never see a field nobody vetted.
  */
 function request(tool: string, input: Readonly<Record<string, unknown>>): Record<string, unknown> | string {
+  const screen = input['screen'] === undefined ? undefined : num(input['screen']);
+  if (screen === null || (screen !== undefined && (!Number.isInteger(screen) || screen < 0))) return 'screen must be 0, 1, 2...';
+  const on = screen === undefined ? {} : { screen };
   const x = num(input['x']);
   const y = num(input['y']);
   switch (tool) {
     case 'screenshot':
+      return { action: tool, ...on };
     case 'list_windows':
       return { action: tool };
     case 'mouse_move':
       if (x === null || y === null) return 'x and y must be numbers';
-      return { action: tool, x, y };
+      return { action: tool, x, y, ...on };
     case 'click': {
-      if (x === null || y === null) return 'x and y must be numbers';
+      const name = typeof input['name'] === 'string' && input['name'].trim() !== '' ? input['name'] : undefined;
+      if (name === undefined && (x === null || y === null)) return 'x and y must be numbers (or give the control name)';
       const button = input['button'] ?? 'left';
       if (button !== 'left' && button !== 'right' && button !== 'middle') return 'button must be left, right or middle';
-      return { action: tool, x, y, button, double: input['double'] === true };
+      const find = name === undefined ? {} : { name, ...(typeof input['window'] === 'string' ? { window: input['window'] } : {}) };
+      return { action: tool, x, y, button, double: input['double'] === true, ...find, ...on };
     }
     case 'type': {
       const text = input['text'];
@@ -180,7 +298,7 @@ function request(tool: string, input: Readonly<Record<string, unknown>>): Record
       if (dx === 0 && dy === 0) return 'dx or dy must be non-zero';
       if (Math.abs(dx) > 50 || Math.abs(dy) > 50) return 'scroll at most 50 notches at a time';
       if ((x === null) !== (y === null)) return 'give both x and y, or neither';
-      return { action: tool, dx, dy, ...(x !== null && y !== null ? { x, y } : {}) };
+      return { action: tool, dx, dy, ...(x !== null && y !== null ? { x, y } : {}), ...on };
     }
     case 'focus_window': {
       const title = input['title'];
@@ -200,6 +318,15 @@ export async function runDesktop(
 ): Promise<ToolResult> {
   const req = request(tool, input);
   if (typeof req === 'string') return { ok: false, error: req };
+
+  if (typeof req['name'] === 'string') {
+    const found = await callHelper({ action: 'find', name: req['name'], ...(req['window'] !== undefined ? { window: req['window'] } : {}), ...(req['screen'] !== undefined ? { screen: req['screen'] } : {}) }, signal);
+    if (found.ok !== true) return { ok: false, error: found.error ?? 'the control was not found' };
+    req['x'] = found['x'];
+    req['y'] = found['y'];
+  }
+  const refused = await gate(req, signal);
+  if (refused !== null) return { ok: false, error: refused };
 
   const h = await callHelper(req, signal);
   if (h.ok !== true) return { ok: false, error: h.error ?? 'desktop helper failed without saying why' };

@@ -13,6 +13,10 @@ import { redact } from './providers.ts';
 import { synthesize, SpeechUnavailable } from './tts.ts';
 import { transcribe, TranscriptionUnavailable } from './voice.ts';
 import { buildLiveSetup, liveKey, LIVE_MODEL, LIVE_WS_URL, LiveUnavailable, mintLiveToken, recentContext } from './live-voice.ts';
+import { BudgetError, googleBudget, spentMessage } from './google-budget.ts';
+import { issueTicket, LIVE_SOCKET_PATH, liveHandsOpen } from './live-relay.ts';
+import { randomBytes } from 'node:crypto';
+import { voiceScreen } from './voice-screen.ts';
 import type { CurrentSession } from './live-voice.ts';
 import { MeetingError, type Meetings } from './meeting.ts';
 import type { RateLimiter } from './rate-limit.ts';
@@ -222,6 +226,42 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
     return true;
   }
 
+  /** The live voice using the screen (voice-screen.ts): the owner's, and only during the conversation. */
+  if (path === '/api/voice/desktop' && req.method === 'POST') {
+    let body: Record<string, unknown>;
+    try {
+      body = await d.body(req);
+    } catch (e) {
+      if (!d.isBadBody(e)) throw e;
+      d.json(res, 400, { error: (e as Error).message });
+      return true;
+    }
+    if (!d.isOwner || typeof body['hands'] !== 'string' || !liveHandsOpen(body['hands'])) {
+      d.json(res, 403, { error: 'the screen is used only from the owner\'s open live conversation' });
+      return true;
+    }
+    d.json(res, 200, await voiceScreen(String(body['tool'] ?? ''), (body['input'] ?? {}) as Record<string, unknown>, body['hands'], Number(body['turn'] ?? 0)));
+    return true;
+  }
+
+  /** Today's Google spend; only the owner changes the limit, and only from here. */
+  if (path === '/api/voice/budget') {
+    if (!d.isOwner) {
+      d.json(res, 403, { error: "the Google limit is the owner's" });
+      return true;
+    }
+    try {
+      if (req.method === 'POST') {
+        const limit = (await d.body(req))['limitUsd'];
+        d.json(res, 200, googleBudget().setLimit(typeof limit === 'number' ? limit : Number.NaN));
+      } else d.json(res, 200, googleBudget().state());
+    } catch (e) {
+      if (d.isBadBody(e) || e instanceof BudgetError) d.json(res, 400, { error: (e as Error).message });
+      else throw e;
+    }
+    return true;
+  }
+
   /**
    * Open a live voice session (live-voice.ts): a single-use ephemeral Gemini
    * token plus the setup the browser sends first, with the open session's
@@ -285,15 +325,18 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
       }
     }
     try {
+      // No money left (or no way to count it): no token is even asked for.
+      const money = googleBudget().state();
+      if (money.leftUsd < 0.01) {
+        d.json(res, 402, { error: spentMessage(money.limitUsd), reason: 'budget' });
+        return true;
+      }
       const { token, expiresAt } = await mintLiveToken(key);
-      d.json(res, 200, {
-        token,
-        expiresAt,
-        url: LIVE_WS_URL,
-        model: LIVE_MODEL,
-        context,
-        setup: buildLiveSetup(history, current),
-      });
+      const setup = buildLiveSetup(history, current);
+      // The browser talks to the daemon, the daemon to Google (live-relay.ts).
+      const hands = randomBytes(24).toString('hex');
+      const ticket = issueTicket({ upstreamUrl: `${LIVE_WS_URL}?access_token=${encodeURIComponent(token)}`, setup, model: LIVE_MODEL, hands });
+      d.json(res, 200, { hands, token: ticket, expiresAt, url: LIVE_SOCKET_PATH, model: LIVE_MODEL, context, setup });
     } catch (e) {
       const reason = e instanceof LiveUnavailable ? e.reason : 'transport';
       d.json(res, reason === 'rejected' ? 502 : 503, { error: redact((e as Error).message), reason });

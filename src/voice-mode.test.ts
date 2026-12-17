@@ -25,7 +25,7 @@ import { stripForSpeech, capForSpeech } from './tts.ts';
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 // Dynamic, for the reason vad.test.ts gives: web/*.js is outside tsc's graph.
 const flow = await import(pathToFileURL(join(WEB, 'voice-flow.js')).href);
-const { afterListen, stateLabel, speakableText, MAX_FAILURES } = flow;
+const { afterListen, stateLabel, speakableText, mouthFor, MAX_FAILURES } = flow;
 
 test('silence keeps listening and is never counted as a failure', () => {
   const r = afterListen({ heardSpeech: false, transcript: null, error: null }, 2);
@@ -119,4 +119,23 @@ test('setState is the only writer of the voice state', async () => {
   const setState = voice.match(/function setState\([\s\S]*?\n {2}\}/);
   assert.ok(setState, 'setState must exist');
   assert.equal([...setState[0].matchAll(/\.dataset\.voiceState\s*=/g)].length, 2);
+});
+
+test('the figure opens its mouth by loudness: shut on silence, half, then wide', () => {
+  assert.equal(mouthFor(0), 0);
+  assert.equal(mouthFor(Number.NaN), 0, 'a broken reading never opens the mouth');
+  assert.equal(mouthFor(0.05), 1);
+  assert.equal(mouthFor(0.3), 2);
+});
+
+test('the figure page and its pictures are served, and voice.js tells it when Senka speaks', async () => {
+  const daemon = await readFile(join(dirname(fileURLToPath(import.meta.url)), 'daemon.ts'), 'utf8');
+  const html = await readFile(join(WEB, 'figure.html'), 'utf8');
+  for (const src of html.match(/(?:src)="\/[^"]+"/g) ?? []) {
+    const path = src.slice(5, -1);
+    assert.ok(daemon.includes(`'${path}': { file:`), `${path} is not in the daemon's static list, so the figure would 404`);
+  }
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  assert.match(voice, /new BroadcastChannel\('senka-figure'\)/);
+  assert.match(voice, /postMessage\(\{ speaking: true \}\)/);
 });

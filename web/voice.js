@@ -43,7 +43,7 @@
  */
 
 import { createVad, start as vadStart, feed as vadFeed, rmsOf } from './vad.js';
-import { afterListen, stateLabel, speakableText, isGoWord, isStopWord, gateSend, planAction, listText, statusText } from './voice-flow.js';
+import { afterListen, stateLabel, speakableText, mouthFor, isGoWord, isStopWord, gateSend, planAction, listText, statusText } from './voice-flow.js';
 import { openLive } from './voice-live.js';
 import { createWake } from './wake.js';
 
@@ -88,6 +88,51 @@ function setStored(key, on) {
   }
 }
 
+/** The corner figure (figure.html) listens here: whether Senka speaks, and how open its mouth is. */
+const figure = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('senka-figure');
+// A page reloaded or closed mid-answer (a daemon restart) ends its speech: without this the figure kept talking.
+if (figure !== null) addEventListener('pagehide', () => figure.postMessage({ speaking: false }));
+
+/**
+ * Measure `audio` while it plays and post the figure's mouth 20 times a
+ * second. The element itself stays what is heard: its captured stream goes
+ * only to an analyser, so a failure here can never silence the answer --
+ * the figure then moves its mouth on its own. Returns the stop.
+ */
+export function measureMouth(audio) {
+  if (figure === null) return () => {};
+  let ctx = null;
+  let timer = null;
+  const stop = () => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    void ctx?.close().catch(() => {});
+    ctx = null;
+  };
+  try {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(audio.captureStream()).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    void ctx.resume().then(() => {
+      // A suspended context reads silence: better the figure's own rhythm than a shut mouth.
+      if (ctx === null || ctx.state !== 'running') return stop();
+      timer = setInterval(() => {
+        analyser.getFloatTimeDomainData(buf);
+        figure.postMessage({ mouth: mouthFor(rmsOf(buf)) });
+      }, 50);
+    }, (e) => {
+      console.warn('voice: the figure cannot hear this answer; its mouth moves on its own', e);
+      stop();
+    });
+  } catch (e) {
+    console.warn('voice: the figure cannot hear this answer; its mouth moves on its own', e);
+    stop();
+  }
+  return stop;
+}
+
 /** A Serbian/Croatian/Bosnian voice if the browser has one, else the default. */
 function pickBrowserVoice() {
   const voices = typeof speechSynthesis !== 'undefined' ? speechSynthesis.getVoices() : [];
@@ -114,11 +159,23 @@ function speakInBrowser(text, onEnd) {
     utter.voice = voice;
     utter.lang = voice.lang;
   }
-  utter.onend = () => onEnd?.();
-  utter.onerror = () => onEnd?.('the browser voice failed');
+  utter.onstart = () => figure?.postMessage({ speaking: true });
+  utter.onend = () => {
+    figure?.postMessage({ speaking: false });
+    onEnd?.();
+  };
+  utter.onerror = () => {
+    figure?.postMessage({ speaking: false });
+    onEnd?.('the browser voice failed');
+  };
   speechSynthesis.cancel(); // over anything already queued
   speechSynthesis.speak(utter);
-  return { stop: () => speechSynthesis.cancel() };
+  return {
+    stop: () => {
+      speechSynthesis.cancel();
+      figure?.postMessage({ speaking: false });
+    },
+  };
 }
 
 /** Speak through the daemon's /api/speak, falling back to the browser voice on any failure. */
@@ -156,7 +213,10 @@ async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
     onEnd?.('the spoken answer did not download');
     return { stop: () => {} };
   }
+  let stopMouth = () => {};
   const release = () => {
+    stopMouth();
+    figure?.postMessage({ speaking: false });
     if (url) URL.revokeObjectURL(url);
     url = null;
   };
@@ -184,6 +244,8 @@ async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
   }
   try {
     await audio.play();
+    figure?.postMessage({ speaking: true });
+    stopMouth = measureMouth(audio);
   } catch (e) {
     // Autoplay refused (no user gesture yet on this page load) is reported,
     // not swallowed: the strip says why nothing was heard.
@@ -403,6 +465,44 @@ export function mount(root, host) {
     }
     renderAvailability();
   }
+
+  /** What Google has cost today, under the strip until the first words replace it. */
+  async function showGoogleSpend(seq) {
+    try {
+      const res = await fetch('/api/voice/budget', { headers: host.token ? { authorization: `Bearer ${host.token}` } : {} });
+      if (!res.ok || seq !== liveSeq || !active || !detailEl.hidden) return;
+      const s = await res.json();
+      detailEl.textContent = `Google danas: ${s.spentUsd.toFixed(2)} $ od ${s.limitUsd} $`;
+      detailEl.hidden = false;
+    } catch (e) {
+      console.warn('voice: could not read today\'s Google spend', e);
+    }
+  }
+
+  // ---------------------------------------------------------------- the icon in the corner
+
+  // What the icon shows is read once a second from what is already on screen,
+  // and posted only when it changes (figure.js).
+  let told = '';
+  if (figure !== null) {
+    setInterval(() => {
+      const asking = root.querySelector('[data-approval] button:not(:disabled)') !== null;
+      const busy = stopBtn !== null && !stopBtn.hidden;
+      const now = asking ? 'waiting' : active && state !== 'idle' ? (state === 'listening' && busy ? 'working' : state) : busy ? 'working' : 'idle';
+      const text = asking ? 'Čekam tvoju potvrdu u Senki.' : active && !detailEl.hidden ? detailEl.textContent : '';
+      const line = `${now}|${text}`;
+      if (line === told) return;
+      told = line;
+      figure.postMessage({ state: now, text });
+    }, 1000);
+  }
+
+  // A click on the icon, or the hotkey (app/main.js): start talking, or stop.
+  addEventListener('senka-talk', () => {
+    if (active) endBtn.click();
+    else if (voiceBtn.hidden) figure?.postMessage({ state: 'error', text: 'Glas nije dostupan. Proveri Google ključ u Settings.' });
+    else voiceBtn.click();
+  });
 
   // ---------------------------------------------------------------- speaking
 
@@ -892,7 +992,17 @@ export function mount(root, host) {
   }
 
   /** The voice's eyes -- Senka's read-only session tools, answered through /mcp -- and the stop proposal. */
-  async function voiceTool(name, args) {
+  async function voiceTool(name, args, hands) {
+    if (name.startsWith('screen_')) {
+      const res = await fetch('/api/voice/desktop', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
+        body: JSON.stringify({ hands, tool: name, input: args ?? {}, turn: ownerTurn }),
+      });
+      const r = await res.json().catch(() => ({}));
+      if (!res.ok || r.ok !== true) return `failed: ${r.error ?? `HTTP ${res.status}`}`;
+      return { result: r.content, image: r.image };
+    }
     if (name === 'propose_stop') return proposeStop(args);
     if (name === 'senka_list_sessions') {
       const n = Number.isInteger(args?.limit) && args.limit >= 1 ? Math.min(100, args.limit) : 12;
@@ -992,7 +1102,7 @@ export function mount(root, host) {
           propose: (args) => (seq === liveSeq && active ? proposeFromVoice(args) : 'failed: voice mode was ended.'),
           send: () =>
             seq === liveSeq && active ? sendApproved() : Promise.resolve('failed: voice mode was ended; nothing was sent.'),
-          tool: (name, args) => (seq === liveSeq && active ? voiceTool(name, args) : 'Voice mode was ended.'),
+          tool: (name, args, hands) => (seq === liveSeq && active ? voiceTool(name, args, hands) : 'Voice mode was ended.'),
           keepAlive: () => seq === liveSeq && active && stopBtn !== null && !stopBtn.hidden,
           closed: (reason) => {
             if (seq !== liveSeq || !active) return;
@@ -1001,8 +1111,11 @@ export function mount(root, host) {
             // for the name. Any OTHER ending is a failure the owner must see:
             // re-arming over it would chime, connect and fall silent on every
             // "Senka" with a green dot and no reason.
-            if (fromWake && wakeOn && /^ended after \d+ s of silence$/.test(reason)) {
+            // Any ending of a call made by name goes back to waiting for the
+            // name; a failure is said beside the icon instead of parking here.
+            if (fromWake && wakeOn) {
               end();
+              if (!/^ended after \d+ s of silence$/.test(reason)) figure?.postMessage({ note: `Razgovor je prekinut: ${reason}` });
               return;
             }
             setState('error', `Live voice stopped: ${reason}. Tap the circle to reconnect.`);
@@ -1015,6 +1128,7 @@ export function mount(root, host) {
       }
       live = session;
       engine = 'live';
+      void showGoogleSpend(seq);
     } catch (e) {
       if (seq !== liveSeq || !active) return;
       // This attempt is over: nothing it opened may report into the next one.

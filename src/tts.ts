@@ -33,6 +33,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile, readdir, stat, rm, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { lookupKey, mayUseKey, redact } from './providers.ts';
+import { BudgetError, costFromUsage, googleBudget } from './google-budget.ts';
 
 export interface SynthResult {
   readonly audio: Buffer;
@@ -287,6 +288,15 @@ async function synthesizeGemini(text: string, voice: string | undefined): Promis
   const key = geminiKey();
   if (key === null) throw new SpeechUnavailable('no-key', 'no Google AI key in this process');
 
+  // Taken before the call: the text, and speech at about 12 characters and 25 tokens a second.
+  let reserved: number;
+  try {
+    reserved = googleBudget().reserve(GEMINI_MODEL, (text.length / 3 + (text.length / 12) * 25 * 18) / 1e6);
+  } catch (e) {
+    if (e instanceof BudgetError) throw new SpeechUnavailable('policy', e.message);
+    throw e;
+  }
+
   let res: Response;
   try {
     res = await fetch(
@@ -308,11 +318,13 @@ async function synthesizeGemini(text: string, voice: string | undefined): Promis
   }
 
   if (!res.ok) {
+    googleBudget().settle(reserved, 0); // refused: not billed
     const body = await res.text().catch(() => '');
     throw new SpeechUnavailable('rejected', redact(`HTTP ${res.status}: ${body.slice(0, 300)}`));
   }
 
   type SpeechReply = {
+    usageMetadata?: unknown;
     candidates?: { content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] }; finishReason?: string }[];
     promptFeedback?: { blockReason?: string };
   };
@@ -322,6 +334,8 @@ async function synthesizeGemini(text: string, voice: string | undefined): Promis
   } catch (e) {
     throw new SpeechUnavailable('rejected', redact(`the service answered ${res.status} with a body that is not JSON: ${(e as Error).message}`));
   }
+
+  googleBudget().settle(reserved, costFromUsage(GEMINI_MODEL, json.usageMetadata));
 
   const part = json.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data !== undefined)?.inlineData;
   if (part?.data === undefined) {

@@ -62,7 +62,8 @@ test('the level gate checks short utterances and drops clicks and long talk', ()
   };
   assert.deepEqual(run(700), ['start', 'end'], 'a spoken name is checked');
   assert.deepEqual(run(100), ['start', 'drop'], 'a click is not');
-  assert.deepEqual(run(S.maxMs + 1000), ['start', 'drop'], 'a long sentence is not a call');
+  assert.deepEqual(run(S.maxMs + 1000), ['start', 'head', 'drop'], 'a long sentence is checked once, at its head');
+  assert.equal(run(S.stuckMs + 500).filter((v) => v === 'drop').length >= 1, true, 'steady noise does not hold the gate shut');
 });
 
 test('the level gate does not end an utterance on a dip inside the hysteresis band', () => {
@@ -70,7 +71,7 @@ test('the level gate does not end an utterance on a dip inside the hysteresis ba
   let t = 0;
   assert.equal(seg.feed(0.05, (t += 20)), 'start');
   // Between silence (0.012) and speech (0.02) for a long time: neither ends nor restarts.
-  for (let i = 0; i < 100; i++) assert.equal(seg.feed(0.015, (t += 20)), null);
+  for (let i = 0; i < 100; i++) assert.ok(!['start', 'end', 'drop'].includes(seg.feed(0.015, (t += 20)) ?? ''));
   assert.equal(seg.speaking, true);
 });
 
@@ -153,8 +154,8 @@ test('the panel wires the gate and the wake word as described', async () => {
   // One microphone at a time, and back to waiting for the name afterwards.
   assert.match(voice, /function start\(byName = false\) \{[\s\S]{0,200}?wake\?\.disarm\(\);/);
   assert.match(voice, /if \(wakeOn\) \{\s*wakeFailed = false;\s*void armWake\(\);/);
-  // A wake call re-arms quietly only after silence; any other ending is shown.
-  assert.match(voice, /fromWake && wakeOn && \/\^ended after \\d\+ s of silence\$\/\.test\(reason\)/);
+  // Every ending of a wake call waits for the name again; a failure is said beside the icon.
+  assert.match(voice, /if \(fromWake && wakeOn\) \{\s*end\(\);[\s\S]{0,200}?Razgovor je prekinut/);
   // Both new files are served.
   assert.match(daemon, /'\/wake\.js':/);
   assert.match(daemon, /'\/wake-worker\.js':/);

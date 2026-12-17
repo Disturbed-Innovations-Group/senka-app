@@ -133,7 +133,7 @@ test('the panel wires the hands as described: /mcp tools/call, the gate before t
   assert.match(voice, /awaiting\.has\(r\.id\) \|\| sessionsSeen\.get\(r\.id\)\?\.state === 'running'/);
   assert.match(voice, /\[SENKA\] Another session's turn ended\./);
   // voice-live.js only forwards: every tool but the two gated ones reaches voice.js through one hook.
-  assert.match(live, /result = await hooks\.tool\(fc\.name, fc\.args \?\? \{\}\);/);
+  assert.match(live, /result = await hooks\.tool\(fc\.name, fc\.args \?\? \{\}, grant\.hands\);/);
 });
 
 test('list -> read -> act -> verify: the voice drives a real session through /mcp as the panel does, and the change is in the session\'s own log', async () => {

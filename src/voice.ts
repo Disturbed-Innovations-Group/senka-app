@@ -16,6 +16,7 @@ import { keySourceFor, lookupKey, mayUseKey, redact } from './providers.ts';
 import type { KeySource } from './providers.ts';
 import { currentHubTarget, type HubTarget } from './hub-protocol.ts';
 import { toLatin } from './latin.ts';
+import { BudgetError, costFromUsage, googleBudget } from './google-budget.ts';
 
 export interface TranscriptionResult {
   readonly text: string;
@@ -187,6 +188,18 @@ export async function transcribe(audio: Buffer, mimeType: string): Promise<Trans
     auth = { authorization: `Bearer ${token}` };
   }
 
+  // Only the own key is counted (the team's server pays with its own). The most
+  // it can cost is taken first: a low-bitrate recording and a full answer.
+  let reserved = 0;
+  if (keyName !== null) {
+    try {
+      reserved = googleBudget().reserve(MODEL, (audio.length / 2000 / 60) * 0.003 + (2048 * 12) / 1e6);
+    } catch (e) {
+      if (e instanceof BudgetError) throw new TranscriptionUnavailable('policy', e.message);
+      throw e;
+    }
+  }
+
   let res: Response;
   try {
     res = await fetch(
@@ -222,6 +235,7 @@ export async function transcribe(audio: Buffer, mimeType: string): Promise<Trans
   }
 
   if (!res.ok) {
+    googleBudget().settle(reserved, 0); // refused: not billed
     const body = await res.text().catch(() => '');
     // Redacted the way the chat path does it: some vendors echo the request
     // back inside the error body, key included, and this string goes BOTH to
@@ -232,6 +246,7 @@ export async function transcribe(audio: Buffer, mimeType: string): Promise<Trans
   }
 
   type SpeechReply = {
+    usageMetadata?: unknown;
     candidates?: {
       content?: { parts?: { text?: string; audioTranscription?: { text?: string } }[] };
       finishReason?: string;
@@ -251,6 +266,8 @@ export async function transcribe(audio: Buffer, mimeType: string): Promise<Trans
       redact(`the service answered ${res.status} with a body that is not JSON: ${(e as Error).message}`),
     );
   }
+
+  if (reserved > 0) googleBudget().settle(reserved, costFromUsage(MODEL, json.usageMetadata));
 
   // The dedicated speech model answers in `audioTranscription.text`, NOT in
   // `text` -- measured 2026-09-18, where reading only `text` reported "no text

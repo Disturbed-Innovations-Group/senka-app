@@ -154,6 +154,15 @@ export function statusText(out, isCurrent = false) {
   return lines.join(' ');
 }
 
+/**
+ * How open the figure's mouth is (figure.js: 0 closed, 1 half, 2 open) for
+ * the loudness of the last ~50 ms of speech, as RMS of samples in -1..1.
+ */
+export function mouthFor(rms) {
+  if (!(rms >= 0.03)) return 0; // NaN and silence alike
+  return rms < 0.09 ? 1 : 2;
+}
+
 /** The words on the strip for each state; `detail` is appended where it says something. */
 export function stateLabel(state) {
   switch (state) {

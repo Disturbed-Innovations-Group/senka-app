@@ -23,6 +23,7 @@
 
 import { lookupKey, mayUseKey, redact } from './providers.ts';
 import type { Record_ } from './state.ts';
+import { SCREEN_RULES, SCREEN_TOOLS } from './voice-screen.ts';
 
 /** Measured live 2026-10-13: listed by this key's models.list with bidiGenerateContent. */
 export const LIVE_MODEL = 'models/gemini-3.8-live';
@@ -94,6 +95,7 @@ export function systemText(context: string, current: CurrentSession | null = nul
     'Speak the language the owner speaks. It is usually Serbian: then answer in Serbian, and anything written must use the Latin script, never Cyrillic.',
     'Keep every answer short and spoken: one to three sentences, no lists, no markdown, no reading out code, ids or file paths.',
     'You do NOT have the repository, files, terminal or tools of the worker. Never pretend to have done work.',
+    ...(process.platform === 'win32' ? SCREEN_RULES : []),
     // What Senka is (owner, 2026-10-22: "orkestrator iznad svih sesija"): the
     // words the voice needs to understand what its tools show it, no more.
     // The tools themselves are Senka's own MCP server (mcp-server.ts), reached
@@ -191,10 +193,11 @@ export function buildLiveSetup(context: string, current: CurrentSession | null =
     inputAudioTranscription: {},
     outputAudioTranscription: {},
     systemInstruction: { parts: [{ text: systemText(context, current) }] },
-    tools: LIVE_TOOLS,
+    tools: process.platform === 'win32' ? [...LIVE_TOOLS, SCREEN_TOOLS] : LIVE_TOOLS,
     // A long talk outgrows the window; the server drops the oldest turns
     // instead of ending the session.
-    contextWindowCompression: { slidingWindow: {} },
+    // Every turn is billed for the whole window again, so it is kept short (google-budget.ts).
+    contextWindowCompression: { triggerTokens: '8000', slidingWindow: { targetTokens: '4000' } },
   };
 }
 

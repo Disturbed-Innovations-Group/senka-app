@@ -355,7 +355,7 @@ export async function sizeOf(stateRoot: string, sessionId: string): Promise<numb
  *
  * Called only when that session itself is being deleted, so the pictures go
  * with the conversation they belong to rather than outliving it in a folder
- * nothing points at. Never called on a timer.
+ * nothing points at. Desktop screenshots also expire by age (screen-retention.ts).
  */
 export async function removeFor(stateRoot: string, sessionId: string): Promise<void> {
   await rm(dirFor(stateRoot, sessionId), { recursive: true, force: true });

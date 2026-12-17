@@ -241,7 +241,9 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
 
   // ---------------------------------------------------------------- socket
 
-  ws = new WebSocket(`${grant.url}?access_token=${encodeURIComponent(grant.token)}`);
+  // A path means Senka's own relay (src/live-relay.ts): same host, ws or wss.
+  const base = grant.url.startsWith('/') ? `${location.origin.replace(/^http/, 'ws')}${grant.url}` : grant.url;
+  ws = new WebSocket(`${base}?access_token=${encodeURIComponent(grant.token)}`);
   // ArrayBuffer, decoded synchronously: a Blob needs an awaited .text(), and
   // awaiting per message lets audio chunks finish decoding out of order.
   ws.binaryType = 'arraybuffer';
@@ -273,6 +275,10 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     if (ended) return;
     const msg = parse(ev.data);
     if (msg === null) return;
+    if (msg.senkaWarn) {
+      hooks.said(msg.senkaWarn);
+      return;
+    }
     if (msg.goAway) {
       // Gemini is about to end the session. Ended here, cleanly and visibly,
       // rather than half-open: a "stopped" strip over a live microphone is
@@ -282,6 +288,8 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     }
     if (msg.toolCall) {
       const responses = [];
+      /** Pictures of the screen a tool answered with: sent as video frames, after the answers. */
+      const frames = [];
       for (const fc of msg.toolCall.functionCalls ?? []) {
         let result;
         try {
@@ -294,7 +302,11 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
           } else {
             // The voice's eyes (Senka's own session tools, over /mcp) and the
             // stop proposal: voice.js answers them, this file only forwards.
-            result = await hooks.tool(fc.name, fc.args ?? {});
+            result = await hooks.tool(fc.name, fc.args ?? {}, grant.hands);
+            if (result !== null && typeof result === 'object') {
+              if (result.image) frames.push(result.image);
+              result = result.result;
+            }
           }
         } catch (e) {
           // Said to the voice, so it tells the owner instead of claiming success.
@@ -304,6 +316,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       }
       if (ended) return;
       send({ toolResponse: { functionResponses: responses } });
+      for (const f of frames) send({ realtimeInput: { video: { data: f.base64, mimeType: f.mime } } });
       // Back to listening until the voice's answer arrives; play() moves it on.
       hooks.state('listening');
       return;

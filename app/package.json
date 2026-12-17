@@ -23,6 +23,7 @@
     "files": [
       "main.js",
       "chat-preload.js",
+      "corner-preload.js",
       "icon.png",
       "package.json"
     ],

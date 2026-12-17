@@ -50,11 +50,16 @@ export const SEGMENT = Object.freeze({
   /** Shorter than this is a click or a cough; longer is a sentence, not a call. */
   minMs: 300,
   maxMs: 4000,
+  /** A sentence said in one breath is checked this far in: the name leads it. */
+  headMs: 1800,
+  /** Steady noise above the gate never ends; after this the gate starts over. */
+  stuckMs: 10_000,
 });
 
 /**
  * A pure level gate. feed(rms, now) answers:
  *   'start'  speech began: start keeping audio
+ *   'head'   it is still going after headMs: check what was said so far (once)
  *   'end'    a short utterance ended: check it
  *   'drop'   it ended but was too short or too long: throw the audio away
  *   null     nothing changed
@@ -63,6 +68,7 @@ export function createSegmenter(cfg = SEGMENT) {
   let inSpeech = false;
   let startedAt = 0;
   let silentSince = null;
+  let headSent = false;
   return {
     feed(rms, now) {
       if (!inSpeech) {
@@ -70,6 +76,7 @@ export function createSegmenter(cfg = SEGMENT) {
           inSpeech = true;
           startedAt = now;
           silentSince = null;
+          headSent = false;
           return 'start';
         }
         return null;
@@ -80,6 +87,14 @@ export function createSegmenter(cfg = SEGMENT) {
         inSpeech = false;
         const length = silentSince - startedAt;
         return length >= cfg.minMs && length <= cfg.maxMs ? 'end' : 'drop';
+      }
+      if (now - startedAt >= cfg.stuckMs) {
+        inSpeech = false;
+        return 'drop';
+      }
+      if (!headSent && silentSince === null && now - startedAt >= cfg.headMs) {
+        headSent = true;
+        return 'head';
       }
       return null;
     },
@@ -163,6 +178,8 @@ export function createWake(hooks) {
           }
         } else {
           errorsInARow = 0;
+          // A miss says what was heard, so a deaf wake word can be explained.
+          if (!isWakeWord(m.text)) console.debug(`wake: heard "${m.text}", not the name`);
           if (isWakeWord(m.text)) {
             stats.wakes++;
             report();
@@ -261,6 +278,7 @@ export function createWake(hooks) {
         keptLen = ringLen;
       }
       if (seg.speaking || verdict === 'end' || verdict === 'drop') {
+        // 'head' sends a copy of what is kept; the utterance goes on.
         if (keptLen < limit) {
           kept.push(block);
           keptLen += block.length;
@@ -271,15 +289,17 @@ export function createWake(hooks) {
         while (ringLen - ring[0].length >= preroll) ringLen -= ring.shift().length;
       }
 
-      if (verdict === 'end') {
+      if (verdict === 'end' || verdict === 'head') {
         const joined = new Float32Array(keptLen);
         let o = 0;
         for (const b of kept) {
           joined.set(b, o);
           o += b.length;
         }
-        kept = [];
-        keptLen = 0;
+        if (verdict === 'end') {
+          kept = [];
+          keptLen = 0;
+        }
         if (!modelReady || worker === null) return;
         if (busy) {
           // One check at a time; a sentence spoken while the last one is

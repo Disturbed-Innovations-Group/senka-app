@@ -26,38 +26,124 @@
   behaviour of a per-monitor-aware process, but it has not been observed on
   this machine, whose display runs at 100%.
 
-  Primary monitor only. A second monitor is not reachable; stated, not implied.
+  Screen 0 is the primary monitor; `screen`: 1, 2... names the others. The
+  coordinates are pixels of THAT screen's screenshot.
+
+  `serve` (how src/desktop.ts runs it): one request per line, one answer per
+  line, until stdin closes. Only this mode installs the keyboard and mouse
+  hooks: Esc twice (a real key) stops the hands, a real mouse move between two
+  actions pauses them, and the confirmation window accepts only real input.
 
   This file is ASCII on purpose: Windows PowerShell 5.1 reads a BOM-less file
   as ANSI.
 #>
 [CmdletBinding()]
-param()
+param([string]$Mode = '')
 
 $ErrorActionPreference = 'Stop'
 
 $MaxEdge = 1568
 
+$serve = $Mode -eq 'serve'
+$stdout = [Console]::OpenStandardOutput()
+
 function Out-Json($obj) {
     $json = $obj | ConvertTo-Json -Compress -Depth 5
+    if ($serve) { $json += "`n" }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-    $stdout = [Console]::OpenStandardOutput()
-    $stdout.Write($bytes, 0, $bytes.Length)
-    $stdout.Flush()
+    # One lock with the hook thread, which writes the stop event.
+    [System.Threading.Monitor]::Enter($stdout)
+    try { $stdout.Write($bytes, 0, $bytes.Length); $stdout.Flush() } finally { [System.Threading.Monitor]::Exit($stdout) }
 }
 
 try {
     $stdin = [Console]::OpenStandardInput()
     $reader = New-Object System.IO.StreamReader($stdin, (New-Object System.Text.UTF8Encoding($false)))
-    $raw = $reader.ReadToEnd()
-    if ([string]::IsNullOrWhiteSpace($raw)) { throw 'no request on stdin' }
-    $req = $raw | ConvertFrom-Json
+    if (-not $serve) {
+        $raw = $reader.ReadToEnd()
+        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'no request on stdin' }
+        $req = $raw | ConvertFrom-Json
+    }
 
     Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
+using System.IO;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+
+// Low-level hooks on their own thread: what the PERSON does, as opposed to what
+// a program sends (Windows flags the latter as injected).
+public static class SenkaGuard {
+    delegate IntPtr Hook(int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Hook cb, IntPtr mod, uint thread);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string n);
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr w; public IntPtr l; public uint time; public int x; public int y; }
+    [StructLayout(LayoutKind.Sequential)] struct KB { public uint vk; public uint scan; public uint flags; public uint time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct MS { public int x; public int y; public uint data; public uint flags; public uint time; public IntPtr extra; }
+
+    public static volatile bool Installed, Stopped;
+    public static long Travel, KeyTick, ClickTick, InjectedTick;
+    public static int ClickX, ClickY;
+    static long lastEsc; static int lx, ly; static bool have;
+    static Hook kb, ms; // referenced so they are not collected
+    static Action stopped;
+
+    public static long Now() { return DateTime.UtcNow.Ticks / 10000; }
+    public static void ResetTravel() { Travel = 0; have = false; }
+
+    public static bool Start(Stream output) {
+        stopped = () => {
+            var b = Encoding.UTF8.GetBytes("{\"event\":\"stop\"}\n");
+            lock (output) { output.Write(b, 0, b.Length); output.Flush(); }
+        };
+        var ready = new ManualResetEvent(false);
+        var t = new Thread(() => {
+            kb = Keyboard; ms = Pointer;
+            var mod = GetModuleHandle(null);
+            Installed = SetWindowsHookEx(13, kb, mod, 0) != IntPtr.Zero && SetWindowsHookEx(14, ms, mod, 0) != IntPtr.Zero;
+            ready.Set();
+            MSG m;
+            while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+        });
+        t.IsBackground = true;
+        t.Start();
+        ready.WaitOne(3000);
+        return Installed;
+    }
+
+    static IntPtr Keyboard(int code, IntPtr w, IntPtr l) {
+        if (code >= 0) {
+            var k = (KB)Marshal.PtrToStructure(l, typeof(KB));
+            bool down = w.ToInt64() == 0x100 || w.ToInt64() == 0x104;
+            if ((k.flags & 0x10) != 0) InjectedTick = Now();
+            else if (down) {
+                if (k.vk == 0x1B) {
+                    if (Now() - lastEsc < 600 && !Stopped) { Stopped = true; ThreadPool.QueueUserWorkItem(_ => stopped()); }
+                    lastEsc = Now();
+                }
+                if (k.vk == 0x0D || k.vk == 0x20) KeyTick = Now();
+            }
+        }
+        return CallNextHookEx(IntPtr.Zero, code, w, l);
+    }
+
+    static IntPtr Pointer(int code, IntPtr w, IntPtr l) {
+        if (code >= 0) {
+            var m = (MS)Marshal.PtrToStructure(l, typeof(MS));
+            if ((m.flags & 0x01) != 0) InjectedTick = Now();
+            else if (w.ToInt64() == 0x200) {
+                if (have) Travel += Math.Abs(m.x - lx) + Math.Abs(m.y - ly);
+                lx = m.x; ly = m.y; have = true;
+            }
+            else if (w.ToInt64() == 0x201) { ClickTick = Now(); ClickX = m.x; ClickY = m.y; }
+        }
+        return CallNextHookEx(IntPtr.Zero, code, w, l);
+    }
+}
 
 public static class SenkaDesktop {
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
@@ -89,6 +175,10 @@ public static class SenkaDesktop {
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int index, int value);
+    // Layered + transparent + never activated: the window is only looked at.
+    public static void PassThrough(IntPtr h) { SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x80000 | 0x20 | 0x08000000 | 0x80); }
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
@@ -233,15 +323,120 @@ public static class SenkaDesktop {
         )
     }
 
-    # Physical size of the primary screen (SM_CXSCREEN / SM_CYSCREEN).
-    $sw = [SenkaDesktop]::GetSystemMetrics(0)
-    $sh = [SenkaDesktop]::GetSystemMetrics(1)
-    $screen = Get-Mapping $sw $sh
-    $scale = $screen.factor
-    $iw = $screen.width
-    $ih = $screen.height
+    # The chosen screen's rectangle in physical pixels. Screen 0 is the primary
+    # one (SM_CXSCREEN / SM_CYSCREEN); the others are asked of Windows.
+    function Set-Screen($index) {
+        $script:left = 0; $script:top = 0
+        $script:sw = [SenkaDesktop]::GetSystemMetrics(0)
+        $script:sh = [SenkaDesktop]::GetSystemMetrics(1)
+        if ($null -ne $index -and [int]$index -ne 0) {
+            Add-Type -AssemblyName System.Windows.Forms
+            $others = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary })
+            if ([int]$index -lt 0 -or [int]$index -gt $others.Count) { throw "there is no screen $index; this computer has $($others.Count + 1)" }
+            $b = $others[[int]$index - 1].Bounds
+            $script:left = $b.X; $script:top = $b.Y; $script:sw = $b.Width; $script:sh = $b.Height
+        }
+        $script:screen = Get-Mapping $script:sw $script:sh
+        $script:scale = $script:screen.factor
+        $script:iw = $script:screen.width
+        $script:ih = $script:screen.height
+    }
 
-    function To-Physical($x, $y) { return Map-Point $screen $x $y }
+    function To-Physical($x, $y) {
+        $p = Map-Point $screen $x $y
+        return @(($p[0] + $left), ($p[1] + $top))
+    }
+
+    # What Windows UI Automation says is at a point, or has the keyboard. A
+    # picture or a label inside a button answers for the button.
+    function Get-Element($req) {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+        if ($null -ne $req.x) {
+            $p = To-Physical $req.x $req.y
+            $el = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($p[0], $p[1])))
+        } else { $el = [System.Windows.Automation.AutomationElement]::FocusedElement }
+        if ($null -eq $el) { return $null }
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $name = $el.Current.Name
+        $type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        $up = $el
+        for ($i = 0; $i -lt 3 -and @('Text', 'Image') -contains $type; $i++) {
+            $up = $walker.GetParent($up)
+            if ($null -eq $up) { break }
+            $t = $up.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+            if (@('Button', 'SplitButton', 'Hyperlink', 'MenuItem') -contains $t) {
+                $type = $t
+                if ($up.Current.Name) { $name = $up.Current.Name }
+            }
+        }
+        return @{ name = [string]$name; type = [string]$type; window = [SenkaDesktop]::Title([SenkaDesktop]::GetForegroundWindow()) }
+    }
+
+    # A control by its name, in the named window or the one in front.
+    function Find-Control($req) {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+        $h = [SenkaDesktop]::GetForegroundWindow()
+        if ($req.window) {
+            $want = ([string]$req.window).ToLower()
+            $match = [SenkaDesktop]::Windows() | Where-Object { $_[1].ToLower().Contains($want) } | Select-Object -First 1
+            if ($null -eq $match) { throw "no visible window title contains: $($req.window)" }
+            $h = [IntPtr]::new([long]$match[0])
+        }
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, [string]$req.name, [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase)
+        $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        if ($null -eq $el) { throw "no control named `"$($req.name)`" there; take a screenshot and click by x and y" }
+        $r = $el.Current.BoundingRectangle
+        if ($r.IsEmpty -or $r.Width -le 0) { throw "the control `"$($req.name)`" is not on screen" }
+        $cx = ($r.X + $r.Width / 2 - $left) * $scale
+        $cy = ($r.Y + $r.Height / 2 - $top) * $scale
+        if ($cx -lt 0 -or $cy -lt 0 -or $cx -ge $iw -or $cy -ge $ih) { throw "the control `"$($req.name)`" is not on this screen; give `"screen`"" }
+        return @{ x = [Math]::Round($cx, 1); y = [Math]::Round($cy, 1) }
+    }
+
+    # The owner's yes for one action. Only a REAL click on the button, or a real
+    # Enter/Space on it, counts: a program's click leaves no physical event.
+    function Show-Confirm([string]$text) {
+        if (-not [SenkaGuard]::Installed) { return $false }
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $form = New-Object System.Windows.Forms.Form
+        $form.Text = 'Senka pita'
+        $form.TopMost = $true
+        $form.StartPosition = 'CenterScreen'
+        $form.FormBorderStyle = 'FixedDialog'
+        $form.MaximizeBox = $false; $form.MinimizeBox = $false
+        $form.AutoScaleMode = 'Dpi'
+        $form.ClientSize = New-Object System.Drawing.Size(520, 210)
+        $form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+        $label = New-Object System.Windows.Forms.Label
+        $label.SetBounds(20, 16, 480, 120)
+        $label.Text = $text
+        $yes = New-Object System.Windows.Forms.Button
+        $yes.Text = 'Dozvoli'; $yes.SetBounds(270, 155, 110, 36)
+        $no = New-Object System.Windows.Forms.Button
+        $no.Text = 'Odbij'; $no.SetBounds(390, 155, 110, 36)
+        $form.Controls.AddRange(@($label, $no, $yes))
+        $script:confirmed = $false
+        $opened = [SenkaGuard]::Now()
+        $yes.Add_Click({
+                $now = [SenkaGuard]::Now()
+                $rect = $yes.RectangleToScreen($yes.ClientRectangle)
+                $mouse = [SenkaGuard]::ClickTick -gt $opened -and ($now - [SenkaGuard]::ClickTick) -lt 3000 -and [SenkaGuard]::ClickTick -gt [SenkaGuard]::InjectedTick -and $rect.Contains([SenkaGuard]::ClickX, [SenkaGuard]::ClickY)
+                $keyed = $yes.Focused -and [SenkaGuard]::KeyTick -gt $opened -and ($now - [SenkaGuard]::KeyTick) -lt 3000 -and [SenkaGuard]::KeyTick -gt [SenkaGuard]::InjectedTick
+                if ($mouse -or $keyed) { $script:confirmed = $true; $form.Close() }
+            })
+        $no.Add_Click({ $form.Close() })
+        $form.CancelButton = $no
+        $form.ActiveControl = $no
+        $timer = New-Object System.Windows.Forms.Timer
+        $timer.Interval = 60000
+        $timer.Add_Tick({ $form.Close() })
+        $timer.Start()
+        $form.Add_Shown({ $form.Activate() })
+        [void]$form.ShowDialog()
+        $timer.Stop(); $form.Dispose()
+        return $script:confirmed
+    }
 
     function Move-To($x, $y) {
         $p = To-Physical $x $y
@@ -298,12 +493,49 @@ public static class SenkaDesktop {
         throw "unknown key: $name"
     }
 
+    function Invoke-Request($req) {
+    Set-Screen $req.screen
     switch ([string]$req.action) {
+        'probe' { Out-Json @{ ok = $true; element = (Get-Element $req) } }
+        'find' { $at = Find-Control $req; Out-Json @{ ok = $true; x = $at.x; y = $at.y } }
+        'confirm' {
+            $front = [SenkaDesktop]::GetForegroundWindow()
+            $yes = [bool](Show-Confirm ([string]$req.text))
+            # Back to the window the action was meant for, or a key would go elsewhere.
+            [void][SenkaDesktop]::SetForegroundWindow($front)
+            Start-Sleep -Milliseconds 200
+            # The mouse travelled to the button: that is the answer, not the person taking over.
+            [SenkaGuard]::ResetTravel()
+            Out-Json @{ ok = $true; confirmed = $yes }
+        }
+        'point' {
+            # A ring around the spot, for a few seconds; clicks pass through it.
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $p = To-Physical $req.x $req.y
+            $form = New-Object System.Windows.Forms.Form
+            $form.FormBorderStyle = 'None'; $form.ShowInTaskbar = $false; $form.TopMost = $true
+            $form.StartPosition = 'Manual'
+            $form.BackColor = [System.Drawing.Color]::Magenta; $form.TransparencyKey = [System.Drawing.Color]::Magenta
+            $form.SetBounds(($p[0] - 60), ($p[1] - 60), 120, 120)
+            $form.Add_Paint({
+                    param($s, $e)
+                    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 255, 148, 69), 7)
+                    $e.Graphics.DrawEllipse($pen, 8, 8, ($s.ClientSize.Width - 16), ($s.ClientSize.Height - 16))
+                    $pen.Dispose()
+                })
+            [SenkaDesktop]::PassThrough($form.Handle)
+            [void][SenkaDesktop]::ShowWindow($form.Handle, 4)
+            $until = [DateTime]::UtcNow.AddSeconds(3)
+            while ([DateTime]::UtcNow -lt $until) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30 }
+            $form.Dispose()
+            Out-Json @{ ok = $true }
+        }
+        'resume' { [SenkaGuard]::Stopped = $false; $script:paused = $false; [SenkaGuard]::ResetTravel(); Out-Json @{ ok = $true } }
         'screenshot' {
             Add-Type -AssemblyName System.Drawing
             $bmp = New-Object System.Drawing.Bitmap($sw, $sh)
             $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $g.CopyFromScreen($left, $top, 0, 0, $bmp.Size)
             $g.Dispose()
             $out = $bmp
             if ($scale -lt 1.0) {
@@ -414,6 +646,33 @@ public static class SenkaDesktop {
             Out-Json @{ ok = $true; title = $match[1] }
         }
         default { throw "unknown action: $($req.action)" }
+    }
+    }
+
+    if (-not $serve) {
+        Invoke-Request $req
+        exit 0
+    }
+
+    [void][SenkaGuard]::Start($stdout)
+    $inputs = @('mouse_move', 'click', 'type', 'key', 'scroll', 'focus_window')
+    $script:paused = $false
+    $lastInput = 0
+    while ($null -ne ($line = $reader.ReadLine())) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        try {
+            $req = $line | ConvertFrom-Json
+            $isInput = $inputs -contains [string]$req.action
+            if ($isInput) {
+                if ([SenkaGuard]::Stopped) { throw 'STOPPED: the owner pressed Esc twice. Do nothing more on the screen until they ask again.' }
+                if ($lastInput -gt 0 -and ([SenkaGuard]::Now() - $lastInput) -lt 30000 -and [SenkaGuard]::Travel -gt 80) { $script:paused = $true }
+                if ($script:paused) { throw 'PAUSED: the person took the mouse. Ask them, and continue only after they say so.' }
+            }
+            Invoke-Request $req
+            if ($isInput) { Start-Sleep -Milliseconds 20; [SenkaGuard]::ResetTravel(); $lastInput = [SenkaGuard]::Now() }
+        } catch {
+            Out-Json @{ ok = $false; error = $_.Exception.Message }
+        }
     }
     exit 0
 } catch {

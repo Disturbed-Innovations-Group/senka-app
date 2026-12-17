@@ -4887,6 +4887,37 @@ function supervisorSection(host) {
   return box;
 }
 
+/** The one daily limit on Google spending (src/google-budget.ts). Only this field changes it. */
+function googleLimitRow(host) {
+  const box = el('div');
+  const row = el('div', 'fo-dict-row');
+  const input = el('input', 'fo-set-text');
+  input.type = 'number';
+  input.min = '0';
+  input.max = '100';
+  input.step = '0.5';
+  input.setAttribute('aria-label', 'Daily Google limit in dollars');
+  const save = el('button', 'fo-btn', 'Save');
+  save.type = 'button';
+  const note = el('p', 'fo-set-help');
+  row.append(el('strong', 'fo-set-provname', 'Google, $ per day'), input, save);
+  box.append(row, note);
+  const paint = (s) => {
+    input.value = String(s.limitUsd);
+    note.textContent = `Live voice, dictation and read-aloud. Spent today: ${s.spentUsd.toFixed(2)} $ of ${s.limitUsd} $.`;
+    note.className = 'fo-set-help';
+  };
+  const failed = (e) => {
+    note.textContent = String((e && e.message) || e);
+    note.className = 'fo-set-help fo-err';
+  };
+  host.api('/api/voice/budget').then(paint, failed);
+  save.onclick = () => {
+    host.api('/api/voice/budget', { method: 'POST', body: JSON.stringify({ limitUsd: input.value === '' ? null : Number(input.value) }) }).then(paint, failed);
+  };
+  return box;
+}
+
 function dictationSection(host, status) {
   const box = el('div', 'fo-set-sub');
   const row = el('div', 'fo-dict-row');
@@ -4952,7 +4983,7 @@ function dictationSection(host, status) {
   };
   showSource(status?.voice?.keySource ?? null);
   row.append(value, saveBtn, source, badge);
-  box.append(row, reason, msg);
+  box.append(row, reason, msg, googleLimitRow(host));
 
   /** Which of the daemon's names is already in the store, or null. */
   let savedName = null;

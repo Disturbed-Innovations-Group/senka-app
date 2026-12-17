@@ -68,6 +68,11 @@ import {
   missing as missingImages,
   MAX_VIDEO_BYTES,
 } from './images.ts';
+import { startScreenRetention } from './screen-retention.ts';
+import type { Duplex } from 'node:stream';
+import { closeDesktopHelper, onOwnerStop, resumeDesktop } from './desktop.ts';
+import { useGoogleBudget } from './google-budget.ts';
+import { handleUpgrade } from './live-relay.ts';
 import { stripMetadata } from './strip-meta.ts';
 import { setDescriber } from './media.ts';
 import {
@@ -1208,6 +1213,8 @@ export class Daemon {
   private readonly roomObserver: RoomObserver;
   /** The owner's weekly digest of the team's room use, and its proposals. See src/room-digest.ts. */
   private readonly roomDigest: RoomDigest;
+  private stopScreenRetention: (() => void) | null = null;
+  private stopDesktopListener: (() => void) | null = null;
   /** The owner's daily morning brief. See src/morning-brief.ts. */
   private readonly morningBrief: MorningBrief;
   /** The Copilot room: the bridge's product and its skills' prefix (copilot-room.ts). */
@@ -4799,6 +4806,8 @@ export class Daemon {
 
   async send(...args: Parameters<Daemon['runTurn']>): Promise<void> {
     const [sessionId] = args;
+    // A new message from a person lifts an Esc-Esc stop or a mouse pause.
+    if (args[3] !== 'supervisor') resumeDesktop();
     const completion = this.turnCompletions.get(sessionId) ?? { active: 0, generation: 0 };
     this.turnCompletions.set(sessionId, completion);
     completion.active++;
@@ -10983,6 +10992,13 @@ export class Daemon {
     // Now and every minute; never awaited, never fatal (job-board.ts).
     this.presence.start();
     this.desktopJobs.start();
+    // Screenshots of the desktop older than 7 days are removed (screen-retention.ts).
+    this.stopScreenRetention = startScreenRetention(this.opts.stateRoot);
+    useGoogleBudget(this.opts.stateRoot);
+    // Esc twice (a real key) while the hands run: every turn that has the desktop stops.
+    this.stopDesktopListener = onOwnerStop(() => {
+      for (const sid of [...this.desktopUntil.keys()]) if (this.busy.has(sid)) this.stop(sid);
+    });
     // Now and every 5 minutes; never awaited, never fatal (cloud-usage-import.ts).
     this.cloudUsage.start();
     this.cloudResults.start();
@@ -11331,6 +11347,8 @@ export class Daemon {
     // connection while the next request's headers are arriving.
     // On the HTTP/2 server these govern its HTTP/1.1 connections (allowHTTP1).
     Object.assign(server, { keepAliveTimeout: 65_000, headersTimeout: 66_000 });
+    // The live voice socket (live-relay.ts); anything else asking to upgrade is dropped.
+    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(req, socket, head));
 
     const bind = this.opts.bind ?? '127.0.0.1';
     await new Promise<void>((resolve) => server.listen(this.opts.port, bind, resolve));
@@ -11458,6 +11476,9 @@ export class Daemon {
           this.roomDigest.stop();
           this.morningBrief.stop();
           this.desktopJobs.stop();
+          this.stopScreenRetention?.();
+          this.stopDesktopListener?.();
+          closeDesktopHelper();
           this.presence.stop();
           this.cloudUsage.stop();
           this.cloudResults.stop();
@@ -18479,6 +18500,14 @@ This request comes from the person's Senka session, where they asked for the res
       '/wake.js': { file: 'wake.js', type: 'text/javascript; charset=utf-8' },
       '/wake-worker.js': { file: 'wake-worker.js', type: 'text/javascript; charset=utf-8' },
       '/schedule-ui.js': { file: 'schedule-ui.js', type: 'text/javascript; charset=utf-8' },
+      // Senka's figure in the corner of the screen (app/main.js createFigure):
+      // one base picture and full-frame layers of the same size for the mouth and the blink.
+      '/figure.html': { file: 'figure.html', type: 'text/html; charset=utf-8' },
+      '/figure.js': { file: 'figure.js', type: 'text/javascript; charset=utf-8' },
+      '/figure-base.png': { file: 'figure-base.png', type: 'image/png' },
+      '/figure-eyes-closed.png': { file: 'figure-eyes-closed.png', type: 'image/png' },
+      '/figure-mouth-1.png': { file: 'figure-mouth-1.png', type: 'image/png' },
+      '/figure-mouth-2.png': { file: 'figure-mouth-2.png', type: 'image/png' },
       '/sw.js': { file: 'sw.js', type: 'text/javascript; charset=utf-8' },
       '/manifest.webmanifest': { file: 'manifest.webmanifest', type: 'application/manifest+json; charset=utf-8' },
     };
