@@ -1098,6 +1098,8 @@ export function mount(root, host) {
               bar.style.setProperty('--fo-voice-level', Math.min(1, rms * 12).toFixed(3));
             }
           },
+          // Not gated: a session that is closing must still shut the figure's mouth.
+          sound: (rms) => figure?.postMessage(rms === null ? { speaking: false } : { speaking: true, mouth: mouthFor(rms) }),
           // Gated like the rest: a session that outlived End must not submit work.
           propose: (args) => (seq === liveSeq && active ? proposeFromVoice(args) : 'failed: voice mode was ended.'),
           send: () =>

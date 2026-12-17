@@ -19,7 +19,7 @@ A Copilot turn loads core, the open generator's skill and the family skills the 
 
 ## Families and their version cards
 
-Image (5 family skills, 22 cards; 18 offered):
+Image (6 family skills, 23 cards; 19 offered):
 
 | Family skill | Version cards |
 |---|---|
@@ -27,9 +27,10 @@ Image (5 family skills, 22 cards; 18 offered):
 | `stvorio-image-gpt-image` | `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2`, `gpt-image-2-high` |
 | `stvorio-image-flux` | `flux-3`, `flux-2-pro`, `flux-1.1-standard` |
 | `stvorio-image-seedream` | `seedream-5.5`, `seedream-5.0-pro`, `seedream-5.0-lite`, `seedream-5.0-flash`, `seedream-4.5` (retired), `seedream-4-0-250828` (retired) |
+| `stvorio-image-muse` | `muse-image-2` |
 | `stvorio-image-reve` | `reve-2.0` (retired: the whole family left the page on 2026-10-29) |
 
-Video (12 family skills, 27 cards; 24 offered, 3 of them avatar models chosen in their own panel):
+Video (13 family skills, 28 cards; 25 offered, 3 of them avatar models chosen in their own panel):
 
 | Family skill | Version cards |
 |---|---|
@@ -43,6 +44,7 @@ Video (12 family skills, 27 cards; 24 offered, 3 of them avatar models chosen in
 | `stvorio-video-ltx` | `ltx-2-5-pro`, `ltx-2-5-fast`, `ltx-2-pro` (retired), `ltx-2-fast` (retired) |
 | `stvorio-video-happyhorse` | `happyhorse-1.1`, `happyhorse-1.0-pro`, `happyhorse-1.0-std` (hidden) |
 | `stvorio-video-magi` | `magi-2` (platform admins only, 2026-12-08) |
+| `stvorio-video-muse` | `muse-video-2` |
 | `stvorio-video-omnihuman` | `omnihuman-1.5` |
 | `stvorio-video-heygen` | `heygen-avatar-iv-photo`, `heygen-avatar-iii-photo` |
 
@@ -193,6 +195,7 @@ Nothing in the skills is marked as measured by a controlled render yet.
 | Magi (Sand AI, via Atlas Cloud) | https://www.atlascloud.ai/models/sand-ai/magi-2/text-to-video · .../image-to-video · .../reference-to-video (read 2026-12-07) |
 | Runway | https://help.runwayml.com/hc/en-us/articles/46974685288467-Creating-with-Gen-4-5 · https://help.runwayml.com/hc/en-us/articles/48324313115155-Image-to-Video-Prompting-Guide · https://help.runwayml.com/hc/en-us/articles/42311337895827-Performance-Capture-with-Act-Two |
 | HappyHorse | https://docs.modelstudio.console.alibabacloud.com/en/model-studio/video-generate-edit-model |
+| Meta Muse 2 (via fal) | https://fal.ai/models/meta/muse-image-2/api · https://fal.ai/models/meta/muse-image-2/edit/api · https://fal.ai/models/meta/muse-video-2/text-to-video/api · https://fal.ai/models/meta/muse-video-2/image-to-video/api (read 2026-12-17) |
 | HeyGen | https://developers.heygen.com/avatar-iv · https://developers.heygen.com/avatar-iii · https://help.heygen.com/en/articles/11269603-heygen-avatar-iv-complete-guide |
 | OmniHuman 1.5, Kling 4.0 | No public official product/API document for the exact version was found on 2026-11-13; their cards deliberately use measured page limits and label house practice as such. |
 | Meshy | https://docs.meshy.ai/en/api/image-to-3d · https://docs.meshy.ai/en/api/multi-image-to-3d · https://docs.meshy.ai/en/api/retexture · https://docs.meshy.ai/en/api/changelog · https://docs.meshy.ai/api/pricing.md (7.5, T2.5, re-read 2026-12-08) |

@@ -216,3 +216,22 @@ test('the panel wires live voice: STATIC serves both files, voice.js opens live 
   assert.match(live, /shutdown\(`ended after/, 'and it ends through the one shutdown, visibly');
   assert.match(voice, /keepAlive: \(\) => seq === liveSeq && active && stopBtn !== null && !stopBtn\.hidden/);
 });
+
+test('the live voice tells the corner figure how loud it is, and when it stops', async () => {
+  const heard: (number | null)[] = [];
+  const analyser = { fftSize: 4, getFloatTimeDomainData: (b: Float32Array) => b.fill(0.5) };
+  const meter = pcm.soundMeter(analyser, (rms: number | null) => heard.push(rms), 1);
+  meter.stop();
+  assert.deepEqual(heard, [], 'nothing was playing, so there is nothing to stop');
+  meter.start();
+  meter.start();
+  await new Promise((r) => setTimeout(r, 30));
+  meter.stop();
+  assert.equal(heard[0], 0.5);
+  assert.equal(heard.at(-1), null);
+  const count = heard.length;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(heard.length, count, 'a second start left no second timer running');
+  const voice = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'web', 'voice.js'), 'utf8');
+  assert.match(voice, /sound: \(rms\) => figure\?\.postMessage/);
+});

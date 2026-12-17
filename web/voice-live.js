@@ -27,6 +27,8 @@
  * src/live-voice.test.ts.
  */
 
+import { rmsOf } from './vad.js';
+
 /** Gemini Live wants 16-bit PCM at 16 kHz in, and sends 24 kHz out. */
 export const IN_RATE = 16000;
 export const OUT_RATE = 24000;
@@ -89,6 +91,30 @@ export function base64ToBytes(b64) {
   return out;
 }
 
+/**
+ * How loud the voice is while it plays, 20 times a second, for the corner
+ * figure's mouth: `onSound(rms)`, then `onSound(null)` once it stops.
+ */
+export function soundMeter(analyser, onSound, every = 50) {
+  const buf = new Float32Array(analyser.fftSize);
+  let timer = null;
+  return {
+    start() {
+      if (timer !== null) return;
+      timer = setInterval(() => {
+        analyser.getFloatTimeDomainData(buf);
+        onSound(rmsOf(buf));
+      }, every);
+    },
+    stop() {
+      if (timer === null) return;
+      clearInterval(timer);
+      timer = null;
+      onSound(null);
+    },
+  };
+}
+
 export class LiveVoiceError extends Error {
   constructor(reason, message) {
     super(message);
@@ -108,6 +134,7 @@ export class LiveVoiceError extends Error {
  *   heard(text, turn)            what the owner said (input transcription, growing), and which utterance
  *   said(text)                   what the voice said (output transcription, growing)
  *   level(rms)                   microphone level, for the circle
+ *   sound(rms | null)            how loud the voice is right now; null when it stopped
  *   propose(args) -> string      a task for one session, for the owner to approve; nothing is sent
  *   send() -> Promise<string>    carry out the approved proposal; refuses without the owner's go
  *   tool(name, args) -> string   every other tool the voice calls: its eyes (over /mcp) and propose_stop
@@ -175,6 +202,9 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   /** Set by a TAP interrupt only: the rest of the turn being cut off is not played. */
   let muted = false;
   let turnDone = false;
+  /** Listens beside the speakers, never between them: the voice does not depend on it. */
+  let analyser = null;
+  let meter = null;
 
   function settleIfQuiet() {
     if (playing.size === 0 && turnDone) {
@@ -192,12 +222,15 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     const src = outCtx.createBufferSource();
     src.buffer = buf;
     src.connect(outCtx.destination);
+    src.connect(analyser);
     playHead = Math.max(playHead, outCtx.currentTime + 0.02);
     src.start(playHead);
     playHead += buf.duration;
     playing.add(src);
+    meter.start();
     src.onended = () => {
       playing.delete(src);
+      if (playing.size === 0) meter.stop();
       settleIfQuiet();
     };
     hooks.state('speaking');
@@ -213,6 +246,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     }
     playing.clear();
     playHead = 0;
+    meter?.stop();
   }
 
   try {
@@ -225,6 +259,9 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
 
   try {
     outCtx = new AudioContext();
+    analyser = outCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    meter = soundMeter(analyser, (rms) => hooks.sound?.(rms));
     inCtx = new AudioContext();
     // Created after awaits (the token fetch, the permission prompt), when the
     // click that started voice mode may no longer count as a gesture: a

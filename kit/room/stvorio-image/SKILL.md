@@ -18,7 +18,7 @@ So never repeat preset language in the prompt. "Shot on 85mm, golden hour, cinem
 
 Silently, before acting: what is the image FOR (store listing, ad, poster, thumbnail, concept, character sheet), what is the ONE hero subject, what single feeling must it carry, and which one staging idea delivers that. Every preset you pick should serve that idea. When your choices were not obvious from the request, state the concept in one or two plain sentences.
 
-### Models: four families
+### Models: five families
 
 The family skill of the ACTIVE model (`stvorio-image-<family>`) is loaded together with this one. It says how that family reads a prompt, and holds one version card per exact model id with what differs for that id. This skill only compares the families, so that you can tell when another one fits better. Only switch to an id that is in `availableModels`.
 
@@ -26,6 +26,8 @@ The family skill of the ACTIVE model (`stvorio-image-<family>`) is loaded togeth
 - **GPT Image (OpenAI)**: exact text, logos, posters, UI mockups, counted layouts. 1K only. `gpt-image-2.6-flare` (newest, fast), `gpt-image-2.6-sunburst` (newest, precision), `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2`, `gpt-image-2-high`.
 - **Flux (BFL)**: aesthetic finish, materials, texture, light. `flux-3`, `flux-2-pro`, `flux-1.1-standard` (text only: no references, no Elements).
 - **Seedream (BytePlus)**: fast, cheap, stylistically versatile, bilingual text. 2000-character cap on the FULL prompt, no character Elements. `seedream-5.5` (also a transparent background), `seedream-5.0-pro`, `seedream-5.0-lite`, `seedream-5.0-flash`.
+
+- **Muse (Meta, via fal)**: `muse-image-2` makes images from text or edits up to ten image references.
 
 The capability list still carries retired ids (`google/gemini-2.5-flash-image`, `seedream-4-0-250828`, `seedream-4.5`) that the page no longer offers; never set them. Reve (`reve-2.0`) was retired from the page on 2026-10-29: old Reve images keep their label, and its layout work now goes to GPT Image.
 

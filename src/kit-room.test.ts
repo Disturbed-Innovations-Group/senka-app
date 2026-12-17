@@ -92,14 +92,14 @@ const OFFERED: Readonly<Record<'image' | 'video' | 'model' | 'audio' | 'storyboa
   image: [
     'google/gemini-nano-banana-3', 'google/gemini-nano-banana-2.1', 'google/gemini-3-pro-image-preview', 'google/gemini-3.1-flash-image-preview', 'google/gemini-3.1-flash-lite-image',
     'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2', 'gpt-image-2-high',
-    'seedream-5.5', 'seedream-5.0-pro', 'seedream-5.0-flash', 'seedream-5.0-lite', 'flux-3', 'flux-2-pro', 'flux-1.1-standard',
+    'seedream-5.5', 'seedream-5.0-pro', 'seedream-5.0-flash', 'seedream-5.0-lite', 'flux-3', 'flux-2-pro', 'flux-1.1-standard', 'muse-image-2',
   ],
   video: [
     'luma-ray', 'runway-gen4-turbo', 'runway-act-two', 'kling-4.5-preview', 'kling-4.0', 'kling-3.0-omni', 'kling-3.0-pro', 'kling-2.6-pro', 'kling-2.5-pro',
     'veo-3.1-generate', 'veo-3.1-fast', 'gemini-omni-1.1-flash', 'flux-3-video',
     'seedance-2.5', 'seedance-2.0-pro', 'seedance-2.0-fast', 'seedance-2.0-mini', 'ltx-2-5-pro', 'ltx-2-5-fast', 'happywan', 'happyhorse-1.1', 'happyhorse-1.0-pro',
     // Magi-2 (Sand AI via Atlas): in the picker for platform admins only, 2026-12-08.
-    'magi-2',
+    'magi-2', 'muse-video-2',
     // The audio-driven avatars: chosen in their own panel, not in the picker.
     'omnihuman-1.5', 'heygen-avatar-iv-photo', 'heygen-avatar-iii-photo',
   ],
