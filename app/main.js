@@ -654,9 +654,11 @@ function createWindow(offline = false) {
 
 // ---------------------------------------------------------------- the figure in the corner
 
-/** The corner window: the icon on the right, its line of text to the left. */
+/** The corner window: the character on the right, its line of text to the left. */
 const CORNER_WIDTH = 340;
-const CORNER_LOOKS = { senka: 'Senka (senka)', krug: 'Krug', talasi: 'Talasi', lik: 'Lik' };
+const CORNER_HEIGHT = 180;
+/** The characters (web/figure.js LOOKS, web/figure-<id>-*.png). A look saved before them opens as Senka. */
+const CORNER_LOOKS = { senka: 'Senka', iskra: 'Iskra', kap: 'Kap', oblacko: 'Oblačko' };
 const HOTKEYS = ['Control+Shift+Space', 'Control+Alt+Space'];
 /** Where the owner put it (its bottom-right corner) and the look he picked. */
 const cornerFile = () => join(app.getPath('userData'), 'corner.json');
@@ -684,7 +686,6 @@ function saveCorner(change) {
 }
 
 const look = () => (Object.hasOwn(CORNER_LOOKS, cornerPrefs().look) ? cornerPrefs().look : 'senka');
-const cornerHeight = () => (look() === 'lik' ? 180 : 96);
 
 /** Say a line beside the icon. */
 function cornerNote(text) {
@@ -714,7 +715,7 @@ function cornerMenu() {
     { label: 'Kucaj Senki', click: typeToSenka },
     { type: 'separator' },
     {
-      label: 'Izgled',
+      label: 'Lik',
       submenu: Object.entries(CORNER_LOOKS).map(([id, label]) => ({
         label,
         type: 'radio',
@@ -722,7 +723,6 @@ function cornerMenu() {
         click: () => {
           saveCorner({ look: id });
           figure?.webContents.executeJavaScript(`window.senkaLook?.(${JSON.stringify(id)})`).catch(() => {});
-          placeFigure();
         },
       })),
     },
@@ -742,7 +742,7 @@ function cornerPress() {
     const at = screen.getCursorScreenPoint();
     if (!drag.moved && Math.hypot(at.x - from.x, at.y - from.y) < 5) return;
     drag.moved = true;
-    figure?.setBounds({ x: x + at.x - from.x, y: y + at.y - from.y, width: CORNER_WIDTH, height: cornerHeight() });
+    figure?.setBounds({ x: x + at.x - from.x, y: y + at.y - from.y, width: CORNER_WIDTH, height: CORNER_HEIGHT });
   }, 16);
   cornerDrag = drag;
 }
@@ -786,13 +786,13 @@ function claimHotkey() {
  * Senka's figure, always on screen in the bottom-right corner (owner,
  * 2026-12-17). It never takes focus (`focusable: false`), and lets clicks
  * through everywhere but on the icon: a click starts the talk, dragging moves
- * it, the right button picks a look. The page (the daemon's figure.html) hears
+ * it, the right button picks a character. The page (the daemon's figure.html) hears
  * the main page over a BroadcastChannel; corner-preload.js carries the mouse.
  */
 function createFigure() {
   figure = new BrowserWindow({
     width: CORNER_WIDTH,
-    height: cornerHeight(),
+    height: CORNER_HEIGHT,
     show: false,
     frame: false,
     transparent: true,
@@ -811,9 +811,6 @@ function createFigure() {
   });
   figure.setIgnoreMouseEvents(true, { forward: true });
   figure.setAlwaysOnTop(true, 'screen-saver'); // above full-screen programs too
-  figure.webContents.on('did-finish-load', () => {
-    figure?.webContents.executeJavaScript(`window.senkaLook?.(${JSON.stringify(look())})`).catch(() => {});
-  });
   placeFigure();
   figure.once('ready-to-show', () => figure?.showInactive());
   figure.on('closed', () => {
@@ -837,7 +834,6 @@ function placeFigure() {
   if (figure === null || figure.isDestroyed()) return;
   // Read here, not at the top: the screen module is usable only once the app is ready.
   const { screen } = require('electron');
-  const height = cornerHeight();
   let { right, bottom } = cornerPrefs();
   const onScreen = typeof right === 'number' && typeof bottom === 'number' && screen.getAllDisplays().some(({ workArea: a }) => right > a.x + 96 && right <= a.x + a.width + 20 && bottom > a.y + 40 && bottom <= a.y + a.height + 20);
   if (!onScreen) {
@@ -845,13 +841,13 @@ function placeFigure() {
     right = a.x + a.width - 8;
     bottom = a.y + a.height - 6;
   }
-  figure.setBounds({ x: right - CORNER_WIDTH, y: bottom - height, width: CORNER_WIDTH, height });
+  figure.setBounds({ x: right - CORNER_WIDTH, y: bottom - CORNER_HEIGHT, width: CORNER_WIDTH, height: CORNER_HEIGHT });
 }
 
 /** (Re)load the figure from the daemon -- also after the daemon came back on another port. */
 function loadFigure() {
   if (figure === null || figure.isDestroyed()) return;
-  figure.webContents.loadURL(`${origin}/figure.html`).catch(() => {
+  figure.webContents.loadURL(`${origin}/figure.html?look=${look()}`).catch(() => {
     /* said and retried by the did-fail-load handler in createFigure */
   });
 }
@@ -1383,11 +1379,26 @@ async function askDaemon() {
 
 // ---------------------------------------------------------------- the icon beside the clock
 
+/** Bring the figure back through the app: a window shown from outside takes no clicks. */
+function showFigure() {
+  if (figure === null || figure.isDestroyed()) {
+    figure = null;
+    createFigure();
+    return;
+  }
+  // Hide first: the app may think it is hidden while it is on screen, or the reverse.
+  figure.hide();
+  placeFigure();
+  figure.setIgnoreMouseEvents(true, { forward: true });
+  figure.showInactive();
+}
+
 function trayMenu() {
   if (tray === null) return;
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Senka', click: showWindow },
+      { label: 'Prikaži ikonicu', click: showFigure },
       ...(chat === null
         ? []
         : [

@@ -176,6 +176,20 @@ test('an edge function is in production only once deployed after the merge that 
   );
 });
 
+test('shared edge dependencies can import tracked files outside the backend directories', async () => {
+  const shared = 'supabase/functions/_shared/x.ts';
+  const r = await shipped({
+    [shared]: 'export const x = 1;',
+    'supabase/functions/gen/index.ts': 'export { x } from "../_shared/x.ts";',
+    'supabase/functions/pipeline-geometry/index.ts': 'import type { Database } from "../../../src/integrations/supabase/types.ts";',
+    'src/integrations/supabase/types.ts': 'export type Database = {};',
+  });
+  assert.deepEqual(
+    await backendInProduction(r.dir, r.brought, 'main', [shared], BACKEND, reader({ gen: r.mergedMs + 60_000 }, null)),
+    { kind: 'in' },
+  );
+});
+
 test('a literal column default is measured on production and a later default supersedes it', async () => {
   const sql = 'ALTER TABLE public.review_shares ALTER COLUMN allow_downloads SET DEFAULT true;';
   const checks = migrationChecks(sql);

@@ -5,92 +5,46 @@
 <title>Senka</title>
 <!--
   Senka in the corner of the screen (app/main.js createFigure): one window, four
-  looks (data-look). Three are drawn here as icons; 'lik' is the illustration,
-  with full-frame mouth and blink layers of the SAME size so a layer can never
-  sit a pixel off the face beneath it. data-state colours and moves whichever
-  look is shown. What it shows comes from the main page (figure.js).
+  characters in their frames (figure.js LOOKS), each a base picture with
+  full-frame mouth and blink layers of the SAME size so a layer can never sit a
+  pixel off the face beneath it. data-state colours the mark under the
+  character. What it shows comes from the main page (figure.js).
 -->
 <style>
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; font: 13px/1.35 "Segoe UI", system-ui, sans-serif; }
-  #corner { position: absolute; right: 0; bottom: 0; width: 96px; height: 96px; cursor: pointer; --c: #e8d9bc; --speed: 0s; }
-  body[data-look="lik"] #corner { width: 180px; height: 180px; }
+  /* 100vh: a window opened before the characters is 96 px high until Senka's window is reopened. */
+  #corner { position: absolute; right: 0; bottom: 0; width: min(180px, 100vh); height: min(180px, 100vh); cursor: pointer; --c: #e8d9bc; }
 
-  #corner[data-state="listening"] { --c: #4fd38a; --speed: 1.4s; }
-  #corner[data-state="thinking"]  { --c: #f0c04a; --speed: 1.1s; }
-  #corner[data-state="speaking"]  { --c: #5fb4ff; --speed: .7s; }
-  #corner[data-state="working"]   { --c: #b58cff; --speed: 1.8s; }
-  #corner[data-state="waiting"]   { --c: #ff9445; --speed: .9s; }
+  #corner[data-state="listening"] { --c: #4fd38a; }
+  #corner[data-state="thinking"]  { --c: #f0c04a; }
+  #corner[data-state="speaking"]  { --c: #5fb4ff; }
+  #corner[data-state="working"]   { --c: #b58cff; }
+  #corner[data-state="waiting"]   { --c: #ff9445; }
   #corner[data-state="error"]     { --c: #ff6464; }
-
-  .icon { position: absolute; inset: 12px; width: 72px; height: 72px; display: none; filter: drop-shadow(0 4px 8px rgb(0 0 0 / .45)); }
-  body[data-look="krug"] .icon-krug, body[data-look="talasi"] .icon-talasi, body[data-look="senka"] .icon-senka { display: block; }
-  .tone { fill: var(--c); transition: fill .25s; }
-  .line { stroke: var(--c); fill: none; transition: stroke .25s; }
-
-  /* The ring that turns while she thinks or works, and breathes while she listens. */
-  .ring { transform-origin: 36px 36px; }
-  #corner[data-state="thinking"] .spin, #corner[data-state="working"] .spin { stroke-dasharray: 52 160; animation: turn var(--speed) linear infinite; }
-  #corner[data-state="listening"] .ring, #corner[data-state="waiting"] .ring { animation: pulse var(--speed) ease-in-out infinite; }
-  .bar { transform-origin: center; transform-box: fill-box; }
-  #corner:is([data-state="listening"], [data-state="speaking"]) .bar { animation: bounce var(--speed) ease-in-out infinite; }
-  .bar:nth-of-type(2) { animation-delay: -.15s !important; } .bar:nth-of-type(3) { animation-delay: -.3s !important; }
-  .bar:nth-of-type(4) { animation-delay: -.45s !important; } .bar:nth-of-type(5) { animation-delay: -.6s !important; }
-  @keyframes turn { to { transform: rotate(360deg); } }
-  @keyframes pulse { 50% { opacity: .35; transform: scale(1.07); } }
-  @keyframes bounce { 50% { transform: scaleY(.45); } }
 
   /* The exclamation mark: she is waiting for the owner. */
   #badge { position: absolute; right: 8px; top: 8px; width: 20px; height: 20px; border-radius: 50%; background: var(--c); color: #1b1512; font-weight: 700; text-align: center; line-height: 20px; display: none; }
   #corner[data-state="waiting"] #badge { display: block; }
 
-  #fig { position: absolute; inset: 0; transform-origin: 50% 100%; display: none; }
-  body[data-look="lik"] #fig { display: block; }
+  #fig { position: absolute; inset: 0; transform-origin: 50% 100%; }
   #fig img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
   #fig .layer { visibility: hidden; }
   #fig[data-mouth="1"] .mouth-1, #fig[data-mouth="2"] .mouth-2, #fig[data-eyes="closed"] .eyes-closed { visibility: visible; }
-  /* The illustration keeps its own colours: the state is a dot under it. */
-  body[data-look="lik"] #corner:not([data-state="idle"])::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--c); }
+  /* The character keeps its own colours: the state is a mark under it. */
+  #corner:not([data-state="idle"])::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--c); }
 
-  #bubble { position: absolute; right: 100px; bottom: 18px; max-width: 224px; max-height: 68px; overflow: hidden; padding: 8px 11px; border-radius: 12px; background: rgb(24 21 19 / .94); color: #f3e6cf; border: 1px solid var(--c, #574c40); }
-  body[data-look="lik"] #bubble { right: 164px; max-width: 160px; }
+  #bubble { position: absolute; right: 164px; bottom: 18px; max-width: 160px; max-height: 68px; overflow: hidden; padding: 8px 11px; border-radius: 12px; background: rgb(24 21 19 / .94); color: #f3e6cf; border: 1px solid var(--c, #574c40); }
   #bubble:empty { display: none; }
-
-  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 </style>
 </head>
-<body data-look="senka">
+<body>
 <div id="bubble" role="status"></div>
 <div id="corner" data-state="idle" role="button" aria-label="Senka: razgovaraj">
-  <!-- 1: a sphere with a shadow falling across it -->
-  <svg class="icon icon-krug" viewBox="0 0 72 72" aria-hidden="true">
-    <defs><radialGradient id="lit" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".75"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".45"/></radialGradient></defs>
-    <circle class="ring spin line" cx="36" cy="36" r="33" stroke-width="3"/>
-    <circle class="tone" cx="36" cy="36" r="26"/>
-    <circle cx="36" cy="36" r="26" fill="url(#lit)"/>
-  </svg>
-  <!-- 2: a voice, five bars on a dark tile -->
-  <svg class="icon icon-talasi" viewBox="0 0 72 72" aria-hidden="true">
-    <rect x="3" y="3" width="66" height="66" rx="20" fill="#1d1917"/>
-    <rect class="ring spin line" x="3" y="3" width="66" height="66" rx="20" stroke-width="2.5"/>
-    <rect class="bar tone" x="17" y="29" width="5" height="14" rx="2.5"/>
-    <rect class="bar tone" x="26" y="21" width="5" height="30" rx="2.5"/>
-    <rect class="bar tone" x="35" y="15" width="5" height="42" rx="2.5"/>
-    <rect class="bar tone" x="44" y="23" width="5" height="26" rx="2.5"/>
-    <rect class="bar tone" x="53" y="30" width="5" height="12" rx="2.5"/>
-  </svg>
-  <!-- 3: senka -- a shadow: one disc covering part of another -->
-  <svg class="icon icon-senka" viewBox="0 0 72 72" aria-hidden="true">
-    <defs><mask id="moon"><rect width="72" height="72" fill="#fff"/><circle cx="47" cy="27" r="20" fill="#000"/></mask></defs>
-    <circle cx="36" cy="36" r="33" fill="#1d1917"/>
-    <circle class="ring spin line" cx="36" cy="36" r="33" stroke-width="2.5"/>
-    <circle class="tone" cx="35" cy="37" r="23" mask="url(#moon)"/>
-    <circle class="tone" cx="47" cy="27" r="5"/>
-  </svg>
   <div id="fig" data-mouth="0" data-eyes="open">
-    <img src="/figure-base.png" alt="">
-    <img class="layer eyes-closed" src="/figure-eyes-closed.png" alt="">
-    <img class="layer mouth-1" src="/figure-mouth-1.png" alt="">
-    <img class="layer mouth-2" src="/figure-mouth-2.png" alt="">
+    <img data-part="base" src="/figure-senka-base.png" alt="">
+    <img data-part="eyes-closed" class="layer eyes-closed" src="/figure-senka-eyes-closed.png" alt="">
+    <img data-part="mouth-1" class="layer mouth-1" src="/figure-senka-mouth-1.png" alt="">
+    <img data-part="mouth-2" class="layer mouth-2" src="/figure-senka-mouth-2.png" alt="">
   </div>
   <div id="badge">!</div>
 </div>

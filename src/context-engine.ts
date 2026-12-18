@@ -299,13 +299,16 @@ export class ContextEngine {
       const skill = cards.get(id)?.skill;
       return skill === undefined ? [] : [skill];
     });
+    const generator = input.copilot?.generator;
+    const pinned = roomSkillsFor(room, generator, familySkills);
+    const composition = `${room.prefix}frame-composition`;
+    if (generator === 'video' && byName.has(composition)) pinned.push(composition);
     const knowledge: KnowledgeSet = {
       rules: roomRules(room),
       memories,
       skills,
       skipped,
-      // Single-model pages pin one family; multi-model workflows pin every family they may use.
-      room: { title: `${room.product} room`, pinned: roomSkillsFor(room, input.copilot?.generator, familySkills) },
+      room: { title: `${room.product} room`, pinned },
     };
     const pack = buildContext(knowledge, text, input.system);
     const skillIndex: SkillIndex = {

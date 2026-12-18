@@ -43,13 +43,14 @@ function stopChatter() {
 
 const corner = document.getElementById('corner');
 const bubble = document.getElementById('bubble');
-const LOOKS = ['krug', 'talasi', 'senka', 'lik'];
+const LOOKS = ['senka', 'iskra', 'kap', 'oblacko'];
 let noteTimer = null;
 let lastText = '';
 
-/** The window (app/main.js) calls these: the chosen look, and a passing line of its own. */
+/** The window (app/main.js) calls these: the chosen character, and a passing line of its own. */
 window.senkaLook = (look) => {
-  if (LOOKS.includes(look)) document.body.dataset.look = look;
+  if (!LOOKS.includes(look)) return;
+  for (const img of fig.querySelectorAll('img')) img.src = `/figure-${look}-${img.dataset.part}.png`;
 };
 window.senkaNote = (text) => {
   bubble.textContent = text;
@@ -59,7 +60,7 @@ window.senkaNote = (text) => {
     bubble.textContent = lastText;
   }, 6000);
 };
-// Opened in a browser (or a test), the look can be asked for in the address.
+// The window asks for the chosen character in the address, so no other one flashes first.
 const asked = new URLSearchParams(location.search);
 window.senkaLook(asked.get('look'));
 
@@ -73,11 +74,10 @@ if (asked.has('state')) show(asked.get('state'), asked.get('text') ?? '');
 // Clicks and dragging belong to the window: the page only says where the mouse is.
 const shell = window.senkaCorner;
 if (shell) {
-  let over = false;
-  addEventListener('mousemove', (e) => {
-    const now = corner.contains(e.target);
-    if (now !== over) shell.hover((over = now));
-  });
+  // Said on every move, not only on a change: a window hidden under the mouse and
+  // shown again starts by letting clicks through, and a page that remembered
+  // "over" never took them back -- the icon could not be pressed or moved.
+  addEventListener('mousemove', (e) => shell.hover(corner.contains(e.target)));
   corner.addEventListener('mousedown', (e) => {
     if (e.button === 0) shell.press();
   });

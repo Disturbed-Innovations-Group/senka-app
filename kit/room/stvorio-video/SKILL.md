@@ -41,7 +41,7 @@ The page decides on its own when you switch models (`set_model`): it moves quali
 | `happyhorse-1.1` | start only | yes | 3-15, every second | 16:9 9:16 1:1 4:3 3:4 5:4 4:5 21:9 9:21 | 480p 720p 1080p | 2500 |
 | `happyhorse-1.0-pro` | start only | no | 3-15, every second | 16:9 9:16 1:1 4:3 3:4 | 720p 1080p | 2500 |
 | `magi-2` (admins only) | start+end (an end frame needs a start frame) | always on | 5-30, every second | 16:9 9:16 21:9 4:3 3:4 1:1 (a first frame sets the shape) | 1080p | 15000 |
-| `muse-video-2` | start only | always on | 4-30, every second | 16:9 9:16 1:1 4:3 3:4 21:9 | 720p | live page |
+| `muse-video-2` | start only; not with references | always on | 4-30, every second | 16:9 9:16 1:1 4:3 3:4 21:9 | 720p | 9964 |
 | `omnihuman-1.5` | one photo + audio | from the audio | audio decides, max 60 | 9:16 16:9 1:1 | 720p 1080p | no prompt |
 | `heygen-avatar-iv-photo` | one photo + audio or script | from the audio | audio decides | 9:16 16:9 1:1 4:3 3:4 | 720p 1080p | no prompt |
 
@@ -51,7 +51,7 @@ The page decides on its own when you switch models (`set_model`): it moves quali
 
 The family skill of the ACTIVE model (`stvorio-video-<family>`) is loaded together with this one. It says how that family reads a prompt, how it takes references, frames and sound, and holds one version card per exact model id with what differs for that id (reference budgets, draft and extend flows, limits beyond the matrix). This skill compares the families and holds the rules that are true for all of them.
 
-On every SeeDance model frames and references exclude each other; on every other model, ask the family skill before assuming a reference is used. Models with no reference images beyond the frames: Veo, Luma, Runway Gen-4.5, LTX-2.5, FLUX 3 Video, Muse Video 2 (Meta, via fal).
+On every SeeDance model frames and references exclude each other; on every other model, ask the family skill before assuming a reference is used. Models with no reference images beyond the frames: Veo, Luma, Runway Gen-4.5, LTX-2.5, FLUX 3 Video.
 
 ### Seed
 

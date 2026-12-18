@@ -139,3 +139,27 @@ test('the figure page and its pictures are served, and voice.js tells it when Se
   assert.match(voice, /new BroadcastChannel\('senka-figure'\)/);
   assert.match(voice, /postMessage\(\{ speaking: true \}\)/);
 });
+
+test('each character in the icon menu is one the page knows, with all its pictures served', async () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const daemon = await readFile(join(here, 'daemon.ts'), 'utf8');
+  const menu = (await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8')).match(/const CORNER_LOOKS = \{(.*)\}/)?.[1] ?? '';
+  const ids = [...menu.matchAll(/(\w+):/g)].map((m) => m[1] as string);
+  assert.deepEqual(ids, ['senka', 'iskra', 'kap', 'oblacko']);
+  assert.ok((await readFile(join(WEB, 'figure.js'), 'utf8')).includes(`const LOOKS = ['${ids.join("', '")}'];`));
+  for (const id of ids) {
+    for (const part of ['base', 'eyes-closed', 'mouth-1', 'mouth-2']) {
+      const file = `figure-${id}-${part}.png`;
+      assert.ok(daemon.includes(`'/${file}': { file: '${file}'`), `${file} is not served`);
+      assert.ok((await readFile(join(WEB, file))).length > 1000, `${file} is empty`);
+    }
+  }
+});
+
+test('the icon hidden from its own menu comes back from the one beside the clock', async () => {
+  const main = await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8');
+  assert.match(main, /label: 'Prikaži ikonicu', click: showFigure/);
+  // Shown again it lets clicks through; only a page that reports every move takes them back.
+  assert.match(await readFile(join(WEB, 'figure.js'), 'utf8'), /addEventListener\('mousemove', \(e\) => shell\.hover\(corner\.contains\(e\.target\)\)\)/);
+  assert.match(main, /function showFigure\(\)[\s\S]*?figure\.showInactive\(\)/);
+});

@@ -526,7 +526,8 @@ export async function backendInProduction(
   const touchedMigs = migDir === null ? [] : files.filter((p) => p.startsWith(migDir) && p.endsWith('.sql') && !p.slice(migDir.length).includes('/'));
   if (touchedFns.length === 0 && touchedMigs.length === 0) return { kind: 'in' };
 
-  const tree = await git(['ls-tree', '-r', '--name-only', brought, '--', ...[fnDir, migDir].filter((d): d is string => d !== null)], where);
+  // Edge functions can import tracked modules outside the backend directories.
+  const tree = await git(['ls-tree', '-r', '--name-only', brought], where);
   if (tree.code !== 0) return { kind: 'unknown', why: `${b.name}: the files of ${brought.slice(0, 8)} not read -- ${tree.text.trim().slice(0, 200)}` };
   const present = new Set(tree.text.split('\n').map((l) => l.trim()).filter((l) => l !== ''));
 

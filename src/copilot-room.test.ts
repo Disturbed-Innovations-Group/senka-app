@@ -198,6 +198,18 @@ test('the room is the bridge product\'s: its name prefixes the skills; pins per 
   }
 });
 
+test('video gets the editor workflow alongside its model even without a keyword match', async () => {
+  const { ContextEngine } = await import('./context-engine.ts');
+  const options = { stateRoot: tmpdir(), copilotProduct: 'Stvorio', vault: null, vaultOff: { path: '', why: 'test' } };
+  const engine = new ContextEngine(options);
+  const input = { options, snap: { id: 'room', workDir: tmpdir() }, system: '', firstTurn: true, text: 'nastavi' };
+  const video = await engine.prepare({ ...input, copilot: { generator: 'video', model: 'seedance-2.5' } });
+  assert.ok(video.context?.loadedSkills.includes('stvorio-video-seedance'));
+  assert.ok(video.context?.loadedSkills.includes('stvorio-frame-composition'));
+  const image = await engine.prepare({ ...input, copilot: { generator: 'image' } });
+  assert.ok(image.context && !image.context.loadedSkills.includes('stvorio-frame-composition'));
+});
+
 test('a Copilot turn pins the family skill of the active model, and no other family', async () => {
   const { daemon, store, workDir, r, close } = await fixture();
   try {
