@@ -133,6 +133,7 @@ import { chromeSettings } from './chrome-attach-policy.ts';
 import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, railPatch, sessionIds } from './personal.ts';
 import { Profiles } from './profiles.ts';
 import { publicCopyUrl, pushVerdict } from './public-copy.ts';
+import { checkInstallers, setupReleaseBase, SETUP_WAITING, type SetupReceipt } from './installer-proof.ts';
 import { panelLang, replyLangFor, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
@@ -234,7 +235,7 @@ import { ROOM_DIGEST_FOLDER, ROOM_HUB_FOLDER, isRoomDigestDir, isRoomSkillName, 
 import { RoomObserver } from './room-observer.ts';
 import { HISTORY_LIMIT, MAX_WEEKLY_PROPOSALS, RoomDigest, historyText, notOpenIds } from './room-digest.ts';
 import { MorningBrief, BRIEF_PAGE_ID } from './morning-brief.ts';
-import type { AuditSession, AuditRecord } from './self-audit.ts';
+import type { AuditSession } from './self-audit.ts';
 import { loadSkills as loadSkillDocs, type Doc as KnowledgeDoc, type RuleBlock } from './knowledge.ts';
 import { buildTurnContext, ruleTexts, type SentStats, type TurnContextSnapshot } from './turn-context.ts';
 import { compact } from './compact.ts';
@@ -1263,6 +1264,9 @@ export class Daemon {
    * cleared in close().
    */
   private staleMergeTimer: NodeJS.Timeout | undefined;
+  private setupCheckTimer: NodeJS.Timeout | undefined;
+  private readonly setupCheckStop = new AbortController();
+  private setupCheckRunning = false;
   /** Repositories with a stopped-merge sweep already waiting: one sweep per burst of landings. */
   private readonly staleMergeSweepDue = new Set<string>();
   /** Re-check failures already logged: a stopped tip git can never read again would log every 10 minutes. */
@@ -1762,7 +1766,8 @@ export class Daemon {
         for (const row of rows) {
           const snap = await this.store.load(row.id).catch(() => null);
           if (snap === null) continue;
-          sessions.push({ id: snap.id, title: snap.title, records: snap.records.filter((r) => r.t === 'user' || r.t === 'outcome') as AuditRecord[] });
+          const records = snap.records.filter((r) => r.t === 'user' || r.t === 'outcome' || r.t === 'flush' || r.t === 'dropped');
+          sessions.push({ id: snap.id, title: snap.title, records });
         }
         return sessions;
       },
@@ -1798,6 +1803,10 @@ export class Daemon {
       // Only a change that just happened: a restart re-reads every stored job,
       // and old ones must not ring or open anything again.
       const fresh = Date.now() - Date.parse(job.updatedAt) < 120_000;
+      if (job.setup?.state === 'confirmed' || job.setup?.state === 'failed') {
+        if (fresh) void this.track(() => this.mergeOutcomeToSession(job), job.sessionId);
+        return;
+      }
       reactToMergeJob(this.merges.list(), job, { fresh, permanentFixes: this.opts.permanentFixes === true, seen: this.mergeNotified }, {
         ringLanded: (j) => void this.track(() => this.notifyNews(j.sessionId, 'landed', j.target)),
         ringNoRoom: (j) => void this.track(async () => {
@@ -1914,7 +1923,8 @@ export class Daemon {
     const landed = job.state === 'merged' || job.state === 'already-merged';
     if (!stopped && !landed) return;
     // A task's merge landed: its subtasks are measured against it now, ticked as completed or not.
-    if (landed) void this.track(() => this.measureSubtasksOf(job.sessionId));
+    if (landed && (job.setup === undefined || job.setup.state === 'pending')) void this.track(() => this.measureSubtasksOf(job.sessionId));
+    if (job.setup?.state === 'pending') return;
     const key = `${job.id}:${job.state}`;
     if (this.mergeOutcomeSaid.has(key)) return;
     // A turn running now ends with its own outcome; written under it, this
@@ -1943,11 +1953,13 @@ export class Daemon {
         ? `Senka retries it on its own (at most twice) when another merge lands in ${job.target}; "Try again" in the Merge queue panel starts it now.`
         : 'This waits for your decision -- see the Merge queue panel.';
       report = `Merging ${job.branch} into ${job.target} failed: ${job.reason ?? job.words}. ${next}`;
-    } else if (job.state === 'merged' && this.shippedJobs.has(job.id)) {
-      // The owner's final word on a ship (2026-10-22): short, and only when
-      // the merge is proven in git and GitHub took the push.
+    } else if (job.setup?.state === 'failed') {
+      status = 'production-unconfirmed';
+      report = `The public copy is published, but its installer delivery is unconfirmed (${job.title}). ${job.live ?? ''}`;
+    } else if (job.setup?.state === 'confirmed' || (job.state === 'merged' && this.shippedJobs.has(job.id))) {
       status = 'merge-landed';
-      report = `Ship it succeeded -- production is updated (${job.title}); ${this.shippedJobs.get(job.id)}. ${shipScope(job.root)}`;
+      const evidence = job.setup === undefined ? this.shippedJobs.get(job.id) : `both public installers verified at ${job.setup.commit.slice(0, 8)}`;
+      report = `Ship it succeeded -- production is updated (${job.title}); ${evidence}. ${shipScope(job.root)}`;
     } else {
       const last = [...snap.records].reverse().find((r) => r.t === 'outcome');
       const repaired = job.state === 'merged' && (job.repairs?.length ?? 0) > 0;
@@ -1955,7 +1967,8 @@ export class Daemon {
       status = 'merge-landed';
       report = `${job.branch} is merged into ${job.target}.${repairsSaid(job)}`;
     }
-    if (job.state === 'merged' && this.shippedJobs.has(job.id)) report += repairsSaid(job);
+    const shipped = job.setup?.state === 'confirmed' || (job.state === 'merged' && this.shippedJobs.has(job.id));
+    if (shipped) report += repairsSaid(job);
     const at = new Date().toISOString();
     try {
       await this.store.append(job.sessionId, { t: 'outcome', at, provider: 'merge', status, report });
@@ -1974,7 +1987,10 @@ export class Daemon {
         job.sessionId,
       );
     }
-    if (job.state === 'merged' && this.shippedJobs.has(job.id)) await this.tellShipOwners(job, report);
+    if (shipped) {
+      if (job.setup?.state === 'confirmed') void this.track(() => this.notifyNews(job.sessionId, 'shipped', job.target));
+      await this.tellShipOwners(job, report);
+    }
   }
 
   /** "Ship it succeeded" also in every session whose branch the job shipped, not only the one that pressed. */
@@ -11098,6 +11114,11 @@ export class Daemon {
     } catch (e) {
       this.startupProblems.push(`could not mark merges as restarted: ${(e as Error).message}`);
     }
+    // Pending installer checks live on the merge job and resume after a restart.
+    const checkSetup = () => void this.checkPendingInstallers().catch((e: unknown) => console.error(`installer verification: ${String(e)}`));
+    this.setupCheckTimer = setInterval(checkSetup, 30_000);
+    this.setupCheckTimer.unref();
+    checkSetup();
     // Stopped merges whose work landed while the daemon was down, or by hand:
     // once now (in the background -- git per stopped job must not hold the
     // start), then on a slow clock for landings no job of this queue made.
@@ -11493,6 +11514,8 @@ export class Daemon {
           this.scheduleTimer = undefined;
           clearInterval(this.staleMergeTimer);
           this.staleMergeTimer = undefined;
+          clearInterval(this.setupCheckTimer);
+          this.setupCheckStop.abort();
           clearInterval(this.branchWatchTimer);
           this.branchWatchTimer = undefined;
           clearInterval(this.loginProbeTimer);
@@ -13253,17 +13276,19 @@ This request comes from the person's Senka session, where they asked for the res
         const pushed = await this.pushShipped(job, at(job)).catch((e: unknown) => `push after the merge FAILED: ${String(e)}`);
         // The rail's "in dev" marks are re-asked now, not up to 15 min later.
         this.productionTruth.shipped();
-        const live = await this.followLive(at(job), job.target);
+        const live = await this.followLive(at(job), job.target).catch((e: unknown) => `live folder NOT moved: ${String(e)}`);
         let backmerge: string | null = null;
         const integration = await integrationBranch(at(job)).catch((e: unknown) => {
           backmerge = `backmerge NOT checked: the integration branch could not be read (${String(e)})`;
           return null;
         });
         if (integration !== null && integration !== job.target && isPartialShip(job.branch, integration)) {
-          const queued = await this.queueBackmerge(job, integration);
+          const queued = await this.queueBackmerge(job, integration).catch((e: unknown) => ({ error: String(e) }));
           backmerge = 'error' in queued ? `backmerge NOT queued: ${queued.error}` : `backmerge queued as ${queued.id}`;
         }
-        const lines = [pushed, live, backmerge].filter((l): l is string => l !== null);
+        const receipt = pushed !== null && typeof pushed === 'object' ? pushed : null;
+        const lines = [typeof pushed === 'string' ? pushed : receipt?.live ?? null, live, backmerge].filter((l): l is string => l !== null);
+        if (receipt !== null) return { live: lines.join('; '), setup: receipt.setup };
         return lines.length === 0 ? null : lines.join('; ');
       },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -13816,7 +13841,9 @@ This request comes from the person's Senka session, where they asked for the res
    * personal detail the public repository does not show yet, or a refused push
    * is exit 1 and is said; null when the repository names no public copy.
    */
-  private async publishPublicCopy(job: MergeJob, dir: string): Promise<{ ok: boolean; said: string } | null> {
+  private async publishPublicCopy(job: MergeJob, dir: string): Promise<
+    { ok: true; said: string; commit: string | null; base: string | null } | { ok: false; said: string } | null
+  > {
     let url: string | null;
     try {
       url = publicCopyUrl(dir);
@@ -13825,7 +13852,7 @@ This request comes from the person's Senka session, where they asked for the res
     }
     if (url === null) return null;
     const r = await new Promise<{ code: number; out: string }>((done) => {
-      const c = spawn(process.execPath, ['--experimental-strip-types', join('src', 'public-copy.ts'), '--ref', `refs/heads/${job.target}`, '--push', url], { cwd: dir, windowsHide: true });
+      const c = spawn(process.execPath, ['--experimental-strip-types', join(HERE, 'public-copy.ts'), '--ref', `refs/heads/${job.target}`, '--push', url], { cwd: dir, windowsHide: true });
       let out = '';
       c.stdout.on('data', (d: Buffer) => (out += d.toString()));
       c.stderr.on('data', (d: Buffer) => (out += d.toString()));
@@ -13838,10 +13865,34 @@ This request comes from the person's Senka session, where they asked for the res
     });
     const v = pushVerdict(r.code, r.out);
     console.log(`ship it: public copy after ${job.id}: exit ${r.code}: ${v.said}`);
-    return v;
+    return v.ok ? { ...v, base: setupReleaseBase(url) } : v;
   }
 
-  private async pushShipped(job: MergeJob, dir: string): Promise<string | null> {
+  private async checkPendingInstallers(get = fetch): Promise<void> {
+    if (this.setupCheckRunning || this.setupCheckStop.signal.aborted) return;
+    this.setupCheckRunning = true;
+    try {
+      for (const job of this.merges.list()) {
+        if (job.setup?.state !== 'pending') continue;
+        const { commit, until } = job.setup;
+        const remaining = until - Date.now();
+        const result = remaining <= 0
+          ? { ok: false as const, why: 'the installer verification window expired' }
+          : await checkInstallers(job.setup, AbortSignal.any([this.setupCheckStop.signal, AbortSignal.timeout(Math.min(90_000, remaining))]), get);
+        if (this.setupCheckStop.signal.aborted) return;
+        if (!result.ok && Date.now() < until) continue;
+        const said = result.ok ? `both installers verified at public commit ${commit}` : `installers NOT confirmed: ${result.why}`;
+        const updated = await this.merges.finishSetup(job.id, commit, result.ok, said);
+        if (updated !== undefined && !result.ok) {
+          void this.track(() => this.sendMergePush(`m-setup-${job.id.slice(0, 8)}`, 'Ship it: installers not confirmed', said));
+        }
+      }
+    } finally {
+      this.setupCheckRunning = false;
+    }
+  }
+
+  private async pushShipped(job: MergeJob, dir: string): Promise<string | { live: string; setup: SetupReceipt } | null> {
     // Every "could not tell" is SAID on the job: a ship that silently skipped
     // its push would read as shipped while GitHub still held the old main.
     const notTold = (what: string, e: unknown) => `${job.target} NOT pushed: could not tell ${what} (${String(e)})`;
@@ -13904,9 +13955,22 @@ This request comes from the person's Senka session, where they asked for the res
         if (job.sessionId !== 'external') await this.tellSession(job.sessionId, 'merge-failed', `Ship it pushed ${job.target} to GitHub, but ${copy.said}`);
         return `${job.target} and ${integration} pushed to origin; ${copy.said}`;
       }
-      this.shippedJobs.set(job.id, `${job.target} is pushed to GitHub${copy === null ? '' : `; ${copy.said}`}`);
+      const pushedLine = `${job.target} and ${integration} pushed to origin${hub ? '; the team hub is being refreshed onto it' : ''}`;
+      if (copy !== null) {
+        if (copy.commit === null || copy.base === null) {
+          const said = 'installers NOT confirmed: the public commit or its release address could not be identified';
+          void this.track(() => this.sendMergePush(`m-setup-${job.id.slice(0, 8)}`, 'Ship it: installers not confirmed', said));
+          if (job.sessionId !== 'external') await this.tellSession(job.sessionId, 'production-unconfirmed', `${copy.said}; ${said}`);
+          return `${pushedLine}; ${copy.said}; ${said}`;
+        }
+        return {
+          live: `${pushedLine}; ${copy.said}; ${SETUP_WAITING}`,
+          setup: { base: copy.base, commit: copy.commit, until: Date.now() + 30 * 60_000, state: 'pending' },
+        };
+      }
+      this.shippedJobs.set(job.id, `${job.target} is pushed to GitHub`);
       void this.track(() => this.notifyNews(job.sessionId, 'shipped', job.target));
-      return `${job.target} and ${integration} pushed to origin${hub ? '; the team hub is being refreshed onto it' : ''}`;
+      return pushedLine;
     }
     const builds = await this.buildNetlify(profile.sites);
     // "Ship it succeeded" waits for the sites themselves (confirmShipLive), never for a build that only started.
@@ -16030,16 +16094,18 @@ This request comes from the person's Senka session, where they asked for the res
       return this.json(res, 200, { ref, sessions, ...(branchError === undefined ? {} : { branchError }) });
     }
 
-    // A word in what was said (session-search.ts). Anyone who reads the rail
-    // may ask, over the rail's own rows; the repository filter is the rail's
-    // (filterSessions in web/app.js), applied to these hits there.
+    // Search the same visible rows and repository scope as the rail, before the result cap.
     if (path === '/api/sessions/search' && req.method === 'GET') {
       const terms = parseQuery(url.searchParams.get('q') ?? '');
       if (terms === null) return this.json(res, 400, { error: 'give 2 to 200 characters to search for' });
       const started = Date.now();
-      // The rail's own rows, from the same snapshot /api/status serves: exactly the sessions the list shows.
+      // Match web/app.js repoKey, including its handling of older rows with no repo.
+      const repoKey = (p: string) => p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const repo = repoKey(url.searchParams.get('repo') ?? '');
+      const exclude = url.searchParams.get('exclude') === '1';
       this.statusSnapshot ??= this.createStatusSnapshot();
-      const rows = this.railVisible((await this.statusSnapshot.read()).sessions);
+      const visible = this.railVisible((await this.statusSnapshot.read()).sessions);
+      const rows = repo === '' ? visible : visible.filter((row) => (repoKey(row.repo ?? row.workDir) === repo) !== exclude);
       // One unreadable log costs its own hits, never the search: it is logged and skipped.
       const each = await mapLimited(rows, 8, async (row) => {
         const records = await this.store.conversation(row.id).catch((e: unknown) => {
@@ -16050,7 +16116,6 @@ This request comes from the person's Senka session, where they asked for the res
       });
       const found = each.filter((hit): hit is SessionHits => hit !== null);
       found.sort((a, b) => b.newest.localeCompare(a.newest));
-      // shortcut: the rail's repo filter runs on the client, so the cap is wide; narrow it server-side if it is ever hit.
       const cap = 200;
       return this.json(res, 200, { word: url.searchParams.get('q'), sessions: found.slice(0, cap), scanned: rows.length, ms: Date.now() - started, truncated: found.length > cap });
     }

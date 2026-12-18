@@ -7341,6 +7341,7 @@ export function mount(root, host) {
     box.replaceChildren();
     renderBatch();
     renderRepoFilter();
+    if (typeof scheduleTextSearch === 'function') scheduleTextSearch(false);
     // Guarded: the rail unit tests lift renderSessions alone.
     if (typeof renderTagChips === 'function') renderTagChips();
     if (typeof renderFolderChips === 'function') renderFolderChips();
@@ -18227,33 +18228,44 @@ export function mount(root, host) {
 
   /**
    * The conversation search behind the find box (session-search.ts): asked
-   * 350 ms after the last key, or at once on Enter. An answer for a word no
-   * longer in the box is dropped, like openGithubSearch's.
+   * 350 ms after the last key, or at once on Enter. A redraw starts a
+   * new search only when the word or effective repository scope changes.
    */
-  let textSearchTimer = null;
   function scheduleTextSearch(now) {
-    if (textSearchTimer !== null) clearTimeout(textSearchTimer);
-    textSearchTimer = null;
-    const w = state.filterWord.trim().toLowerCase();
-    if (w.length < 2 || w.length > 200 || w.includes('#') || githubRefOf(w) !== null) {
+    const word = state.filterWord.trim().toLowerCase();
+    const repo = repoKey({ repo: state.filterRepo });
+    const exclude = repo !== '' && state.filterExclude && state.selectedFolder == null;
+    const previous = state.textSearch;
+    const same = previous?.word === word && previous.repo === repo && previous.exclude === exclude;
+    if (same && !now) return;
+    if (previous?.timer != null) clearTimeout(previous.timer);
+    if (word.length < 2 || word.length > 200 || word.includes('#') || githubRefOf(word) !== null) {
       state.textSearch = null;
       return;
     }
-    if (state.textSearch?.word === w && !state.textSearch.pending && !now) return;
-    state.textSearch = { word: w, hits: state.textSearch?.word === w ? state.textSearch.hits : new Map(), pending: true };
-    textSearchTimer = setTimeout(() => void openTextSearch(w), now ? 0 : 350);
+    const request = { word, repo, exclude, hits: same ? previous.hits : new Map(), pending: true, timer: null };
+    state.textSearch = request;
+    request.timer = setTimeout(() => void openTextSearch(request), now ? 0 : 350);
   }
 
-  async function openTextSearch(w) {
+  async function openTextSearch(request) {
+    request.timer = null;
+    if (state.textSearch !== request) return;
+    const query = new URLSearchParams({ q: request.word });
+    if (request.repo !== '') {
+      query.set('repo', request.repo);
+      if (request.exclude) query.set('exclude', '1');
+    }
     try {
-      const result = await host.api(`/api/sessions/search?q=${encodeURIComponent(w)}`);
-      if (state.textSearch?.word !== w) return;
-      state.textSearch = { word: w, hits: new Map(result.sessions.map((x) => [x.id, x.top])), pending: false };
+      const result = await host.api(`/api/sessions/search?${query}`);
+      if (state.textSearch !== request) return;
+      request.hits = new Map(result.sessions.map((x) => [x.id, x.top]));
     } catch (err) {
-      if (state.textSearch?.word !== w) return;
-      state.textSearch = { word: w, hits: new Map(), pending: false };
+      if (state.textSearch !== request) return;
+      request.hits = new Map();
       turn('trace', '', `${tr('Conversation search failed', 'Pretraga razgovora nije uspela')}: ${String(err?.message ?? err)}`, 'fo-err');
     }
+    request.pending = false;
     renderSessions();
   }
 

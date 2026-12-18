@@ -203,7 +203,13 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
   const mb = new MorningBrief({
     stateRoot: dir,
     product: 'Stvorio',
-    sessions: async () => [] as AuditSession[],
+    sessions: async () => [{
+      id: 'audit-session', title: 'Naslov sesije', records: [
+        { t: 'user', at: '2026-12-04T01:59:59Z', text: 'Zahtev pre preseka' },
+        { t: 'outcome', at: '2026-12-04T02:00:00Z', status: 'failed', report: 'Pao korak iz prethodnog dana' },
+        { t: 'user', at: '2026-12-04T02:01:00Z', text: 'Nepovezana nova poruka' },
+      ],
+    }] satisfies AuditSession[],
     cloud: {
       teamOrNull: () => 'team-1',
       teams: async () => [{ id: 'team-1', role: 'owner' }],
@@ -238,6 +244,8 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
   assert.equal(sent.pages, 1);
   assert.equal(sent.pushes.length, 1);
   assert.equal(sent.reports.length, 1);
+  assert.match(sent.reports[0]!.report, /Zahtev pre preseka.*Pao korak iz prethodnog dana/);
+  assert.doesNotMatch(sent.reports[0]!.report, /Nepovezana nova poruka/);
 
   const second = await mb.tick(true);
   assert.equal(second.kind, 'sent'); // force still sends a new version

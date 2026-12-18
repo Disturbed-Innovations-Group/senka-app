@@ -1,29 +1,21 @@
 # Senka Setup for Windows (.exe) and macOS (.dmg), built from installer/.
-#
-# Runs in the PUBLIC copy (senka-app) after a ship it publishes, and by hand
-# (Run workflow). No signing secrets: the Mac app gets an ad-hoc signature only
-# (no Apple account), the Windows exe none. The files go to the public release
-# "setup", so colleagues download them without a GitHub account.
 name: Senka Setup
 
 on:
   push:
     branches: [main]
-    paths:
-      - 'installer/**'
-      - 'Senka-Setup.cmd'
-      - 'Senka-Setup.command'
-      - 'web/senka.png'
-      - 'app/make-icon.mjs'
-      - '.github/workflows/senka-setup.yml'
   workflow_dispatch:
 
+# A previous run may finish building, but only the current public main can publish.
+concurrency:
+  group: senka-setup-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   mac:
-    # The private repository pushes main too; build there only when asked.
     if: github.repository == 'Disturbed-Innovations-Group/senka-app' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
@@ -39,7 +31,6 @@ jobs:
         working-directory: installer/dist
         run: |
           app="$(ls -d mac*/'Senka Setup.app' | head -1)"
-          # Unsigned arm64 apps are reported "damaged"; ad-hoc makes it the bypassable warning.
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           lipo -archs "$app/Contents/MacOS/Senka Setup"
@@ -50,13 +41,7 @@ jobs:
         with:
           name: Senka-Setup-mac
           path: installer/dist/Senka-Setup.dmg
-      - name: Publish on the "setup" release
-        if: github.repository == 'Disturbed-Innovations-Group/senka-app'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view setup >/dev/null 2>&1 || gh release create setup --title 'Senka Setup' --notes 'Senka Setup for Windows and macOS. Download, double-click, follow the window.' || gh release view setup >/dev/null
-          gh release upload setup installer/dist/Senka-Setup.dmg --clobber
+          if-no-files-found: error
 
   windows:
     if: github.repository == 'Disturbed-Innovations-Group/senka-app' || github.event_name == 'workflow_dispatch'
@@ -74,11 +59,46 @@ jobs:
         with:
           name: Senka-Setup-windows
           path: installer/dist/Senka-Setup.exe
-      - name: Publish on the "setup" release
-        if: github.repository == 'Disturbed-Innovations-Group/senka-app'
-        shell: bash
+          if-no-files-found: error
+
+  publish:
+    needs: [mac, windows]
+    if: github.repository == 'Disturbed-Innovations-Group/senka-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Senka-Setup-*
+          merge-multiple: true
+      - name: Publish the matched pair on the setup release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
         run: |
-          gh release view setup >/dev/null 2>&1 || gh release create setup --title 'Senka Setup' --notes 'Senka Setup for Windows and macOS. Download, double-click, follow the window.' || gh release view setup >/dev/null
-          gh release upload setup installer/dist/Senka-Setup.exe --clobber
+          set -euo pipefail
+          tip="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "Skipping installers for superseded public commit $GITHUB_SHA"
+            exit 0
+          fi
+          test -s Senka-Setup.exe
+          test -s Senka-Setup.dmg
+          exe_hash="$(sha256sum Senka-Setup.exe | cut -d' ' -f1)"
+          dmg_hash="$(sha256sum Senka-Setup.dmg | cut -d' ' -f1)"
+          exe_size="$(stat -c%s Senka-Setup.exe)"
+          dmg_size="$(stat -c%s Senka-Setup.dmg)"
+          jq -n --arg commit "$GITHUB_SHA" \
+            --arg exe "$exe_hash" --arg dmg "$dmg_hash" \
+            --argjson exeSize "$exe_size" --argjson dmgSize "$dmg_size" \
+            '{commit: $commit, assets: {"Senka-Setup.exe": {sha256: $exe, size: $exeSize}, "Senka-Setup.dmg": {sha256: $dmg, size: $dmgSize}}}' > Senka-Setup.json
+          gh release view setup >/dev/null 2>&1 || gh release create setup --target "$GITHUB_SHA" --title 'Senka Setup' --notes 'Senka Setup for Windows and macOS. Download, double-click, follow the window.'
+          gh release upload setup Senka-Setup.exe Senka-Setup.dmg --clobber
+          tip="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            gh release upload setup Senka-Setup.json --clobber
+          else
+            echo "Public main moved to $tip during upload; leaving this pair unconfirmed"
+          fi

@@ -56,7 +56,7 @@ export function parseQuery(q: string): readonly Term[] | null {
   if (raw.length < 2 || raw.length > 200) return null;
   const terms: Term[] = [];
   for (const m of raw.matchAll(/"([^"]+)"|(\S+)/g)) {
-    const word = (m[1] ?? m[2] ?? '').trim();
+    const word = (m[1] ?? m[2] ?? '').trim().replace(/\s+/g, ' ');
     const t = fold(word);
     if (t === '') continue;
     // đ is written both ways: "dj" also tried as the folded đ, and đ also as "dj".
@@ -108,7 +108,8 @@ function foldedOf(records: readonly Record_[]): readonly Folded[] {
   for (const r of records) {
     for (const { kind, text } of textsOf(r)) {
       if (typeof text !== 'string' || text === '') continue;
-      items.push({ at: r.at, kind, text, folded: fold(text) });
+      const clean = redactSecretsOnly(text).text.replace(/\s+/g, ' ');
+      items.push({ at: r.at, kind, text: clean, folded: fold(clean) });
     }
   }
   cache.set(last, { len: records.length, items });
@@ -117,16 +118,11 @@ function foldedOf(records: readonly Record_[]): readonly Folded[] {
 
 const SIDE = 80;
 
-/**
- * The window around a hit, secrets out FIRST, the marks found again in what is
- * left. A word that was part of a secret is gone after redaction, and then
- * there is no snippet at all rather than one pointing at the secret.
- */
-export function snippet(text: string, start: number, end: number, terms: readonly Term[]): { snippet: string; mark: [number, number][] } | null {
+/** Cut a window from the already redacted text, then mark its visible words. */
+function snippet(text: string, start: number, end: number, terms: readonly Term[]): { snippet: string; mark: [number, number][] } | null {
   const a = Math.max(0, start - SIDE);
   const b = Math.min(text.length, end + SIDE);
-  const raw = (a > 0 ? '…' : '') + text.slice(a, b).replace(/\s+/g, ' ') + (b < text.length ? '…' : '');
-  const clean = redactSecretsOnly(raw).text;
+  const clean = (a > 0 ? '…' : '') + text.slice(a, b) + (b < text.length ? '…' : '');
   const f = fold(clean);
   const mark: [number, number][] = [];
   for (const t of terms) {

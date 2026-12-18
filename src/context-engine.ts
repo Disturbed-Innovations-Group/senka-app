@@ -355,7 +355,7 @@ export class ContextEngine {
    * CLAUDE.md does); the copy pinned at creation is the fallback once the
    * Playbook itself has been deleted. The folder facts are always current.
    */
-  private async playbookPinsFor(snap: ContextInput['snap'], here: string): Promise<PlaybookPins | undefined> {
+  private async playbookDefinition(snap: ContextInput['snap'], here: string): Promise<(PlaybookPins & { knowledgeFiles: readonly string[] }) | undefined> {
     if (snap.playbookId === undefined) return undefined;
     // `load()` never throws: an unreadable file is a `reason()`, and would
     // otherwise read exactly like a deleted Playbook -- the pinned copy used
@@ -377,20 +377,14 @@ export class ContextEngine {
     const brief = withRunFacts(live ? renderBrief(live.brief, snap.playbookParams) : snap.playbookBrief, snap);
     const skills = live?.skills ?? snap.playbookSkills;
     const memories = live?.memories ?? snap.playbookMemories;
-    const knowledge = live !== null && live.knowledgeFiles.length > 0 ? await readKnowledgeFiles(live.knowledgeFiles, here) : [];
-    const repos = await this.knownRepos().catch((e: unknown) => {
-      console.error(`known repositories not listed for the Playbook context: ${String(e)}`);
-      return [] as string[];
-    });
     return {
       path,
       workDir: here,
-      repos: repos.filter((r) => normPath(r) !== normPath(here)),
+      knowledgeFiles: live?.knowledgeFiles ?? [],
       ...(unread === undefined ? {} : { note: unread }),
       ...(brief === undefined || brief === '' ? {} : { brief }),
       ...(skills === undefined ? {} : { skills }),
       ...(memories === undefined ? {} : { memories }),
-      ...(knowledge.length === 0 ? {} : { knowledge }),
     };
   }
 
@@ -420,19 +414,32 @@ export class ContextEngine {
       : { rules: [], skipped: [{ path: top, why: `PROJECT RULES NOT LOADED: ${late}` }] };
   }
 
-  /**
-   * `playbookPinsFor`, raced against PREP_DEADLINE_MS.playbook.
-   *
-   * Late falls back to the copy pinned when the session opened -- the same
-   * fallback a deleted Playbook gets -- and SAYS so in the brief's note. It is
-   * never dropped: a worker opened from a Playbook with no brief at all works
-   * on "Start the Playbook now." and nothing else. The list of other
-   * repositories is what is lost; it needs every session read (`knownRepos`),
-   * which is the slow part on a busy machine.
-   */
-  private async playbookPinsInTime(snap: ContextInput['snap'], here: string): Promise<PlaybookPins | undefined> {
-    const r = await withDeadline(this.playbookPinsFor(snap, here), PREP_DEADLINE_MS.playbook);
-    if (r.ok) return r.value;
+  /** Optional sources share the time remaining after the live definition is read. */
+  private async playbookPinsInTime(
+    snap: ContextInput['snap'],
+    here: string,
+    deadlineMs: number = PREP_DEADLINE_MS.playbook,
+    readFiles = readKnowledgeFiles,
+  ): Promise<PlaybookPins | undefined> {
+    const until = performance.now() + deadlineMs;
+    const r = await withDeadline(this.playbookDefinition(snap, here), deadlineMs);
+    if (r.ok) {
+      if (r.value === undefined) return undefined;
+      const { knowledgeFiles, ...pins } = r.value;
+      const remaining = Math.max(0, until - performance.now());
+      const [repos, knowledge] = await Promise.all([
+        this.playbookExtra('The list of other repositories', remaining, () => this.knownRepos()),
+        knowledgeFiles.length === 0 ? { value: [] } : this.playbookExtra('The Playbook knowledge files', remaining, () => readFiles(knowledgeFiles, here)),
+      ]);
+      const notes = [pins.note, 'warning' in repos ? repos.warning : undefined, 'warning' in knowledge ? knowledge.warning : undefined].filter(Boolean);
+      if ('warning' in repos) notes.push("If the work names another repository, ask the owner for its path.");
+      return {
+        ...pins,
+        repos: 'value' in repos ? repos.value.filter((p) => normPath(p) !== normPath(here)) : [],
+        ...('value' in knowledge && knowledge.value.length > 0 ? { knowledge: knowledge.value } : {}),
+        ...(notes.length === 0 ? {} : { note: notes.join(' ') }),
+      };
+    }
     if (snap.playbookId === undefined || snap.playbookPath === undefined) return undefined;
     console.error(`session ${snap.id}: playbook ${snap.playbookId} not re-read within ${r.afterMs} ms; using the copy from when the session opened`);
     return {
@@ -446,6 +453,18 @@ export class ContextEngine {
       ...(snap.playbookSkills === undefined ? {} : { skills: snap.playbookSkills }),
       ...(snap.playbookMemories === undefined ? {} : { memories: snap.playbookMemories }),
     };
+  }
+
+  private async playbookExtra<T>(label: string, ms: number, read: () => Promise<T>): Promise<{ value: T } | { warning: string }> {
+    if (ms === 0) return { warning: `${label} could not be read in time.` };
+    try {
+      const result = await withDeadline(read(), ms);
+      return result.ok ? { value: result.value } : { warning: `${label} could not be read in time.` };
+    } catch (error) {
+      const warning = `${label} could not be read (${String(error)}).`;
+      console.error(warning);
+      return { warning };
+    }
   }
 
   private readonly roots = new Map<string, string>();

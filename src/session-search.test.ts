@@ -1,7 +1,7 @@
 // Search by what was said in a session (owner, 2026-12-04).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fold, parseQuery, searchRecords } from './session-search.ts';
@@ -62,7 +62,40 @@ test('the snippet marks the word in the ORIGINAL text and never shows a secret',
   assert.equal(h.snippet.slice(h.mark[0]![0], h.mark[0]![1]), 'ćevapi');
   const s = searchRecords('s', records, parseQuery('stripe')!)!.top[0]!;
   assert.doesNotMatch(s.snippet, /sk-abcdef/);
-  assert.equal(searchRecords('s', records, parseQuery('abcdefghijklmnop1234')!)?.top.length ?? 0, 0, 'a word inside a secret gives no snippet');
+  const marked = s.mark.map(([start, end]) => s.snippet.slice(start, end));
+  assert.deepEqual(marked, ['stripe']);
+
+  const visible = parseQuery('stripe')!;
+  const fixture = (value: string) => recs([
+    { t: 'user', at: at(1), text: 'Stripe uputstvo' },
+    { t: 'assistant', at: at(2), text: `APP_API_KEY=${value}\nStripe potvrda` },
+  ]);
+  const first = searchRecords('s', fixture('synthetic-placeholder-one'), visible);
+  assert.equal(first?.hits, 2);
+  assert.equal(first?.newest, at(2));
+  assert.deepEqual(first, searchRecords('s', fixture('synthetic-longer-placeholder-two'), visible));
+});
+
+test('the same public phrase and offsets are found for equivalent display text', () => {
+  const records = recs([
+    { t: 'user', at: at(1), text: 'Javni opis\n   za Stripe' },
+    { t: 'user', at: at(2), text: 'Javni opis za Stripe' },
+  ]);
+  const terms = parseQuery('"opis za stripe"')!;
+  const expected = {
+    id: 's',
+    hits: 2,
+    newest: at(2),
+    top: [2, 1].map((n) => ({
+      at: at(n), kind: 'user', snippet: 'Javni opis za Stripe', mark: [[6, 20]],
+    })),
+  };
+  assert.deepEqual(searchRecords('s', records, terms), expected);
+  assert.deepEqual(searchRecords('s', records, terms), expected, 'same result from cache');
+  assert.deepEqual(searchRecords('s', records, parseQuery('"opis   za Stripe"')!), expected);
+  const extended = [...records, ...recs([{ t: 'user', at: at(3), text: 'opis za Stripe' }])];
+  assert.equal(searchRecords('s', extended, terms, 1)?.hits, 3);
+  assert.equal(searchRecords('s', extended, terms, 1)?.top[0]?.at, at(3));
 });
 
 test('newest first, at most three snippets, every hit counted', () => {
@@ -103,6 +136,46 @@ test('the rail shows a conversation hit only under its own rules, and draws the 
   assert.doesNotMatch(draw, /innerHTML/);
 });
 
+test('the rail discards late answers after the conversation scope changes', async () => {
+  const src = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  const lift = (signature: string) => {
+    const from = src.indexOf(`  ${signature}(`);
+    assert.notEqual(from, -1, signature);
+    return src.slice(from, src.indexOf('\n  }', from) + 4);
+  };
+  type Search = { hits: Map<string, unknown> };
+  const state = { filterWord: 'Flamingu', filterRepo: '', filterExclude: true, selectedFolder: null as string | null, textSearch: null as Search | null };
+  type Answer = { sessions: { id: string; top: unknown[] }[] };
+  const calls: { url: string; respond: (res: Answer) => void }[] = [];
+  const host = { api: (url: string) => new Promise<Answer>((respond) => calls.push({ url, respond })) };
+  const make = new Function('state', 'host', `
+    const githubRefOf = () => null, setTimeout = () => 1, clearTimeout = () => {}, renderSessions = () => {};
+    ${lift('function repoKey')}; ${lift('function scheduleTextSearch')}; ${lift('async function openTextSearch')};
+    return { scheduleTextSearch, openTextSearch };
+  `) as (s: typeof state, h: typeof host) => {
+    scheduleTextSearch(now: boolean): void;
+    openTextSearch(request: Search): Promise<void>;
+  };
+  const { scheduleTextSearch, openTextSearch } = make(state, host);
+  scheduleTextSearch(false);
+  const old = openTextSearch(state.textSearch!);
+  state.filterRepo = '/Repos/Senka/';
+  scheduleTextSearch(false);
+  const excluded = openTextSearch(state.textSearch!);
+  assert.equal(calls[1]?.url, '/api/sessions/search?q=flamingu&repo=%2Frepos%2Fsenka&exclude=1');
+
+  state.selectedFolder = 'personal';
+  scheduleTextSearch(false);
+  const latest = openTextSearch(state.textSearch!);
+  assert.equal(calls[2]?.url, '/api/sessions/search?q=flamingu&repo=%2Frepos%2Fsenka');
+  calls[2]!.respond({ sessions: [{ id: 'current', top: [] }] });
+  await latest;
+  calls[1]!.respond({ sessions: [{ id: 'excluded', top: [] }] });
+  calls[0]!.respond({ sessions: [{ id: 'all', top: [] }] });
+  await Promise.all([old, excluded]);
+  assert.deepEqual([...state.textSearch!.hits.keys()], ['current']);
+});
+
 test('the route searches the rail\'s rows: a removed session is in neither', async () => {
   const { Daemon } = await import('./daemon.ts');
   const root = await mkdtemp(join(tmpdir(), 'senka-search-'));
@@ -110,17 +183,38 @@ test('the route searches the rail\'s rows: a removed session is in neither', asy
   const { port, close } = await daemon.start();
   try {
     const store = new Store(root);
+    const outside = join(root, 'outside');
+    await mkdir(outside);
     const kept = await store.create('Prvi', root, []);
-    const gone = await store.create('Drugi', root, []);
-    await store.append(kept, { t: 'user', at: new Date().toISOString(), text: 'razgovor o flamingu' });
-    await store.append(gone, { t: 'user', at: new Date().toISOString(), text: 'i ovde o flamingu' });
+    const gone = await store.create('Uklonjen', root, []);
+    await store.append(kept, { t: 'user', at: at(1), text: 'razgovor o flamingu' });
+    await store.append(gone, { t: 'user', at: at(2), text: 'i ovde o flamingu' });
     (Reflect.get(daemon, 'removedSessions') as Set<string>).add(gone);
-    const search = (q: string) => fetch(`http://127.0.0.1:${port}/api/sessions/search?q=${encodeURIComponent(q)}`);
+    for (let i = 0; i < 201; i++) {
+      const other = await store.create(`Drugi ${i}`, outside, []);
+      await store.append(other, { t: 'user', at: new Date(Date.parse(at(3)) + i).toISOString(), text: 'noviji razgovor o flamingu' });
+    }
+    const search = (q: string, scope: Record<string, string> = {}) =>
+      fetch(`http://127.0.0.1:${port}/api/sessions/search?${new URLSearchParams({ q, ...scope })}`);
+    type Results = { sessions: { id: string; top: { snippet: string }[] }[]; scanned: number; truncated: boolean };
     const r = await search('flamingu');
     assert.equal(r.status, 200);
-    const body = await r.json() as { sessions: { id: string; top: { snippet: string }[] }[] };
-    assert.deepEqual(body.sessions.map((s) => s.id), [kept]);
-    assert.match(body.sessions[0]!.top[0]!.snippet, /flamingu/);
+    const body = await r.json() as Results;
+    assert.equal(body.scanned, 202);
+    assert.equal(body.sessions.length, 200);
+    assert.equal(body.truncated, true);
+    assert.ok(!body.sessions.some((s) => s.id === kept));
+
+    const repo = ` ${root.toUpperCase().replaceAll('/', '\\')}\\ `;
+    const scoped = await (await search('flamingu', { repo })).json() as Results;
+    assert.deepEqual(scoped.sessions.map((s) => s.id), [kept]);
+    assert.equal(scoped.scanned, 1);
+    assert.equal(scoped.truncated, false);
+    assert.match(scoped.sessions[0]!.top[0]!.snippet, /flamingu/);
+    const excluded = await (await search('flamingu', { repo, exclude: '1' })).json() as Results;
+    assert.equal(excluded.scanned, 201);
+    assert.equal(excluded.truncated, true);
+    assert.deepEqual(excluded.sessions, body.sessions);
     const status = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json() as { sessions: { id: string }[] };
     const listed = new Set(status.sessions.map((s) => s.id));
     assert.ok(body.sessions.every((s) => listed.has(s.id)), 'search returns a subset of the rail');

@@ -14,13 +14,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { Daemon } from './daemon.ts';
 import { Store } from './state.ts';
+import { createHash } from 'node:crypto';
+import { MergeJobStore, type MergeJob } from './merge-jobs.ts';
+import { SETUP_WAITING } from './installer-proof.ts';
 
 type G = (...args: string[]) => ReturnType<typeof spawnSync>;
 const git = (cwd: string): G => (...args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -67,6 +70,83 @@ async function shipLines(stateRoot: string, sid: string, want: number): Promise<
   }
   return found;
 }
+
+test('installer confirmation resumes from the persisted public commit after a restart', async () => {
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-setup-state-'));
+  const sid = await new Store(stateRoot).create('ship', stateRoot, []);
+  const jobs = new MergeJobStore(join(stateRoot, 'merges'));
+  const at = new Date().toISOString();
+  const commit = 'c'.repeat(40);
+  const job: MergeJob = {
+    id: 'ship-test', repo: 'setup-test', root: stateRoot, where: stateRoot,
+    sessionId: sid, title: 'Ship setup', branch: 'ship/test', tip: 'a'.repeat(40), target: 'main',
+    state: 'merged', words: 'merged into main', at, updatedAt: at, attempt: 0,
+    live: `public copy published; ${SETUP_WAITING}`,
+    setup: { base: 'https://github.com/example/setup-demo/releases/download/setup/', commit, until: Date.now() + 60_000, state: 'pending' },
+  };
+  await jobs.save(job);
+  const reopened = new Daemon({ port: 0, stateRoot, providers: [], system: 'test' });
+  const queue = reopened['merges'];
+  assert.equal((await queue.recover()).resumed, 0, 'the merge itself stays finished');
+  assert.equal(queue.get(job.id)?.setup?.commit, commit);
+  assert.equal(await queue.finishSetup(job.id, 'd'.repeat(40), true, 'unrelated manifest'), undefined);
+  const contents = 'installer content';
+  const file = { size: Buffer.byteLength(contents), sha256: createHash('sha256').update(contents).digest('hex') };
+  let publicCommit = 'd'.repeat(40);
+  const get: typeof fetch = async (input) => String(input).endsWith('Senka-Setup.json')
+    ? Response.json({ commit: publicCommit, assets: { 'Senka-Setup.dmg': file, 'Senka-Setup.exe': file } })
+    : new Response(contents);
+
+  await reopened['checkPendingInstallers'](get);
+  assert.equal(queue.get(job.id)?.setup?.state, 'pending');
+  assert.ok(!(await new Store(stateRoot).load(sid))?.records.some(r => r.t === 'outcome'));
+  publicCommit = commit;
+  await reopened['checkPendingInstallers'](get);
+  assert.equal(queue.get(job.id)?.setup?.state, 'confirmed');
+  assert.match(queue.get(job.id)?.live ?? '', /both installers verified/);
+  assert.doesNotMatch(queue.get(job.id)?.live ?? '', new RegExp(SETUP_WAITING));
+  const said = await shipLines(stateRoot, sid, 1);
+  assert.equal(said.length, 1);
+  assert.match(said[0]!, /both public installers verified/);
+  assert.equal((await jobs.all()).jobs[0]?.setup?.state, 'confirmed');
+
+  await reopened['checkPendingInstallers'](get);
+  assert.equal((await shipLines(stateRoot, sid, 1)).length, 1);
+});
+
+test('a partial ship schedules a backmerge and records a rejected submission', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-partial-backmerge-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const g = git(root);
+  assert.equal(g('init', '-q', '-b', 'main').status, 0);
+  assert.equal(g('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '--allow-empty', '-qm', 'fixture').status, 0);
+  assert.equal(g('branch', 'development').status, 0);
+
+  const daemon = new Daemon({ port: 0, stateRoot: join(root, 'state'), providers: [], system: 'test' });
+  daemon['pushShipped'] = async () => 'pushed fixture';
+  daemon['followLive'] = async () => null;
+  const at = new Date().toISOString();
+  const job: MergeJob = {
+    id: 'partial-ship', repo: root, root, where: root, sessionId: 'test', title: 'Partial ship',
+    branch: 'ship/feat-x-abcdef12', tip: out(g('rev-parse', 'HEAD')), target: 'main',
+    state: 'merged', words: 'merged into main', at, updatedAt: at, attempt: 0,
+  };
+  const submissions: [string, string][] = [];
+  let fail = false;
+  daemon['queueBackmerge'] = async (shipped, integration) => {
+    submissions.push([shipped.id, integration]);
+    if (fail) throw new Error('queue unavailable');
+    return { ...shipped, id: 'backmerge-job' };
+  };
+
+  const { after } = daemon['mergeDeps']();
+  assert.match(String(await after(job)), /backmerge queued as backmerge-job/);
+  fail = true;
+  assert.match(String(await after(job)), /backmerge NOT queued: Error: queue unavailable/);
+  assert.doesNotMatch(String(await after({ ...job, branch: 'ship/development-abcdef12' })), /backmerge/);
+  assert.deepEqual(submissions, [[job.id, 'development'], [job.id, 'development']]);
+});
 
 test('ship it with no jobq: ticked work merges into main, and main and development are pushed', async () => {
   const root = await mkdtemp(join(tmpdir(), 'senka-ship-'));

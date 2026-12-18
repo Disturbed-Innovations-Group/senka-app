@@ -249,10 +249,14 @@ const PUBLISHER = { GIT_AUTHOR_NAME: 'Senka', GIT_AUTHOR_EMAIL: 'senka@noreply.i
  * refuses the push. Null when `tip` already holds exactly this copy.
  */
 /** What ship it says of a `--push` run (daemon.ts publishPublicCopy): only exit 0 is published. */
-export function pushVerdict(code: number, out: string): { ok: boolean; said: string } {
+export function pushVerdict(code: number, out: string): { ok: true; said: string; commit: string | null } | { ok: false; said: string } {
   const lines = out.split(/\r?\n/);
+  if (code === 0) {
+    const commit = /^PUBLIC_COMMIT ([0-9a-f]{40})\r?$/m.exec(out)?.[1] ?? null;
+    return { ok: true, said: `public copy ${lines.find((l) => l.startsWith('published')) ?? 'published'}`, commit };
+  }
   const verdict = lines.filter((l) => /^(published|NOT PUBLISHED|VERDICT)/.test(l)).join(' | ') || lines.slice(-3).join(' | ');
-  return code === 0 ? { ok: true, said: `public copy ${lines.find((l) => l.startsWith('published')) ?? 'published'}` } : { ok: false, said: `the public copy was NOT published (exit ${code}): ${verdict.slice(0, 600)}` };
+  return { ok: false, said: `the public copy was NOT published (exit ${code}): ${verdict.slice(0, 600)}` };
 }
 
 export function publish(repo: string, tree: string, url: string, tip: string | null, message: string): string | null {
@@ -327,6 +331,7 @@ function main(argv: readonly string[]): number {
     return 1;
   }
   const published = publish(repo, made.tree, url, tip, `Senka ${commit}`);
+  console.log(`PUBLIC_COMMIT ${published ?? tip}`);
   console.log(published === null ? `published: nothing new -- ${url} already holds this copy` : `published: ${published.slice(0, 7)} ${tip === null ? 'as the first publication' : `on top of ${tip.slice(0, 7)}`} at ${url}`);
   return 0;
 }

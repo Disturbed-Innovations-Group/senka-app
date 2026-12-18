@@ -432,8 +432,8 @@ export class MorningBrief {
       this.opts.replyLang(),
     ]);
 
-    const { morningReport, sessionsInAuditWindow, auditWindow } = await import('./self-audit.ts');
-    const auditText = morningReport(sessionsInAuditWindow(sessions, now));
+    const { nightlyReport } = await import('./self-audit.ts');
+    const auditText = nightlyReport(sessions, now);
 
     // Waiting sessions: not done, last outcome is a stop or has open steps/plan.
     const waiting = sessions

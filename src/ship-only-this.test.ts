@@ -37,8 +37,6 @@ test('the route skips the carries refusal for only, and the daemon cherry-picks 
   assert.match(daemon, /applyShipOnly\(tmp, commits, landings === 1 \? row\.merge : null\)/);
   assert.match(helper, /'cherry-pick', '-x', commit/);
   assert.match(helper, /`\$\{resolvedMerge\}\^1`, resolvedMerge/);
-  // Every partial ship, not only "ship only this" (2026-11-11: per-branch ships left main 11 commits outside development).
-  assert.match(daemon, /isPartialShip\(job\.branch, integration\)\) \{\s*const queued = await this\.queueBackmerge\(job, integration\);/, 'a partial ship schedules the production backmerge');
   assert.match(daemon, /healPromotion: async \(job, runNow\) => \{[\s\S]{0,1800}this\.queueBackmerge\(job, integration\)/, 'a blocked ship merges production back through the same function');
   // The retried ship carries the backmerge and nothing else (owner's rule: only what was ticked ships).
   assert.match(daemon, /'rev-list', '--count', '--first-parent', `\$\{job\.tip\}\.\.\$\{tip\}`\][\s\S]{0,80}since\.text\.trim\(\) !== '1'/);

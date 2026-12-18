@@ -30,6 +30,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { limitWork, mergeWaitFile, waitedMs } from './proof-wait.ts';
+import { SETUP_WAITING, type SetupReceipt } from './installer-proof.ts';
 
 export type JobState =
   | 'queued'
@@ -78,6 +79,8 @@ export interface MergeJob {
   readonly landedAs?: string;
   /** What happened to the live daemon's folder after the merge. */
   readonly live?: string;
+  /** Public Windows and macOS assets are verified separately from Git delivery. */
+  readonly setup?: SetupReceipt;
   /** After a resolved copy landed: whether the session's branch was brought up to it. */
   readonly adopted?: string;
   /** What a cleanup could not remove -- reported, so a leftover is seen. */
@@ -206,7 +209,7 @@ export interface MergeDeps {
   /** Remove anything a previous daemon left for this job. Returns what it could not. */
   cleanupLeftovers(job: MergeJob): Promise<string | null>;
   /** After a landed merge: move the live folder; its line goes on the job. */
-  after(job: MergeJob): Promise<string | null>;
+  after(job: MergeJob): Promise<string | null | Pick<MergeJob, 'live' | 'setup'>>;
   /**
    * After a resolved copy `landed`: bring the job's branch up to it, so its
    * next merge does not meet the same conflict (merge-resolve.ts adoptLanded).
@@ -447,7 +450,7 @@ export class MergeQueue {
   private readonly deadlineMs: number;
   /** Jobs left queued for a restart (waitForRestart): they hold nothing, so they do not hold the restart. */
   private readonly parked = new Set<string>();
-  /** Serialises dismiss(); see there. */
+  /** Serialises updates to finished jobs. */
   private dismissing: Promise<void> = Promise.resolve();
 
   constructor(store: MergeJobStore, deps: MergeDeps, onChange: (job: MergeJob) => void = () => undefined, deadlineMs = JOB_DEADLINE_MS) {
@@ -519,6 +522,20 @@ export class MergeQueue {
       this.schedule(j.id);
     }
     return { resumed: resume.length, unreadable, leftovers };
+  }
+
+  /** Finish only the receipt for this exact public commit, including after recover(). */
+  finishSetup(id: string, commit: string, ok: boolean, said: string): Promise<MergeJob | undefined> {
+    const run = this.dismissing.then(() => {
+      const job = this.jobs.get(id);
+      if (job?.setup?.state !== 'pending' || job.setup.commit !== commit || !TERMINAL.has(job.state)) return undefined;
+      const live = job.live?.includes(SETUP_WAITING)
+        ? job.live.replace(SETUP_WAITING, () => said)
+        : [job.live, said].filter(Boolean).join('; ');
+      return this.put({ ...job, live, setup: { ...job.setup, state: ok ? 'confirmed' : 'failed' }, updatedAt: this.deps.now().toISOString() });
+    });
+    this.dismissing = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   /**
@@ -840,6 +857,11 @@ export class MergeQueue {
     return this.put({ ...job, ...extra, ...repairs, state, words: words ?? WORDS[state], updatedAt: this.deps.now().toISOString() });
   }
 
+  private async afterLanding(job: MergeJob): Promise<Pick<MergeJob, 'live' | 'setup'>> {
+    const result = await this.deps.after(job).catch((e: unknown) => `live folder NOT moved: ${String(e)}`);
+    return result === null ? {} : typeof result === 'string' ? { live: result } : result;
+  }
+
   private async run(id: string, signal: AbortSignal): Promise<void> {
     let job = this.jobs.get(id);
     if (job === undefined || TERMINAL.has(job.state)) return;
@@ -939,11 +961,7 @@ export class MergeQueue {
         // A promotion a restart cut off after mq landed it comes back here, its push to
         // GitHub still owed (2026-11-24, job 69318bd8: main ahead of origin/main, rail "čeka Ship it").
         // A push of what origin already holds changes nothing.
-        const owed = async (j: MergeJob): Promise<{ live?: string }> => {
-          if (!promoting) return {};
-          const live = await this.deps.after(j).catch((e: unknown) => `live folder NOT moved: ${String(e)}`);
-          return live !== null ? { live } : {};
-        };
+        const owed = (j: MergeJob) => promoting ? this.afterLanding(j) : {};
         if (await this.deps.isAncestor(job, tip)) {
           await end(job, 'already-merged', await owed(job), `already in ${job.target}`);
           return;
@@ -1184,14 +1202,14 @@ export class MergeQueue {
         // says what mq.ps1 believes; git says what is true. A timeout after the
         // merge landed is merged, and a 0 for a merge that is not there is not.
         if (await this.deps.isAncestor(job, job.tip)) {
-          const live = await this.deps.after(job).catch((e: unknown) => `live folder NOT moved: ${String(e)}`);
+          const effects = await this.afterLanding(job);
           const adopt = this.deps.adoptLanded;
           const branch = job.branch;
           // A healed promotion landed integration's newer tip, not a copy of the ship ref: nothing to adopt.
           const adopted = landing === branch || landing === healedTo || adopt === undefined
             ? null
             : await adopt(job, landing).catch((e: unknown) => `${branch} not brought up to the resolution: ${String(e)}`);
-          await end(job, 'merged', { ...(live !== null ? { live } : {}), ...(adopted !== null ? { adopted } : {}) }, `merged into ${job.target}`);
+          await end(job, 'merged', { ...effects, ...(adopted !== null ? { adopted } : {}) }, `merged into ${job.target}`);
         } else if (r.code === 0 || r.code === 21) {
           await end(job, 'failed', { reason: `mq.ps1 answered ${r.code}, but ${job.branch} is not in ${job.target}: ${tail(r.output)}` });
         } else {

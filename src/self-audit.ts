@@ -2,9 +2,13 @@
  * Read-only core for the nightly review. It never starts work: an owner action
  * must separately select a finding before it may become a subtask.
  */
+import { isTurnNote } from './session-state.ts';
+
+type AuditOutcome = { readonly t: 'outcome'; readonly at: string; readonly status: string; readonly report: string; readonly proof?: string; readonly openSteps?: readonly string[] };
 export type AuditRecord =
-  | { readonly t: 'user'; readonly at: string; readonly text: string }
-  | { readonly t: 'outcome'; readonly at: string; readonly status: string; readonly report: string; readonly proof?: string; readonly openSteps?: readonly string[] };
+  | { readonly t: 'user'; readonly at: string; readonly text: string; readonly shown?: string; readonly midTurn?: true }
+  | { readonly t: 'flush' | 'dropped'; readonly at: string; readonly ats: readonly string[] }
+  | AuditOutcome;
 
 export interface AuditSession {
   readonly id: string;
@@ -19,6 +23,7 @@ export interface AuditFinding {
   readonly kind: AuditFindingKind;
   readonly sessionId: string;
   readonly title: string;
+  readonly at: string;
   readonly attempted: string;
   readonly happened: string;
   readonly proposal: string;
@@ -84,7 +89,7 @@ export function sessionsInAuditWindow(sessions: readonly AuditSession[], now: Da
 
 /** The morning view always reads the same completed day, never a fixed UTC offset. */
 export function nightlyReport(sessions: readonly AuditSession[], now: Date, timeZone = SELF_AUDIT_TIME_ZONE): string {
-  return morningReport(sessionsInAuditWindow(sessions, now, timeZone));
+  return morningReport(sessions, auditWindow(now, timeZone));
 }
 
 /** Accepts only keys that still exist in this report, once each. */
@@ -103,34 +108,62 @@ function short(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 280);
 }
 
-function latest<T>(items: readonly T[]): T | undefined {
-  return items.at(-1);
+/** Track requests in log order: an early inbox message can belong to a later flush. */
+function latestCompleted(records: readonly AuditRecord[], before: number | undefined): { outcome: AuditOutcome; request: string } | undefined {
+  const flushed = new Set<string>();
+  const dropped = new Set<string>();
+  const inbox = new Map<string, string[]>();
+  for (const r of records) {
+    if (r.t === 'flush') for (const at of r.ats) flushed.add(at);
+    if (r.t === 'dropped') for (const at of r.ats) dropped.add(at);
+    if (r.t === 'user' && r.midTurn === true) {
+      const messages = inbox.get(r.at) ?? [];
+      messages.push(r.shown ?? r.text);
+      inbox.set(r.at, messages);
+    }
+  }
+  let request: string[] = [];
+  let latest: { outcome: AuditOutcome; request: string } | undefined;
+  for (const r of records) {
+    if (r.t === 'user') {
+      if (r.midTurn !== true) request = [r.shown ?? r.text];
+      else if (request.length > 0 && !flushed.has(r.at) && !dropped.has(r.at)) request.push(r.shown ?? r.text);
+    } else if (r.t === 'flush') {
+      request = r.ats.flatMap((at) => dropped.has(at) ? [] : inbox.get(at) ?? []);
+    } else if (r.t === 'outcome' && !isTurnNote(r.status)) {
+      if (before === undefined || Date.parse(r.at) < before) latest = { outcome: r, request: short(request.join(' ')) };
+      request = [];
+    }
+  }
+  return latest;
 }
 
-/** Finds explicit, still-open problems; checked completions stay out of the report. */
-export function auditSessions(sessions: readonly AuditSession[]): AuditFinding[] {
+/** Finds explicit, still-open problems at the end of the selected day. */
+export function auditSessions(sessions: readonly AuditSession[], window?: AuditWindow): AuditFinding[] {
   const findings: AuditFinding[] = [];
   for (const session of sessions) {
-    const outcomes = session.records.filter((r): r is Extract<AuditRecord, { t: 'outcome' }> => r.t === 'outcome');
-    const outcome = latest(outcomes);
-    if (outcome === undefined) continue;
-    const request = latest(session.records.filter((r): r is Extract<AuditRecord, { t: 'user' }> => r.t === 'user'));
-    const attempted = short(request?.text ?? session.title);
+    const completed = latestCompleted(session.records, window?.to.getTime());
+    if (completed === undefined) continue;
+    const { outcome, request } = completed;
+    if (window !== undefined && Date.parse(outcome.at) < window.from.getTime()) continue;
+    const details = { key: `${session.id}:${outcome.at}`, sessionId: session.id, title: session.title, at: outcome.at, attempted: request || short(session.title) };
 
     if (outcome.status === 'failed' || outcome.status === 'blocked') {
-      findings.push({ key: `${session.id}:${outcome.at}`, kind: 'failed', sessionId: session.id, title: session.title, attempted, happened: short(outcome.report), proposal: 'Razdvojiti uzrok neuspeha i ponoviti samo bezbedan korak sa jasnom proverom.', success: 'Ponovljena provera prolazi ili jasno javlja prepreku.' });
-    } else if (outcome.status === 'done' && outcome.proof === undefined) {
-      findings.push({ key: `${session.id}:${outcome.at}`, kind: 'unconfirmed', sessionId: session.id, title: session.title, attempted, happened: 'Rad je prijavljen kao završen, ali dokaz provere nije zabeležen.', proposal: 'Dodati proveru rezultata pre prijave završetka.', success: 'Ishod sadrži jasan dokaz da je rezultat provereno dostupan.' });
+      findings.push({ ...details, kind: 'failed', happened: short(outcome.report), proposal: 'Razdvojiti uzrok neuspeha i ponoviti samo bezbedan korak sa jasnom proverom.', success: 'Ponovljena provera prolazi ili jasno javlja prepreku.' });
     } else if (outcome.status === 'question' || outcome.status === 'review' || (outcome.openSteps?.length ?? 0) > 0) {
-      findings.push({ key: `${session.id}:${outcome.at}`, kind: 'waiting', sessionId: session.id, title: session.title, attempted, happened: short(outcome.report), proposal: 'Jasno označiti odluku ili sledeći korak koji nedostaje, bez pokretanja rada unapred.', success: 'Sesija ima zabeleženu odluku ili provereno zatvoren sledeći korak.' });
+      findings.push({ ...details, kind: 'waiting', happened: short(outcome.report), proposal: 'Jasno označiti odluku ili sledeći korak koji nedostaje, bez pokretanja rada unapred.', success: 'Sesija ima zabeleženu odluku ili provereno zatvoren sledeći korak.' });
+    } else if (outcome.status === 'done' && outcome.proof === undefined) {
+      findings.push({ ...details, kind: 'unconfirmed', happened: 'Rad je prijavljen kao završen, ali dokaz provere nije zabeležen.', proposal: 'Dodati proveru rezultata pre prijave završetka.', success: 'Ishod sadrži jasan dokaz da je rezultat provereno dostupan.' });
     }
   }
   return findings;
 }
 
 /** Short owner-facing text, capped at five actionable proposals. */
-export function morningReport(sessions: readonly AuditSession[]): string {
-  const findings = auditSessions(sessions);
+export function morningReport(sessions: readonly AuditSession[], window?: AuditWindow): string {
+  const findings = auditSessions(sessions, window);
+  const priority: Record<AuditFindingKind, number> = { failed: 0, waiting: 1, unconfirmed: 2 };
+  findings.sort((a, b) => priority[a.kind] - priority[b.kind] || Date.parse(b.at) - Date.parse(a.at) || a.key.localeCompare(b.key));
   if (findings.length === 0) return 'Pregled je završen: nema potvrđenih zastoja niti neproverenih završetaka.';
   return findings.slice(0, 5).map((f, i) => `${i + 1}. Pokušano je: ${f.attempted}. Desilo se: ${f.happened}. Predlažem: ${f.proposal} Uspeh: ${f.success}`).join('\n');
 }

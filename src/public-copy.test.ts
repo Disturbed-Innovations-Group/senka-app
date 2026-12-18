@@ -219,7 +219,9 @@ describe('the ship it step against a local bare repository (never the real senka
     const exported = exportTree(repo, 'HEAD', join(base, 'check'), PUBLIC_EXCLUDE).tree;
     assert.equal(gitIn(pub, 'rev-parse', 'main^{tree}'), exported);
     assert.notEqual(spawnSync('git', ['-C', pub, 'cat-file', '-e', 'main:config/public-copy.json']).status, 0, 'the publishing address never goes public');
-    assert.equal(pushVerdict(r.status ?? -1, r.stdout).ok, true);
+    const verdict = pushVerdict(r.status ?? -1, r.stdout);
+    assert.ok(verdict.ok);
+    assert.equal(verdict.commit, gitIn(pub, 'rev-parse', 'main'));
   });
 
   it('(b) publishing the same state again makes no new commit and forces nothing', () => {
@@ -229,6 +231,9 @@ describe('the ship it step against a local bare repository (never the real senka
     const tip = gitIn(pub, 'rev-parse', 'main');
     const again = run(repo, pub);
     assert.equal(again.status, 0, again.stdout + again.stderr);
+    const verdict = pushVerdict(again.status ?? -1, again.stdout);
+    assert.ok(verdict.ok);
+    assert.equal(verdict.commit, tip, 'the existing public snapshot is still identifiable');
     assert.equal(gitIn(pub, 'rev-parse', 'main'), tip, 'no new commit');
     assert.equal(gitIn(pub, 'rev-list', '--count', 'main'), '1');
     assert.doesNotMatch(again.stdout + again.stderr, /forced update|\+\S+\.\.\.\S+/, 'no force push');

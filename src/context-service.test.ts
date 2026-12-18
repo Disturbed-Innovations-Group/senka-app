@@ -242,6 +242,55 @@ test('context service: project rules and live Playbook are read again on the nex
   } finally { await service.close(); await f.cleanup(); }
 });
 
+test('a late Playbook extra leaves the fresh brief and the other source in place', async () => {
+  const f = await fixture();
+  const books = join(f.input.options.stateRoot, 'playbooks.json');
+  const engine = new ContextEngine(f.input.options);
+  const snap = f.input.snap;
+  const pins = (input: ContextInput['snap'], loadFiles?: () => Promise<{ path: string; text: string }[]>) =>
+    engine['playbookPinsInTime'](input, f.repo, 100, loadFiles);
+  try {
+    assert.equal((await pins(snap))?.brief, 'LIVE BRIEF');
+    await writeFile(books, JSON.stringify([
+      { id: 'book', name: 'Example', parent: null, brief: 'FRESH', knowledgeFiles: ['context.md'] },
+      { id: 'other', name: 'Other', parent: null, brief: 'OTHER BRIEF' },
+    ]));
+    await writeFile(join(f.repo, 'context.md'), 'FILE CONTENT');
+    engine['knownRepos'] = async () => { await pause(260); return ['repo late']; };
+    const [lateRepo, other] = await Promise.all([
+      pins(snap),
+      pins({ ...snap, id: 'other-session', playbookId: 'other' }),
+    ]);
+    assert.equal(lateRepo?.brief, 'FRESH');
+    assert.match(lateRepo?.note ?? '', /repositories.*could not be read in time/);
+    assert.deepEqual(lateRepo?.knowledge, [{ path: 'context.md', text: 'FILE CONTENT' }]);
+    assert.equal(other?.brief, 'OTHER BRIEF');
+    assert.equal(other?.knowledge, undefined);
+
+    engine['knownRepos'] = async () => [join(f.root, 'other')];
+    const lateFile = await pins(snap, async () => { await pause(260); return [{ path: 'context.md', text: 'LATE' }]; });
+    assert.equal(lateFile?.brief, 'FRESH');
+    assert.match(lateFile?.note ?? '', /knowledge files.*could not be read in time/);
+    assert.deepEqual(lateFile?.repos, [join(f.root, 'other')]);
+    assert.equal(lateFile?.knowledge, undefined);
+
+    await writeFile(books, 'bad json');
+    const unread = await pins(snap);
+    assert.equal(unread?.brief, 'SAVED BRIEF');
+    assert.match(unread?.note ?? '', /could not be read/);
+    await writeFile(books, '[]');
+    const deleted = await pins(snap);
+    assert.equal(deleted?.brief, 'SAVED BRIEF');
+    assert.equal(deleted?.note, undefined);
+    assert.equal(await pins({ id: snap.id, workDir: snap.workDir }), undefined);
+
+    engine['playbooks'].load = async () => { await pause(260); };
+    const lateDefinition = await pins(snap);
+    assert.equal(lateDefinition?.brief, 'SAVED BRIEF');
+    assert.match(lateDefinition?.note ?? '', /Playbook was not re-read in time/);
+  } finally { await f.cleanup(); }
+});
+
 test('context service: a late turn keeps THIS session\'s earlier rules, said so on the panel', async () => {
   const f = await fixture();
   const service = new ContextService({ testLoaderStallMs: 300 });
