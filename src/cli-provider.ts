@@ -1253,7 +1253,7 @@ export function claudeArgs(model: string, effort: Effort | undefined, systemFile
 export const CLI_LIVE_TOOL_NOTE =
   'TOOLS: your tools are Senka\'s, offered natively by the MCP server "senka" (named mcp__senka__<tool>). Call them directly, like any tool: ' +
   'each one RUNS and returns its real result to you immediately. Work step by step -- read what you need, then act on it; do not re-read what you already have. Calls that do not depend on each other go out together in one step. ' +
-  'When the task is finished, call Senka\'s `done` tool if it is offered, and put your WHOLE answer to the person in its `report` (the five points) and the proof in its `evidence` -- ' +
+  'When the task is finished, call Senka\'s `done` tool if it is offered, and put your WHOLE answer to the person in its `report` (the six points) and the proof in its `evidence` -- ' +
   'a report, analysis or plan they asked for goes there in full, never a summary of it: Senka ends this process once `done` is accepted, ' +
   'so nothing you write after that call is kept or shown. Without `done`, end with StructuredOutput: `text` is what you say to the person, ' +
   'and `tool_calls` stays empty (tools go through direct calls, not that field).';

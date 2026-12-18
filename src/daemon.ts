@@ -18844,7 +18844,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
       // model was only ~26 % of a turn's time -- most of the rest was waiting.
       'Do several things in ONE step: calls that do not depend on each other go out together (read_many for several files, several greps, several read-only delegates for research that needs many reads). One call per step only when the next call needs this one\'s answer.',
       'The done gate proves your work for you, with the tests your change can reach; the merge queue runs the whole suite. Do not run the whole test suite yourself first -- run the tests you touched. When you must commit before done, prove with SENKA_PROOF_SCOPE=affected in front of the proof command.',
-      'When the task is complete, call done: its report is the answer in five points, and how it was proven goes in its evidence.',
+      'When the task is complete, call done: its report is the answer in six points, and how it was proven goes in its evidence.',
     ].join('\n'),
   });
 

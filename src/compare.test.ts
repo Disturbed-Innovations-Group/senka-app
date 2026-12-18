@@ -79,7 +79,7 @@ test('the supervisor sums every view up, keeps the divergence, and labels its co
   assert.match(system, /TOOLS AND FAILURES/);
   assert.match(system, /Label it as yours/);
   assert.match(system, /Never invent a position/);
-  assert.doesNotMatch(system, /five points/, 'the short answer shape is not imposed on the report');
+  assert.doesNotMatch(system, /six points/, 'the short answer shape is not imposed on the report');
 });
 
 test('a missing answer is NAMED, and counted', async () => {

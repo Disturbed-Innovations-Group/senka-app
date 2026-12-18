@@ -9,9 +9,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { answerShapeInstruction, doneEvidence, withIdentity } from './agent-loop.ts';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { answerShapeInstruction, doneEvidence, runAgentLoop, withIdentity } from './agent-loop.ts';
 import { replyLanguageInstruction } from './reply-lang.ts';
-import { ANSWER_POINTS, deriveTurnSummary, pointsSummary } from './turn-summary.ts';
+import { ANSWER_POINTS, deriveTurnSummary, missesTodoPoint, pointsSummary } from './turn-summary.ts';
 import { planDocHtml, sessionDocFingerprint, sessionDocParts } from './plan-doc.ts';
 import { TOOLS } from './tools.ts';
 import type { Record_ } from './state.ts';
@@ -184,3 +187,46 @@ test('the answer instruction shows images and videos as media cards, never only 
   assert.match(instruction, /never hand them over only as a link/);
   assert.match(instruction, /Do not repeat a web address in the chat/);
 });
+
+// ------------------------------------------------- point 6 (owner, 2026-12-18)
+
+const WITH_TODO = CHANGE.replace(P.evidence, `6. **${P.todo}** Cena klipa zna da izostane, na listi je pod brojem 572.
+
+${P.evidence}`);
+
+test('point 6 is asked for, and stays out of the summary', () => {
+  const sr = answerShapeInstruction('sr');
+  assert.ok(sr.includes(`Point 6 is always "**${P.todo}**"`));
+  assert.ok(missesTodoPoint(CHANGE) && missesTodoPoint(QUESTION));
+  assert.equal(missesTodoPoint(WITH_TODO), false);
+  assert.equal(missesTodoPoint('Zdravo, tu sam.'), false, 'a greeting owes no point 6');
+  assert.equal(pointsSummary(WITH_TODO), pointsSummary(CHANGE));
+});
+
+for (const ending of ['done', 'prose'] as const) {
+  test(`an answer without point 6 is sent back once, then taken (${ending})`, async () => {
+    const run = async (answers: string[], todo: boolean) => {
+      let n = 0;
+      const out = await runAgentLoop({
+        system: 's',
+        task: 'q',
+        replyLang: 'sr',
+        ctx: { workDir: await mkdtemp(join(tmpdir(), 'senka-todo-point-')), scope: [] },
+        provider: {
+          id: 'gpt',
+          capabilities: [],
+          async send() {
+            const text = answers[Math.min(n++, answers.length - 1)]!;
+            return ending === 'prose' ? { text, toolCalls: [], stop: 'end' as const } : { text: '', toolCalls: [{ id: `c${n}`, name: 'done', input: { report: text } }], stop: 'tools' as const };
+          },
+        },
+        ...(todo ? { todo: async () => ({ ok: true as const, text: '' }) } : {}),
+      });
+      return { n, report: out.report, status: out.status };
+    };
+    assert.deepEqual(await run([CHANGE, WITH_TODO], true), { n: 2, report: WITH_TODO, status: 'done' });
+    assert.equal((await run([CHANGE], true)).n, 2, 'never spun');
+    assert.equal((await run([WITH_TODO], true)).n, 1);
+    assert.equal((await run([CHANGE], false)).n, 1, 'no list to write to, nothing to send back');
+  });
+}

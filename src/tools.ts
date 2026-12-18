@@ -437,7 +437,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'done',
     description:
-      'Call when the task is complete. `report` is the WHOLE answer the person reads in the chat, in the five-point shape your instructions give -- ' +
+      'Call when the task is complete. `report` is the WHOLE answer the person reads in the chat, in the six-point shape your instructions give -- ' +
       'when they asked for a report, an analysis or a plan, the full text of it goes here, not a summary of it. ' +
       '`evidence` is everything that proves it -- ids, files and line numbers, commands and their output, hashes, query results: ' +
       'it is shown ONLY on the session page, never in the chat. ' +

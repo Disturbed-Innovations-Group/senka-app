@@ -39,7 +39,7 @@ test('the instruction: a plan request is answered with the plan, in done\'s plan
   const sr = answerShapeInstruction('sr');
   const part = sr.slice(sr.indexOf('When the person asked for a PLAN'));
   assert.ok(part.length > 0 && sr.includes('When the person asked for a PLAN'), 'a branch of its own for a plan');
-  assert.match(part, /the answer IS the plan, not the five points/);
+  assert.match(part, /the answer IS the plan, not the six points/);
   assert.match(part, /`done`'s `plan` argument/);
   assert.match(part, /Plan page/);
   assert.match(part, /no "Šta se desilo:" \/ "Koji je problem:" points, no diagnosis/);

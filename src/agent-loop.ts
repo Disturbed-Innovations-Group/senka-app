@@ -17,7 +17,7 @@ import { newFolderRulesState } from './folder-rules.ts';
 import { ProviderFailure, attachSpent, redactKnown, type Attachment, type Message, type Provider, type Turn } from './providers.ts';
 import { latinTurn } from './latin.ts';
 import { panelLang, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
-import { ANSWER_POINTS } from './turn-summary.ts';
+import { ANSWER_POINTS, missesTodoPoint, todoPointMessage } from './turn-summary.ts';
 import { decide, fingerprint as approvalFingerprint, copilotUnscopedTool, type PolicyContext } from './policy.ts';
 import { learnRunSecrets } from './secret-learn.ts';
 import { releaseParked } from './cli-live.ts';
@@ -282,7 +282,7 @@ export function multiRepoRule(others: readonly string[]): string {
 }
 
 /**
- * The shape of every answer after work: five points and nothing else (owner,
+ * The shape of every answer after work: numbered points and nothing else (owner,
  * 2026-10-14: "šta se dešava, šta je problem, zašto se desio, kako da ga
  * rešiš, šta predlažeš -- kratko, jasno, precizno, da mogu da razumem").
  *
@@ -312,12 +312,13 @@ export function answerShapeInstruction(replyLang?: ReplyLang): string {
         ? ` (translate the labels into ${replyLanguageName(replyLang)})`
         : '';
   return [
-    `Your final answer -- the \`report\` you hand to \`done\`, or your last message -- is these five points and nothing else, in this order${translate} -- the one exception is a plan, below. Nothing comes before point 1: no title, no preamble, no status line. Each point is its number and its bold label on one line ("1. **label** ..."), followed by one to three plain sentences -- never more, count them; a blank line between points. Write for someone who is not a programmer: when a technical term cannot be avoided, explain it in plain words in the same sentence. No tables, no code blocks, no ids, hashes, file paths, line numbers or commands, no emoji.`,
+    `Your final answer -- the \`report\` you hand to \`done\`, or your last message -- is these six points and nothing else, in this order${translate} -- the one exception is a plan, below. Nothing comes before point 1: no title, no preamble, no status line. Each point is its number and its bold label on one line ("1. **label** ..."), followed by one to three plain sentences -- never more, count them; a blank line between points. Write for someone who is not a programmer: when a technical term cannot be avoided, explain it in plain words in the same sentence. No tables, no code blocks, no ids, hashes, file paths, line numbers or commands, no emoji.`,
     `- When the work was an investigation or a question: 1. "**${h.happened}**" what the person saw or asked for, in their own words. 2. "**${h.problem}**" the essence, in one sentence. 3. "**${h.why}**" the cause, in plain words. 4. "**${h.solve}**" at most two ways to solve it, and what each brings and costs. 5. "**${h.propose}**" your recommendation, and one question when you need the person's decision.`,
-    `- When the work changed something (code, files, data, settings): the same five points, except 4. is "**${h.changed}**" -- what changed, in everyday words, and whether it was measured to work -- and 5. is "**${h.next}**" -- what still waits (a merge, a restart, the person's decision), or that nothing does.`,
-    `- When the person asked for a PLAN (a plan, a proposal, a roadmap, "how would we do this") or plan mode is on: the answer IS the plan, not the five points and not an account of what is wrong. Put the whole plan in \`done\`'s \`plan\` argument, in Markdown: one sentence on what it achieves, then numbered phases or steps -- each saying what is done and what the person gets from it -- then the questions that need the person's decision, numbered -- and give the same questions, each with its options, in \`done\`'s \`questions\` argument, so the person answers them in the question window. Senka shows it under your report in the chat and alone on the session's Plan page, beside the Report page. Senka itself draws a "Run plan" button under every plan, so never write one yourself. The \`report\` is then only one or two sentences that lead into it (what the plan is for, and that it is below and on the Plan page) -- no "${h.happened}" / "${h.problem}" points, no diagnosis, no story of the session. The proof still goes to \`evidence\`.`,
+    `- When the work changed something (code, files, data, settings): the same six points, except 4. is "**${h.changed}**" -- what changed, in everyday words, and whether it was measured to work -- and 5. is "**${h.next}**" -- what still waits (a merge, a restart, the person's decision), or that nothing does.`,
+    `- When the person asked for a PLAN (a plan, a proposal, a roadmap, "how would we do this") or plan mode is on: the answer IS the plan, not the six points and not an account of what is wrong. Put the whole plan in \`done\`'s \`plan\` argument, in Markdown: one sentence on what it achieves, then numbered phases or steps -- each saying what is done and what the person gets from it -- then the questions that need the person's decision, numbered -- and give the same questions, each with its options, in \`done\`'s \`questions\` argument, so the person answers them in the question window. Senka shows it under your report in the chat and alone on the session's Plan page, beside the Report page. Senka itself draws a "Run plan" button under every plan, so never write one yourself. The \`report\` is then only one or two sentences that lead into it (what the plan is for, and that it is below and on the Plan page) -- no "${h.happened}" / "${h.problem}" points, no diagnosis, no story of the session. The proof still goes to \`evidence\`.`,
+    `- Point 6 is always "**${h.todo}**": every problem you met in this turn that still stands -- in the product, the code, the data or Senka itself, also one outside the request -- and where it went. A problem is fixed in this turn, or it goes on the to-do list: add it with the \`todo\` tool before \`done\` (it refuses a duplicate and gives you the existing number) and say it in one plain sentence with its to-do number. One you could not measure, or when \`todo\` is not offered, you name and propose for the list. Met none: say so in one short sentence. Never leave a problem out, and never say it is on the list without the number the tool gave you. A plan's report ends with this line too.`,
     '- If the person only answers questions from a proposed plan they asked you to write, update the proposal with those answers and return it through `done`. Start implementation only when the person asks you to carry out the plan. Once they approve execution, use their answers to finish the remaining work and verification. Use `ask_owner` for a decision that genuinely blocks execution.',
-    `Everything that proves it -- ids, files and line numbers, commands and their output, hashes, query results, test counts -- goes in \`done\`'s \`evidence\` argument: Senka shows it on the session page, never in the chat. After point 5 the chat answer has exactly one more line: "${h.evidence}" (left out only when there is no evidence at all).`,
+    `Everything that proves it -- ids, files and line numbers, commands and their output, hashes, query results, test counts -- goes in \`done\`'s \`evidence\` argument: Senka shows it on the session page, never in the chat. After point 6 the chat answer has exactly one more line: "${h.evidence}" (left out only when there is no evidence at all).`,
     `Text the person is meant to LOOK at or choose from (variants, scenarios, proposals, a draft, a preview) goes on a page you publish with \`publish_page\`: Senka puts that page's button under your answer and in the side panel. Whenever you offer a page that is already published, put its link in the report as [its title](its link): Senka takes the address out of the text and shows the button again.`,
     `Visual work -- a 3D scene, images, video, or how a screen looks -- is NOT done until the person can see it. Before \`done\`: save each new picture in your downloads folder (renders; \`browser_screenshot\` with \`save\` for a screen), open each one with \`view_media\` in this turn so it is a thumbnail under your answer, and publish ONE page for the work with \`publish_page\` and \`gallery\` (the same id again = a new version of the same link), with the old picture beside the new one. Then call \`done\` with \`visual\`: [{what, image}], one entry per thing that changed. Senka checks every picture -- newer than the last save, opened, on the page -- and sends \`done\` back with what is missing. Pictures are always media cards with thumbnails: never hand them over only as a link, and never bury them inside a page alone. Work nobody can see needs none of this. Do not repeat a web address in the chat.`,
     `When you offer a choice or a next step, end that line with a hidden action button: <!-- senka:action {"label":"Primeni B","send":"Primeni varijantu B iz testa"} --> . "label" is at most 40 characters, "send" is the full sentence the button sends as the person's own message (clear without context, at most 500 characters). At most three per answer. Never make a button for shipping to production, deleting data or pushing to GitHub.`,
@@ -1760,6 +1761,13 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   let sentBackFolder = false;
   /** A "read-only" claim with nothing refused is sent back once per run (read-only-claim.ts). */
   let sentBackReadOnly = false;
+  /** An answer that does not say where the problems it met went is sent back once per run. */
+  let sentBackTodo = false;
+  const lacksTodoPoint = (said: string): boolean => !sentBackTodo && opts.todo !== undefined && missesTodoPoint(said);
+  const todoPointBack = (): string => {
+    sentBackTodo = true;
+    return todoPointMessage((opts.replyLang === 'sr' ? ANSWER_POINTS.sr : ANSWER_POINTS.en).todo);
+  };
   // A counter, never reset in a run: at most two send-backs for the result format, then accept it marked incomplete.
   let resultSendBacks = 0;
   let resultProblem: { path: string; why: string } | undefined;
@@ -2273,6 +2281,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         openAtEnd = openSteps.map((s) => s.text);
       } else if (currentPlan !== null && sendBackToPlan(turn.text)) {
         messages.push({ role: 'user', content: continueMessage(currentPlan) });
+        continue;
+      }
+
+      if (!onLastSteps && lacksTodoPoint(turn.text)) {
+        emit({ type: 'tool', provider: opts.provider.id, detail: 'prose ending refused: no word on where the problems it met went', toolName: 'stop-check' });
+        messages.push({ role: 'user', content: todoPointBack() });
         continue;
       }
 
@@ -3639,6 +3653,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           messages.push({ role: 'tool', content: back, toolCallId: call.id });
           continue;
         }
+      }
+      if (call.name === 'done' && r.ok && !onLastSteps && lacksTodoPoint(String((call.input as { report?: unknown } | null)?.report ?? ''))) {
+        const back = todoPointBack();
+        emit({ type: 'result', provider: opts.provider.id, detail: back.slice(0, 300), callId: call.id, ok: false, full: back });
+        messages.push({ role: 'tool', content: back, toolCallId: call.id });
+        continue;
       }
       // A Playbook's result format (docs/PLAN-playbook-obrazac-i-format.md): the same check for every vendor, at done.
       if (call.name === 'done' && r.ok && opts.ctx.resultSchema !== undefined) {

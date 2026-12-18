@@ -39,6 +39,9 @@ export interface TurnSummary {
  * Points 4 and 5 have a second wording for work that CHANGED something:
  * "what I changed" and "what comes next" instead of "how it is solved" and
  * "what I propose".
+ *
+ * Point 6, `todo` (owner, 2026-12-18): no problem met on the way may go unsaid --
+ * it is fixed, or it is on the to-do list. Not part of the summary.
  */
 export const ANSWER_POINTS = {
   sr: {
@@ -49,6 +52,7 @@ export const ANSWER_POINTS = {
     changed: 'Šta sam promenila:',
     propose: 'Šta predlažem dalje:',
     next: 'Šta sledi:',
+    todo: 'Problemi i to-do lista:',
     evidence: 'Dokazi su na stranici sesije.',
   },
   en: {
@@ -59,6 +63,7 @@ export const ANSWER_POINTS = {
     changed: 'What I changed:',
     propose: 'What I propose next:',
     next: 'What comes next:',
+    todo: 'Problems and to-do list:',
     evidence: 'The evidence is on the session page.',
   },
 } as const;
@@ -114,6 +119,26 @@ export function pointsSummary(answer: string): string | null {
   const last = (text.propose ?? text.next ?? []).join(' ').trim();
   if (problem === '' || last === '') return null;
   return `${problem} ${last}`.replace(/\s+/g, ' ');
+}
+
+/**
+ * Problems were found on the way and the person never heard where they went:
+ * an answer in the points without point 6 is sent back once (agent-loop.ts).
+ */
+export function missesTodoPoint(answer: string): boolean {
+  if (pointsSummary(answer) === null) return false;
+  const labels = [ANSWER_POINTS.sr.todo, ANSWER_POINTS.en.todo].map((l) => l.toLowerCase());
+  return !linesOf(answer).some((raw) => {
+    const bare = raw.replace(/^\s*\d+[.)]\s+/, '').replace(/\*\*|__/g, '').trim().toLowerCase();
+    return labels.some((l) => bare.startsWith(l));
+  });
+}
+
+export function todoPointMessage(label: string): string {
+  return (
+    `NOT DONE. Your answer has no point 6, "**${label}**". Name every problem you met in this turn that still stands -- in the product, the code, the data or Senka itself, also one outside the request. ` +
+    'Add each measured one to the to-do list with the `todo` tool NOW and give its number; say "none" only if you met none. Then give the whole answer again with point 6.'
+  );
 }
 
 /** Long enough for two real sentences, short enough to stay one glance. */
