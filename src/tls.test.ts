@@ -17,7 +17,8 @@ import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, X509Certificate, createPrivateKey } from 'node:crypto';
-import { loadTls, tlsMessage, certPaths } from './tls.ts';
+import { connect } from 'node:tls';
+import { loadTls, tlsExpiryProblem, tlsMessage, certPaths } from './tls.ts';
 import { Daemon } from './daemon.ts';
 
 const root = () => mkdtemp(join(tmpdir(), 'senka-tls-'));
@@ -168,6 +169,49 @@ test('the daemon serves HTTPS when a certificate is there', async () => {
       if (before === undefined) delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
       else process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = before;
     }
+  } finally {
+    await close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('a renewed certificate is served without a restart, and one about to expire is said', async () => {
+  // 2026-12-19: the certificate expired under a running daemon that still said "https on".
+  const dir = await root();
+  const domain = 'senka-test.local';
+  const exe = await opensslPath();
+  assert.notEqual(exe, null, 'openssl is needed to make a test certificate; install it or add it to PATH');
+  assert.equal(await selfSigned(dir, domain, exe as string), true);
+
+  const first = await loadTls(dir, domain);
+  assert.match(tlsExpiryProblem(first) ?? '', /expires on .* not renewed/, 'one day left is said');
+  assert.match(tlsExpiryProblem(first, Date.now() + 2 * 86_400_000) ?? '', /expired on/);
+  assert.equal(tlsExpiryProblem(first, Date.now() - 30 * 86_400_000), null, 'a month left is not');
+
+  const daemon = new Daemon({ port: 0, stateRoot: dir, providers: [], system: 't', tlsDomain: domain, tlsCheckMs: 50 });
+  const { port, close } = await daemon.start();
+  const served = () =>
+    new Promise<string>((resolve, reject) => {
+      const s = connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+        resolve(s.getPeerCertificate().fingerprint256);
+        s.destroy();
+      });
+      s.on('error', reject);
+    });
+  const onDisk = async () => {
+    const s = await loadTls(dir, domain);
+    assert.equal(s.kind, 'ready');
+    return s.kind === 'ready' ? new X509Certificate(s.material.cert).fingerprint256 : '';
+  };
+  try {
+    const before = await served();
+    assert.equal(before, await onDisk());
+    assert.equal(await selfSigned(dir, domain, exe as string), true, 'the renewal');
+    const renewed = await onDisk();
+    assert.notEqual(renewed, before);
+    const until = Date.now() + 15_000;
+    while ((await served()) !== renewed && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(await served(), renewed, 'the same daemon serves the new certificate');
   } finally {
     await close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

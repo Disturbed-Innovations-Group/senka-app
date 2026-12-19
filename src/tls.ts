@@ -18,6 +18,7 @@
  * is.
  */
 
+import { X509Certificate } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -94,6 +95,21 @@ export async function loadTls(stateRoot: string, domain: string | null): Promise
   }
 
   return { kind: 'ready', material: { cert, key, domain } };
+}
+
+/**
+ * What the panel says when the renewal did not happen, or null.
+ *
+ * The daily task (scripts/enable-https.ps1) renews with 30 days left, so under
+ * 14 means it has been failing. Measured 2026-12-19: a certificate expired with
+ * the daemon still saying "https on", and the desktop window stopped opening.
+ */
+export function tlsExpiryProblem(s: TlsStatus, now = Date.now()): string | null {
+  if (s.kind !== 'ready') return null;
+  const until = new Date(new X509Certificate(s.material.cert).validTo);
+  const days = (until.getTime() - now) / 86_400_000;
+  if (days >= 14) return null;
+  return `the https certificate ${days < 0 ? 'expired' : 'expires'} on ${until.toISOString().slice(0, 10)} and was not renewed; run scripts/enable-https.ps1 (its log: state/https-renew.log)`;
 }
 
 /** What to tell the human, per status. One line, naming the next action. */

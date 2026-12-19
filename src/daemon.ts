@@ -55,7 +55,7 @@ import { loadPeople } from './people.ts';
 import { load as loadHooks, contextFromHooks, type HookConfig, type HookVerdict } from './hooks.ts';
 import { load as loadAgents, find as findAgent, type Agent } from './agents.ts';
 import { compare, consensusRoles } from './compare.ts';
-import { loadTls, tlsMessage, type TlsStatus } from './tls.ts';
+import { loadTls, tlsExpiryProblem, tlsMessage, type TlsStatus } from './tls.ts';
 import {
   store as storeImage,
   storeCached as storeCachedImage,
@@ -760,6 +760,8 @@ export interface DaemonOptions {
    * on plain http the button is refused before it can ask.
    */
   readonly tlsDomain?: string;
+  /** How often a renewed certificate is looked for on disk; an hour. Tests shorten it. */
+  readonly tlsCheckMs?: number;
 }
 
 /** A proposed change, and which session it belongs to. */
@@ -1520,6 +1522,7 @@ export class Daemon {
   private branchWatchBusy = false;
   private branchWatchTimer: ReturnType<typeof setInterval> | undefined;
   private publicLinkTimer: ReturnType<typeof setInterval> | undefined;
+  private tlsTimer: ReturnType<typeof setInterval> | undefined;
   private loginProbeTimer: ReturnType<typeof setInterval> | undefined;
   private stopLoginWatch: (() => void) | undefined;
   /** When the last login probe started (ms): a failed step asks for one, at most once a minute. */
@@ -1631,6 +1634,12 @@ export class Daemon {
    * whole project exists against.
    */
   private readonly startupProblems: string[] = [];
+  /** For /api/status: the list above, and a certificate about to run out, which start cannot know. */
+  private startupProblemsNow(): { startupProblems?: readonly string[] } {
+    const expiry = tlsExpiryProblem(this.tls);
+    const problems = expiry === null ? this.startupProblems : [...this.startupProblems, expiry];
+    return problems.length > 0 ? { startupProblems: problems } : {};
+  }
   /** Where this start spent its time (startup-clock.ts, TODO -194); in /api/status as `startup`. */
   private readonly startupClock = new StartupClock((line) => console.log(line));
   /**
@@ -11651,6 +11660,18 @@ export class Daemon {
               (req, res) => handler(asHttp1Request(req), res as unknown as ServerResponse),
             );
             logSessionTrouble(h2);
+            // A renewed certificate is served without a restart (2026-12-19: one expired under a running daemon).
+            this.tlsTimer = setInterval(() => {
+              void (async () => {
+                const next = await loadTls(this.opts.stateRoot, this.opts.tlsDomain ?? null);
+                if (next.kind !== 'ready' || this.tls.kind !== 'ready' || next.material.cert.equals(this.tls.material.cert)) return;
+                // Throws when only one of the two files is written yet: the old pair stays, tried again next time.
+                h2.setSecureContext({ cert: next.material.cert, key: next.material.key });
+                this.tls = next;
+                console.log(`tls: renewed certificate loaded for ${next.material.domain}`);
+              })().catch((e: unknown) => console.error(`tls: the renewed certificate was not loaded -- ${String(e)}`));
+            }, this.opts.tlsCheckMs ?? 60 * 60_000);
+            this.tlsTimer.unref();
             return h2;
           })()
         : createServer(handler);
@@ -11815,6 +11836,7 @@ export class Daemon {
           this.branchWatchTimer = undefined;
           clearInterval(this.loginProbeTimer);
           this.loginProbeTimer = undefined;
+          clearInterval(this.tlsTimer);
           clearInterval(this.publicLinkTimer);
           this.publicLinkTimer = undefined;
           this.stopLoginWatch?.();
@@ -16689,7 +16711,7 @@ This request comes from the person's Senka session, where they asked for the res
           ...(this.tls.kind === 'ready' ? { certDomain: this.tls.material.domain } : {}),
           microphone: this.tls.kind === 'ready' ? 'works from a phone' : tlsMessage(this.tls),
         },
-        ...(this.startupProblems.length > 0 ? { startupProblems: this.startupProblems } : {}),
+        ...(this.startupProblemsNow()),
         // Where this process's start spent its time, phase by phase (TODO -194).
         // `abandonedScan` says whether `abandoned: []` means "none" or "not known yet".
         startup: { ...this.startupClock.report(), abandonedScan: this.abandonedScan },

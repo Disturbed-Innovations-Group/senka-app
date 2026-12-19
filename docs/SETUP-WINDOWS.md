@@ -151,6 +151,10 @@ TLS certs"* — to je prekidač u konzoli, ne na ovoj mašini:
 
 Pa pusti skript ponovo.
 
+Sertifikat važi 90 dana. Isti skript zato postavlja dnevni zadatak `SenkaHttps`, koji
+ga obnavlja kad ostane manje od 30 dana; Senka novi učita sama, bez restarta. Ishod
+svakog pokretanja je u `state/https-renew.log`.
+
 **Posle HTTPS-a adresa se menja.** Demon više ne sluša `http://`. Ide
 `https://localhost:7777` lokalno, i `https://<ime>.ts.net:7777` sa telefona.
 Stari `http://` link ne odgovara ništa, što izgleda tačno kao da je server pao.
