@@ -36,6 +36,10 @@ export function validateResultSchema(schema: unknown): { readonly ok: true } | B
     if (r['enum'] !== undefined && (!Array.isArray(r['enum']) || r['enum'].length === 0 || !r['enum'].every((v) => typeof v === 'string' || typeof v === 'number'))) {
       return { ok: false, field: at, why: 'enum must be a non-empty list of values' };
     }
+    // checkResult applies enum to text and numbers only: one it would skip, or could never match, is refused here.
+    if (r['enum'] !== undefined && (r['enum'] as unknown[]).some((v) => typeof v !== r['type'])) {
+      return { ok: false, field: at, why: `enum works only on text or number fields, with values of that type (on a list, put it on its items)` };
+    }
     if (r['type'] === 'object') {
       const p = r['properties'];
       if (typeof p !== 'object' || p === null || Array.isArray(p)) return { ok: false, field: at, why: `"${at}" is a group and needs its fields` };

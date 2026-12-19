@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Daemon } from './daemon.ts';
-import { downloadsDir, downloadsRoot } from './downloads.ts';
+import { dlPath, downloadsDir, downloadsRoot } from './downloads.ts';
 import { localDay } from './journal.ts';
 import { decide, type PolicyContext } from './policy.ts';
 import type { Provider, Turn } from './providers.ts';
@@ -77,6 +77,11 @@ test('a file saved by the worker lands in downloads/<day>/<session>/, and a name
     const want = join(dirname(stateRoot), 'downloads', localDay(new Date()), `kuca-render-${id.slice(0, 8)}`);
     assert.equal(told, want, 'the worker is told the dated session folder beside the state folder');
     assert.equal(await readFile(join(want, 'report.txt'), 'utf8'), 'kept', 'the saved file is there');
+    // Served back with its name and extension intact (bug hunt finding 3): the
+    // character class without a backslash once turned every letter into an underscore.
+    const dl = await fetch(`http://127.0.0.1:${port}${dlPath('', downloadsRoot(stateRoot), join(want, 'report.txt'))}`);
+    assert.equal(dl.status, 200);
+    assert.equal(dl.headers.get('content-disposition'), 'attachment; filename="report.txt"', 'the download keeps its name and extension');
     // The session moved itself into its own worktree before writing: read where it works now.
     assert.equal(await readFile(join(dirname(origin), 'picked-repo-wt', `session-${id.slice(0, 8)}`, 'named.txt'), 'utf8'), 'here', 'a place the person names is not redirected');
   } finally {

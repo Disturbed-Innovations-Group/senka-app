@@ -4773,6 +4773,8 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
 
   const dismiss = () => {
     scrim.remove();
+    // The schedule lists drop their listeners on this event once the panel is gone (schedule-ui.js `onChange`).
+    window.dispatchEvent(new Event('senka:schedules-changed'));
     document.removeEventListener('keydown', onKey);
     onClose?.();
   };

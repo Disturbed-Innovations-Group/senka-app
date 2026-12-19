@@ -42,7 +42,8 @@ function announceChange() {
  * Redraw on another list's change while `node` is on the page. A detached
  * node skips the redraw but keeps listening -- the Cloud tab detaches and
  * re-attaches the same node on every redraw. The listener goes only with the
- * settings panel itself (no `.fo-set-panel` left on the page).
+ * settings panel itself (no `.fo-set-panel` left on the page): closing it
+ * fires CHANGED once (settings-ui.js `dismiss`), so none waits for a change.
  */
 function onChange(node, redraw) {
   const fn = () => {

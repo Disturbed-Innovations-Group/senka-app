@@ -33,6 +33,11 @@ test('the schema is checked at save time, with the field named', () => {
   assert.equal(validateResultSchema(deep).ok, false, 'five levels are refused');
   assert.equal(validateResultSchema({ type: 'object', required: ['x'], properties: {} }).ok, false);
   assert.equal(validateResultSchema({ type: 'object', properties: { l: { type: 'array' } } }).ok, false, 'a list needs items');
+  const withField = (f: object) => validateResultSchema({ type: 'object', properties: { f } });
+  assert.deepEqual(withField({ type: 'array', items: { type: 'number' }, enum: [1] }), { ok: false, field: 'f', why: 'enum works only on text or number fields, with values of that type (on a list, put it on its items)' });
+  assert.equal(withField({ type: 'boolean', enum: ['true'] }).ok, false, 'never checked on a yes/no');
+  assert.equal(withField({ type: 'number', enum: ['1'] }).ok, false, 'a value of another type can never match');
+  assert.deepEqual(withField({ type: 'array', items: { type: 'number', enum: [1] } }), { ok: true });
 });
 
 test('a result is checked field by field and the first misfit is named by its path', () => {

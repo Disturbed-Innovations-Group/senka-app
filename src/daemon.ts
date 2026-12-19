@@ -193,6 +193,8 @@ class BadRequestBody extends Error {
     this.name = 'BadRequestBody';
   }
 }
+/** Pictures, video and sound have their own routes and limits; a JSON body past this is a mistake or an attack. */
+const JSON_BODY_MAX = 32 * 1024 * 1024;
 import {
   transcribe,
   transcriptionKeySource,
@@ -11335,6 +11337,11 @@ export class Daemon {
           res.end(JSON.stringify({ ok: false, error: 'the request body is not valid JSON' }));
           return;
         }
+        if (e instanceof MemoryError && e.status === 413) {
+          res.writeHead(413, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: e.message }));
+          return;
+        }
         res.writeHead(500, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: String(e) }));
       });
@@ -14895,14 +14902,16 @@ This request comes from the person's Senka session, where they asked for the res
     return { dirty: split.own, dirtyBefore: split.before };
   }
 
-  private async body(req: IncomingMessage, limit = Infinity): Promise<Record<string, unknown>> {
+  private async body(req: IncomingMessage, limit = JSON_BODY_MAX): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const c of req) {
       size += (c as Buffer).length;
-      if (size > limit) throw new MemoryError(413, 'The memory request is too large.');
-      chunks.push(c as Buffer);
+      // Read to the end but not kept: leaving the loop closes the socket before the 413 can be sent.
+      if (size <= limit) chunks.push(c as Buffer);
+      else chunks.length = 0;
     }
+    if (size > limit) throw new MemoryError(413, 'The request is too large.');
     const raw = Buffer.concat(chunks).toString('utf8');
     if (raw === '') return {};
     try {
@@ -15233,6 +15242,7 @@ This request comes from the person's Senka session, where they asked for the res
       return this.json(res, 404, { ok: false, error: `no such cloud route: ${req.method ?? ''} ${path}` });
     } catch (e) {
       if (e instanceof BadRequestBody) return this.json(res, 400, { ok: false, error: 'the request body is not valid JSON' });
+      if (e instanceof MemoryError && e.status === 413) return this.json(res, 413, { ok: false, error: e.message });
       // The cloud unreachable or failing -> 502; the cloud refusing -> 400;
       // anything else is a bug HERE -> 500, and logged, since the panel alone
       // would read it as a bad request.
@@ -15409,7 +15419,7 @@ This request comes from the person's Senka session, where they asked for the res
       res.writeHead(200, {
         'content-type': DL_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
         'content-length': String(st.size),
-        'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${basename(file).replace(/[^w. -]/g, '_')}"`,
+        'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${basename(file).replace(/[^\w. -]/g, '_')}"`,
         'content-security-policy': "sandbox; default-src 'none'",
         'x-content-type-options': 'nosniff',
         'cache-control': 'no-store',

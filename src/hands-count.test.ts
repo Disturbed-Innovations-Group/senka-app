@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { countSession, handsBlock, handsSince } from './hands-count.ts';
@@ -29,8 +29,9 @@ test('refusals and "I cannot" answers are counted in a session that called the a
   assert.equal(countSession([{ t: 'tool', at, name: 'mcp__stvorio__list_canvas' }, { t: 'outcome', at, report: 'I cannot open that folder from here.' }], SINCE, 'mcp__stvorio__')?.cannot, 1);
 });
 
-test('the day\'s logs are read from disk: an old log is skipped, a torn last line does not lose the rest, and the block names the numbers', async () => {
+test('the day\'s logs are read from disk: an old log is skipped, a torn last line does not lose the rest, and the block names the numbers', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'senka-hands-count-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
   const lines = (rs: readonly object[]): string => rs.map((r) => JSON.stringify(r)).join('\n');
   await writeFile(join(dir, 'a.jsonl'), `${lines(worked)}\n{"t":"result","at":"${at}","ok":fal`);
   await writeFile(join(dir, 'b.jsonl'), lines([{ t: 'tool', at, name: 'bash' }, { t: 'result', at, ok: false, detail: 'ERROR: Refused by policy: x' }]));

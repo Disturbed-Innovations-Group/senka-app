@@ -119,11 +119,14 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
   }
 
   if (path === '/api/transcribe' && req.method === 'POST') {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
+    const audio = await readCapped(req, AUDIO_BODY_MAX);
+    if (audio === null) {
+      d.json(res, 413, { error: 'that recording is too large', reason: 'rejected' });
+      return true;
+    }
     const mime = req.headers['content-type'] ?? 'audio/webm';
     try {
-      const r = await transcribe(Buffer.concat(chunks), mime);
+      const r = await transcribe(audio, mime);
       d.json(res, 200, r);
     } catch (e) {
       const reason = e instanceof TranscriptionUnavailable ? e.reason : 'transport';
@@ -394,7 +397,7 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
         return true;
       }
       if (op === 'audio' || op === 'segment') {
-        const bytes = await readCapped(req, MEETING_BODY_MAX);
+        const bytes = await readCapped(req, AUDIO_BODY_MAX);
         if (bytes === null) {
           d.json(res, 413, { error: 'that piece of the recording is too large' });
           return true;
@@ -430,16 +433,17 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
 }
 
 /** 10 s of whole-meeting audio is ~100 KB and a 2 min segment ~1-2 MB; this is a ceiling, not a size. */
-const MEETING_BODY_MAX = 32 * 1024 * 1024;
+const AUDIO_BODY_MAX = 32 * 1024 * 1024;
 
-/** The request body, or null once it passes `max` (the rest is not read into memory). */
+/** The request body, or null once it passes `max` (which is then not held in memory). */
 async function readCapped(req: IncomingMessage, max: number): Promise<Buffer | null> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > max) return null;
-    chunks.push(c as Buffer);
+    // Read to the end but not kept: leaving the loop closes the socket before the 413 can be sent.
+    if (size <= max) chunks.push(c as Buffer);
+    else chunks.length = 0;
   }
-  return Buffer.concat(chunks);
+  return size > max ? null : Buffer.concat(chunks);
 }
