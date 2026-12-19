@@ -1,8 +1,8 @@
 /**
- * Ask all, end to end through the daemon (owner, 2026-11-01): every worker
- * gets the whole conversation, a worker that cannot go on asks and the
- * answer reaches THAT worker, a failed worker is named with its reason, and
- * the supervisor's report carries every worker's full result.
+ * Consensus (Ask all until 2026-12-19), end to end through the daemon (owner,
+ * 2026-11-01): every worker gets the whole conversation, a worker that cannot
+ * go on asks and the answer reaches THAT worker, a failed worker is named with
+ * its reason, and the judge's report carries every worker's full result.
  */
 
 import { test } from 'node:test';
@@ -16,7 +16,7 @@ import { ProviderFailure, type Message, type Provider, type Turn } from './provi
 const text = (m: readonly Message[]): string => m.map((x) => (typeof x.content === 'string' ? x.content : '')).join('\n');
 const done = (input: Record<string, unknown>): Turn => ({ text: '', toolCalls: [{ id: `d${Math.random()}`, name: 'done', input }], stop: 'tools' });
 
-test('ask all: full history, a named question answered to its asker, an explicit failure, a supervisor report with every result', async () => {
+test('consensus: full history, a named question answered to its asker, an explicit failure, a judge report with every result', async () => {
   const seen: Record<string, string[]> = { kimi: [], claude: [], sup: [] };
   let workersOn = false;
 
@@ -85,23 +85,27 @@ test('ask all: full history, a named question answered to its asker, an explicit
     // 2. The question is shown by name, and the run waits: no comparison yet.
     const records = async (): Promise<readonly Record<string, unknown>[]> =>
       ((await (await fetch(`${base}/api/session/${id}`)).json()) as { records: Record<string, unknown>[] }).records;
-    const q = (await records()).find((r) => r['provider'] === 'ask all (questions)');
+    const q = (await records()).find((r) => r['provider'] === 'consensus (questions)');
     assert.match(String(q?.['text']), /kimi asks:\*\*[\s\S]*What is the budget\?/);
     assert.doesNotMatch(String(q?.['text']), /senka:ask/, 'the panel marks are not in the card');
     assert.equal(seen['sup']!.length, 0, 'nothing compared while a worker waits on a question');
 
-    // The answer goes to kimi, resumed from its own conversation; claude is not asked again.
+    // The answer goes to kimi, resumed from its own conversation; claude is not asked the question again.
     const claudeCalls = seen['claude']!.length;
     await daemon.send(id, 'Kimi: BUDGET-IS-100');
     assert.match(seen['kimi']!.at(-1)!, /What is the budget/, 'kimi is told its own question');
     assert.match(seen['kimi']!.at(-1)!, /ORIGINAL-TASK/, 'and still has the whole conversation');
-    assert.equal(seen['claude']!.length, claudeCalls);
+    // Once nobody is left asking, round two: claude reads kimi's answer, unnamed, and challenges it.
+    assert.equal(seen['claude']!.length, claudeCalls + 1);
+    assert.match(seen['claude']!.at(-1)!, /ROUND 2 -- CHALLENGE[\s\S]*--- ANSWER A ---\nKIMI-RESULT with budget 100/);
+    assert.doesNotMatch(seen['claude']!.at(-1)!, /The person answered the question/);
+    assert.doesNotMatch(seen['claude']!.at(-1)!, /--- kimi ---/, 'the other answer carries no name');
 
     // 3. The supervisor read every result and the failure, and its report carries all of them in full.
     const deadline = Date.now() + 8000;
     let report = '';
     while (report === '' && Date.now() < deadline) {
-      report = String((await records()).find((r) => String(r['provider'] ?? '').includes('comparison'))?.['text'] ?? '');
+      report = String((await records()).find((r) => r['provider'] === 'sup (judge)')?.['text'] ?? '');
       if (report === '') await new Promise((r) => setTimeout(r, 25));
     }
     assert.match(seen['sup']!.at(-1)!, /ORIGINAL-TASK/, 'the supervisor has the conversation too');
@@ -111,6 +115,7 @@ test('ask all: full history, a named question answered to its asker, an explicit
     assert.match(report, /SUMMARY merged/);
     assert.match(report, /### kimi -- done\n\nKIMI-RESULT/);
     assert.match(report, /### claude -- done\n\nI made a plan\.\n\nCLAUDE-PLAN/);
+    assert.match(report, /2 of 3 answers, 2 rounds; no answer from perplexity; judged by sup, which did not answer/);
     assert.match(report, /### perplexity -- failed\n\n\(.*search service unavailable/);
   } finally {
     await close();

@@ -35,7 +35,7 @@
  *      full output below it, so nothing rests on the summary alone.
  */
 
-import { runAgentLoop, type LoopOutcome } from './agent-loop.ts';
+import { runAgentLoop, type LoopOptions, type LoopOutcome } from './agent-loop.ts';
 import type { Message, Provider } from './providers.ts';
 import type { PolicyContext } from './policy.ts';
 import type { ReplyLang } from './reply-lang.ts';
@@ -57,6 +57,8 @@ export interface Comparison {
   readonly asked: number;
   /** Providers that did not answer, by name. */
   readonly missing: readonly string[];
+  /** How the comparer's own run ended. Absent when no model was asked. */
+  readonly status?: LoopOutcome['status'];
   /** What the comparer spent, for the ledger. Absent when no model was asked. */
   readonly usage?: LoopOutcome['usage'];
 }
@@ -73,6 +75,8 @@ export interface CompareOptions {
   readonly shouldStop?: () => boolean;
   /** The session's conversation, so "the original task" means the same to the supervisor as to the workers. */
   readonly history?: readonly Message[];
+  /** `web_search` / `research`, so the judge can check a disputed claim about the world itself. */
+  readonly webResearch?: LoopOptions['webResearch'];
 }
 
 export const COMPARE_SYSTEM = [
@@ -94,6 +98,34 @@ export const COMPARE_SYSTEM = [
   '- Name workers. "Two models disagree" is unusable; "alpha says X, beta says Y" can be checked.',
   '- Never smooth a disagreement into the SUMMARY: where they diverge, the summary says so and points to DISAGREED.',
   '- A point only one made is not thereby wrong, and not thereby right: unconfirmed by the others.',
+].join('\n');
+
+/**
+ * The judge of a desktop consensus (owner, 2026-12-19). It did not answer, it
+ * reads both rounds, and it decides by evidence -- its own checks included --
+ * never by how many workers said a thing. COMPARE_SYSTEM above stays what the
+ * cloud worker's one-round comparison uses (cloud-ask.ts).
+ */
+export const JUDGE_SYSTEM = [
+  'You are the JUDGE of a consensus run. Several independent workers did the same task (ROUND 1), then each read the others\' answers, unnamed, and challenged them (ROUND 2). You did not answer and you take no side: you decide what the person should believe, and how sure that is.',
+  'This overrides the usual short answer shape: your report is long and complete, written in the person\'s language. Write it as your answer (or as done\'s report).',
+  'Before you write, CHECK the claims the workers still dispute and the claims everything rests on: read the file, run the search, do the calculation. A claim nobody could check is UNCONFIRMED, however many workers repeat it.',
+  '',
+  'Write these sections, in this order:',
+  '',
+  'FINAL ANSWER -- the answer to the task that the person can act on, and WHY this one. Label it as yours.',
+  'PROVEN -- what the answer rests on, each point with its evidence and who checked it (you, or a worker NAMED). UNCONFIRMED points are listed apart, as unconfirmed.',
+  'STILL DISPUTED -- each point the workers still disagree on after round 2, NAMING who holds which position, with the arguments FOR and AGAINST each, and what evidence would settle it. Never blend two positions into one sentence.',
+  'WHO CHANGED POSITION -- who moved in round 2, from what to what, and on which evidence. Say "nobody" when nobody did. A change with no evidence named is said to be one.',
+  'ONLY ONE SAW IT -- points raised by a single worker. Say which.',
+  'TOOLS AND FAILURES -- for every tool or source the task asked for, which worker used it, which said it was unavailable, and which said nothing about it; and every worker that failed, with its reason.',
+  '',
+  'Rules you must not break:',
+  '- Never decide by counting. Three workers repeating a claim is one unchecked claim; one worker with evidence outweighs them.',
+  '- Work from the results below and your own checks. Never invent a position a worker did not write; a worker that said nothing on a point is silent, not in agreement.',
+  '- Name workers. "Two models disagree" is unusable; "alpha says X, beta says Y" can be checked.',
+  '- Never smooth a disagreement into the FINAL ANSWER: where it rests on a disputed point, the answer says so and points to STILL DISPUTED.',
+  '- When the workers agreed and one of them was then asked to break the agreement (ROUND 3), say what that attempt found.',
 ].join('\n');
 
 /**
@@ -154,22 +186,23 @@ export async function compare(opts: CompareOptions): Promise<Comparison> {
   const outcome = await runAgentLoop({
     provider: opts.provider,
     ctx: opts.ctx,
-    system: `${opts.system}\n\n${COMPARE_SYSTEM}`,
+    system: `${opts.system}\n\n${JUDGE_SYSTEM}`,
     ...(opts.replyLang !== undefined ? { replyLang: opts.replyLang } : {}),
     task: comparisonTask(opts.question, opts.answers),
     ...(opts.history !== undefined ? { history: opts.history } : {}),
-    // Small: this is a reading task, not an investigation. A comparer that
-    // spends thirty steps exploring has stopped comparing.
-    maxSteps: 8,
+    // Room to check the disputed claims, not to redo the work: a judge that
+    // spends thirty steps exploring has stopped judging.
+    maxSteps: 16,
     fullAnswer: true,
+    ...(opts.webResearch !== undefined ? { webResearch: opts.webResearch } : {}),
     ...(opts.shouldStop !== undefined ? { shouldStop: opts.shouldStop } : {}),
   });
 
-  // An exhausted or failed comparison is labelled as one. Handing its last
-  // words back as though they were the comparison is the silent failure this
-  // project exists against.
+  // An exhausted or failed verdict is labelled as one. Handing its last words
+  // back as though they were the verdict is the silent failure this project
+  // exists against.
   const prefix =
-    outcome.status === 'done' ? '' : `[the comparison ended as "${outcome.status}" -- it may be incomplete]\n\n`;
+    outcome.status === 'done' ? '' : `[the judge ended as "${outcome.status}" -- the verdict may be incomplete]\n\n`;
 
   return {
     // The plan argument too: a supervisor in plan mode may put its report there.
@@ -177,10 +210,30 @@ export async function compare(opts: CompareOptions): Promise<Comparison> {
     answered: good.length,
     asked: opts.answers.length,
     missing,
+    status: outcome.status,
     // Until 2026-10-11 dropped here: every comparison was paid for and none
     // reached the ledger (found with TODO -316).
     ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
   };
+}
+
+/**
+ * Who answers in a consensus and who judges it (owner, 2026-12-19: every
+ * available model answers, but one is kept back for the judge). The judge
+ * never answers. A model the caller did not name judges when there is one;
+ * when every available model was asked, the first is kept back -- as long as
+ * two are still left to answer each other. With two models both answer and
+ * nobody judges; with one it answers alone. Null is said to the person,
+ * never papered over with a judge that also answered.
+ */
+export function consensusRoles<P extends { readonly id: string }>(
+  asked: readonly P[],
+  available: readonly P[],
+): { readonly answerers: readonly P[]; readonly judge: P | null } {
+  const outside = available.find((p) => !asked.some((a) => a.id === p.id));
+  if (outside !== undefined) return { answerers: asked, judge: outside };
+  if (asked.length >= 3) return { answerers: asked.slice(1), judge: asked[0]! };
+  return { answerers: asked, judge: null };
 }
 
 /**

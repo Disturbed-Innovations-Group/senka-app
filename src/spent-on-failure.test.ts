@@ -150,27 +150,6 @@ test('an ordinary turn: the first vendor\'s spend before its fallback reaches th
   }
 });
 
-test('a scatter worker that spends and then fails is charged, and its requeued task too', async () => {
-  const { execFileSync } = await import('node:child_process');
-  const { writeFile } = await import('node:fs/promises');
-  const repo = await mkdtemp(join(tmpdir(), 'senka-spent-repo-'));
-  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: repo });
-  git('init', '-q', '-b', 'main');
-  await writeFile(join(repo, 'a.txt'), 'a\n');
-  git('add', 'a.txt');
-  git('commit', '-qm', 'init');
-
-  const { daemon, base, close, ledger } = await boot([answers('good', 100), spendsThenFails('flaky', 30)]);
-  try {
-    const id = await session(base, repo);
-    const run = await daemon.fanout(id, 't1\nt2\nt3', 'scatter');
-    assert.equal(run.answered, 3);
-    assert.equal(ledger(id), 330, 'three tasks done at 100 each + the 30 the flaky worker spent before failing');
-  } finally {
-    await close();
-  }
-});
-
 test('a run that ends on a NON-vendor throw still carries its spend', async () => {
   // A tool or a state read blowing up ends a paid-for run just the same.
   let step = 0;

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { recordsUpTo, pickedRecords, toMessages, type Record_, type SessionSnapshot } from './state.ts';
+import { recordsUpTo, pickedRecords, toMessages, fanoutRounds, roundAnswer, type Record_, type SessionSnapshot } from './state.ts';
 import { historyText } from './history-tool.ts';
 import { deleteSet } from './subsessions.ts';
 
@@ -50,6 +50,34 @@ test('without a pick nothing changes; with one only the chosen answer is left, f
   assert.doesNotMatch(read, /ANSWER-A|COMPARED/);
   assert.match(read, /ANSWER-B/);
   assert.equal(historyText(picked, { pattern: 'ANSWER-A|COMPARED' }).text.startsWith('no record matches'), true);
+});
+
+test('a consensus of three rounds is ONE run, and a worker\'s answer is its last word before the break round', () => {
+  const said = (n: number, provider: string, report: string): Record_ => ({ t: 'worker', at: at(n), provider, ok: true, status: 'done', report });
+  const closed = (n: number, report: string): Record_ => ({ t: 'outcome', at: at(n), provider: 'consensus', status: 'done', report });
+  const log: Record_[] = [
+    { t: 'user', at: at(1), text: 'question' },
+    { t: 'fanout', at: at(2), mode: 'consensus', providers: ['a', 'b'], judge: 'c' },
+    said(3, 'a', 'A-ROUND-1'),
+    said(4, 'b', 'B-ROUND-1'),
+    closed(5, '2 of 2 answered'),
+    { t: 'fanout', at: at(6), mode: 'consensus', providers: ['a', 'b'], continues: at(2), round: 'challenge' },
+    said(7, 'a', 'A-FINAL'),
+    said(8, 'b', 'B-FINAL'),
+    closed(9, 'Round 2 -- challenge: 2 of 2 answered'),
+    { t: 'fanout', at: at(10), mode: 'consensus', providers: ['a'], continues: at(2), round: 'break' },
+    said(11, 'a', 'A-ATTACK'),
+    closed(12, 'Round 3 -- one worker tried to break the agreement: 1 of 1 answered'),
+    { t: 'assistant', at: at(13), provider: 'c (judge)', text: 'VERDICT', round: at(2) },
+  ];
+  const rounds = fanoutRounds(log);
+  assert.equal(rounds.length, 1);
+  assert.equal(roundAnswer(log, rounds[0]!, 'a'), 'A-FINAL', 'the attack it was set to write is not its answer');
+  assert.equal(roundAnswer(log, rounds[0]!, 'b'), 'B-FINAL');
+  // Going on from one answer leaves that final position alone: no other answer, no attack, no verdict.
+  const next = JSON.stringify(toMessages(snap([...log, { t: 'pick', at: at(14), fanoutAt: at(2), provider: 'a' }])));
+  assert.match(next, /A-FINAL/);
+  assert.doesNotMatch(next, /A-ROUND-1|B-FINAL|A-ATTACK|VERDICT/);
 });
 
 test('deleteSet takes sub-sessions and copies, also a copy with no parent, and nothing beside them', () => {

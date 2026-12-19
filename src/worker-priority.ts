@@ -1,5 +1,5 @@
 /**
- * Fan-out workers run BELOW the daemon, so a scatter cannot starve the panel.
+ * Fan-out workers run BELOW the daemon, so several writing at once cannot starve the panel.
  *
  * Measured 2026-10-11: a six-worker scatter over the Stvorio repo ran six
  * `tsc --noEmit` at once (1.4 and 1.7 GB each), plus tests and a `grep -rn`
@@ -17,7 +17,7 @@
  * call; a shell has not started its first command by then.
  *
  * Below Normal, not Idle: the workers still get every cycle nobody else wants,
- * so on an idle machine a scatter runs exactly as fast as before.
+ * so on an idle machine a fan-out runs exactly as fast as before.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { constants, setPriority } from 'node:os';

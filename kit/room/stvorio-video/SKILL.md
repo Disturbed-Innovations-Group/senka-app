@@ -20,6 +20,7 @@ The page decides on its own when you switch models (`set_model`): it moves quali
 | id | frames | audio | durations (s) | aspect ratios | quality | prompt cap |
 |---|---|---|---|---|---|---|
 | `seedance-2.5` | start+end | yes | 4-30, every second | 16:9 9:16 1:1 4:3 3:4 21:9 | 480p 720p 1080p | 10000 |
+| `seedance-2.6` | start+end | yes | 4-30, every second | 16:9 9:16 1:1 4:3 3:4 21:9 | 720p 1080p 4K | 10000 |
 | `seedance-2.0-pro` | start+end | yes | 4-15, every second | 16:9 9:16 1:1 4:3 3:4 21:9 | 480p 720p 1080p 4K | 10000 |
 | `seedance-2.0-fast` | start+end | yes | 4-12, every second | 16:9 9:16 1:1 4:3 3:4 21:9 | 480p 720p | 10000 |
 | `seedance-2.0-mini` | start+end | yes | 4-15, every second | 16:9 9:16 1:1 4:3 3:4 21:9 | 480p 720p | 10000 |
@@ -61,8 +62,8 @@ On every SeeDance model frames and references exclude each other; on every other
 
 Ask what the clip is for, then pick:
 
-- **Long single take, multi-reference brand work, or anything over 15 s:** `seedance-2.5` (up to 30 s) or `kling-4.0` (up to 30 s in one pass, sound always on, keyframes and library voices). Draft at 480p to check motion cheaply, then make the 1080p final from the draft.
-- **4K from a text or frame brief:** `seedance-2.0-pro` (4K tier), `ltx-2-5-pro` or `ltx-2-5-fast` (4K, up to 10 s), `gemini-omni-1.1-flash` (4K, 16:9 or 9:16) or `flux-3-video` (4K in any of its ratios).
+- **Long single take, multi-reference brand work, or anything over 15 s:** `seedance-2.5` (up to 30 s), `seedance-2.6` (the same, with 4K but no 480p draft) or `kling-4.0` (up to 30 s in one pass, sound always on, keyframes and library voices). On `seedance-2.5`, draft at 480p to check motion cheaply, then make the 1080p final from the draft.
+- **4K from a text or frame brief:** `seedance-2.6` (4K, up to 30 s), `seedance-2.0-pro` (4K, up to 15 s), `ltx-2-5-pro` or `ltx-2-5-fast` (4K, up to 10 s), `gemini-omni-1.1-flash` (4K, 16:9 or 9:16) or `flux-3-video` (4K in any of its ratios).
 - **Ultra-wide or very tall formats, or a cheap draft before a big final:** `flux-3-video` (21:9 to 9:21, 5 to 20 s; a 720p draft first, then the final at the chosen size; a finished clip can be continued).
 - **Cheap iterations / many variants:** `seedance-2.0-mini` (cheapest SeeDance, about twice as fast as Fast), `seedance-2.0-fast`, `veo-3.1-fast`, `ltx-2-5-fast`, or Gemini Omni at 360p (about a third of the 720p price; 1080p about 1.5x, 4K about 3x).
 - **Strict start-to-end frame interpolation with premium motion:** Kling 3.0 Pro or 2.5 Pro, Veo 3.1, Luma Ray 2.
@@ -122,7 +123,7 @@ Video models redraw letters every frame, so text drifts and melts. Put the logo 
 | Head-only crop | "approach" read as subject walking in | static subject, camera push-in, no-crop clause |
 | Subject and camera both drift, chaos | 2+ motion axes in a void | one mover: `camera_ownership: camera_moves` |
 | References ignored on SeeDance | a start/end frame was set | remove the frames or the references |
-| Ref video clip shorter than asked | SeeDance 2.0 with reference video caps at 8 s | use `seedance-2.5`, or accept 8 s |
+| Ref video clip shorter than asked | SeeDance 2.0 with reference video caps at 8 s | use `seedance-2.5` or `seedance-2.6`, or accept 8 s |
 | Morph between frames | start and end frames differ in scale or light | match the frames, or shorten the path |
 | Mid-shot speed change not seen | tempo curves not honored | global slow motion + spatial vectors |
 | Kling output generic | prompt too long or structured | 2-4 sentences, no headings, under 900 chars |

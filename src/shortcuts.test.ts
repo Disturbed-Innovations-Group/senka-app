@@ -91,14 +91,16 @@ test('only Shift+Tab may fire inside the composer, and only there', async () => 
   assert.match(src, /ev\.defaultPrevented \|\| ev\.isComposing \|\| ev\.ctrlKey \|\| ev\.altKey \|\| ev\.metaKey/, 'combinations stay with their owners');
 });
 
-test('Enter and Send go through the armed Multi verb; sending disarms it', async () => {
+test('Enter and Send go through the armed Multi mode; sending disarms it', async () => {
   const src = await app();
   assert.match(src, /e\.key === 'Enter' && !e\.shiftKey\) \{ e\.preventDefault\(\); void sendFromComposer\(\); \}/);
   assert.match(src, /else void sendFromComposer\(\);/);
   const fn = lift(src, 'sendFromComposer');
   assert.match(fn, /if \(multiNext === null\) return send\(\);/, 'unarmed is the ordinary turn');
-  assert.ok(fn.indexOf('setMultiNext(null)') < fn.indexOf('askAll(mode)'), 'one-shot: disarmed before it fires');
-  assert.match(src, /const MULTI_CYCLE = \[null, 'chat', 'consensus', 'fanout', 'scatter', 'subtasks', 'research', 'review', 'debate', 'verify'];/, 'the cycle comes back to off');
+  assert.ok(fn.lastIndexOf('setMultiNext(null)') < fn.indexOf('sendMulti(mode)'), 'one-shot: disarmed before it fires');
+  assert.ok(fn.indexOf('setMultiNext(null)') < fn.indexOf('send(true)'), 'Plan too: off before its one message goes');
+  // The menu's own order: think (Chat, Plan, Research, Consensus), work, check.
+  assert.match(src, /const MULTI_CYCLE = \[null, 'chat', 'plan', 'research', 'consensus', 'subtasks', 'fanout', 'review', 'verify'];/, 'the cycle comes back to off');
 });
 
 test('the icon sits in the rail foot beside the gear and the plan panel can be minimized', async () => {

@@ -89,48 +89,6 @@ function counted(id: string, live: { now: number; max: number }): Provider {
 
 const isolate = async (id: string) => ({ dir: process.cwd(), branch: `fanout/t/${id}` });
 
-test('scatter: seven workers, twelve tasks -- never more than DEFAULT_MAX_PARALLEL at once, every task done', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'senka-slots-'));
-  const live = { now: 0, max: 0 };
-  const tasks = Array.from({ length: 12 }, (_, i) => `task ${i + 1}`);
-  const run = await fanout({
-    mode: 'scatter',
-    tasks,
-    system: 's',
-    providers: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => counted(id, live)),
-    ctx: { workDir: dir, scope: [] },
-    isolate,
-  });
-  assert.equal(run.answered, 12);
-  assert.equal(live.max, DEFAULT_MAX_PARALLEL, `at most ${DEFAULT_MAX_PARALLEL} at once, measured ${live.max}`);
-});
-
-test('scatter: maxParallel is honoured, and a worker waiting for a slot is never announced as started', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'senka-slots2-'));
-  const live = { now: 0, max: 0 };
-  let started = 0;
-  let maxStartedAhead = 0;
-  const run = await fanout({
-    mode: 'scatter',
-    tasks: ['1', '2', '3', '4', '5'],
-    system: 's',
-    providers: ['a', 'b', 'c', 'd'].map((id) => counted(id, live)),
-    ctx: { workDir: dir, scope: [] },
-    isolate,
-    maxParallel: 2,
-    onTaskStart: () => {
-      started++;
-    },
-    onWorkerSettled: () => {
-      maxStartedAhead = Math.max(maxStartedAhead, started);
-      started--;
-    },
-  });
-  assert.equal(run.answered, 5);
-  assert.equal(live.max, 2);
-  assert.ok(maxStartedAhead <= 2, `announced-but-unfinished never above the bound: ${maxStartedAhead}`);
-});
-
 test('fanout: the same task to seven writers runs at most DEFAULT_MAX_PARALLEL at once; consensus is not bounded', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'senka-slots3-'));
   const writers = { now: 0, max: 0 };
@@ -142,34 +100,6 @@ test('fanout: the same task to seven writers runs at most DEFAULT_MAX_PARALLEL a
   const c = await fanout({ mode: 'consensus', task: 't', system: 's', providers: ['a', 'b', 'c', 'd', 'e'].map((id) => counted(id, advisors)), ctx: { workDir: dir, scope: [] } });
   assert.equal(c.answered, 5);
   assert.equal(advisors.max, 5, 'consensus asks everyone at once');
-});
-
-test('scatter: Stop pressed while workers wait for a slot -- they leave, the rest is named never started', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'senka-slots4-'));
-  let stop = false;
-  const live = { now: 0, max: 0 };
-  const slow: Provider = {
-    id: 'x',
-    capabilities: ['shell', 'write'],
-    async send(): Promise<Turn> {
-      stop = true;
-      await new Promise((r) => setTimeout(r, 20));
-      return { text: 'done', toolCalls: [], stop: 'end' };
-    },
-  };
-  const run = await fanout({
-    mode: 'scatter',
-    tasks: ['1', '2', '3', '4'],
-    system: 's',
-    providers: [slow, counted('y', live), counted('z', live)],
-    ctx: { workDir: dir, scope: [] },
-    isolate,
-    maxParallel: 1,
-    shouldStop: () => stop,
-  });
-  const never = run.results.filter((r) => !r.ok && /never started \(stopped\)/.test(r.why));
-  assert.ok(never.length >= 1, `unstarted tasks are named: ${JSON.stringify(run.results)}`);
-  assert.equal(live.max, 0, 'nobody else started after Stop');
 });
 
 test('fanout: Stop pressed while writers wait for a slot -- they make no worktree and are named never started', async () => {
@@ -204,18 +134,18 @@ test('fanout: Stop pressed while writers wait for a slot -- they make no worktre
   assert.deepEqual(never.sort(), ['b', 'c']);
 });
 
-test('scatter: a maxParallel that is not a number falls back to the default instead of hanging', async () => {
+test('fanout: a maxParallel that is not a number falls back to the default instead of hanging', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'senka-slots6-'));
   const live = { now: 0, max: 0 };
   const run = await fanout({
-    mode: 'scatter',
-    tasks: ['1', '2', '3', '4', '5'],
+    mode: 'fanout',
+    task: 't',
     system: 's',
-    providers: ['a', 'b', 'c', 'd', 'e'].map((id) => counted(id, live)),
+    providers: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => counted(id, live)),
     ctx: { workDir: dir, scope: [] },
     isolate,
     maxParallel: Number('not a number'),
   });
-  assert.equal(run.answered, 5);
+  assert.equal(run.answered, 7);
   assert.equal(live.max, DEFAULT_MAX_PARALLEL);
 });

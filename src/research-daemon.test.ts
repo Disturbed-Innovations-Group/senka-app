@@ -1,0 +1,167 @@
+/**
+ * Research over the route (owner, 2026-12-19): what the unit tests next door
+ * prove about the run, proven here about what REACHES the person -- the plan
+ * beside the report, the searches kept in the session, and a run that is cut
+ * at its clock and frees the session instead of spinning.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Daemon } from './daemon.ts';
+import { useSealedKeys } from './research.ts';
+import type { ResearchClock } from './research-mode.ts';
+import type { Provider, Turn } from './providers.ts';
+
+// The process that runs this file may carry a real search key (measured
+// 2026-12-19: a fake model's web_search went out to the real service). These
+// tests never reach the web: a test key, and one canned grounded answer.
+for (const n of ['GOOGLE_AI_API_KEY', 'GEMINI_API_KEY', 'PERPLEXITY_API_KEY']) delete process.env[n];
+process.env['GOOGLE_AI_API_KEY'] = 'test-key';
+useSealedKeys({});
+const searched: string[] = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (!url.startsWith('https://generativelanguage.googleapis.com/')) return realFetch(input, init);
+  const asked = (JSON.parse(String(init?.body)) as { contents: { parts: { text: string }[] }[] }).contents[0]?.parts[0]?.text ?? '';
+  searched.push(asked);
+  return new Response(
+    JSON.stringify({
+      candidates: [
+        {
+          content: { parts: [{ text: `Two formats lead (${asked}).` }] },
+          finishReason: 'STOP',
+          groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.invalid/installers', title: 'installers' } }], webSearchQueries: [asked] },
+        },
+      ],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10, totalTokenCount: 20 },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+}) as typeof fetch;
+
+type Rec = Record<string, unknown>;
+const call = (name: string, input: Record<string, unknown>): Turn => ({ text: '', toolCalls: [{ id: `c${Math.random()}`, name, input }], stop: 'tools' });
+
+async function boot(providers: readonly Provider[], researchClock?: ResearchClock) {
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-rsd-'));
+  const work = await mkdtemp(join(tmpdir(), 'senka-rsw-'));
+  const daemon = new Daemon({ port: 0, stateRoot, providers, system: 'test system', ...(researchClock !== undefined ? { researchClock } : {}) });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const id = ((await (await post('/api/session', { title: 'research', workDir: work, scope: [] })).json()) as { id: string }).id;
+  const records = async (): Promise<readonly Rec[]> => ((await (await fetch(`${base}/api/session/${id}`)).json()) as { records: Rec[] }).records;
+  /** The run's `nth` outcome record, or a loud failure. */
+  const outcome = async (withinMs: number, nth = 1): Promise<Rec> => {
+    const deadline = Date.now() + withinMs;
+    for (;;) {
+      const found = (await records()).filter((r) => r['t'] === 'outcome')[nth - 1];
+      if (found !== undefined) return found;
+      if (Date.now() > deadline) assert.fail('the research never ended');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  return { daemon, id, post, records, outcome, close };
+}
+
+test('Research keeps its three levels: the plan beside the report, the proof, and every search in the session', async () => {
+  const offered: string[] = [];
+  let step = 0;
+  const alpha: Provider = {
+    id: 'alpha',
+    capabilities: [],
+    async send(_messages, tools): Promise<Turn> {
+      if (step === 0) offered.push(...tools.map((t) => t.name));
+      return ++step === 1
+        ? call('web_search', { query: 'installer formats 2026' })
+        : call('done', { report: '## Conclusion\nUse one installer.\n\n## Reasoning\nBecause [1].', plan: '1. Build\n2. Sign', evidence: 'pricing not verified' });
+    },
+  };
+  const d = await boot([alpha]);
+  try {
+    searched.length = 0;
+    assert.equal((await d.post(`/api/session/${d.id}/fanout`, { mode: 'research', text: 'how do we ship the installer?' })).status, 202);
+    const o = await d.outcome(10_000);
+
+    assert.equal(o['status'], 'done', String(o['report']));
+    assert.match(String(o['report']), /## Conclusion\nUse one installer\./);
+    // Until 2026-12-19 the daemon kept only the report (TODO -602).
+    assert.equal(o['plan'], '1. Build\n2. Sign');
+    assert.match(String(o['evidence']), /pricing not verified[\s\S]*1\. (search|pretraga): installer formats 2026 -- ok/);
+
+    // What it looked up stays in the session's log, as a call and its answer (TODO -591).
+    assert.deepEqual(searched, ['installer formats 2026']);
+    const log = await d.records();
+    const asked = log.find((r) => r['t'] === 'tool' && r['name'] === 'web_search');
+    assert.deepEqual((asked?.['input'] as Rec | undefined)?.['query'], 'installer formats 2026');
+    const came = log.find((r) => r['t'] === 'result' && r['callId'] === asked?.['callId']);
+    assert.match(JSON.stringify(came ?? null), /Two formats lead/, 'with what came back');
+
+    // The web and its answer -- no page of its own, no file, no shell.
+    for (const tool of ['done', 'fetch', 'web_search', 'research']) assert.ok(offered.includes(tool), `${tool} is offered (${offered.join(', ')})`);
+    for (const tool of ['publish_page', 'write', 'edit', 'bash', 'read']) assert.ok(!offered.includes(tool), `${tool} is not offered`);
+  } finally {
+    await d.close();
+  }
+});
+
+test('Research is cut at its clock: the session gets a partial result and is free again', async () => {
+  let n = 0;
+  const endless: Provider = {
+    id: 'alpha',
+    capabilities: [],
+    async send(): Promise<Turn> {
+      await new Promise((r) => setTimeout(r, 40));
+      // Never answers: only the clock ends this.
+      return call('web_search', { query: `question ${++n}` });
+    },
+  };
+  const d = await boot([endless], { limitMs: 1000, writeMs: 400 });
+  try {
+    const started = Date.now();
+    assert.equal((await d.post(`/api/session/${d.id}/fanout`, { mode: 'research', text: 'everything about everything' })).status, 202);
+    const o = await d.outcome(1000 + 6000);
+    const took = Date.now() - started;
+
+    assert.ok(took >= 1000, `not before its limit (${took} ms)`);
+    assert.ok(took < 5000, `and not long after it (${took} ms)`);
+    assert.equal(o['status'], 'stopped');
+    assert.match(String(o['report']), /cut off at its 0-minute limit|prekinuto na granici/);
+    assert.match(String(o['report']), /PARTIAL result|DELIMIČAN rezultat/);
+    assert.match(String(o['report']), /Two formats lead \(question 1\)/, 'what it found by then is handed over');
+    assert.equal(o['plan'], undefined, 'no plan is invented');
+    assert.match(String(o['evidence']), /question 1 -- ok/, 'what it tried is on the record');
+    // From the write mark the web tools refuse: the last searches are on the record as refused.
+    assert.match(String(o['evidence']), /-- (failed|nije uspelo)/);
+
+    // And the session is not left holding its turn: the next one is taken, and ends the same way.
+    assert.equal((await d.post(`/api/session/${d.id}/fanout`, { mode: 'research', text: 'again' })).status, 202);
+    assert.equal((await d.outcome(1000 + 6000, 2))['status'], 'stopped');
+  } finally {
+    await d.close();
+  }
+});
+
+test('Debate is gone from the route: the old name is answered by Consensus', async () => {
+  const says = (id: string): Provider => ({ id, capabilities: [], async send(): Promise<Turn> { return call('done', { report: `${id} answers` }); } });
+  const d = await boot([says('a'), says('b'), says('c')]);
+  try {
+    const r = await d.post(`/api/session/${d.id}/fanout`, { mode: 'debate', text: 'tabs or spaces?' });
+    assert.deepEqual(await r.json(), { ok: true, mode: 'consensus' });
+    const deadline = Date.now() + 8000;
+    let run: Rec | undefined;
+    while (run === undefined && Date.now() < deadline) {
+      run = (await d.records()).find((x) => x['t'] === 'fanout');
+      if (run === undefined) await new Promise((res) => setTimeout(res, 25));
+    }
+    assert.equal(run?.['mode'], 'consensus');
+    assert.deepEqual(run?.['providers'], ['b', 'c']);
+    assert.equal(run?.['judge'], 'a', 'with a judge that does not answer');
+  } finally {
+    await d.close();
+  }
+});

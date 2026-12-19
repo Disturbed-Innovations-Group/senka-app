@@ -54,7 +54,7 @@ import { BrowserManager } from './browser.ts';
 import { loadPeople } from './people.ts';
 import { load as loadHooks, contextFromHooks, type HookConfig, type HookVerdict } from './hooks.ts';
 import { load as loadAgents, find as findAgent, type Agent } from './agents.ts';
-import { compare, pickComparer } from './compare.ts';
+import { compare, consensusRoles } from './compare.ts';
 import { loadTls, tlsMessage, type TlsStatus } from './tls.ts';
 import {
   store as storeImage,
@@ -107,7 +107,8 @@ import {
 import { KeyStore } from './keys.ts';
 import { currentHubTarget, readHubTarget, useCloudHub, HUB_EFFORTS } from './hub-protocol.ts';
 import type { Effort } from './providers.ts';
-import { LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, debatePair, isLightMode, lightSystem, reviewerOf, runDebate, verifyTail, type LightMode } from './light-modes.ts';
+import { LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, isLightMode, lightSystem, reviewerOf, verifyTail, type LightMode } from './light-modes.ts';
+import { runResearch, type ResearchClock } from './research-mode.ts';
 import { TeamMcpClient, TeamMcpOffer, TeamMcpSettings, withTeamTools } from './hub-mcp.ts';
 import { Cloud, CloudError, type SignInApp } from './cloud.ts';
 import { loadSignInApps } from './sign-in-apps.ts';
@@ -279,7 +280,7 @@ import { appendScore, readScorecard } from './scorecard.ts';
 import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
 import { toLatin } from './latin.ts';
-import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, runsPlan, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, type Rung, type TaskClass } from './classify.ts';
+import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, runsPlan, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, PLAN_RUNG, type Rung, type TaskClass } from './classify.ts';
 import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
 import { openPermanentFix as openPermanentFixWith, type PermanentFixDeps, type PermanentFixResult } from './permanent-fix.ts';
 import type { Plan } from './plan.ts';
@@ -319,8 +320,8 @@ import {
 } from './supervisor.ts';
 import { verify, verifyFixTask } from './verify.ts';
 import { landedNote } from './landed-note.ts';
-import { answerQuestions, fanout, questionText, summarise, workerStatus, type FanoutOptions, type FanoutRun, type WorkerAnswer } from './fanout.ts';
-import { asksForSplit, conversationPlans, lastAnswer, planScatter, type PlanResult } from './scatter-plan.ts';
+import { answerQuestions, breakAgreement, challenge, fanout, questionText, stanceOf, summarise, undisputed, workerStatus, type FanoutOptions, type FanoutRun, type WorkerAnswer, type WorkerResult } from './fanout.ts';
+import { asksForSplit, conversationPlans, groupTasks, lastAnswer, planSplit, type PlanResult } from './split-plan.ts';
 import { approvalCard, handoffTask, nextStep, parseChain, type Chain } from './handoff.ts';
 import { turnTiming } from './turn-timing.ts';
 import { delegate, type DelegateOptions } from './delegate.ts';
@@ -735,6 +736,8 @@ export interface DaemonOptions {
    * a 200k-token window while leaving room for the rules and a skill.
    */
   readonly historyBudgetBytes?: number;
+  /** Research mode's clock (research-mode.ts: told to write at 12 minutes, cut off at 15) -- tests only. */
+  readonly researchClock?: ResearchClock;
   /**
    * ONE fixed merge queue for every session -- tests only. The real daemon
    * leaves this unset and each session uses its own repository's queue
@@ -1465,14 +1468,14 @@ export class Daemon {
    */
   private readonly cancelled = new Set<string>();
   /**
-   * An ask-all run held on its workers' questions: the session's next message
-   * is their answer (answerAskAll). Stop drops it.
+   * A consensus run held on its workers' questions: the session's next message
+   * is their answer (answerConsensus). Stop drops it.
    * shortcut: in memory, so a restart forgets it and the next message is an
    * ordinary turn; persist it if that turns out to matter.
    */
-  private readonly askAllWaiting = new Map<
+  private readonly consensusWaiting = new Map<
     string,
-    { readonly opts: FanoutOptions; readonly fanoutAt: string; readonly question: string; readonly run: FanoutRun; readonly snap: SessionSnapshot; readonly replyLang: ReplyLang | undefined }
+    { readonly opts: FanoutOptions; readonly fanoutAt: string; readonly question: string; readonly run: FanoutRun; readonly snap: SessionSnapshot; readonly replyLang: ReplyLang | undefined; readonly judge: Provider | null }
   >();
   /** Branches each session's write delegates made -- the only ones `adopt` accepts. */
   private readonly delegateBranches = new DelegateBranches();
@@ -4221,8 +4224,8 @@ export class Daemon {
   /**
    * The `delegate` tool's executor for one session: read, write and box
    * sub-tasks on whichever provider is up. Shared by an ordinary turn and by
-   * every Scatter/Fan out worker -- a worker without sub-agents was one of the
-   * three reasons Scatter was not used (2026-10-12).
+   * every Same task to all worker -- a worker without sub-agents was one of the
+   * three reasons the old Scatter was not used (2026-10-12).
    */
   private delegateFor(
     sessionId: string,
@@ -5047,6 +5050,13 @@ export class Daemon {
     preferredModel?: string,
     /** Reasoning depth for that model, this message only. */
     preferredEffort?: Effort,
+    /**
+     * Plan, picked in the Multi menu (owner, 2026-12-19): THIS turn runs in
+     * plan mode -- it reads, changes nothing and answers with a plan -- and
+     * nothing is stored about it, so the next message is an ordinary one
+     * again. The session's own plan switch (the `mode` record) is not touched.
+     */
+    planOnce?: boolean,
   ): Promise<void> {
     /** A person asked for the reviewer on this turn (`/review`): in a creative session the only way it runs. */
     let reviewAsked = false;
@@ -5076,9 +5086,9 @@ export class Daemon {
         preferredEffort = undefined;
       }
     }
-    // An ask-all run waiting on its workers' questions: this message answers them.
-    if (this.askAllWaiting.has(sessionId) && !this.busy.has(sessionId) && kind === undefined && fixRound === undefined && klassFloor === undefined && queuedAts === undefined) {
-      await this.answerAskAll(sessionId, text, by, onAccepted);
+    // A Consensus run waiting on its workers' questions: this message answers them.
+    if (this.consensusWaiting.has(sessionId) && !this.busy.has(sessionId) && kind === undefined && fixRound === undefined && klassFloor === undefined && queuedAts === undefined) {
+      await this.answerConsensus(sessionId, text, by, onAccepted);
       return;
     }
     // Claimed BEFORE the first await. Checking and then awaiting leaves a window
@@ -5088,7 +5098,8 @@ export class Daemon {
       // An ordinary message to a session whose own turn is running joins that
       // turn instead of being refused. Everything Senka starts by itself (a
       // fix round, a commit, a flush) still needs a free session.
-      if (this.turns.has(sessionId) && fixRound === undefined && kind === undefined && klassFloor === undefined && queuedAts === undefined) {
+      // Not a Plan message: joined to a running turn it would lose its mode.
+      if (this.turns.has(sessionId) && fixRound === undefined && kind === undefined && klassFloor === undefined && queuedAts === undefined && planOnce !== true) {
         await this.enqueue(sessionId, text, by, images);
         return;
       }
@@ -5154,6 +5165,8 @@ export class Daemon {
       this.flushInbox(sessionId);
       throw e;
     }
+    // Everything below reads the mode off `snap`: the gate, the tools offered, what is said to the model.
+    if (planOnce === true) snap = { ...snap, planOnly: true };
     // Every turn in a Copilot session IS a Copilot turn, however it was
     // started -- the panel's send, a flushed inbox, senka_send over MCP, a
     // resume. Decided by the session's folder in code, not by the caller:
@@ -7583,7 +7596,8 @@ export class Daemon {
       const f = followUp;
       /** The round broke by itself -- not taken over by the owner's next message. */
       let roundBroke = false;
-      await this.send(sessionId, f.text, f.prefer, 'supervisor', undefined, f.fixRound).catch(async (e: unknown) => {
+      // A Plan turn's fix round is a Plan turn too: it must not start writing.
+      await this.send(sessionId, f.text, f.prefer, 'supervisor', undefined, f.fixRound, undefined, undefined, undefined, undefined, undefined, undefined, undefined, planOnce).catch(async (e: unknown) => {
         roundBroke = !/already running a turn/.test(String(e));
         // Either the slot was taken before the round could claim it, or the
         // round itself broke. Stored and flagged either way: a fix that was
@@ -7605,7 +7619,7 @@ export class Daemon {
       // The fix round's own end decided about committing -- unless it never got
       // to one. Then the work finished before it is still loose, and commits
       // here rather than waiting for a turn that may never come.
-      if (roundBroke && finished && kind !== 'commit') await this.autoCommitIfDue(sessionId);
+      if (roundBroke && finished && kind !== 'commit' && planOnce !== true) await this.autoCommitIfDue(sessionId);
       // Not auto-merged here: the supervisor asked for a fix that has not
       // happened, and its fix-skipped note already says so. Work the reviewer
       // objected to lands only when the owner presses merge.
@@ -7617,15 +7631,18 @@ export class Daemon {
     // turn never triggers another: the recursion guard is the KIND of turn, not
     // the dirty count, which stays above zero whenever a worker leaves a file
     // out on purpose and would loop forever.
-    if (finished && !stopped && kind !== 'commit') {
+    // Not after a Plan turn: like the session's plan mode (which these read
+    // from the log), it changed nothing, so nothing of it is committed or merged.
+    const wrote = planOnce !== true;
+    if (wrote && finished && !stopped && kind !== 'commit') {
       if (!(await this.autoCommitIfDue(sessionId))) ready = undefined;
-    } else if (unfinished !== null && !stopped && kind !== 'commit') {
+    } else if (wrote && unfinished !== null && !stopped && kind !== 'commit') {
       await this.unfinishedNote(sessionId, unfinished);
     }
     // Auto-merge, after any commit that turn made: an ordinary turn whose work
     // the model committed itself, and the commit turn's own end. Merged only
     // when nothing is loose -- half-committed work is not what was asked for.
-    if (finished && !stopped) await this.autoMergeIfDue(sessionId);
+    if (wrote && finished && !stopped) await this.autoMergeIfDue(sessionId);
     // A subtask continued from the panel ends here too, not only through mcpTurn; after its auto-commit.
     if (kind !== 'commit') await this.subtaskEnded(sessionId).catch((e: unknown) => console.error(`subtasks: the end of ${sessionId} was not handled -- ${String(e)}`));
     if (kind !== 'commit') await this.handoffEnded(sessionId).catch((e: unknown) => console.error(`handoff: the end of ${sessionId} was not handled -- ${String(e)}`));
@@ -9537,21 +9554,20 @@ export class Daemon {
    * branches are reported and the human chooses -- the merge queue owns the rest.
    */
   /**
-   * Split one instruction into tasks (scatter-plan.ts), for Scatter and for
-   * Subtasks. Charged to the session whether or not it produced a list.
+   * Split one instruction into subtasks (split-plan.ts). Charged to the
+   * session whether or not it produced a list.
    */
   private async planTasks(
     sessionId: string,
     snap: SessionSnapshot,
     text: string,
     chosen: readonly Provider[],
-    mode: 'scatter' | 'subtasks',
-    /** Subtasks: the message asked for subtasks in so many words -- split, and see every plan of the conversation. */
+    /** The message asked for subtasks in so many words -- split, and see every plan of the conversation. */
     asked = false,
   ): Promise<{ plan: PlanResult; planner: Provider }> {
     const paths = this.journalPaths();
     // The answer before this message, so "kreni" plans what it offered
-    // (scatter-plan.ts context). The snapshot was read before the new
+    // (split-plan.ts context). The snapshot was read before the new
     // user record was appended, so its last answer is the previous one.
     const seen = pickedRecords(snap.records);
     const previous = lastAnswer(seen);
@@ -9562,15 +9578,14 @@ export class Daemon {
     // are available: on a vendor failure the next one plans.
     for (const candidate of chosen) {
       planner = candidate;
-      this.broadcast(sessionId, { type: 'scatter-planning', provider: planner.id });
+      this.broadcast(sessionId, { type: 'split-planning', provider: planner.id });
       try {
-        plan = await planScatter({
+        plan = await planSplit({
           instruction: text,
           ...(previous !== null ? { context: previous } : {}),
           provider: planner,
           ctx: { workDir: this.workRoots.get(sessionId) ?? snap.workDir, scope: snap.scope, hooks: this.hooks, sessionId },
           system: this.opts.system,
-          mode,
           ...(asked ? { asked, plans } : {}),
           ...(paths.todo !== null ? { todo: (input: Readonly<Record<string, unknown>>) => this.todoTool(paths.todo as string, input) } : {}),
           shouldStop: () => this.cancelled.has(sessionId),
@@ -9596,9 +9611,8 @@ export class Daemon {
   async fanout(
     sessionId: string,
     text: string,
-    mode: 'consensus' | 'fanout' | 'scatter',
+    mode: 'consensus' | 'fanout',
     providerIds?: readonly string[],
-    tasks?: readonly string[],
     by?: string,
   ): Promise<FanoutRun> {
     // The slot is taken BEFORE the first await. Checking and then awaiting leaves
@@ -9623,10 +9637,15 @@ export class Daemon {
     }
 
     const eligible = this.router.eligible([]);
-    const chosen =
+    const named =
       providerIds === undefined || providerIds.length === 0
         ? eligible
         : eligible.filter((p) => providerIds.includes(p.id));
+    // Consensus keeps one model back to judge, and that one never answers
+    // (compare.ts consensusRoles: three or more available, or one not named).
+    const roles: { readonly answerers: readonly Provider[]; readonly judge: Provider | null } =
+      mode === 'consensus' ? consensusRoles(named, eligible) : { answerers: named, judge: null };
+    const chosen = roles.answerers;
 
     if (chosen.length === 0) {
       // Named workers that are all cooling down must not silently become "ask
@@ -9650,31 +9669,9 @@ export class Daemon {
       });
       this.broadcast(sessionId, { type: 'user', text, ...(by !== undefined ? { by } : {}) });
 
-      // Scatter without a task list. Several lines are several tasks, as typed.
-      // ONE line is an instruction ("uradi to-do 20"): a model splits it first
-      // (reading the TODO list when it is asked to), then the pool works
-      // through every task. A plan that fails ends the run here, said out
-      // loud -- never one worker handed the whole sentence. Here, not in the
-      // HTTP route, so every caller of fanout() reads text the same way.
-      if (mode === 'scatter' && (tasks === undefined || tasks.length === 0)) {
-        const lines = text.split('\n').map((s) => s.trim()).filter((s) => s.length > 0);
-        if (lines.length >= 2) tasks = lines;
-      }
-      if (mode === 'scatter' && (tasks === undefined || tasks.length === 0)) {
-        const { plan, planner } = await this.planTasks(sessionId, snap, text, chosen, 'scatter');
-        if (!plan.ok) {
-          const stopped = plan.stopped === true;
-          const report = stopped ? 'Scatter stopped before any task started.' : `Scatter: nothing was started -- ${plan.why}`;
-          await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider: mode, status: stopped ? 'stopped' : 'failed', report });
-          this.broadcast(sessionId, { type: 'fanout-done', mode, asked: 0, answered: 0, report, results: [], sessionTotal: this.ledger.forSession(sessionId) });
-          return { mode, question: [], results: [], asked: 0, answered: 0 };
-        }
-        tasks = plan.tasks;
-        this.broadcast(sessionId, { type: 'scatter-planned', provider: planner.id, tasks });
-      }
-
       const fanoutAt = new Date().toISOString();
-      this.broadcast(sessionId, { type: 'fanout-start', mode, providers: chosen.map((p) => p.id), tasks, at: fanoutAt });
+      const kept = roles.judge !== null ? { judge: roles.judge.id } : {};
+      this.broadcast(sessionId, { type: 'fanout-start', mode, providers: chosen.map((p) => p.id), at: fanoutAt, ...kept });
 
       // Recorded as well as broadcast, so reopening the session can rebuild the
       // same lanes instead of inferring a run from a stretch of mixed output.
@@ -9683,7 +9680,7 @@ export class Daemon {
         at: fanoutAt,
         mode,
         providers: chosen.map((p) => p.id),
-        ...(tasks !== undefined ? { tasks } : {}),
+        ...kept,
       });
 
       // One id per run, so a second run never lands in the first one's folders.
@@ -9691,7 +9688,7 @@ export class Daemon {
       const created: { id: string; dir: string; branch: string }[] = [];
       let base = '';
 
-      if (mode === 'fanout' || mode === 'scatter') {
+      if (mode === 'fanout') {
         // Measured once: workers branching from different commits produce
         // answers that cannot be compared.
         base = await resolveBase(snap.workDir, 'HEAD');
@@ -9703,18 +9700,12 @@ export class Daemon {
       // The conversation so far, so "the original task" means something to every worker.
       // `snap` was read before this message was appended, so it is not in it twice.
       // shortcut: earlier pictures reach them as text only; attach them like send() if asked.
-      const history =
-        mode === 'scatter'
-          ? undefined
-          : await this.replayToolImages(sessionId, compact(toMessages(snap), { budgetBytes: this.opts.historyBudgetBytes ?? 400_000 }).messages.map(({ imageIds: _ids, ...m }) => m));
+      const history = await this.replayToolImages(sessionId, compact(toMessages(snap), { budgetBytes: this.opts.historyBudgetBytes ?? 400_000 }).messages.map(({ imageIds: _ids, ...m }) => m));
+      const web = mode === 'consensus' ? this.webResearchFor(sessionId) : undefined;
       const fanOpts: FanoutOptions = {
         mode,
         task: text,
-        ...(history !== undefined ? { history } : {}),
-        // Spread rather than passed as undefined: with exactOptionalPropertyTypes
-        // an optional property and one explicitly set to undefined are different
-        // types, and the second does not satisfy `readonly string[]`.
-        ...(tasks !== undefined ? { tasks } : {}),
+        history,
         system: this.opts.system,
         replyLang,
         providers: chosen,
@@ -9736,7 +9727,7 @@ export class Daemon {
         // Each writing worker gets the session's sub-agents, as an ordinary
         // turn does (delegateFor); adopt brings a delegate's branch into the
         // worker's own worktree. Not in plan mode, where nothing may write.
-        ...((mode === 'fanout' || mode === 'scatter') && snap.planOnly !== true
+        ...(mode === 'fanout' && snap.planOnly !== true
           ? {
               delegates: {
                 delegateTo: this.delegateFor(sessionId, { mcp, boxSystem: this.opts.system, touched: new Set<string>() }),
@@ -9748,7 +9739,7 @@ export class Daemon {
               },
             }
           : {}),
-        ...(mode === 'fanout' || mode === 'scatter'
+        ...(mode === 'fanout'
           ? {
               isolate: async (id: string) => {
                 const wt = await makeWorktree(
@@ -9766,9 +9757,8 @@ export class Daemon {
           : {}),
         shouldStop: () => this.cancelled.has(sessionId),
         proveBeforeDone: snap.proveBeforeDone,
-        onTaskStart: (providerId, n, of, task) => {
-          this.broadcast(sessionId, { type: 'worker-task', worker: providerId, n, of, task });
-        },
+        // One web budget for the whole run: the workers' rounds and the judge's own checks.
+        ...(web !== undefined ? { webResearch: web } : {}),
         onEvent: (providerId, e) => {
           // Tagged by worker: five streams in one session are unreadable
           // otherwise, and the human needs to know who said what.
@@ -9823,8 +9813,6 @@ export class Daemon {
             type: 'worker-done',
             worker: r.provider,
             ...common,
-            ...(r.task !== undefined ? { task: r.task } : {}),
-            ...(!r.ok && r.retried === true ? { retried: true } : {}),
           });
           void this.store
             .append(sessionId, { t: 'worker', at, provider: r.provider, ...common, ...(r.ok ? { report: r.report } : {}) })
@@ -9839,7 +9827,7 @@ export class Daemon {
         },
       };
       // A new run replaces any run still waiting on questions in this session.
-      this.askAllWaiting.delete(sessionId);
+      this.consensusWaiting.delete(sessionId);
       const run = await fanout(fanOpts);
 
       // Only the workers that wrote nothing at all. A folder with edits is the
@@ -9848,11 +9836,10 @@ export class Daemon {
         await removeIfUntouched(snap.workDir, { dir: c.dir, branch: c.branch }, base);
       }
 
-      // Spend reached the ledger per worker, in onWorkerSettled: a twenty-task
-      // scatter runs for an hour, and a run that dies halfway must not take
-      // what the finished workers spent with it.
+      // Spend reached the ledger per worker, in onWorkerSettled: a run that
+      // dies halfway must not take what the finished workers spent with it.
 
-      await this.settleRun(sessionId, fanoutAt, text, run, snap, replyLang, fanOpts);
+      await this.settleRun(sessionId, fanoutAt, text, run, snap, replyLang, fanOpts, roles.judge);
 
       return run;
     } catch (e) {
@@ -9876,14 +9863,36 @@ export class Daemon {
     }
   }
 
+  /** A run's summary -- or one later round's -- written down, and its lanes closed on screen. */
+  private async sayRun(sessionId: string, run: FanoutRun, round?: 'challenge' | 'break'): Promise<void> {
+    const said = round === 'challenge' ? 'Round 2 -- challenge: ' : round === 'break' ? 'Round 3 -- one worker tried to break the agreement: ' : '';
+    const report = `${said}${summarise(run)}`;
+    await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider: run.mode, status: 'done', report });
+    this.broadcast(sessionId, {
+      type: 'fanout-done',
+      mode: run.mode,
+      asked: run.asked,
+      answered: run.answered,
+      report,
+      ...(round !== undefined ? { round } : {}),
+      // A worker's whole conversation stays here for the next round; the panel does not need it.
+      results: run.results.map((r) => {
+        if (!r.ok || r.messages === undefined) return r;
+        const { messages: _kept, ...shown } = r;
+        return shown;
+      }),
+      sessionTotal: this.ledger.forSession(sessionId),
+    });
+  }
+
   /**
    * The end of a several-worker run: the summary, then -- consensus only --
    * either the workers' questions (the run waits for the person's answer) or
-   * the supervisor's comparison of every result.
+   * the later rounds and the judge.
    *
-   * The comparison comes AFTER the answers are on screen, as its own event:
-   * the lanes appear at once and the report when a model has read them.
-   * Fan-out and scatter produce branches to inspect, not opinions to weigh.
+   * The verdict comes AFTER the answers are on screen, as its own event: the
+   * lanes appear at once and the verdict when a model has read them. Fan-out
+   * produces branches to inspect, not opinions to weigh.
    */
   private async settleRun(
     sessionId: string,
@@ -9894,64 +9903,51 @@ export class Daemon {
     snap: SessionSnapshot,
     replyLang: ReplyLang | undefined,
     opts: FanoutOptions,
+    /** Consensus: the model kept back to judge; null when none could be (two models or fewer). */
+    judge: Provider | null = null,
   ): Promise<void> {
-    const at = new Date().toISOString();
-    const report = summarise(run);
-    await this.store.append(sessionId, { t: 'outcome', at, provider: run.mode, status: 'done', report });
-    this.broadcast(sessionId, {
-      type: 'fanout-done',
-      mode: run.mode,
-      asked: run.asked,
-      answered: run.answered,
-      report,
-      // A question's whole conversation stays here for the resume; the panel does not need it.
-      results: run.results.map((r) => {
-        if (!r.ok || r.messages === undefined) return r;
-        const { messages: _kept, ...shown } = r;
-        return shown;
-      }),
-      sessionTotal: this.ledger.forSession(sessionId),
-    });
+    await this.sayRun(sessionId, run);
     if (run.mode !== 'consensus') return;
 
     const askers = run.results.filter((r): r is WorkerAnswer => r.ok && r.asked === true);
     if (askers.length > 0) {
-      // Held, not compared: a comparison now would weigh questions as answers.
-      this.askAllWaiting.set(sessionId, { opts, fanoutAt, question, run, snap, replyLang });
+      // Held, not judged: a verdict now would weigh questions as answers.
+      this.consensusWaiting.set(sessionId, { opts, fanoutAt, question, run, snap, replyLang, judge });
       const sr = replyLang === 'sr';
       const name = (id: string): string => opts.providers.find((p) => p.id === id)?.label ?? id;
       const detail = [
         sr
-          ? `${askers.length} od ${run.asked} agenata pita pre nego što nastavi. Odgovori jednom porukom (možeš napisati kome je šta); ostali su završili i čekaju poređenje. Stop odustaje od pitanja.`
-          : `${askers.length} of ${run.asked} workers ask before they go on. Answer in one message (you may say who each part is for); the others are done and wait for the comparison. Stop drops the questions.`,
+          ? `${askers.length} od ${run.asked} agenata pita pre nego što nastavi. Odgovori jednom porukom (možeš napisati kome je šta); ostali su završili i čekaju sledeću rundu. Stop odustaje od pitanja.`
+          : `${askers.length} of ${run.asked} workers ask before they go on. Answer in one message (you may say who each part is for); the others are done and wait for the next round. Stop drops the questions.`,
         ...askers.map((a) => `**${name(a.provider)} ${sr ? 'pita' : 'asks'}:**\n${questionText(a.report)}`),
       ].join('\n\n');
-      await this.store.append(sessionId, { t: 'assistant', at: new Date().toISOString(), provider: 'ask all (questions)', text: detail, round: fanoutAt });
-      this.broadcast(sessionId, { type: 'ask-all-questions', detail });
+      await this.store.append(sessionId, { t: 'assistant', at: new Date().toISOString(), provider: 'consensus (questions)', text: detail, round: fanoutAt });
+      this.broadcast(sessionId, { type: 'consensus-questions', detail });
       return;
     }
 
-    // Also with fewer than two answers: the report then says who failed and why, rather than nothing.
-    if (run.asked >= 2) {
-      void this.track(() => this.compareAnswers(sessionId, fanoutAt, question, run, snap, replyLang, opts.history)).catch((e: unknown) => {
-        // Reported, never swallowed: a comparison that failed silently looks
-        // exactly like one that was never going to happen, and the person waits for it.
-        this.broadcast(sessionId, { type: 'error', detail: `the comparison failed: ${String(e)}` });
-      });
-    }
+    // Stopped: no further round and no verdict -- the person asked for it to end.
+    if (this.cancelled.has(sessionId)) return;
+    const rounds = await this.consensusRounds(sessionId, fanoutAt, run, opts);
+    if (this.cancelled.has(sessionId)) return;
+    void this.track(() => this.judgeConsensus(sessionId, fanoutAt, question, run, rounds, snap, replyLang, opts, judge)).catch((e: unknown) => {
+      // Reported, never swallowed: a verdict that failed silently looks exactly
+      // like one that was never going to happen, and the person waits for it.
+      this.broadcast(sessionId, { type: 'error', detail: `the consensus verdict failed: ${String(e)}` });
+    });
   }
 
   /**
-   * The person's answer to an ask-all run's questions: each worker that asked
+   * The person's answer to a consensus run's questions: each worker that asked
    * resumes from its own conversation with it, and once nobody is left asking
-   * the supervisor compares every result. A worker that asks again holds the
-   * run once more.
+   * the run goes on to its challenge round and its judge. A worker that asks
+   * again holds the run once more.
    */
-  private async answerAskAll(sessionId: string, text: string, by: string | undefined, onAccepted?: (userAt: string) => void): Promise<void> {
-    const waiting = this.askAllWaiting.get(sessionId);
+  private async answerConsensus(sessionId: string, text: string, by: string | undefined, onAccepted?: (userAt: string) => void): Promise<void> {
+    const waiting = this.consensusWaiting.get(sessionId);
     if (waiting === undefined) return;
     this.busy.add(sessionId);
-    this.askAllWaiting.delete(sessionId);
+    this.consensusWaiting.delete(sessionId);
     this.cancelled.delete(sessionId);
     try {
       const at = new Date().toISOString();
@@ -9967,7 +9963,7 @@ export class Daemon {
       const more = await answerQuestions(waiting.opts, askers, text);
       const results = waiting.run.results.map((r) => (ids.includes(r.provider) ? (more.find((m) => m.provider === r.provider) ?? r) : r));
       const run: FanoutRun = { ...waiting.run, results, answered: results.filter((r) => r.ok).length };
-      await this.settleRun(sessionId, waiting.fanoutAt, waiting.question, run, waiting.snap, waiting.replyLang, waiting.opts);
+      await this.settleRun(sessionId, waiting.fanoutAt, waiting.question, run, waiting.snap, waiting.replyLang, waiting.opts, waiting.judge);
     } catch (e) {
       this.broadcast(sessionId, {
         type: 'fanout-done',
@@ -9987,94 +9983,196 @@ export class Daemon {
   }
 
   /**
-   * Read the answers back to the person, as a comparison.
-   *
-   * Runs after the answers are already displayed, on a provider that did NOT
-   * answer where one is available -- a model weighing its own answer against
-   * four others is marking its own work, and the bias reads as a well-argued
-   * comparison that happens to favour one column.
+   * Consensus after round one. Round two, the challenge: every worker that
+   * answered reads the others' answers, unnamed, and attacks them before it
+   * keeps or changes its own. Round three only when nobody disputes anything:
+   * one worker is set to break what they all agreed on. Fewer than two
+   * answers leave nothing to challenge.
    */
-  private async compareAnswers(
+  private async consensusRounds(
+    sessionId: string,
+    fanoutAt: string,
+    run: FanoutRun,
+    opts: FanoutOptions,
+  ): Promise<{ readonly second: readonly WorkerResult[]; readonly broke: WorkerResult | null }> {
+    const first = run.results.filter((r): r is WorkerAnswer => r.ok && (r.status === 'done' || r.status === 'exhausted') && r.report.trim() !== '');
+    if (first.length < 2) return { second: [], broke: null };
+    const second = await this.laterRound(sessionId, fanoutAt, 'challenge', first.map((a) => a.provider), () => challenge(opts, first));
+    const attacker = second.find((r): r is WorkerAnswer => r.ok && r.status === 'done');
+    if (this.cancelled.has(sessionId) || attacker === undefined || !undisputed(second)) return { second, broke: null };
+    const [broke] = await this.laterRound(sessionId, fanoutAt, 'break', [attacker.provider], async () => [await breakAgreement(opts, attacker)]);
+    return { second, broke: broke ?? null };
+  }
+
+  /** A later round of a consensus, drawn as the same run carried on: its lanes, then its own summary. */
+  private async laterRound(
+    sessionId: string,
+    fanoutAt: string,
+    round: 'challenge' | 'break',
+    ids: readonly string[],
+    work: () => Promise<readonly WorkerResult[]>,
+  ): Promise<readonly WorkerResult[]> {
+    this.broadcast(sessionId, { type: 'fanout-start', mode: 'consensus', providers: ids, at: fanoutAt, round });
+    await this.store.append(sessionId, { t: 'fanout', at: new Date().toISOString(), mode: 'consensus', providers: ids, continues: fanoutAt, round });
+    const results = await work();
+    await this.sayRun(sessionId, { mode: 'consensus', question: '', results, asked: results.length, answered: results.filter((r) => r.ok).length }, round);
+    return results;
+  }
+
+  /**
+   * The end of a consensus: the judge's verdict -- or, in so many words, why
+   * nobody judged.
+   *
+   * The judge is a model that did NOT answer: one weighing its own answer
+   * against the others is marking its own work, and the bias reads as a
+   * well-argued verdict that happens to favour one column. So with two
+   * available models both answer and nobody judges, one model is one opinion,
+   * and a judge that fails is never replaced by a worker that answered.
+   */
+  private async judgeConsensus(
     sessionId: string,
     fanoutAt: string,
     question: string,
     run: FanoutRun,
+    rounds: { readonly second: readonly WorkerResult[]; readonly broke: WorkerResult | null },
     snap: SessionSnapshot,
-    replyLang?: ReplyLang,
-    history?: readonly Message[],
+    replyLang: ReplyLang | undefined,
+    opts: FanoutOptions,
+    judge: Provider | null,
   ): Promise<void> {
-    const answered = run.results.filter((r) => r.ok).map((r) => r.provider);
-    // Not a worker that just failed in this run: its vendor is the likeliest to fail the comparison too.
-    const failed = run.results.filter((r) => !r.ok).map((r) => r.provider);
-    const picked = pickComparer(this.router.eligible([]).filter((p) => !failed.includes(p.id)), answered);
-    if (picked === null) {
-      // Said, never silent: the person would otherwise wait for a report that is not coming.
-      this.broadcast(sessionId, { type: 'error', detail: 'no supervisor is available to compare the answers; every result is shown above' });
-      return;
+    const sr = replyLang === 'sr';
+    const later = (id: string): { readonly two: WorkerResult | undefined; readonly three: WorkerResult | undefined } => ({
+      two: rounds.second.find((x) => x.provider === id),
+      three: rounds.broke?.provider === id ? rounds.broke : undefined,
+    });
+    // Each worker's rounds as ONE answer: the judge reads a position and how it moved.
+    const answers = run.results.map((r) => {
+      // `why` lives on the FAILURE arm only, so the discriminant is checked
+      // rather than the property reached for.
+      if (!r.ok) return { provider: r.provider, text: '', ok: false as const, why: r.why };
+      const { two, three } = later(r.provider);
+      const parts = [rounds.second.length > 0 ? `ROUND 1 -- independent answer:\n${r.report}` : r.report];
+      if (two !== undefined) parts.push(two.ok ? `ROUND 2 -- challenge and final position:\n${two.report}` : `ROUND 2 -- no challenge came back from this worker (${two.why})`);
+      if (three !== undefined) parts.push(three.ok ? `ROUND 3 -- asked to break the agreement:\n${three.report}` : `ROUND 3 -- its attempt to break the agreement failed (${three.why})`);
+      return { provider: r.provider, text: parts.join('\n\n'), ok: true as const };
+    });
+    const good = answers.filter((a) => a.ok && a.text.trim() !== '');
+    const missing = answers.filter((a) => !good.includes(a)).map((a) => a.provider);
+
+    // Where each worker stood after round two, in its own closing words.
+    const stances = rounds.second.map((r) => {
+      if (!r.ok) return sr ? `${r.provider}: bez odgovora u rundi 2 (${r.why})` : `${r.provider}: no answer in round 2 (${r.why})`;
+      const s = stanceOf(r.report);
+      const pos = s.changed === null
+        ? (sr ? 'nije rekao da li je promenio stav' : 'did not say whether it changed its position')
+        : s.changed ? (sr ? 'PROMENIO stav' : 'CHANGED its position') : (sr ? 'ZADRŽAO stav' : 'KEPT its position');
+      const dis = s.disputes === null
+        ? (sr ? 'nije rekao da li se i dalje ne slaže' : 'did not say whether it still disagrees')
+        : s.disputes ? (sr ? 'i dalje se NE SLAŽE' : 'still DISAGREES') : (sr ? 'ne spori zaključak' : 'does not dispute the conclusion');
+      return `${r.provider}: ${pos}, ${dis}`;
+    });
+    /** Why nobody judged, and what the rounds left: put together here, never by a model that answered. */
+    const unjudged = (why: string): string =>
+      [
+        why,
+        ...(stances.length > 0 ? [`${sr ? 'Posle runde 2' : 'After round 2'}:\n${stances.map((s) => `- ${s}`).join('\n')}`] : []),
+        sr ? 'Završni stavovi su ispod, ceo tekst.' : 'The final positions are below, in full.',
+      ].join('\n\n');
+
+    /** The judge did not finish: said, and never replaced by a worker that answered. */
+    const noVerdict = (why: string): string =>
+      unjudged(
+        sr
+          ? `SUDIJA NIJE PRESUDIO: ${judge?.id ?? ''} nije završio -- ${why}. Model koji je odgovarao ne sudi umesto njega.`
+          : `THE JUDGE DID NOT DECIDE: ${judge?.id ?? ''} did not finish -- ${why}. A model that answered does not judge in its place.`,
+      );
+
+    let text: string;
+    let by: Provider | null = null;
+    if (good.length === 0) {
+      text = sr ? 'Nijedan model nije odgovorio, pa nema šta da se presudi.' : 'No model answered, so there is nothing to judge.';
+    } else if (good.length === 1) {
+      text = sr
+        ? `Odgovorio je samo ${good[0]!.provider}. Ovo je JEDNO mišljenje: nijedan drugi model ga nije osporio i niko ga nije presudio.`
+        : `Only ${good[0]!.provider} answered. This is ONE opinion: no other model challenged it and nobody judged it.`;
+    } else if (judge === null) {
+      text = unjudged(
+        sr
+          ? 'BEZ SUDIJE: dostupna su bila samo dva modela i oba su odgovarala. Model nikad ne sudi sopstvenom odgovoru, pa presude nema.'
+          : 'NO JUDGE: only two models were available and both answered. A model never judges its own answer, so there is no verdict.',
+      );
+    } else {
+      // Said while it happens: reading every round takes a model as long as answering did.
+      this.broadcast(sessionId, { type: 'comparing', provider: judge.id, judge: true });
+      try {
+        const verdict = await compare({
+          question,
+          answers,
+          provider: judge,
+          ctx: {
+            workDir: snap.workDir,
+            scope: snap.scope,
+            approved: snap.approved,
+            // Read-only regardless of the session's setting: a judge that
+            // edits files has stopped being a judge.
+            planOnly: true,
+            hooks: this.hooks,
+            sessionId,
+            onHookVerdict: this.hookRecorder(sessionId),
+          },
+          system: this.opts.system,
+          ...(replyLang !== undefined ? { replyLang } : {}),
+          ...(opts.history !== undefined ? { history: opts.history } : {}),
+          ...(opts.webResearch !== undefined ? { webResearch: opts.webResearch } : {}),
+          shouldStop: () => this.cancelled.has(sessionId),
+        });
+        if (verdict.usage !== undefined) this.chargeSpent(sessionId, verdict.usage, judge.id);
+        // Out of steps is a verdict with its label on; a judge that failed or was stopped gave none.
+        if (verdict.status === undefined || verdict.status === 'done' || verdict.status === 'exhausted') {
+          text = verdict.text;
+          by = judge;
+        } else {
+          text = noVerdict(verdict.text.replace(/\s+/g, ' ').trim().slice(0, 400));
+        }
+      } catch (e) {
+        // A judge whose vendor fails mid-read was still paid for (TODO -316).
+        // The charge must not replace the real failure if the ledger itself throws.
+        try {
+          const spent = takeSpent(e);
+          if (spent !== undefined) this.chargeSpent(sessionId, spent, judge.id);
+        } catch (chargeErr) {
+          console.error(`session ${sessionId}: could not charge the failed judge: ${String(chargeErr)}`);
+        }
+        text = noVerdict(e instanceof Error ? e.message : String(e));
+      }
     }
 
-    this.broadcast(sessionId, {
-      type: 'comparing',
-      provider: picked.provider.id,
-      // Said out loud, because it changes how the comparison should be read.
-      ...(picked.conflicted ? { note: 'it also answered, so it is weighing its own answer too' } : {}),
-    });
-
-    // A comparer whose vendor fails mid-read was still paid for (TODO -316).
-    const comparison = await compare({
-      question,
-      // `why` lives on the FAILURE arm only, so the discriminant is checked
-      // rather than the property reached for -- a worker that answered has no
-      // reason to give, and a cast would hide the day that changes.
-      answers: run.results.map((r) =>
-        r.ok
-          ? { provider: r.provider, text: r.report, ok: true as const }
-          : { provider: r.provider, text: '', ok: false as const, why: r.why },
-      ),
-      provider: picked.provider,
-      ctx: {
-        workDir: snap.workDir,
-        scope: snap.scope,
-        approved: snap.approved,
-        // Read-only regardless of the session's setting: a comparison that
-        // edits files has stopped being a comparison.
-        planOnly: true,
-        hooks: this.hooks,
-        sessionId,
-        onHookVerdict: this.hookRecorder(sessionId),
-      },
-      system: this.opts.system,
-      ...(replyLang !== undefined ? { replyLang } : {}),
-      ...(history !== undefined ? { history } : {}),
-      shouldStop: () => this.cancelled.has(sessionId),
-    }).catch((e: unknown) => {
-      // The charge must not replace the real failure if the ledger itself throws.
-      try {
-        const spent = takeSpent(e);
-        if (spent !== undefined) this.chargeSpent(sessionId, spent, picked.provider.id);
-      } catch (chargeErr) {
-        console.error(`session ${sessionId}: could not charge the failed comparison: ${String(chargeErr)}`);
-      }
-      throw e;
-    });
-    if (comparison.usage !== undefined) this.chargeSpent(sessionId, comparison.usage, picked.provider.id);
-
-    const detail =
-      `${comparison.text}\n\n[compared ${comparison.answered} of ${comparison.asked} answers` +
-      `${comparison.missing.length > 0 ? `; no answer from ${comparison.missing.join(', ')}` : ''}` +
-      `${picked.conflicted ? `; compared by ${picked.provider.id}, which also answered` : ''}]` +
-      // Every worker's whole result under the report, so nothing rests on the supervisor's reading alone.
-      `\n\n---\n\n## ${replyLang === 'sr' ? 'Svi izlazi, ceo tekst' : 'Every result, in full'}\n\n` +
-      run.results.map((r) => `### ${r.provider} -- ${workerStatus(r)}\n\n${r.ok ? r.report : `(${r.why})`}`).join('\n\n');
+    const n = 1 + (rounds.second.length > 0 ? 1 : 0) + (rounds.broke !== null ? 1 : 0);
+    const note =
+      `[${good.length} of ${answers.length} answers, ${n} round${n === 1 ? '' : 's'}` +
+      `${missing.length > 0 ? `; no answer from ${missing.join(', ')}` : ''}` +
+      `; ${by !== null ? `judged by ${by.id}, which did not answer` : 'nobody judged'}]`;
+    // Every worker's whole result under the verdict, so nothing rests on the judge's reading alone.
+    const full = run.results
+      .map((r) => {
+        const { two, three } = later(r.provider);
+        return [
+          `### ${r.provider} -- ${workerStatus(r)}\n\n${r.ok ? r.report : `(${r.why})`}`,
+          ...(two === undefined ? [] : [`#### ${sr ? 'Runda 2 -- osporavanje' : 'Round 2 -- challenge'}\n\n${two.ok ? two.report : `(${two.why})`}`]),
+          ...(three === undefined ? [] : [`#### ${sr ? 'Runda 3 -- pokušaj obaranja' : 'Round 3 -- breaking the agreement'}\n\n${three.ok ? three.report : `(${three.why})`}`]),
+        ].join('\n\n');
+      })
+      .join('\n\n');
+    const detail = `${text}\n\n${note}\n\n---\n\n## ${sr ? 'Svi izlazi, ceo tekst' : 'Every result, in full'}\n\n${full}`;
 
     await this.store.append(sessionId, {
       t: 'assistant',
       at: new Date().toISOString(),
-      provider: `${picked.provider.id} (comparison)`,
+      provider: by !== null ? `${by.id} (judge)` : 'consensus (no judge)',
       text: detail,
       round: fanoutAt,
     });
-    this.broadcast(sessionId, { type: 'comparison', provider: picked.provider.id, detail });
+    this.broadcast(sessionId, { type: 'comparison', provider: by?.id ?? 'consensus', detail, judged: by !== null });
   }
 
   /**
@@ -10157,17 +10255,19 @@ export class Daemon {
   }
 
   /** The models that can take a quick call now, and each one set to the person's pick (else the light class's model). */
-  private quickWorkers(pin: ModelPick | undefined): { readonly usable: Provider[]; readonly tuned: (w: Provider) => Provider } {
+  private quickWorkers(pin: ModelPick | undefined): { readonly usable: Provider[]; readonly tuned: (w: Provider, deep?: boolean) => Provider } {
     const resting = new Set(this.router.status().map((c) => c.providerId));
     const cfgs = this.registry.effective().providers;
     const usable = this.router.capable([]).filter((w) => {
       const cfg = cfgs.find((p) => p.id === w.id);
       return !resting.has(w.id) && (cfg === undefined || availability(cfg).ok);
     });
-    const tuned = (w: Provider): Provider => {
+    // `deep` is Research: the plan rung (the standard model thinking hard), not the light one -- unless the person picked.
+    const tuned = (w: Provider, deep = false): Provider => {
       const cfg = cfgs.find((p) => p.id === w.id);
-      const model = (pin?.provider === w.id ? pin.model : undefined) ?? (cfg === undefined ? undefined : tuningFor(cfg, 'light')?.model);
-      const effort = pin?.provider === w.id && pin.model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(pin.effort) ? (pin.effort as Effort) : 'low';
+      const auto = cfg === undefined ? null : deep ? tuningFor(cfg, 'hard', PLAN_RUNG) : tuningFor(cfg, 'light');
+      const model = (pin?.provider === w.id ? pin.model : undefined) ?? auto?.model;
+      const effort = pin?.provider === w.id && pin.model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(pin.effort) ? (pin.effort as Effort) : deep ? (auto?.effort ?? 'high') : 'low';
       return (model !== undefined ? w.at?.({ model, effort }) : undefined) ?? w;
     };
     return { usable, tuned };
@@ -10249,10 +10349,11 @@ export class Daemon {
   private readonly lights = new Map<string, AbortController>();
 
   /**
-   * A light mode (light-modes.ts): Chat, Research, Review, Debate or Verify.
-   * One short run with no classifier, supervisor, worktree, proof gate or
-   * end-of-turn checks -- a fast answer is why these modes exist. What it may
-   * touch is LIGHT_TOOLS, enforced by the gate (PolicyContext.onlyTools).
+   * A light mode (light-modes.ts): Chat, Research, Review or Verify.
+   * One run with no classifier, supervisor, worktree, proof gate or
+   * end-of-turn checks -- a fast answer is why these modes exist (Research is
+   * the long one: up to its clock, research-mode.ts). What it may touch is
+   * LIGHT_TOOLS, enforced by the gate (PolicyContext.onlyTools).
    */
   async light(sessionId: string, text: string, mode: LightMode, by?: string, want?: ModelPick): Promise<void> {
     if (this.busy.has(sessionId)) throw new Error('this session is already running a turn');
@@ -10264,6 +10365,9 @@ export class Daemon {
     let provider: string = mode;
     let status = 'done';
     let report = '';
+    // What `done` carried beside the report: Research's detailed plan, and the proof for the session page.
+    let plan: string | undefined;
+    let evidence: string | undefined;
     let streamed = false;
     let userWritten = false;
     try {
@@ -10297,28 +10401,6 @@ export class Daemon {
             : r.kind === 'fail'
               ? `Check FAILED (exit ${r.exitCode}): ${r.command} (${Math.round(r.ms / 1000)} s). Nothing was changed.\n\n${verifyTail(r.output)}`
               : `No check ran: ${r.why}`;
-      } else if (mode === 'debate') {
-        const pair = debatePair(usable, pin?.provider);
-        if (pair === null) throw new Error('a debate needs two available models; fewer are available now');
-        const [a, b] = [tuned(pair[0]), tuned(pair[1])];
-        provider = b.id;
-        const r = await runDebate({
-          a,
-          b,
-          question: text,
-          history: historyFor(a.id),
-          lang: replyLanguageName(replyLang),
-          signal: ctrl.signal,
-          onUsage: (p, u, model) => this.ledger.add(sessionId, priceOf(model ?? p.id, u, p.id)),
-          onTurn: async (t) => {
-            seen();
-            if (t.label === 'conclusion') return; // the outcome box carries it
-            const said = `**${t.provider} · ${t.label}**\n\n${t.text}`;
-            await this.store.append(sessionId, { t: 'assistant', at: new Date().toISOString(), provider: t.provider, text: said });
-            this.broadcast(sessionId, { type: 'text', provider: t.provider, detail: said });
-          },
-        });
-        report = r.conclusion;
       } else {
         let task = text;
         let pick: Provider | undefined;
@@ -10359,10 +10441,10 @@ export class Daemon {
           if (report === '') throw new Error('the model gave no answer');
         } else if (report === '') {
           if (pick === undefined) throw new Error('no model is available right now');
-          const worker = tuned(pick);
+          // Research thinks (the plan rung); a review is a quick read.
+          const worker = tuned(pick, mode === 'research');
           provider = worker.id;
-          const web = mode === 'review' ? undefined : this.webResearchFor(sessionId);
-          const outcome = await runAgentLoop({
+          const loop: LoopOptions = {
             provider: worker,
             ctx: {
               workDir: snap.workDir,
@@ -10370,8 +10452,8 @@ export class Daemon {
               approved: snap.approved,
               reviewWrites: snap.reviewWrites,
               autoApprove: snap.autoApprove,
-              // Belt and braces: plan mode refuses every change too (Research must publish its page).
-              ...(mode === 'research' ? {} : { planOnly: true }),
+              // Belt and braces: plan mode refuses every change too.
+              planOnly: true,
               onlyTools: LIGHT_TOOLS[mode],
               hooks: this.hooks,
               sessionId,
@@ -10382,21 +10464,42 @@ export class Daemon {
             task,
             history: historyFor(worker.id),
             fullAnswer: true,
-            maxSteps: LIGHT_MAX_STEPS[mode],
-            ...(web !== undefined ? { webResearch: web } : {}),
-            ...(mode === 'research'
-              ? { pages: pageTools(this.pages, { actor: turnPerson(by, snap.records) ?? 'owner', session: sessionId }, () => this.pagesBase, { design: pageDesignBrief, workDir: () => snap.workDir, serbian: replyLang === 'sr', onlineRefusal: 'Research publishes pages on this machine only' }) }
-              : {}),
             shouldStop: () => ctrl.signal.aborted,
             onEvent: (e: LoopEvent) => {
               if (e.type === 'text') seen();
               this.broadcast(sessionId, { ...e });
             },
-          });
-          if (outcome.usage !== undefined) this.ledger.add(sessionId, priceOf(outcome.usage.model, outcome.usage, worker.id));
-          status = ctrl.signal.aborted ? 'stopped' : outcome.status;
-          report = outcome.report;
-          streamed = outcome.reportWasStreamed === true;
+          };
+          if (mode === 'research') {
+            const web = this.webResearchFor(sessionId);
+            const r = await runResearch(
+              {
+                ...loop,
+                ...(web !== undefined ? { webResearch: web } : {}),
+                onEvent: (e: LoopEvent) => {
+                  loop.onEvent?.(e);
+                  // What was searched and read stays in the session, by the same writer as an ordinary turn (TODO -591).
+                  if (e.type === 'tool' || e.type === 'result') void this.persist(sessionId, e, worker.id);
+                },
+              },
+              this.opts.researchClock,
+            );
+            for (const u of r.usage) this.ledger.add(sessionId, priceOf(u.model, u, worker.id));
+            // Cut off by its clock it ends as 'stopped' too, with the partial result as its report.
+            status = r.status;
+            report = r.report;
+            plan = r.plan;
+            evidence = r.evidence;
+            streamed = r.reportWasStreamed;
+          } else {
+            const outcome = await runAgentLoop({ ...loop, maxSteps: LIGHT_MAX_STEPS.review });
+            if (outcome.usage !== undefined) this.ledger.add(sessionId, priceOf(outcome.usage.model, outcome.usage, worker.id));
+            status = ctrl.signal.aborted ? 'stopped' : outcome.status;
+            report = outcome.report;
+            plan = outcome.plan;
+            evidence = outcome.evidence;
+            streamed = outcome.reportWasStreamed === true;
+          }
         }
       }
     } catch (e) {
@@ -10410,8 +10513,12 @@ export class Daemon {
     }
     try {
       console.error(`light ${mode} ${sessionId}: ${provider} ${status}, first text ${firstText === 0 ? 'none' : `${firstText - started} ms`}, total ${Date.now() - started} ms`);
-      await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider, status, report });
-      this.broadcast(sessionId, { type: 'outcome', provider, status, report, plan: null, media: [], reportWasStreamed: streamed, firstTextMs: firstText === 0 ? null : firstText - started, totalMs: Date.now() - started });
+      // Until 2026-12-19 only the report was kept: a Research or Review answer lost its plan and its evidence here (TODO -602).
+      const kept = plan !== undefined && plan.trim() !== '' ? plan : undefined;
+      await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider, status, report, ...(kept !== undefined ? { plan: kept } : {}), ...(evidence !== undefined && evidence.trim() !== '' ? { evidence } : {}) });
+      // The session's Report and Plan pages, from the record just written (writeSessionDoc never throws).
+      if (mode === 'research' || mode === 'review') void this.track(() => this.writeSessionDoc(sessionId), sessionId);
+      this.broadcast(sessionId, { type: 'outcome', provider, status, report, plan: kept ?? null, media: [], reportWasStreamed: streamed, firstTextMs: firstText === 0 ? null : firstText - started, totalMs: Date.now() - started });
     } finally {
       if (this.lights.get(sessionId) === ctrl) this.lights.delete(sessionId);
       this.busy.delete(sessionId);
@@ -10487,8 +10594,8 @@ export class Daemon {
         detail: `stopped: ${dropped} message${dropped === 1 ? '' : 's'} sent while the worker ran ${dropped === 1 ? 'was' : 'were'} not handed to it -- send again to run ${dropped === 1 ? 'it' : 'them'}`,
       });
     }
-    if (this.askAllWaiting.delete(sessionId)) {
-      this.broadcast(sessionId, { type: 'error', detail: 'stopped: the ask-all questions were dropped; the next message is an ordinary turn' });
+    if (this.consensusWaiting.delete(sessionId)) {
+      this.broadcast(sessionId, { type: 'error', detail: 'stopped: the Consensus questions were dropped; the next message is an ordinary turn' });
     }
     return { wasRunning, ...(dropped > 0 ? { dropped } : {}) };
   }
@@ -10543,7 +10650,8 @@ export class Daemon {
   }
 
   /**
-   * Subtasks (owner, 2026-11-19): the Multi menu's Subtasks verb. A planner
+   * Split work (owner, 2026-11-19 as Subtasks; Scatter was merged into it on
+   * 2026-12-19): the Multi menu's one verb that splits work. A planner
    * reads the sentence with the previous answer; when it asks for the work to
    * be done, the work is split into subtasks (splitInto). When it does not --
    * a question, a comment -- the message runs as an ordinary turn instead.
@@ -10551,15 +10659,21 @@ export class Daemon {
    * that check: it is split, the planner sees every plan of the conversation,
    * and a planner that still makes none is said in the session, never turned
    * into an ordinary turn (owner, 2026-11-21).
+   *
+   * `given`: a task list the caller made itself (the route's `tasks`, or the
+   * old Scatter name's one task per line). Split as given -- no planner --
+   * and folded into at most MAX_SPLIT_ITEMS subtasks, none dropped.
+   * `always`: the caller asked for a split whatever the wording (the old
+   * Scatter name), so the planner never reads it as "not asking for the work".
    */
-  async subtasks(sessionId: string, text: string, by?: string): Promise<void> {
+  async subtasks(sessionId: string, text: string, by?: string, given?: readonly string[], always = false): Promise<void> {
     if (this.busy.has(sessionId)) throw new Error('this session is already running a turn');
     const said = async (report: string, status: string, made = 0): Promise<void> => {
       await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider: 'subtasks', status, report });
       this.broadcast(sessionId, { type: 'fanout-done', mode: 'subtasks', asked: made, answered: made, report, results: [], sessionTotal: this.ledger.forSession(sessionId) });
     };
     const userRecord = () => this.store.append(sessionId, { t: 'user', at: new Date().toISOString(), text, ...(by !== undefined ? { by } : {}) });
-    const asked = asksForSplit(text);
+    const asked = always || asksForSplit(text);
     // The daemon log: that Subtasks was picked and why nothing was split -- never the message itself.
     const logged = (what: string) => console.error(`subtasks ${sessionId}: Subtasks was selected (${asked ? 'the message asked for subtasks' : 'no explicit request'}); ${what}`);
     let tasks: string[];
@@ -10574,17 +10688,21 @@ export class Daemon {
         await userRecord();
         return await said(`Subtasks: nothing was split -- ${refused}`, 'failed');
       }
-      const chosen = this.router.eligible([]);
-      if (chosen.length === 0) throw new Error('no provider is available');
-      const { plan, planner } = await this.planTasks(sessionId, snap, text, chosen, 'subtasks', asked);
-      plannerId = planner.id;
-      if (!plan.ok) {
-        await userRecord();
-        const stopped = plan.stopped === true;
-        logged(stopped ? 'stopped while planning' : `nothing was split: the planner (${planner.id}) gave no task list`);
-        return await said(stopped ? 'Subtasks stopped before anything was split.' : `Subtasks: nothing was split -- ${plan.why}`, stopped ? 'stopped' : 'failed');
+      if (given !== undefined && given.length > 0) {
+        tasks = groupTasks(given);
+      } else {
+        const chosen = this.router.eligible([]);
+        if (chosen.length === 0) throw new Error('no provider is available');
+        const { plan, planner } = await this.planTasks(sessionId, snap, text, chosen, asked);
+        plannerId = planner.id;
+        if (!plan.ok) {
+          await userRecord();
+          const stopped = plan.stopped === true;
+          logged(stopped ? 'stopped while planning' : `nothing was split: the planner (${planner.id}) gave no task list`);
+          return await said(stopped ? 'Subtasks stopped before anything was split.' : `Subtasks: nothing was split -- ${plan.why}`, stopped ? 'stopped' : 'failed');
+        }
+        tasks = plan.tasks;
       }
-      tasks = plan.tasks;
     } finally {
       this.busy.delete(sessionId);
     }
@@ -17242,7 +17360,7 @@ This request comes from the person's Senka session, where they asked for the res
       if (typeof fanoutAt !== 'string' || typeof provider !== 'string') {
         return this.json(res, 400, { ok: false, error: 'a run and a worker are required' });
       }
-      if (this.busy.has(id) || this.askAllWaiting.has(id)) {
+      if (this.busy.has(id) || this.consensusWaiting.has(id)) {
         return this.json(res, 409, { ok: false, error: 'finish this run before choosing an answer' });
       }
       this.busy.add(id);
@@ -18151,6 +18269,21 @@ This request comes from the person's Senka session, where they asked for the res
         if (copilotSend !== undefined && this.busy.has(id)) {
           return this.json(res, 409, { ok: false, error: 'a Copilot turn is running in this session -- send this again when it has answered' });
         }
+        // Plan from the Multi menu: this one message is answered in plan mode
+        // (runTurn `planOnce`). It starts a turn of its own or it is refused --
+        // joined to a running turn, kept for a restart or read as the answer to
+        // waiting models it would lose the mode, and the worker could write.
+        const planOnce = b['plan'] === true;
+        if (planOnce) {
+          const why = this.busy.has(id)
+            ? 'a turn is running in this session'
+            : this.restartSince !== null
+              ? 'Senka is restarting to load new code'
+              : this.consensusWaiting.has(id)
+                ? 'the models of the last Consensus wait for your answers'
+                : null;
+          if (why !== null) return this.json(res, 409, { ok: false, error: `${why}: Plan starts a turn of its own -- send it again when that is over` });
+        }
         // An answer from the rail row names the stop it answers: never enqueued
         // into a turn that already began, never sent twice (another tab, a phone).
         if (typeof b['replyToStopId'] === 'string' && (this.busy.has(id) || !stopStillOpen(target?.records ?? [], b['replyToStopId']))) {
@@ -18247,6 +18380,7 @@ This request comes from the person's Senka session, where they asked for the res
           detach ? markAccepted : undefined,
           preferredModel,
           preferredEffort,
+          planOnce,
         );
         if (detach) {
           // A failure after the answer has no reply left to carry it. Before
@@ -18513,7 +18647,7 @@ This request comes from the person's Senka session, where they asked for the res
 
       if (action === 'fanout' && req.method === 'POST') {
         const b = await this.body(req);
-        // The light modes (Chat, Research, Review, Debate, Verify): one quick run with the model the person picked.
+        // The light modes (Chat, Research, Review, Verify): one quick run with the model the person picked.
         if (isLightMode(b['mode'])) {
           const lightMode = b['mode'];
           const text = typeof b['text'] === 'string' ? b['text'] : '';
@@ -18528,10 +18662,20 @@ This request comes from the person's Senka session, where they asked for the res
           });
           return this.json(res, 202, { ok: true, mode: lightMode });
         }
-        const mode = b['mode'] === 'subtasks' ? 'subtasks' : b['mode'] === 'scatter' ? 'scatter' : b['mode'] === 'fanout' ? 'fanout' : 'consensus';
+        // Two old names, kept as aliases for callers that still send them
+        // (2026-12-19). 'debate' left the menu: it is answered by Consensus.
+        // 'scatter' was merged into Subtasks: its `tasks` -- or, as Scatter
+        // read it, one task per line -- are split as given, and a single
+        // instruction is always split, never answered as an ordinary turn.
+        const scatter = b['mode'] === 'scatter';
+        const mode = b['mode'] === 'subtasks' || scatter ? 'subtasks' : b['mode'] === 'fanout' ? 'fanout' : 'consensus';
         const providers = Array.isArray(b['providers']) ? (b['providers'] as string[]) : undefined;
-        const tasks = Array.isArray(b['tasks']) ? (b['tasks'] as string[]) : undefined;
-        const text = typeof b['text'] === 'string' ? b['text'] : '';
+        const typed = typeof b['text'] === 'string' ? b['text'] : '';
+        const listed = Array.isArray(b['tasks']) ? (b['tasks'] as unknown[]).filter((t): t is string => typeof t === 'string' && t.trim() !== '') : [];
+        const lines = scatter && listed.length === 0 ? typed.split('\n').map((s) => s.trim()).filter((s) => s !== '') : [];
+        const given = listed.length > 0 ? listed : lines.length >= 2 ? lines : undefined;
+        // A list sent with no message is its own message.
+        const text = typed.trim() === '' && given !== undefined ? given.join('\n') : typed;
 
         // Accepted, then answered over the event stream. Five workers take
         // minutes; holding the HTTP response open that long turns any proxy
@@ -18547,7 +18691,7 @@ This request comes from the person's Senka session, where they asked for the res
         // A sub-session's fan-out takes one of its main task's 8 slots, like a turn (subsessions.ts).
         const parent = this.parentOf.get(id);
         const run = () =>
-          void (mode === 'subtasks' ? this.subtasks(id, text, actor) : this.fanout(id, text, mode, providers, tasks, actor))
+          void (mode === 'subtasks' ? this.subtasks(id, text, actor, given, scatter) : this.fanout(id, text, mode, providers, actor))
             .catch((e: unknown) => {
               // Reported on the stream rather than swallowed: a run that died
               // leaves the client waiting forever otherwise.

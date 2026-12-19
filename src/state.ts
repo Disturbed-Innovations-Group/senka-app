@@ -728,12 +728,17 @@ export type Record_ =
   | {
       readonly t: 'fanout';
       readonly at: string;
+      /** 'scatter' is only READ, from sessions before 2026-12-19: Scatter was merged into Subtasks and nothing writes it. */
       readonly mode: 'consensus' | 'fanout' | 'scatter';
       readonly providers: readonly string[];
-      /** Set in scatter mode, where each worker got a different task. */
+      /** An older Scatter run, where each worker got a different task. */
       readonly tasks?: readonly string[];
-      /** The `at` of the run this one carries on (workers resumed after their questions). */
+      /** The `at` of the run this one carries on (workers resumed after their questions, or a later round). */
       readonly continues?: string;
+      /** Consensus: the model kept back to judge the run. It is not among `providers`. */
+      readonly judge?: string;
+      /** Consensus: which later round this record opens -- the challenge, or one worker's try to break an agreement. */
+      readonly round?: 'challenge' | 'break';
     }
   /**
    * ONE worker settled. Written when it happens, not when the run ends.
@@ -1872,7 +1877,9 @@ export function fanoutRounds(records: readonly Record_[]): Round[] {
 /** What `provider` answered in this run, or null when it did not answer (or nothing of it was kept). */
 export function roundAnswer(records: readonly Record_[], round: Round, provider: string): string | null {
   if (round.end < 0) return null;
-  const span = records.slice(round.start, round.end + 1);
+  // Up to the break round: what a worker wrote when asked to break the agreement is an attack, not its answer.
+  const brk = records.findIndex((r, i) => i > round.start && i <= round.end && r.t === 'fanout' && r.round === 'break');
+  const span = records.slice(round.start, (brk < 0 ? round.end : brk) + 1);
   const settled = span.findLast((r): r is Extract<Record_, { t: 'worker' }> => r.t === 'worker' && r.provider === provider);
   // A worker whose provider failed still settles `ok`: its report is the error, not an answer.
   if (settled === undefined || !settled.ok || !['done', 'exhausted'].includes(settled.status ?? 'done')) return null;

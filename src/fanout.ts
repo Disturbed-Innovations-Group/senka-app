@@ -4,10 +4,13 @@
  * Two modes, one mechanism, because they differ only in what a worker is
  * allowed to touch:
  *
- *   consensus -- the same question to N models, nobody writes anything, and the
- *                answers are laid side by side. Its value is DISAGREEMENT: when
- *                four models answer differently, the question was underspecified
- *                or the problem is genuinely hard, and both are worth knowing
+ *   consensus -- the same question to N models, nobody writes anything. Round
+ *                one: each answers alone. Round two (challenge): each reads the
+ *                others' answers, unnamed, and must attack them before it keeps
+ *                or changes its own. A judge that did not answer then decides
+ *                (compare.ts JUDGE_SYSTEM). Its value is DISAGREEMENT: when four
+ *                models answer differently, the question was underspecified or
+ *                the problem is genuinely hard, and both are worth knowing
  *                before any code is written.
  *
  *   fanout    -- the same TASK to N workers, each in its own git worktree, each
@@ -39,13 +42,12 @@ import type { ReplyLang } from './reply-lang.ts';
 import { asBackgroundWorker } from './worker-priority.ts';
 
 /**
- * How many writing workers (fanout, scatter) run at the same time.
+ * How many writing workers (fanout) run at the same time.
  *
  * Measured 2026-10-11: six at once meant six `tsc --noEmit` at 1.4-1.7 GB
  * each plus their tests, the CPU at 91-99 %, and the panel timing out on
- * opening a session. The rest wait for a slot -- in scatter they were already
- * a queue, so this only bounds how much of it runs at once. Consensus is not
- * bounded: its workers only read, and their independence is the whole point.
+ * opening a session. The rest wait for a slot. Consensus is not bounded: its
+ * workers only read, and their independence is the whole point.
  *
  * Five since 2026-10-23 (owner: "5-6 at once, yes"): a worker's proof is now
  * the fast one, and its typecheck and tests wait for one of the machine's two
@@ -78,16 +80,9 @@ function slots(n: number): { take: () => Promise<void>; give: () => void } {
   };
 }
 
-/** Scatter: which task a result belongs to, by number (1-based) and text. */
-export interface TaskTag {
-  readonly n: number;
-  readonly text: string;
-}
-
 export interface WorkerAnswer {
   readonly provider: string;
   readonly ok: true;
-  readonly task?: TaskTag;
   readonly status: LoopOutcome['status'];
   readonly report: string;
   readonly steps: number;
@@ -96,10 +91,14 @@ export interface WorkerAnswer {
   readonly dir?: string;
   /**
    * Consensus: the worker stopped on a question to the person (ask_owner);
-   * `report` is that question. Its conversation is kept in `messages` so the
-   * answer resumes THIS worker where it stopped (answerQuestions).
+   * `report` is that question.
    */
   readonly asked?: true;
+  /**
+   * Consensus: this worker's own conversation, so the person's answer
+   * (answerQuestions) and round two (challenge) carry on where it stopped,
+   * with everything it read still in front of it.
+   */
   readonly messages?: readonly Message[];
   readonly usage?: LoopOutcome['usage'];
   /** What the proof said for this worker's branch, when one ran. */
@@ -121,9 +120,6 @@ export interface WorkerAnswer {
 export interface WorkerFailure {
   readonly provider: string;
   readonly ok: false;
-  readonly task?: TaskTag;
-  /** Scatter: this attempt never really ran, and the task went back on the queue for another worker. */
-  readonly retried?: boolean;
   /** What it spent before its vendor failed -- paid for, so it is charged. */
   readonly usage?: SpentUsage;
   /** Why this one is missing, in words. Never omitted, never summarised away. */
@@ -145,8 +141,8 @@ export interface WorkerFailure {
 export type WorkerResult = WorkerAnswer | WorkerFailure;
 
 export interface FanoutRun {
-  readonly mode: 'consensus' | 'fanout' | 'scatter';
-  readonly question: string | readonly string[];
+  readonly mode: 'consensus' | 'fanout';
+  readonly question: string;
   readonly results: readonly WorkerResult[];
   /** How many were asked, so "3 of 5 answered" can be said rather than "3 answered". */
   readonly asked: number;
@@ -154,9 +150,8 @@ export interface FanoutRun {
 }
 
 export interface FanoutOptions {
-  readonly mode: 'consensus' | 'fanout' | 'scatter';
+  readonly mode: 'consensus' | 'fanout';
   readonly task?: string;
-  readonly tasks?: readonly string[];
   readonly system: string;
   /** The reply language of the person the answers go to (agent-loop.ts LoopOptions.replyLang). */
   readonly replyLang?: ReplyLang;
@@ -176,11 +171,10 @@ export interface FanoutOptions {
   readonly delegates?: Pick<LoopOptions, 'delegateTo' | 'adopt' | 'box' | 'boxClis' | 'delegateParallel'>;
   readonly maxSteps?: number;
   /**
-   * Per-worker isolation, required in fanout mode. Given a worker id -- the
-   * provider id, or `<provider>-<task number>` when a scatter has more tasks
-   * than workers and one worker runs several -- it returns the directory that
-   * worker may write to, and the branch its work lands on. Injected rather
-   * than implemented here so the git mechanics are testable without a repo.
+   * Per-worker isolation, required in fanout mode. Given a worker id (the
+   * provider id) it returns the directory that worker may write to, and the
+   * branch its work lands on. Injected rather than implemented here so the
+   * git mechanics are testable without a repo.
    */
   readonly isolate?: (providerId: string) => Promise<{ dir: string; branch: string }>;
   /**
@@ -210,14 +204,6 @@ export interface FanoutOptions {
    */
   readonly onWorkerSettled?: (result: WorkerResult) => void;
   /**
-   * Scatter only: a worker has taken task `n` of `of` off the queue.
-   *
-   * One worker now runs several tasks in turn, so "settled" is no longer the
-   * end of its lane -- this is what tells the watcher it moved on rather than
-   * finished.
-   */
-  readonly onTaskStart?: (providerId: string, n: number, of: number, task: string) => void;
-  /**
    * Checked between steps by every worker. Without it the Stop button is a
    * button that does nothing during the longest-running thing this system does,
    * which is worse than not offering it.
@@ -233,6 +219,10 @@ export interface FanoutOptions {
   readonly proveBeforeDone?: boolean;
   /** Writing modes only: how many workers run at once (DEFAULT_MAX_PARALLEL when absent). */
   readonly maxParallel?: number;
+  /** Consensus: false in the later rounds -- a question there would hold the whole run a second time. */
+  readonly askOwner?: boolean;
+  /** Consensus: `web_search` / `research`, so a claim about the world can be checked, not only one about the files. */
+  readonly webResearch?: LoopOptions['webResearch'];
 }
 
 /**
@@ -243,7 +233,7 @@ export interface FanoutOptions {
  * is the opposite of what consensus is for.
  */
 export const CONSENSUS_SYSTEM = [
-  'ASK ALL: you are one of several independent workers given the SAME task; a supervisor will compare your result with the others.',
+  'CONSENSUS: you are one of several independent workers given the SAME task. Afterwards every worker reads the others\' answers and challenges them, and a judge that did not answer decides.',
   'The task is the whole conversation above, not only the newest message: when the newest message refers to an earlier one ("the original task", "that"), read it there and work on it.',
   'Do not write, edit or delete any file, and run no command that changes state. Reading, searching and checking are expected.',
   'Do the work fully. Your final answer must CONTAIN the result itself -- the whole plan, research or analysis, written out -- never only a statement that you made one.',
@@ -275,18 +265,13 @@ function fullReport(o: Pick<LoopOutcome, 'report' | 'plan' | 'evidence'>): strin
     .join('\n\n');
 }
 
-/**
- * Consensus, after the questions: each worker that asked is resumed from its
- * own conversation with the person's answer. One answer goes to every asker,
- * and each is told its own question, so an answer naming several workers
- * reaches each of them without anyone splitting it by hand.
- */
-export async function answerQuestions(opts: FanoutOptions, askers: readonly WorkerAnswer[], answer: string): Promise<WorkerResult[]> {
+/** Each of these workers again, from its own conversation, on the task made for it. */
+function resumeEach(opts: FanoutOptions, workers: readonly WorkerAnswer[], taskFor: (a: WorkerAnswer) => string): Promise<WorkerResult[]> {
   return Promise.all(
-    askers.map(async (a) => {
+    workers.map(async (a) => {
       const p = opts.providers.find((x) => x.id === a.provider);
       if (p === undefined) {
-        const r: WorkerFailure = { provider: a.provider, ok: false, why: 'its provider is no longer available to take the answer' };
+        const r: WorkerFailure = { provider: a.provider, ok: false, why: 'its provider is no longer available to carry on' };
         try {
           opts.onWorkerSettled?.(r);
         } catch {
@@ -294,34 +279,97 @@ export async function answerQuestions(opts: FanoutOptions, askers: readonly Work
         }
         return r;
       }
-      const task =
-        `The person answered the question(s) from this ask-all run. Your question was:\n${questionText(a.report)}\n\n` +
-        `Their answer (it may also address other workers; take what is meant for you, or for everyone):\n${answer}\n\n` +
-        'Continue the original task with this and give your full result.';
-      return (await runOne(opts, p, task, p.id, undefined, false, a.messages ?? [])).result;
+      return runOne(opts, p, taskFor(a), p.id, a.messages ?? []);
     }),
   );
+}
+
+/**
+ * Consensus, after the questions: each worker that asked is resumed from its
+ * own conversation with the person's answer. One answer goes to every asker,
+ * and each is told its own question, so an answer naming several workers
+ * reaches each of them without anyone splitting it by hand.
+ */
+export function answerQuestions(opts: FanoutOptions, askers: readonly WorkerAnswer[], answer: string): Promise<WorkerResult[]> {
+  return resumeEach(
+    opts,
+    askers,
+    (a) =>
+      `The person answered the question(s) from this consensus run. Your question was:\n${questionText(a.report)}\n\n` +
+      `Their answer (it may also address other workers; take what is meant for you, or for everyone):\n${answer}\n\n` +
+      'Continue the original task with this and give your full result.',
+  );
+}
+
+/**
+ * What a worker is told in round two. The other answers carry no names: an
+ * argument is weighed, not its author. The attack comes first and praise is
+ * ruled out, because a model shown another's answer agrees with it and builds
+ * on it (read 2026-12-19 in two saved debates: the second model opened with
+ * "the other one is right" both times).
+ */
+export function challengeTask(others: readonly string[]): string {
+  return [
+    'CONSENSUS, ROUND 2 -- CHALLENGE. The other workers answered the same task independently. Their answers are below, without names on purpose.',
+    '',
+    ...others.map((t, i) => `--- ANSWER ${String.fromCharCode(65 + i)} ---\n${t.trim()}`),
+    '',
+    'Write these three parts, in this order:',
+    '1. WEAKEST POINT -- for each other answer, the one claim most likely to be wrong or missing, and your evidence against it: a file and line, a source, a calculation, a counter-example. Check it with your tools where you can, and say "not checked" where you could not. No praise, no summary, no list of what you agree with.',
+    '2. WHAT I MISSED -- what another answer got right that yours did not, only where its evidence holds.',
+    '3. FINAL POSITION -- your whole answer as it stands now, complete enough to be read alone. Change it only where a specific piece of evidence convinced you, and name that evidence. Agreeing because the others say so is not a reason: if nothing convinced you, keep your answer and say why each objection fails.',
+    '',
+    'End with exactly these two lines, in English as written here whatever language the rest is in:',
+    'POSITION: KEPT or CHANGED',
+    'DISPUTE: YES or NO   (YES when you still disagree with another answer on something that changes the conclusion)',
+  ].join('\n');
+}
+
+/** The two closing lines of a round-two answer, as the worker wrote them; null where it wrote neither word. */
+export function stanceOf(report: string): { readonly changed: boolean | null; readonly disputes: boolean | null } {
+  const pos = /^\W*POSITION:\W*(KEPT|CHANGED)\b/im.exec(report)?.[1]?.toUpperCase();
+  const dis = /^\W*DISPUTE:\W*(YES|NO)\b/im.exec(report)?.[1]?.toUpperCase();
+  return { changed: pos === undefined ? null : pos === 'CHANGED', disputes: dis === undefined ? null : dis === 'YES' };
+}
+
+/** Round two of a consensus: every worker that answered attacks the others' answers, then keeps or changes its own. */
+export function challenge(opts: FanoutOptions, answers: readonly WorkerAnswer[]): Promise<WorkerResult[]> {
+  return resumeEach({ ...opts, askOwner: false }, answers, (a) => challengeTask(answers.filter((o) => o !== a).map((o) => o.report)));
+}
+
+/**
+ * Nobody disputes anything: every worker came back from round two and closed
+ * with DISPUTE: NO. A worker that wrote neither word counts as disputing --
+ * the break round is skipped then, and the judge reads everything anyway.
+ */
+export function undisputed(round2: readonly WorkerResult[]): boolean {
+  const said = round2.filter((r): r is WorkerAnswer => r.ok && r.status === 'done');
+  return said.length >= 2 && said.length === round2.length && said.every((r) => stanceOf(r.report).disputes === false);
+}
+
+export const BREAK_TASK = [
+  'CONSENSUS, ROUND 3 -- EVERYONE AGREED. No worker disputes the conclusion. Agreement between models is not evidence: they may share one blind spot.',
+  'Your job now is to BREAK the shared conclusion: the assumption nobody checked, the case it fails on, the source that says otherwise. Build the strongest case that it is wrong or incomplete, and check it with your tools.',
+  'If after really trying you cannot break it, say exactly what you tried and what held. Do not repeat the conclusion.',
+].join('\n');
+
+/** Round three, only when nobody disputes anything: one worker tries to break what they all agreed on. */
+export async function breakAgreement(opts: FanoutOptions, worker: WorkerAnswer): Promise<WorkerResult> {
+  return (await resumeEach({ ...opts, askOwner: false }, [worker], () => BREAK_TASK))[0]!;
 }
 
 export async function fanout(opts: FanoutOptions): Promise<FanoutRun> {
   const workers = opts.providers;
 
   if (workers.length === 0) {
-    return { mode: opts.mode, question: opts.mode === 'scatter' ? (opts.tasks ?? []) : (opts.task ?? ''), results: [], asked: 0, answered: 0 };
+    return { mode: opts.mode, question: opts.task ?? '', results: [], asked: 0, answered: 0 };
   }
 
-  if ((opts.mode === 'fanout' || opts.mode === 'scatter') && opts.isolate === undefined) {
+  if (opts.mode === 'fanout' && opts.isolate === undefined) {
     // Refused rather than defaulted to the session directory: N writers in one
     // folder would overwrite each other and the damage would look like a model
     // being bad at its job.
     throw new Error(`${opts.mode} mode needs isolate(): workers must not share a directory`);
-  }
-
-  if (opts.mode === 'scatter') {
-    if (opts.tasks === undefined || opts.tasks.length === 0) {
-      throw new Error('scatter mode requires a tasks array');
-    }
-    return scatterPool(opts, opts.tasks);
   }
 
   if (opts.task === undefined || opts.task === '') {
@@ -335,7 +383,7 @@ export async function fanout(opts: FanoutOptions): Promise<FanoutRun> {
   const slot = opts.mode === 'fanout' ? slots(opts.maxParallel ?? DEFAULT_MAX_PARALLEL) : null;
   const settled = await Promise.all(
     workers.map(async (p) => {
-      if (slot === null) return (await runOne(opts, p, task, p.id)).result;
+      if (slot === null) return runOne(opts, p, task, p.id);
       await slot.take();
       // Stop pressed while this worker waited: it never started, and must not
       // make a worktree only to stop in it.
@@ -350,7 +398,7 @@ export async function fanout(opts: FanoutOptions): Promise<FanoutRun> {
         return r;
       }
       try {
-        return (await runOne(opts, p, task, p.id)).result;
+        return await runOne(opts, p, task, p.id);
       } finally {
         slot.give();
       }
@@ -367,125 +415,6 @@ export async function fanout(opts: FanoutOptions): Promise<FanoutRun> {
 }
 
 /**
- * Scatter: a queue of tasks, worked through by every worker until it is empty.
- *
- * It used to hand out one task per worker and stop -- twenty to-do entries and
- * five models meant five done and fifteen recorded but never started, which is
- * the owner asking for twenty and getting a quarter. Now a worker that finishes
- * takes the next task, so all of them run, each in a worktree of its own.
- *
- * A task goes back on the queue, once, when it never really ran: the
- * worker's VENDOR is down (rate limit, auth, outage) or its worktree could not
- * be made. That worker is then retired, so it cannot take and fail the rest of
- * the queue in milliseconds while the healthy ones are busy for minutes. A
- * worker whose tasks fail twice in a row before doing anything (one step or
- * none) is retired the same way. A `fatal` vendor error is about the TASK
- * (a 400 on that input), so that task fails and the worker carries on.
- *
- * An ordinary failure is an answer -- the task was attempted -- and is not
- * retried. A task nobody was left to take is reported as such, never dropped.
- */
-async function scatterPool(opts: FanoutOptions, tasks: readonly string[]): Promise<FanoutRun> {
-  const queue: { n: number; task: string; requeued: boolean }[] = tasks.map((task, i) => ({ n: i + 1, task, requeued: false }));
-  const results: WorkerResult[] = [];
-  let inFlight = 0;
-  // Woken whenever a task finishes: an idle worker waits on it while others
-  // still hold tasks that a failure could put back on the queue.
-  let wake: () => void = () => {};
-  let changed = new Promise<void>((r) => { wake = r; });
-  const notify = (): void => {
-    const w = wake;
-    changed = new Promise<void>((r) => { wake = r; });
-    w();
-  };
-
-  // One task per provider only when there is no surplus: the branch is then
-  // named after the worker alone, exactly as before. A requeued task is
-  // always named by its number -- the worker taking it over may already have
-  // a branch under its own name, and git refuses a second one.
-  const oneEach = tasks.length <= opts.providers.length;
-  // Taken BEFORE a task leaves the queue, so a worker waiting for a slot holds
-  // no task and onTaskStart never announces one that is only waiting.
-  const slot = slots(opts.maxParallel ?? DEFAULT_MAX_PARALLEL);
-
-  await Promise.all(
-    opts.providers.map(async (p) => {
-      // The task this worker failed instantly just before, if any: when a
-      // second instant failure retires the worker, that one goes back too --
-      // it was the worker failing, not the task.
-      let lastInstant: { n: number; task: string; requeued: boolean } | null = null;
-      for (;;) {
-        if (opts.shouldStop?.() === true) return;
-        await slot.take();
-        // Stop may have been pressed while this worker waited for the slot.
-        if (opts.shouldStop?.() === true) {
-          slot.give();
-          return;
-        }
-        const next = queue.shift();
-        if (next === undefined) {
-          slot.give();
-          if (inFlight === 0) return;
-          await changed;
-          continue;
-        }
-        inFlight++;
-        let retire = false;
-        try {
-          // A throwing listener must not cost the task, same as onWorkerSettled.
-          try {
-            opts.onTaskStart?.(p.id, next.n, tasks.length, next.task);
-          } catch {
-            // No second channel to report a broken notification channel on.
-          }
-          const id = oneEach && !next.requeued ? p.id : `${p.id}-${next.n}`;
-          const ran = await runOne(opts, p, next.task, id, { n: next.n, text: next.task }, !next.requeued);
-          const r = ran.result;
-          const instant = ran.failure === 'none' && r.ok && r.status === 'failed' && r.steps <= 1;
-          const brokenWorker = instant && lastInstant !== null;
-          const neverRan = ran.failure === 'vendor' || ran.failure === 'setup' || brokenWorker;
-          if (neverRan && !next.requeued) queue.push({ ...next, requeued: true });
-          if (brokenWorker && lastInstant !== null && !lastInstant.requeued) queue.push({ ...lastInstant, requeued: true });
-          lastInstant = instant ? next : null;
-          retire = neverRan;
-          results.push(r);
-        } finally {
-          inFlight--;
-          slot.give();
-          notify();
-        }
-        // This worker cannot work: the rest of the queue goes to the others.
-        if (retire) return;
-      }
-    }),
-  );
-
-  // Whatever is still queued was never started -- every worker retired, or
-  // Stop was pressed. Named, so "18 of 20" cannot read as "done".
-  for (const left of queue) {
-    results.push({
-      provider: '-',
-      ok: false,
-      why: `task ${left.n} never started (${opts.shouldStop?.() === true ? 'stopped' : 'no worker left to take it'}): ${left.task}`,
-      task: { n: left.n, text: left.task },
-    });
-  }
-
-  // A task retried after a failure has two results; count each task once,
-  // by whether any attempt at it answered.
-  const done = new Set(results.filter((r) => r.ok && r.task !== undefined).map((r) => r.task!.n));
-  return {
-    mode: 'scatter',
-    question: tasks,
-    results,
-    asked: tasks.length,
-    answered: done.size,
-  };
-}
-
-type RunOneResult = { result: WorkerResult; failure: 'none' | 'setup' | 'vendor' | 'fatal' };
-
-/**
  * One worker on one task, in its own worktree when the mode writes.
  *
  * Run as a background worker (worker-priority.ts): every process it starts --
@@ -497,14 +426,10 @@ function runOne(
   p: Provider,
   assignedTask: string,
   isolateId: string,
-  /** Scatter: which task this is, carried on the result so 20 of them stay tellable apart. */
-  taskTag?: { readonly n: number; readonly text: string },
-  /** Scatter: a task that never really ran will be retried by another worker (said on the result). */
-  mayRetry = false,
   /** Consensus, answering a question: this worker's own conversation, which replaces the session history. */
   resume?: readonly Message[],
-): Promise<RunOneResult> {
-  return asBackgroundWorker(() => runOneBody(opts, p, assignedTask, isolateId, taskTag, mayRetry, resume));
+): Promise<WorkerResult> {
+  return asBackgroundWorker(() => runOneBody(opts, p, assignedTask, isolateId, resume));
 }
 
 async function runOneBody(
@@ -512,11 +437,8 @@ async function runOneBody(
   p: Provider,
   assignedTask: string,
   isolateId: string,
-  taskTag: { readonly n: number; readonly text: string } | undefined,
-  mayRetry: boolean,
   resume?: readonly Message[],
-): Promise<RunOneResult> {
-  const tag = taskTag !== undefined ? { task: taskTag } : {};
+): Promise<WorkerResult> {
   let ctx: PolicyContext = opts.ctx;
   let place: { dir: string; branch: string } | undefined;
 
@@ -557,14 +479,11 @@ async function runOneBody(
     return r;
   };
 
-  if (opts.mode === 'fanout' || opts.mode === 'scatter') {
+  if (opts.mode === 'fanout') {
     try {
       place = await opts.isolate!(isolateId);
     } catch (e) {
-      return {
-        result: settle({ provider: p.id, ok: false, why: `could not prepare a worktree: ${(e as Error).message}`, ...tag, ...(mayRetry && taskTag !== undefined ? { retried: true } : {}) }),
-        failure: 'setup',
-      };
+      return settle({ provider: p.id, ok: false, why: `could not prepare a worktree: ${(e as Error).message}` });
     }
     // The gate, not a prompt, is what keeps this worker inside its own copy.
     ctx = { ...opts.ctx, workDir: place.dir };
@@ -593,14 +512,15 @@ async function runOneBody(
       task: assignedTask,
       ...(resume !== undefined ? { history: resume } : opts.history !== undefined ? { history: opts.history } : {}),
       // Consensus workers may ask the person; the daemon holds the run until the answer.
-      ...(opts.mode === 'consensus' ? { askOwner: true, fullAnswer: true } : {}),
+      ...(opts.mode === 'consensus' ? { ...(opts.askOwner === false ? {} : { askOwner: true }), fullAnswer: true } : {}),
+      ...(opts.mode === 'consensus' && opts.webResearch !== undefined ? { webResearch: opts.webResearch } : {}),
       ...(opts.maxSteps !== undefined ? { maxSteps: opts.maxSteps } : {}),
       ...(opts.mcp !== undefined ? { mcp: opts.mcp } : {}),
-      ...((opts.mode === 'fanout' || opts.mode === 'scatter') && opts.delegates !== undefined ? opts.delegates : {}),
+      ...(opts.mode === 'fanout' && opts.delegates !== undefined ? opts.delegates : {}),
       ...(opts.shouldStop !== undefined ? { shouldStop: opts.shouldStop } : {}),
       // Consensus never proves: nobody writes anything, so there is nothing
       // to build and a test run per advisor would be pure cost.
-      ...((opts.mode === 'fanout' || opts.mode === 'scatter') && opts.proveBeforeDone === true ? { proveBeforeDone: true } : {}),
+      ...(opts.mode === 'fanout' && opts.proveBeforeDone === true ? { proveBeforeDone: true } : {}),
       // A lane shows its answer when the worker is done; 'answer' and 'check' belong to a single worker's turn.
       ...(opts.onEvent !== undefined ? { onEvent: (e: LoopEvent) => { if (e.type !== 'answer' && e.type !== 'check') opts.onEvent!(p.id, e); } } : {}),
     });
@@ -609,22 +529,19 @@ async function runOneBody(
     // whatever it produced in the step that hit the limit.
     const work = place === undefined ? null : await measured(place.dir);
 
-    return {
-      result: settle({
-        provider: p.id,
-        ok: true,
-        ...tag,
-        status: outcome.status,
-        report: fullReport(outcome),
-        steps: outcome.steps,
-        ...(outcome.asked === true ? { asked: true as const, messages: outcome.messages } : {}),
-        ...(place !== undefined ? { branch: place.branch, dir: place.dir } : {}),
-        ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
-        ...(outcome.proof !== undefined ? { proof: outcome.proof } : {}),
-        ...(work !== null ? { work } : {}),
-      }),
-      failure: 'none',
-    };
+    return settle({
+      provider: p.id,
+      ok: true,
+      status: outcome.status,
+      report: fullReport(outcome),
+      steps: outcome.steps,
+      ...(outcome.asked === true ? { asked: true as const } : {}),
+      ...(opts.mode === 'consensus' ? { messages: outcome.messages } : {}),
+      ...(place !== undefined ? { branch: place.branch, dir: place.dir } : {}),
+      ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
+      ...(outcome.proof !== undefined ? { proof: outcome.proof } : {}),
+      ...(work !== null ? { work } : {}),
+    });
   } catch (e) {
     // A provider being rate limited here is NOT put on cooldown: this is a
     // parallel burst, and one worker hitting a limit says nothing about
@@ -637,24 +554,15 @@ async function runOneBody(
     // files sitting in a directory nothing mentions.
     const work = place === undefined ? null : await measured(place.dir);
 
-    // `fatal` is about this input (a 400 on the prompt), not about the vendor
-    // being reachable: the task fails, the worker keeps working.
-    // `revoked` (the team owner took server access away) is never retried on another vendor either.
-    const failure = e instanceof ProviderFailure ? (e.detail.kind === 'fatal' || e.detail.kind === 'revoked' ? 'fatal' : 'vendor') : 'fatal';
     const spent = takeSpent(e);
-    return {
-      result: settle({
-        provider: p.id,
-        ok: false,
-        why,
-        ...tag,
-        ...(mayRetry && failure === 'vendor' && taskTag !== undefined ? { retried: true } : {}),
-        ...(place !== undefined ? { branch: place.branch, dir: place.dir } : {}),
-        ...(work !== null ? { work } : {}),
-        ...(spent !== undefined ? { usage: spent } : {}),
-      }),
-      failure,
-    };
+    return settle({
+      provider: p.id,
+      ok: false,
+      why,
+      ...(place !== undefined ? { branch: place.branch, dir: place.dir } : {}),
+      ...(work !== null ? { work } : {}),
+      ...(spent !== undefined ? { usage: spent } : {}),
+    });
   }
 }
 
@@ -675,10 +583,7 @@ export function summarise(run: FanoutRun): string {
     // A failed worker that still WROTE something is not the same as one that
     // never started, and the difference decides whether there is anything to
     // go and look at.
-    const which = m.task !== undefined ? ` task ${m.task.n}` : '';
-    // A first attempt handed on to another worker is not lost work.
-    const label = m.retried === true ? `RETRIED${which} (${m.provider})` : `MISSING ${m.provider}${which}`;
-    lines.push(`  ${label}: ${m.why}${describeWork(m.work)}`);
+    lines.push(`  MISSING ${m.provider}: ${m.why}${describeWork(m.work)}`);
   }
 
   for (const g of got) {
@@ -687,12 +592,11 @@ export function summarise(run: FanoutRun): string {
     // the human is choosing which to merge.
     const proof =
       g.proof === undefined ? '' : g.proof.kind === 'pass' ? ', PROVEN' : ', NOT VERIFIED';
-    const which = g.task !== undefined ? ` task ${g.task.n}` : '';
     if (g.asked === true) {
       lines.push(`  QUESTION from ${g.provider}: ${questionText(g.report).split('\n').pop()}`);
       continue;
     }
-    lines.push(`  ${g.provider}${which}${where}: ${describeStatus(g)}${proof}${describeWork(g.work)}`);
+    lines.push(`  ${g.provider}${where}: ${describeStatus(g)}${proof}${describeWork(g.work)}`);
   }
   return lines.join('\n');
 }

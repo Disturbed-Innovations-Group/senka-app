@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compare, pickComparer, type Answer } from './compare.ts';
+import { compare, consensusRoles, pickComparer, type Answer } from './compare.ts';
 import type { Message, Provider, Turn } from './providers.ts';
 import type { ToolDefinition } from './tools.ts';
 
@@ -63,16 +63,22 @@ test('the comparer is given the question and every answer, named', async () => {
   assert.match(task, /It drops a column\./);
 });
 
-test('the supervisor sums every view up, keeps the divergence, and labels its conclusion as its own', async () => {
+test('the judge decides by evidence, keeps the divergence, and labels its answer as its own', async () => {
   // Owner, 2026-11-01: one detailed report with for/against and a reasoned
-  // conclusion -- drawn only from what the workers wrote.
+  // conclusion. Since 2026-12-19 it is a JUDGE: it reads both rounds, checks
+  // the disputed claims itself and never decides by how many said a thing.
   const { provider, seen } = comparer();
   const ctx = { workDir: await root(), scope: [] };
 
   await compare({ question: 'q', answers: ANSWERS, provider, ctx, system: 'BASE' });
 
   const system = seen[0]!.system;
-  assert.match(system, /SUMMARY/);
+  assert.match(system, /JUDGE of a consensus run/);
+  assert.match(system, /FINAL ANSWER/);
+  assert.match(system, /STILL DISPUTED/);
+  assert.match(system, /WHO CHANGED POSITION/);
+  assert.match(system, /Never decide by counting/);
+  assert.match(system, /CHECK the claims the workers still dispute/);
   assert.match(system, /FOR and AGAINST/);
   assert.match(system, /Never smooth a disagreement/);
   assert.match(system, /ONLY ONE SAW IT/);
@@ -197,7 +203,36 @@ test('a comparison that did NOT finish is LABELLED, not passed off as one', asyn
   assert.match(r.text, /may be incomplete/);
 });
 
-// ----------------------------------------------------------- who compares
+// ----------------------------------------------------------- who answers, who judges
+
+test('the judge never answers: one model is kept back, or one that was not named', () => {
+  const p = (...ids: string[]) => ids.map((id) => ({ id }));
+  const ids = (r: { answerers: readonly { id: string }[]; judge: { id: string } | null }) => ({ answerers: r.answerers.map((x) => x.id), judge: r.judge?.id ?? null });
+
+  // Everyone was asked and three or more are there: the first is kept back.
+  assert.deepEqual(ids(consensusRoles(p('a', 'b', 'c', 'd'), p('a', 'b', 'c', 'd'))), { answerers: ['b', 'c', 'd'], judge: 'a' });
+  assert.deepEqual(ids(consensusRoles(p('a', 'b', 'c'), p('a', 'b', 'c'))), { answerers: ['b', 'c'], judge: 'a' });
+  // A named subset: a model that was not asked judges, and everyone named answers.
+  assert.deepEqual(ids(consensusRoles(p('b', 'c'), p('a', 'b', 'c'))), { answerers: ['b', 'c'], judge: 'a' });
+  assert.deepEqual(ids(consensusRoles(p('c'), p('a', 'b', 'c'))), { answerers: ['c'], judge: 'a' });
+});
+
+test('two models both answer and NOBODY judges; one model answers alone', () => {
+  // Keeping one of two back would leave one answer and nothing to challenge;
+  // letting one of them judge is a model marking its own work.
+  const two = consensusRoles([{ id: 'a' }, { id: 'b' }], [{ id: 'a' }, { id: 'b' }]);
+  assert.deepEqual(two.answerers.map((x) => x.id), ['a', 'b']);
+  assert.equal(two.judge, null);
+
+  const one = consensusRoles([{ id: 'a' }], [{ id: 'a' }]);
+  assert.deepEqual(one.answerers.map((x) => x.id), ['a']);
+  assert.equal(one.judge, null);
+
+  const none = consensusRoles([], [{ id: 'a' }]);
+  assert.deepEqual(none.answerers, [], 'nobody named that is available: the caller refuses the run');
+});
+
+// ----------------------------------------------------------- who compares (the cloud worker's one-round comparison)
 
 test('the comparer is someone who did NOT answer, when there is one', async () => {
   // A model weighing its own answer against four others is marking its own

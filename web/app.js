@@ -2382,23 +2382,29 @@ export function mount(root, host) {
               </details>
               <div class="fo-spacer"></div>
               <!--
-                The three ways to put the same box in front of several models.
-                A click SELECTS one for the next Send (the face then shows it);
-                it does not fire -- see pickMulti in the script.
+                How the next message goes out, in three groups (owner,
+                2026-12-19): think -- nothing is changed; work -- several
+                models write; check. A click SELECTS a mode for the next Send
+                (the face then shows it); it does not fire -- see pickMulti in
+                the script. Each mode's name and the one line under it (when it
+                is the right one) are drawn by labelMulti(), in the person's
+                language.
               -->
               <details class="fo-menu" name="fo-menu" data-menu="multi">
-                <summary class="fo-btn fo-menu-face" data-multi-face title="Ask or task several models at once (Shift+Tab arms one for the next message)">Multi</summary>
-                <div class="fo-menu-panel" role="group" aria-label="Several models">
+                <summary class="fo-btn fo-menu-face" data-multi-face title="How the next message goes out (Shift+Tab arms a mode for the next message)">Multi</summary>
+                <div class="fo-menu-panel" role="group" aria-label="Modes">
                   <button type="button" class="fo-btn" data-act="multi-off" title="Back to an ordinary message to one model.">Multi (normal)</button>
-                  <button type="button" class="fo-btn" data-act="ask-all" title="Ask every available model the same question. Nobody writes anything.">Ask all</button>
-                  <button type="button" class="fo-btn" data-act="fan-out" title="Give every available model the same task, each in its own git worktree. Nothing is merged.">Fan out</button>
-                  <button type="button" class="fo-btn" data-act="scatter" title="Split the work into different tasks (one instruction, or one task per line); every available model takes the next task in its own worktree until all are done.">Scatter</button>
-                  <button type="button" class="fo-btn" data-act="light-chat" title="Chat with the model picked beside the box: fast answers straight from it, also while this session works. No tools; it changes nothing. Stays on for this session.">Chat</button>
-                  <button type="button" class="fo-btn" data-act="light-research" title="A report from the public web with numbered sources. Reads no file, changes nothing.">Research</button>
-                  <button type="button" class="fo-btn" data-act="light-review" title="A model of another vendor reads this session's changes against the integration branch and lists findings. Changes nothing.">Review</button>
-                  <button type="button" class="fo-btn" data-act="light-debate" title="Two models answer each other in turn, then one writes the conclusion. No tools, nothing changes.">Debate</button>
-                  <button type="button" class="fo-btn" data-act="light-verify" title="Runs only this repository's own check (typecheck, tests, build) and says what is green and red. Changes nothing.">Verify</button>
-                  <button type="button" class="fo-btn" data-act="subtasks" title="When your message asks for the work to be done (e.g. 'podeli ovo i uradi'), it is split into subtasks under this session, on different models at once; their work comes back into this session's branch. Any other message is an ordinary turn.">Subtasks</button>
+                  <div class="fo-menu-head" data-multi-group="think"></div>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="light-chat"></button>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="plan-once"></button>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="light-research"></button>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="consensus"></button>
+                  <div class="fo-menu-head" data-multi-group="work"></div>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="subtasks"></button>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="fan-out"></button>
+                  <div class="fo-menu-head" data-multi-group="check"></div>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="light-review"></button>
+                  <button type="button" class="fo-btn fo-multi-item" data-act="light-verify"></button>
                 </div>
               </details>
               <!--
@@ -4582,7 +4588,7 @@ export function mount(root, host) {
    * worker that dies before its first word would simply never appear -- which
    * is exactly the case the human needs to see.
    */
-  function openRun(mode, providers, tasks, at) {
+  function openRun(mode, providers, tasks, at, round) {
     dropPicks();
     empty?.remove();
     empty = null;
@@ -4591,6 +4597,16 @@ export function mount(root, host) {
     block.className = 'fo-run';
     block.dataset['mode'] = mode;
     if (at) block.dataset['fanoutAt'] = at;
+    if (round) {
+      // Consensus after round one: the same workers again, and why.
+      block.dataset['round'] = round;
+      const caption = document.createElement('p');
+      caption.className = 'fo-lane-task';
+      caption.textContent = round === 'challenge'
+        ? tr('Round 2 · challenge: each reads the other answers, unnamed, and attacks them', 'Runda 2 · osporavanje: svako čita tuđe odgovore, bez imena, i napada ih')
+        : tr('Round 3 · nobody disputes the conclusion, so one worker tries to break it', 'Runda 3 · niko ne spori zaključak, pa jedan model pokušava da ga obori');
+      block.append(caption);
+    }
 
     const lanes = new Map();
     providers.forEach((id, i) => {
@@ -4637,8 +4653,8 @@ export function mount(root, host) {
         head.title = open ? 'Expand this worker' : 'Collapse this worker';
       };
 
-      // In scatter each worker has a DIFFERENT task, and which one it got is
-      // the first thing you need in order to read its output at all.
+      // A Scatter run in an older session: each worker had a DIFFERENT task, and
+      // which one it got is the first thing you need in order to read its output.
       if (tasks?.[i]) {
         const task = document.createElement('p');
         task.className = 'fo-lane-task';
@@ -5959,6 +5975,7 @@ export function mount(root, host) {
     if (setupChanged && typeof renderMcp === 'function' && $('[data-mcp]')) void renderMcp();
     state.lang = s.lang === 'sr' ? 'sr' : 'en';
     labelIconPills();
+    labelMulti();
     mainSenkaEntry.hidden = s.mainSenka !== true;
     mainSenkaEntry.textContent = tr('Main Senka', 'Glavna Senka');
     void refreshMainSenka?.();
@@ -9209,8 +9226,8 @@ export function mount(root, host) {
    */
   async function openSession(id, opts = {}) {
     const seq = ++openSeq;
-    // A sticky Scatter belongs to the session it was sent in.
-    if ((multiNext === 'scatter' || multiNext === 'subtasks' || multiNext === 'chat') && multiFor !== null && id !== multiFor) setMultiNext(null);
+    // A sticky mode (Split work, Chat) belongs to the session it was sent in.
+    if ((multiNext === 'subtasks' || multiNext === 'chat') && multiFor !== null && id !== multiFor) setMultiNext(null);
     try {
       await showSession(id, seq, opts);
       return seq === openSeq;
@@ -9859,8 +9876,8 @@ export function mount(root, host) {
       } else if (r.t === 'branch-state') {
         drawBranchState(r);
       } else if (r.t === 'fanout') {
-        // A carried-on ask-all run belongs to the run it continues.
-        openRun(r.mode, r.providers, r.tasks, r.continues ?? r.at);
+        // A carried-on consensus run (its questions answered, or a later round) belongs to the run it continues.
+        openRun(r.mode, r.providers, r.tasks, r.continues ?? r.at, r.round);
         phaseMany(r.providers);
       } else if (r.t === 'worker') {
         // Kept for the compass below, in the shape it reads: `work` is nested
@@ -11042,27 +11059,9 @@ export function mount(root, host) {
           : void turn('trace', '', `background ${e.detail}`);
       case 'worker-done':
         return void settleLane(e);
-      case 'worker-task': {
-        // Scatter with more tasks than workers: a lane that settled one task
-        // is now on the next, so it goes back to working instead of reading
-        // as finished while it writes.
-        const entry = run?.lanes.get(e.worker);
-        if (entry === undefined) return;
-        entry.lane.dataset['status'] = 'running';
-        entry.pill.textContent = `working · task ${e.n}/${e.of}`;
-        return void turn('trace', '', `▸ task ${e.n}/${e.of}: ${e.task}`, '', entry.body);
-      }
-      case 'scatter-planning':
-        // A model turn before any worker starts: said, or the run looks stuck.
+      case 'split-planning':
+        // Split work: a model turn before any subtask starts -- said, or the run looks stuck.
         return void turn('trace', '', `${e.provider} is splitting this into tasks…`);
-      case 'scatter-planned':
-        // The list goes on screen BEFORE the work, so a task the owner did not
-        // mean is visible while it can still be stopped.
-        return void turn(
-          'assistant',
-          `${e.provider} · scatter plan (${e.tasks.length} task${e.tasks.length === 1 ? '' : 's'})`,
-          e.tasks.map((t, i) => `${i + 1}. ${t}`).join('\n'),
-        );
       case 'interruption':
         return void turn('notice', 'Senka', e.detail, 'fo-trace fo-err');
       case 'error':
@@ -11079,23 +11078,24 @@ export function mount(root, host) {
         schedulePlanDoc();
         return;
       case 'comparing':
-        // Said while it happens, because reading five answers takes a model as
+        // Said while it happens, because reading every round takes a model as
         // long as answering did. Without it the run looks finished and then
         // something else appears, which reads as a stray message.
         return void turn(
           'trace',
           '',
-          `${e.provider} is comparing the answers${e.note ? ` (${e.note})` : ''}…`,
+          `${e.provider} is judging: it did not answer, it reads every round and checks what is still disputed…`,
         );
       case 'comparison':
         // Rendered as an answer rather than a trace: it is the thing the
         // person asked several models in order to get, and a grey monospace
-        // line is where it would go unread.
-        return void turn('assistant', `${e.provider} · comparison`, e.detail);
-      case 'ask-all-questions':
+        // line is where it would go unread. `judged: false` = nobody judged
+        // (two models or one, or the judge failed), and the text says why.
+        return void turn('assistant', e.judged === false ? 'Consensus · no judge' : `${e.provider} · judge`, e.detail);
+      case 'consensus-questions':
         dropPicks();
         // The workers' questions, by name: the next message answers them.
-        return void turn('assistant', 'Ask all · questions', e.detail);
+        return void turn('assistant', 'Consensus · questions', e.detail);
       case 'picked':
         markPick(e.fanoutAt, e.provider);
         return;
@@ -11274,9 +11274,15 @@ export function mount(root, host) {
         turn(
           'trace',
           '',
-          `${e.mode === 'scatter' ? 'scattering to' : e.mode === 'fanout' ? 'fan-out' : 'asking'} ${e.providers.length} models: ${e.providers.join(', ')}`,
+          e.round === 'challenge'
+            ? `consensus · round 2: ${e.providers.join(', ')} challenge each other's answers`
+            : e.round === 'break'
+              ? `consensus · round 3: nobody disputes the conclusion, so ${e.providers.join(', ')} tries to break it`
+              : `${e.mode === 'scatter' ? 'scattering to' : e.mode === 'fanout' ? 'same task to' : 'asking'} ${e.providers.length} model${e.providers.length === 1 ? '' : 's'}: ${e.providers.join(', ')}` +
+                // The judge does not answer: said up front, so a missing lane is not read as a missing model.
+                (e.judge ? ` · kept back to judge: ${e.judge}` : e.mode === 'consensus' ? ' · no judge (a model never judges its own answer)' : ''),
         );
-        openRun(e.mode, e.providers, e.tasks, e.at);
+        openRun(e.mode, e.providers, e.tasks, e.at, e.round);
         phaseMany(e.providers);
         return;
       case 'fanout-done':
@@ -11347,7 +11353,7 @@ export function mount(root, host) {
     if (e.mode === 'subtasks') return void turn('outcome', `subtasks · ${e.answered}`, e.report || '', e.answered > 0 ? 'done' : 'failed');
     const el = turn(
       'outcome',
-      `${e.mode === 'scatter' ? 'scatter' : e.mode === 'fanout' ? 'fan-out' : 'consensus'} · ${e.answered} of ${e.asked}`,
+      `${e.mode === 'scatter' ? 'scatter' : e.mode === 'fanout' ? 'same task to all' : 'consensus'}${e.round === 'challenge' ? ' · round 2 (challenge)' : e.round === 'break' ? ' · round 3 (breaking the agreement)' : ''} · ${e.answered} of ${e.asked}`,
       '',
       e.answered === 0 ? 'failed' : 'done',
     );
@@ -11355,7 +11361,7 @@ export function mount(root, host) {
     const missing = (e.results || []).filter((r) => !r.ok);
     const got = (e.results || []).filter((r) => r.ok);
 
-    // Nothing was asked at all (a scatter whose plan failed): the report is
+    // Nothing was asked at all (an older Scatter whose plan failed): the report is
     // the only place the reason lives, and "0 of 0" alone reads as done.
     if (e.asked === 0 && e.report) {
       const why = document.createElement('div');
@@ -14460,7 +14466,8 @@ export function mount(root, host) {
   }
 
   /** Sends the composer. True only when the daemon took the message. */
-  async function send() {
+  /** `plan`: Plan from the Multi menu -- the daemon answers THIS message read-only, with a plan (its /send `plan`). */
+  async function send(plan = false) {
     const text = input.value.trim();
     // An image with no words is a real message: "what is wrong with this?"
     // is often the whole question, and refusing it would be refusing the
@@ -14544,7 +14551,11 @@ export function mount(root, host) {
         // Said, so the bubble is not read as a new question the worker
         // dropped everything for: it reads it when its current step ends.
         drawn.push(turn('trace', '', 'added to the running turn -- the worker reads it after its current step', '', null, null, 'join'));
-      } else if (state.sessionTaskStored === null) {
+      } else if (plan) {
+        // Said, so a turn that refuses to write is not read as a broken one.
+        drawn.push(turn('trace', '', tr('Plan · this message only: Senka reads, changes nothing and answers with a plan', 'Plan · samo ova poruka: Senka čita, ništa ne menja i odgovara planom'), '', null, null, 'join'));
+      }
+      if (!joining && state.sessionTaskStored === null) {
         state.sessionTask = shortTask(text);
         renderContext();
       }
@@ -14556,7 +14567,7 @@ export function mount(root, host) {
       // and the next click had none left (2026-10-15).
       const sent = await host.api(`/api/session/${id}/send`, {
         method: 'POST',
-        body: JSON.stringify({ text, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value, images, detach: true }),
+        body: JSON.stringify({ text, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value, images, detach: true, ...(plan ? { plan: true } : {}) }),
       });
       if (sent?.held === true) {
         // Kept on disk by the daemon; its turn starts by itself after the restart (its 'user' event begins the phase then).
@@ -14608,13 +14619,13 @@ export function mount(root, host) {
   }
 
   /**
-   * Ask everyone at once.
+   * Send the message as a Multi mode (every one but Plan, which is an ordinary send).
    *
    * The request is accepted (202) and the answers arrive on the event stream, so
    * this returns while five workers are still running. `working(true)` is left
    * on deliberately: the turn is not over, and only 'fanout-done' ends it.
    */
-  async function askAll(mode) {
+  async function sendMulti(mode) {
     const light = LIGHT_MODES.includes(mode);
     const text = input.value.trim() || (mode === 'review' ? 'Review this branch.' : mode === 'verify' ? 'Run the check.' : '');
     if (text === '' || state.busy) return;
@@ -14623,13 +14634,7 @@ export function mount(root, host) {
       // Each worker gets a real branch in a real worktree. That is a change to
       // the repository, so it is a deliberate yes rather than a stray click.
       const ok = host.confirm
-        ? await host.confirm('Fan out: every available model works this task in its own git branch. Nothing is merged.')
-        : true;
-      if (!ok) return;
-    }
-    if (mode === 'scatter') {
-      const ok = host.confirm
-        ? await host.confirm('Scatter: the work is split into different tasks (one instruction is planned into a list first) and every available model takes the next task, each in its own git branch, until all are done. Nothing is merged.')
+        ? await host.confirm(tr('Same task to all: every available model does this task in its own git branch. Nothing is merged.', 'Isti zadatak svima: svaki dostupan model radi ovaj zadatak u svojoj git grani. Ništa se ne spaja.'))
         : true;
       if (!ok) return;
     }
@@ -15100,14 +15105,14 @@ export function mount(root, host) {
    * A Multi verb picked from the menu SELECTS it for the next Send; it no
    * longer fires on the click.
    *
-   * It used to fire, and with nothing typed yet askAll returned without a
-   * word: the owner picked Scatter, the menu closed, the face still said
+   * It used to fire, and with nothing typed yet sendMulti returned without a
+   * word: the owner picked a mode, the menu closed, the face still said
    * "Multi" and nothing had been chosen (owner, 2026-10-11: "samo mi piše
    * multi i to je to"). Picking first and typing second is the order people
    * actually work in. Picking the selected verb again clears it.
    */
-  /** The Multi verbs that are one quick run on the picked model (daemon light(), light-modes.ts). */
-  const LIGHT_MODES = ['chat', 'research', 'review', 'debate', 'verify'];
+  /** The Multi modes that are one quick run on the picked model (daemon light(), light-modes.ts). */
+  const LIGHT_MODES = ['chat', 'research', 'review', 'verify'];
   function pickMulti(mode) {
     setMultiNext(multiNext === mode ? null : mode);
     const menu = multiFace.closest('details');
@@ -15115,55 +15120,97 @@ export function mount(root, host) {
     input.focus();
   }
   $('[data-act="multi-off"]').onclick = () => { setMultiNext(null); const m = multiFace.closest('details'); if (m !== null) m.open = false; input.focus(); };
-  $('[data-act="ask-all"]').onclick = () => pickMulti('consensus');
-  $('[data-act="fan-out"]').onclick = () => pickMulti('fanout');
-  $('[data-act="scatter"]').onclick = () => pickMulti('scatter');
+  $('[data-act="plan-once"]').onclick = () => pickMulti('plan');
+  $('[data-act="consensus"]').onclick = () => pickMulti('consensus');
   $('[data-act="subtasks"]').onclick = () => pickMulti('subtasks');
+  $('[data-act="fan-out"]').onclick = () => pickMulti('fanout');
   for (const m of LIGHT_MODES) $(`[data-act="light-${m}"]`).onclick = () => pickMulti(m);
 
   // ------------------------------------------------- Multi, armed by keyboard
 
   /**
-   * Which Multi verb the NEXT message goes out as; null is an ordinary turn.
+   * Which Multi mode the NEXT message goes out as; null is an ordinary turn.
    *
    * Picked from the Multi menu (pickMulti above) or cycled with Shift+Tab, so
    * the hand never has to leave the keyboard -- the same key Claude Code
-   * cycles its modes with. ONE-SHOT on purpose, except Scatter (sticky in its
-   * session, sendFromComposer): sending disarms it. A sticky Fan out
-   * would put every following message into N worktrees (and in a browser tab
-   * host.confirm does not exist, so nothing would ask), and a sticky Ask all
-   * would bill every model for every message. The armed verb is on the Multi
-   * face and in the composer's placeholder for as long as it is armed.
+   * cycles its modes with. ONE-SHOT on purpose, except Split work and Chat
+   * (sticky in their session, sendFromComposer): sending disarms it. A sticky
+   * Same task to all would put every following message into N worktrees (and
+   * in a browser tab host.confirm does not exist, so nothing would ask), a
+   * sticky Consensus would bill every model for every message, and a sticky
+   * Plan would never let the work start. The armed mode is on the Multi face
+   * and in the composer's placeholder for as long as it is armed.
+   *
+   * Eight modes since 2026-12-19: Debate and Ask all became Consensus (rounds
+   * and a judge that does not answer), Scatter was merged into Split work, and
+   * Plan is here instead of being a switch nobody found.
    */
-  const MULTI_CYCLE = [null, 'chat', 'consensus', 'fanout', 'scatter', 'subtasks', 'research', 'review', 'debate', 'verify'];
-  const MULTI_LABEL = { consensus: 'Ask all', fanout: 'Fan out', scatter: 'Scatter', subtasks: 'Subtasks', chat: 'Chat', research: 'Research', review: 'Review', debate: 'Debate', verify: 'Verify' };
-  const MULTI_HINT = {
-    consensus: 'Ask all: independent answers from every available model, then a comparison. Nobody writes anything, nobody votes.',
-    fanout: 'Fan out: the same task to every available model, each in its own branch.',
-    scatter: 'Scatter: one instruction (e.g. "do 20 to-do items") is split into tasks, or type one task per line. Every model takes the next task until all are done.',
-    subtasks: 'Subtasks: say in your own words that the work should be done ("podeli ovo i uradi") and it becomes subtasks under this session, on different models at once.',
-    chat: 'Chat: talk with the picked model -- fast answers straight from it, also while this session works. No tools; it changes nothing.',
-    research: 'Research: a question answered from the web, with numbered sources.',
-    review: 'Review: Send (empty is fine) and a model of another vendor reviews this session\x27s changes.',
-    debate: 'Debate: a question two models argue in turns, then a conclusion.',
-    verify: 'Verify: Send (empty is fine) to run this repository\x27s check and see what is green and red.',
-  };
+  const MULTI_CYCLE = [null, 'chat', 'plan', 'research', 'consensus', 'subtasks', 'fanout', 'review', 'verify'];
+  const MULTI_LABEL = { chat: 'Chat', plan: 'Plan', research: 'Research', consensus: 'Consensus', subtasks: 'Split work', fanout: 'Same task to all', review: 'Review', verify: 'Verify' };
+  /** Each mode's button in the menu. */
+  const MULTI_ACT = { chat: 'light-chat', plan: 'plan-once', research: 'light-research', consensus: 'consensus', subtasks: 'subtasks', fanout: 'fan-out', review: 'light-review', verify: 'light-verify' };
+  /** One sentence per mode: when it is the right one. Under its name in the menu, and in the box while it is armed. */
+  function multiWhen(mode) {
+    switch (mode) {
+      case 'chat':
+        return tr('A quick question to the picked model, also while this session works; no tools, nothing is changed.', 'Brzo pitanje izabranom modelu, i dok sesija radi; bez alata, ništa se ne menja.');
+      case 'plan':
+        return tr('Before any work: Senka reads, changes nothing and returns a plan with questions and a Run plan button.', 'Pre bilo kakvog posla: Senka čita, ništa ne menja i vraća plan sa pitanjima i dugmetom Pokreni plan.');
+      case 'research':
+        return tr('When the answer is on the internet: up to 15 minutes of reading sources, then a conclusion, the reasoning and a detailed plan.', 'Kad je odgovor na internetu: do 15 minuta čitanja izvora, pa zaključak, obrazloženje i detaljan plan.');
+      case 'consensus':
+        return tr('When you want the truth and not one opinion: several models answer alone, challenge each other, and a model that did not answer judges.', 'Kad hoćeš istinu, a ne jedno mišljenje: više modela odgovara samostalno, osporavaju jedni druge, a sudi model koji nije odgovarao.');
+      case 'subtasks':
+        return tr('For a big job with independent parts: it is split into at most 10 subtasks on different models, and their work comes back into this branch.', 'Za veliki posao sa nezavisnim delovima: deli se na najviše 10 podzadataka na različitim modelima, a njihov rad se vraća u ovu granu.');
+      case 'fanout':
+        return tr('When you want several versions to choose from: every model does the same task in its own branch, and nothing is merged.', 'Kad hoćeš više verzija da biraš: svaki model radi isti zadatak u svojoj grani, i ništa se ne spaja.');
+      case 'review':
+        return tr('After the work: a model of another vendor reads this session\x27s changes and lists what is wrong, changing nothing.', 'Posle posla: model drugog proizvođača čita izmene ove sesije i navodi šta ne valja, ništa ne menja.');
+      case 'verify':
+        return tr('To see what is green and what is red: runs this repository\x27s own check (types, tests, build), changing nothing.', 'Da vidiš šta je zeleno, a šta crveno: pokreće proveru ovog repozitorijuma (tipovi, testovi, build), ništa ne menja.');
+      default:
+        return '';
+    }
+  }
+  /** What the box says while a mode is armed. */
+  function multiHint(mode) {
+    const empty = mode === 'review' || mode === 'verify' ? tr(' Send works with an empty box.', ' Slanje radi i sa praznim poljem.') : '';
+    return `${MULTI_LABEL[mode]}: ${multiWhen(mode)}${empty}`;
+  }
+  /** The menu in the person's language: the three group names, and each mode's name with its one line. */
+  function labelMulti() {
+    const groups = {
+      think: tr('Think · nothing is changed', 'Razmišljanje · ništa se ne menja'),
+      work: tr('Work · several models write', 'Rad · više modela piše'),
+      check: tr('Check', 'Provera'),
+    };
+    for (const [key, text] of Object.entries(groups)) $(`[data-multi-group="${key}"]`).textContent = text;
+    for (const [mode, act] of Object.entries(MULTI_ACT)) {
+      const name = document.createElement('b');
+      name.textContent = MULTI_LABEL[mode];
+      const when = document.createElement('span');
+      when.textContent = multiWhen(mode);
+      $(`[data-act="${act}"]`).replaceChildren(name, when);
+    }
+  }
+  // English until the status brings the person's language (refreshStatus calls it again).
+  labelMulti();
   const multiFace = $('[data-multi-face]');
   const inputHint = input.getAttribute('placeholder') ?? '';
   let multiNext = null;
-  /** The session a sticky Scatter was sent in; null until one was. */
+  /** The session a sticky mode (Split work, Chat) was sent in; null until one was. */
   let multiFor = null;
   function setMultiNext(mode) {
     multiNext = mode;
     multiFace.textContent = mode === null ? 'Multi' : MULTI_LABEL[mode];
     multiFace.toggleAttribute('data-armed', mode !== null);
-    input.setAttribute('placeholder', mode === null ? inputHint : MULTI_HINT[mode]);
+    input.setAttribute('placeholder', mode === null ? inputHint : multiHint(mode));
   }
   function cycleMulti() {
     const i = MULTI_CYCLE.indexOf(multiNext);
     setMultiNext(MULTI_CYCLE[(i + 1) % MULTI_CYCLE.length]);
   }
-  /** Enter and the Send button: an ordinary turn, or the armed Multi verb. */
+  /** Enter and the Send button: an ordinary turn, or the armed Multi mode. */
   async function sendFromComposer() {
     if (multiNext === null) return send();
     // Chat while a turn runs is answered at once, beside it (askAside): it used to stay in the box with no word.
@@ -15171,17 +15218,26 @@ export function mount(root, host) {
       multiFor = state.sessionId;
       return askAside(input.value, true);
     }
-    // Nothing to send yet, or a turn running: stay armed, as askAll would
+    // Nothing to send yet, or a turn running: stay armed, as the daemon would
     // refuse it anyway and the owner has not changed their mind.
     if ((input.value.trim() === '' && multiNext !== 'review' && multiNext !== 'verify') || state.busy) return false;
     const mode = multiNext;
-    // Scatter stays armed for this session (owner, 2026-10-23: the picked
-    // mode must not fall back after one message); opening another session
-    // disarms it (openSession). Ask all and Fan out stay one-shot -- see above.
-    // Subtasks stays armed the same way: it splits only when the message asks for the work.
-    const sticky = mode === 'scatter' || mode === 'subtasks' || mode === 'chat';
+    // Plan is an ordinary message the daemon answers read-only, and it is for
+    // ONE message: it switches itself off here. A message given back to the box
+    // (refused) is still a Plan question -- sent again unarmed it would be work.
+    if (mode === 'plan') {
+      setMultiNext(null);
+      const sent = await send(true);
+      if (!sent && multiNext === null) setMultiNext('plan');
+      return sent;
+    }
+    // Split work stays armed for this session (owner, 2026-10-23: the picked
+    // mode must not fall back after one message) -- it splits only when the
+    // message asks for the work; opening another session disarms it
+    // (openSession). Chat stays the same way. The rest are one-shot -- see above.
+    const sticky = mode === 'subtasks' || mode === 'chat';
     if (!sticky) setMultiNext(null);
-    await askAll(mode);
+    await sendMulti(mode);
     multiFor = sticky ? state.sessionId : null;
     return true;
   }
@@ -15215,7 +15271,7 @@ export function mount(root, host) {
       run: () => setSide(shell.dataset['sideState'] !== 'open'),
     },
     {
-      keys: ['Shift', 'Tab'], label: 'Multi for the next message: off → Chat → Ask all → Fan out → Scatter → … → Verify', fields: 'composer',
+      keys: ['Shift', 'Tab'], label: 'Mode for the next message: off → Chat → Plan → Research → Consensus → Split work → … → Verify', fields: 'composer',
       match: (ev) => ev.key === 'Tab' && ev.shiftKey,
       run: cycleMulti,
     },
@@ -17005,10 +17061,11 @@ export function mount(root, host) {
   }
 
   function offerPick(done) {
-    // Scatter gave each worker another task: there is no one answer to choose.
+    // An older Scatter run gave each worker another task: there is no one answer to choose.
     if (done === null || done.mode === 'scatter' || !done.at) return;
     const lanes = [...log.querySelectorAll('.fo-run')]
-      .filter((block) => block.dataset['fanoutAt'] === done.at)
+      // Not the break round: what a worker wrote when set to break the agreement is an attack, not its answer.
+      .filter((block) => block.dataset['fanoutAt'] === done.at && block.dataset['round'] !== 'break')
       .flatMap((block) => [...block.querySelectorAll('.fo-lane')]);
     for (const lane of lanes) {
       const worker = lane.dataset['worker'];

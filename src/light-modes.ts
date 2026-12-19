@@ -1,6 +1,11 @@
 /**
  * The light modes of the Multi menu (owner, 2026-12-07): Chat, Research,
- * Review, Debate and Verify.
+ * Review and Verify.
+ *
+ * Debate was one of them until 2026-12-19. Its second model was shown the
+ * first one's answer before it gave its own, and followed it -- the owner:
+ * "to nije debata, to je pracenje prvog". Consensus (fanout.ts) replaced it:
+ * independent answers first, then a challenge, then a judge that did not answer.
  *
  * None of them is a work turn. They skip the classifier, the supervisor, the
  * isolation into a worktree, the proof gate and the end-of-turn checks -- the
@@ -8,25 +13,24 @@
  * touch is its allow-list below, enforced by the policy gate and the loop
  * (PolicyContext.onlyTools), never only by the prompt.
  */
-import type { Usage } from './cost.ts';
-import type { Message, Provider } from './providers.ts';
-
-export type LightMode = 'chat' | 'research' | 'review' | 'debate' | 'verify';
-export const LIGHT_MODES: readonly LightMode[] = ['chat', 'research', 'review', 'debate', 'verify'];
+export type LightMode = 'chat' | 'research' | 'review' | 'verify';
+export const LIGHT_MODES: readonly LightMode[] = ['chat', 'research', 'review', 'verify'];
 export function isLightMode(m: unknown): m is LightMode {
   return typeof m === 'string' && (LIGHT_MODES as readonly string[]).includes(m);
 }
 
-/** The only tools each looping mode is offered and may run. Chat, Debate and Verify run no tool at all. */
+/** The only tools each looping mode is offered and may run. Chat and Verify run no tool at all. */
 export const LIGHT_TOOLS: { readonly [K in 'research' | 'review']: ReadonlySet<string> } = {
-  // The web only, and a page to put the report with its sources on.
-  research: new Set(['web_search', 'research', 'fetch', 'publish_page', 'page_design', 'done']),
+  // The web only. No page of its own since 2026-12-19: the answer's three
+  // levels go to the chat and to the session's Report and Plan pages, which
+  // have their buttons -- the page it published itself had none (TODO -590).
+  research: new Set(['web_search', 'research', 'fetch', 'done']),
   // The diff is in the task; the reviewer may open the files around it.
   review: new Set(['read', 'read_many', 'list', 'grep', 'glob', 'done']),
 };
 
-/** Steps a looping mode may take: a lookup or three, never an investigation. */
-export const LIGHT_MAX_STEPS = { research: 14, review: 12 } as const;
+/** Steps a review may take: a lookup or three, never an investigation. Research is bounded by its clock (research-mode.ts). */
+export const LIGHT_MAX_STEPS = { review: 12 } as const;
 
 const NO_CHANGE =
   'You change nothing: writing, editing, the shell, git, merges and delegates are not offered, and the system refuses them if called.';
@@ -45,8 +49,21 @@ export function lightSystem(mode: 'chat' | 'research' | 'review', o: { readonly 
   }
   if (mode === 'research') {
     return [
-      'RESEARCH MODE. Answer the question from the public web only: web_search, research, fetch.',
-      'Write a short report with numbered citations [1] [2] and the source list at the end; publish it with publish_page (markdown) when it is longer than a few paragraphs, and answer with its gist.',
+      'RESEARCH MODE. You research the person\'s question on the public web (web_search, research, fetch) and hand back a PLAN that rests on what you found. This is a detailed analysis, not a quick lookup: you have up to 15 minutes, and the system cuts the run off then.',
+      '',
+      'How you work:',
+      '1. SPLIT the question yourself into the sub-questions that decide the answer -- different angles, never the same words with another ending: what exists today, who has done it and how it went, the numbers (prices, sizes, dates), the constraints and the risks, the alternatives.',
+      '2. For each one search, then OPEN the best sources with fetch and read them: a search snippet is not a source. Prefer the primary source (official documentation, the company\'s own page, the paper, the law) over a summary of it, and note how old each one is.',
+      '3. Look for what is MISSING or CONTRADICTED. When two sources disagree, search once more to settle it. When a claim has one source, say so. When you could not find something, say that -- never fill the gap from memory as though it had been found.',
+      '4. When the person asks for a NUMBER of things (20 ideas, 5 options), deliver exactly that many, numbered 1 to N, and count them before you answer. Fewer found: say how many and why. Never pad.',
+      '',
+      'How you answer -- call done with THREE LEVELS, like a synopsis, its treatment and the final script. Each is complete enough to be read without the next:',
+      '- report, first part, under the heading "Conclusion" in the person\'s language: at most half a page. What the answer is, why, and how it would be done -- short, clear, precise. No source list and no hedging here.',
+      '- report, second part, under the heading "Reasoning" in the person\'s language: what the conclusion rests on, point by point with numbered citations [1] [2]; the alternatives you weighed and why they lost; what is uncertain or contradicted. End it with the numbered source list: title, address, date.',
+      '- plan: the DETAILED PLAN built on the research, in Markdown: numbered phases or steps, each saying what is done, what it needs (tools, money, people, time -- where a source gives it, with its citation) and what it produces. This is the full script; the conclusion is its synopsis. The system draws a Run plan button under it, so write none.',
+      '- evidence: what you could not reach or verify. The system records every search and page itself.',
+      '',
+      'When the system tells you the time for searching is over, stop and answer at once with what you have.',
       'You do not read the files of this machine. ' + NO_CHANGE,
       lang,
     ].join('\n');
@@ -59,63 +76,10 @@ export function lightSystem(mode: 'chat' | 'research' | 'review', o: { readonly 
   ].join('\n');
 }
 
-/** Two providers of different vendors when there are two, else the first two at all. */
-export function debatePair<P extends { readonly id: string }>(eligible: readonly P[], prefer?: string): readonly [P, P] | null {
-  const first = eligible.find((p) => p.id === prefer) ?? eligible[0];
-  const second = eligible.find((p) => p !== first);
-  return first === undefined || second === undefined ? null : [first, second];
-}
-
 /** The reviewer: never the provider that did the work (none rather than it), the person's pick when it is another one. */
 export function reviewerOf<P extends { readonly id: string }>(eligible: readonly P[], wrote: string | undefined, prefer?: string): P | undefined {
   const others = eligible.filter((p) => p.id !== wrote);
   return others.find((p) => p.id === prefer) ?? others[0];
-}
-
-export interface DebateTurn {
-  readonly provider: string;
-  readonly label: string;
-  readonly text: string;
-}
-
-/**
- * Two models answer EACH OTHER: A answers, B replies to A, A replies to B,
- * then B writes the conclusion (agreements, disagreements, recommendation).
- * Ask all collects independent answers; here each one reads the other's.
- * Plain calls with no tools: a discussion, not an investigation.
- */
-export async function runDebate(o: {
-  readonly a: Provider;
-  readonly b: Provider;
-  readonly question: string;
-  readonly history?: readonly Message[];
-  readonly lang?: string;
-  readonly signal?: AbortSignal;
-  readonly onTurn?: (t: DebateTurn) => void | Promise<void>;
-  readonly onUsage?: (provider: Provider, u: Usage, model: string | undefined) => void;
-}): Promise<{ readonly turns: readonly DebateTurn[]; readonly conclusion: string }> {
-  const lang = `Answer in ${o.lang ?? 'the language the question is in'}.`;
-  const base = `You take part in a short debate between two AI models about the person's question. Be concrete and brief (at most 200 words). Do not call tools. ${lang}`;
-  const turns: DebateTurn[] = [];
-  const ask = async (p: Provider, label: string, prompt: string): Promise<string> => {
-    const r = await p.send([...(o.history ?? []), { role: 'user', content: prompt }], [], base, o.signal);
-    if (r.usage !== undefined) o.onUsage?.(p, r.usage, r.model);
-    const text = r.text.trim() || '(no answer)';
-    const t = { provider: p.id, label, text };
-    turns.push(t);
-    await o.onTurn?.(t);
-    return text;
-  };
-  const q = `QUESTION:\n${o.question}`;
-  const a1 = await ask(o.a, 'opening', `${q}\n\nGive your answer and its main reason.`);
-  const b1 = await ask(o.b, 'reply', `${q}\n\nThe other model (${o.a.id}) answered:\n${a1}\n\nReply to it: where it is right, where it is wrong or missing something, and your own answer.`);
-  const a2 = await ask(o.a, 'rebuttal', `${q}\n\nYou answered:\n${a1}\n\nThe other model (${o.b.id}) replied:\n${b1}\n\nAnswer its points: concede what is right, defend what still stands.`);
-  const conclusion = await ask(
-    o.b,
-    'conclusion',
-    `${q}\n\nThe debate so far:\n[${o.a.id}] ${a1}\n\n[${o.b.id}] ${b1}\n\n[${o.a.id}] ${a2}\n\nWrite the conclusion for the person: where both agree, where they still disagree, and what you recommend. Neutral, at most 150 words.`,
-  );
-  return { turns, conclusion };
 }
 
 /** The tail of a proof's output worth showing: its summary, never the whole log. */

@@ -1,11 +1,13 @@
 /**
- * Scatter's planner: one instruction in, a list of independent tasks out.
+ * The planner of Split work (Subtasks): one instruction in, a list of
+ * independent subtasks out.
  *
- * Scatter used to need the owner to type one task per line. Said as
- * "uradi to-do 20" it got ONE line, so one worker got the whole sentence and
- * the rest sat idle. The planner turns that sentence into the list first --
- * reading the owner's TODO list when the instruction points at it -- and the
- * pool in fanout.ts then works through every entry.
+ * It was written for Scatter, which needed the owner to type one task per
+ * line: said as "uradi to-do 20" it got ONE line, so one worker got the whole
+ * sentence and the rest sat idle. Scatter was merged into Subtasks on
+ * 2026-12-19 (owner: one mode that splits work), and what its planner knew
+ * -- reading the owner's TODO list, a typed list taken as it stands -- is in
+ * the contract below.
  *
  * The planner writes nothing. It runs in plan mode (the gate refuses every
  * effectful tool) and its `todo` tool can only LIST: a planner that could add
@@ -22,40 +24,24 @@ import type { PolicyContext } from './policy.ts';
 import type { Record_ } from './state.ts';
 import { MAX_SPLIT_ITEMS } from './subsessions.ts';
 
-/** More than this is refused, not trimmed: dropping tasks quietly is the bug scatter exists against. */
-export const MAX_SCATTER_TASKS = 40;
-
-export const PLAN_SYSTEM = [
-  'You are splitting ONE instruction into independent tasks for parallel workers.',
-  'Each task will be done by a DIFFERENT model, in its own git worktree of this repository,',
-  'and that model sees ONLY its task text -- not the instruction, not the other tasks.',
-  'So every task must be self-contained, written as a contract with three parts:',
-  'CHANGE (what to do), FILES (the only files it may edit -- name them), CHECK (how to know it is done).',
-  'Split along files and modules. Two tasks must NEVER edit the same file: their branches would',
-  'conflict when merged. If the work cannot be split without that, return ONE task with the whole job.',
-  'Do not split small work: a task under a few minutes costs more to plan, merge and prove than it saves.',
-  '',
-  'When the instruction is a short confirmation ("kreni", "da", "hoću", "go", "ok") or points back',
-  '("uradi to", "sve to"), it means the work offered in the PREVIOUS ANSWER given with it -- plan that work.',
-  '',
-  'If the instruction refers to the owner\'s TODO list ("to-do", "todo", "TODO", "zadaci sa liste"),',
-  'call the `todo` tool with op "list" and take the entries it means. A number in the instruction',
-  '("to-do 20", "uradi 20") is how many entries to take; prefer entries whose REPO is this repository,',
-  'and copy each entry\'s title, GDE and SLEDEĆI KORAK into its task so the worker has them.',
-  'If there are fewer matching entries than asked, take all of them -- never invent one to reach the number.',
-  '',
-  'Do not write, edit or delete anything. Read only what you need to make the tasks precise.',
-  'Finish with `done`. Its report must be ONLY a JSON array of strings, one string per task,',
-  `at most ${MAX_SCATTER_TASKS}, with no prose before or after it.`,
-].join('\n');
-
 /** How every Subtasks list is written, whoever decided to split. */
 const SUBTASK_CONTRACT = [
   'Each subtask is done by a DIFFERENT model, in its own git worktree branched from the main task\'s branch,',
   'and that model sees ONLY its subtask text. So every subtask must be self-contained, written as a contract:',
   'CHANGE (what to do), FILES (the only files it may edit -- name them), CHECK (how to know it is done).',
   'Two subtasks must NEVER edit the same file: their commits are brought together into one branch.',
+  'Split along files and modules. If the work cannot be split without two subtasks editing one file, return ONE subtask with the whole job.',
+  'Do not split small work: a subtask under a few minutes costs more to plan, bring back and prove than it saves.',
   `At most ${MAX_SPLIT_ITEMS} subtasks: when there are more items, group related ones into one subtask.`,
+  '',
+  'When the instruction is itself a list of tasks (one per line, or numbered), those ARE the subtasks: keep every one,',
+  'each completed into the contract, and group them only past the limit. Never drop an item.',
+  '',
+  'If the instruction refers to the owner\'s TODO list ("to-do", "todo", "TODO", "zadaci sa liste"),',
+  'call the `todo` tool with op "list" and take the entries it means. A number in the instruction',
+  '("to-do 20", "uradi 20") is how many entries to take; prefer entries whose REPO is this repository,',
+  'and copy each entry\'s title, GDE and SLEDEĆI KORAK into its subtask so the worker has them.',
+  'If there are fewer matching entries than asked, take all of them -- never invent one to reach the number.',
   '',
   'Do not write, edit or delete anything. Read only what you need to make the subtasks precise.',
   'Finish with `done`. Its report must be ONLY a JSON array of strings, one string per subtask, with no prose before or after it.',
@@ -134,8 +120,8 @@ export function conversationPlans(records: readonly Record_[]): string[] {
 }
 
 /**
- * Subtasks' answer: the list, an empty list (the sentence did not ask for the
- * work -- not an error), or why there is none. More than MAX_SPLIT_ITEMS is
+ * The planner's answer: the list, an empty list (the sentence did not ask for
+ * the work -- not an error), or why there is none. More than MAX_SPLIT_ITEMS is
  * refused, not trimmed: a dropped item is work the owner thinks is running.
  */
 export function parseSplit(report: string): { ok: true; tasks: string[] } | { ok: false; why: string } {
@@ -174,10 +160,20 @@ export function parseTasks(report: string): { ok: true; tasks: string[] } | { ok
 
   const tasks = (parsed as string[]).map((t) => t.trim()).filter((t) => t !== '');
   if (tasks.length === 0) return { ok: false, why: 'the planner returned an empty task list' };
-  if (tasks.length > MAX_SCATTER_TASKS) {
-    return { ok: false, why: `the planner returned ${tasks.length} tasks, more than the ${MAX_SCATTER_TASKS} a scatter takes -- ask for fewer` };
-  }
   return { ok: true, tasks };
+}
+
+/**
+ * A list the caller made itself, folded into at most `max` subtasks in its
+ * own order. Scatter took up to 40 tasks and one split makes 10: every item
+ * is still done, in a group with its neighbours, and none is dropped.
+ */
+export function groupTasks(tasks: readonly string[], max: number = MAX_SPLIT_ITEMS): string[] {
+  if (tasks.length <= max) return [...tasks];
+  return Array.from({ length: max }, (_, g) => {
+    const part = tasks.slice(Math.floor((g * tasks.length) / max), Math.floor(((g + 1) * tasks.length) / max));
+    return part.length === 1 ? part[0]! : `Do each of these ${part.length} items, in this order:\n${part.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
+  });
 }
 
 /** Enough of a plan to split; a long transcript is not what the planner needs. */
@@ -214,9 +210,11 @@ export interface PlanOptions {
   readonly todo?: LoopOptions['todo'];
   readonly shouldStop?: () => boolean;
   readonly onEvent?: (e: LoopEvent) => void;
-  /** 'subtasks': read intent first, [] when the sentence does not ask for the work (SUBTASK_SYSTEM). */
-  readonly mode?: 'scatter' | 'subtasks';
-  /** Subtasks only: the message asked for subtasks in so many words -- split, no intent check (SUBTASK_ASKED_SYSTEM). */
+  /**
+   * The message asked for subtasks in so many words -- split, no intent check
+   * (SUBTASK_ASKED_SYSTEM). Otherwise intent is read first, and the answer is
+   * [] when the sentence does not ask for the work (SUBTASK_SYSTEM).
+   */
   readonly asked?: boolean;
   /** Every plan of the conversation (conversationPlans), given before the previous answer. */
   readonly plans?: readonly string[];
@@ -225,13 +223,13 @@ export interface PlanOptions {
 /** The plan, or why there is none -- with what the planner spent either way, so it reaches the ledger. */
 export type PlanResult = ({ ok: true; tasks: string[] } | { ok: false; why: string; stopped?: true }) & { usage?: LoopOutcome['usage'] };
 
-export async function planScatter(opts: PlanOptions): Promise<PlanResult> {
+export async function planSplit(opts: PlanOptions): Promise<PlanResult> {
   const todo = opts.todo;
   const outcome = await runAgentLoop({
     provider: opts.provider,
     // Plan mode: the gate, not the prompt, keeps the planner from writing.
     ctx: { ...opts.ctx, planOnly: true },
-    system: `${opts.system}\n\n${opts.mode === 'subtasks' ? (opts.asked === true ? SUBTASK_ASKED_SYSTEM : SUBTASK_SYSTEM) : PLAN_SYSTEM}`,
+    system: `${opts.system}\n\n${opts.asked === true ? SUBTASK_ASKED_SYSTEM : SUBTASK_SYSTEM}`,
     task: [
       ...(opts.plans !== undefined && opts.plans.length > 0
         ? [`PLANS in this conversation (${opts.plans.length}), oldest first:\n${opts.plans.map((p, i) => `--- PLAN ${i + 1} ---\n${p}`).join('\n\n')}\n\n`]
@@ -249,7 +247,7 @@ export async function planScatter(opts: PlanOptions): Promise<PlanResult> {
           todo: (input: Readonly<Record<string, unknown>>) =>
             input['op'] === 'list'
               ? todo(input)
-              : Promise.resolve({ ok: false as const, error: 'the scatter planner only lists the TODO list; it never changes it' }),
+              : Promise.resolve({ ok: false as const, error: 'the planner only lists the TODO list; it never changes it' }),
         }
       : {}),
     ...(opts.shouldStop !== undefined ? { shouldStop: opts.shouldStop } : {}),
@@ -262,5 +260,5 @@ export async function planScatter(opts: PlanOptions): Promise<PlanResult> {
   if (outcome.status !== 'done') {
     return { ok: false, why: `the planner ended as "${outcome.status}" without a task list: ${outcome.report.slice(0, 300)}`, ...spent };
   }
-  return { ...(opts.mode === 'subtasks' ? parseSplit(outcome.report) : parseTasks(outcome.report)), ...spent };
+  return { ...parseSplit(outcome.report), ...spent };
 }

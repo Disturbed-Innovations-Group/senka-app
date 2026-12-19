@@ -9,9 +9,34 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fanout, summarise } from './fanout.ts';
+import { challengeTask, fanout, stanceOf, summarise, undisputed } from './fanout.ts';
 import { ProviderFailure, type Provider, type Turn } from './providers.ts';
 import type { PolicyContext } from './policy.ts';
+
+test('round two hands over the other answers WITHOUT names and asks for the attack before any position', () => {
+  // Read 2026-12-19 in two saved debates: shown the other answer first and
+  // asked "where it is right", the second model opened by agreeing both times.
+  const t = challengeTask(['Use a lock.', 'Use a queue.']);
+  assert.match(t, /--- ANSWER A ---\nUse a lock\./);
+  assert.match(t, /--- ANSWER B ---\nUse a queue\./);
+  assert.ok(t.indexOf('WEAKEST POINT') < t.indexOf('FINAL POSITION'), 'the attack comes before the position');
+  assert.match(t, /No praise/);
+  assert.match(t, /Agreeing because the others say so is not a reason/);
+  assert.match(t, /POSITION: KEPT or CHANGED\nDISPUTE: YES or NO/);
+});
+
+test('the closing lines of round two are read as written, markdown and all -- and silence is not agreement', () => {
+  assert.deepEqual(stanceOf('x\nPOSITION: KEPT\nDISPUTE: NO'), { changed: false, disputes: false });
+  assert.deepEqual(stanceOf('x\n**POSITION:** CHANGED\n**DISPUTE: YES**'), { changed: true, disputes: true });
+  assert.deepEqual(stanceOf('I agree with everything.'), { changed: null, disputes: null });
+
+  const done = (provider: string, report: string) => ({ provider, ok: true as const, status: 'done' as const, report, steps: 1 });
+  assert.equal(undisputed([done('a', 'POSITION: KEPT\nDISPUTE: NO'), done('b', 'DISPUTE: NO')]), true);
+  assert.equal(undisputed([done('a', 'DISPUTE: NO'), done('b', 'DISPUTE: YES')]), false);
+  assert.equal(undisputed([done('a', 'DISPUTE: NO'), done('b', 'no closing line')]), false, 'a worker that did not say is not counted as agreeing');
+  assert.equal(undisputed([done('a', 'DISPUTE: NO'), { provider: 'b', ok: false as const, why: 'down' }]), false, 'nor is one that did not come back');
+  assert.equal(undisputed([done('a', 'DISPUTE: NO')]), false, 'one worker alone agrees with nobody');
+});
 
 function says(id: string, text: string): Provider {
   return {
@@ -331,4 +356,22 @@ test('a listener that throws does not take the run down with it', async () => {
   });
 
   assert.equal(run.answered, 2, 'both answers survived the broken listener');
+});
+
+test('a fanout worker is offered the delegate tool when the session has sub-agents; a consensus advisor is not', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'senka-fanout-del-'));
+  const offered: Record<string, boolean> = {};
+  const watcher = (id: string): Provider => ({
+    id,
+    capabilities: ['shell', 'write'],
+    async send(_m, tools): Promise<Turn> {
+      offered[id] = tools.some((t) => t.name === 'delegate');
+      return { text: 'ok', toolCalls: [], stop: 'end' };
+    },
+  });
+  const delegates = { delegateTo: async () => ({ report: 'sub-task done' }) };
+  await fanout({ mode: 'fanout', task: 't', system: 's', providers: [watcher('w')], ctx: ctx(dir), isolate: async (id) => ({ dir, branch: `fanout/t/${id}` }), delegates });
+  await fanout({ mode: 'consensus', task: 'q', system: 's', providers: [watcher('c')], ctx: ctx(dir), delegates });
+  assert.equal(offered['w'], true, 'the worker can hand pieces out like an ordinary turn');
+  assert.equal(offered['c'], false, 'advisors stay without sub-agents');
 });

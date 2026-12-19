@@ -106,6 +106,7 @@ async function refresh(status: unknown, stateOverride: Record<string, unknown> |
     renderSystem: run,
     drawPlanUsage: () => {},
     labelIconPills: () => {},
+    labelMulti: () => {},
     mainSenkaEntry: stub(),
     refreshMainSenka: null,
     tr: (english: string) => english,

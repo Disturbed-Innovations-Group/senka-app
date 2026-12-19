@@ -53,7 +53,7 @@ async function start(providers: Provider[]) {
   return { daemon, store, post, records, until, stop };
 }
 
-test('after ask all, only the chosen answer reaches a model -- on the next turn, after a reload and in a copy', async (t) => {
+test('after a consensus, only the chosen answer reaches a model -- on the next turn, after a reload and in a copy', async (t) => {
   const sent: string[] = [];
   // Alpha asks before it answers, so the run is carried on by a second `fanout` record.
   const alpha: Provider = {
@@ -80,7 +80,7 @@ test('after ask all, only the chosen answer reaches a model -- on the next turn,
   assert.equal((await pick('beta')).status, 409, 'refused while the run waits for an answer');
 
   assert.equal((await d.post(`/api/session/${id}/send`, { text: 'BUDGET-IS-100' })).status, 200);
-  await d.until('the comparison', async () => (await d.records(id)).some((r) => r.t === 'assistant' && r.provider.endsWith('(comparison)')));
+  await d.until('the verdict', async () => (await d.records(id)).some((r) => r.t === 'assistant' && r.provider === 'sup (judge)'));
   await d.until('the run is over', async () => (await pick('nobody')).status !== 409);
   assert.equal(fanoutRounds(await d.records(id)).length, 1, 'the carried-on run is one run');
 

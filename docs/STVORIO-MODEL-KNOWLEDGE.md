@@ -30,11 +30,11 @@ Image (6 family skills, 23 cards; 19 offered):
 | `stvorio-image-muse` | `muse-image-2` |
 | `stvorio-image-reve` | `reve-2.0` (retired: the whole family left the page on 2026-10-29) |
 
-Video (13 family skills, 28 cards; 25 offered, 3 of them avatar models chosen in their own panel):
+Video (13 family skills, 31 cards; 28 offered, 3 of them avatar models chosen in their own panel):
 
 | Family skill | Version cards |
 |---|---|
-| `stvorio-video-seedance` | `seedance-2.5`, `seedance-2.0-pro`, `seedance-2.0-fast`, `seedance-2.0-mini` |
+| `stvorio-video-seedance` | `seedance-2.5`, `seedance-2.6`, `seedance-2.0-pro`, `seedance-2.0-fast`, `seedance-2.0-mini` |
 | `stvorio-video-kling` | `kling-4.0`, `kling-3.0-omni`, `kling-3.0-pro`, `kling-2.6-pro`, `kling-2.5-pro` |
 | `stvorio-video-veo` | `veo-3.1-generate`, `veo-3.1-fast` |
 | `stvorio-video-gemini-omni` | `gemini-omni-1.1-flash` |
@@ -185,7 +185,7 @@ Nothing in the skills is marked as measured by a controlled render yet.
 | GPT Image | https://developers.openai.com/api/docs/guides/image-generation · https://developers.openai.com/cookbook/examples/multimodal/image-gen-models-prompting-guide · https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst · https://developers.openai.com/api/docs/models/gpt-image-2.6-flare |
 | Flux (image) | https://docs.bfl.ai/guides/prompting_guide_flux2 · https://docs.bfl.ai/guides/prompting_unified_basics · https://docs.bfl.ai/guides/prompting_editing_multi_reference |
 | Seedream | https://ai.byteplus.com/ark/region:ap-southeast-1/docs/seedream-5-5 (5.5, read 2026-11-15) · https://docs.byteplus.com/en/docs/modelark/seedream-5-0-pro-editing-guide · https://ai.byteplus.com/ark/region:ap-southeast-1/docs/seedream-5-0-pro · https://ai.byteplus.com/ark/region:ap-southeast-1/docs/image-generation-tutorial |
-| SeeDance | https://ark.volcengine.com/region:cn-beijing/docs/seedance-2-0-prompt-guide · https://docs.byteplus.com/en/docs/modelark/seedance-2-0-prompt-guide · https://docs.volcengine.com/docs/lake-ai-service/video-generation-enhanced-edition-basic-edition?lang=en |
+| SeeDance | https://ark.volcengine.com/region:cn-beijing/docs/seedance-2-0-prompt-guide · https://docs.byteplus.com/en/docs/modelark/seedance-2-0-prompt-guide · https://docs.volcengine.com/docs/lake-ai-service/video-generation-enhanced-edition-basic-edition?lang=en · 2.6, read 2026-12-19: https://ai.byteplus.com/ark/region:ap-southeast-1/docs/seedance-2-5-and-2-6 · https://ai.byteplus.com/ark/region:ap-southeast-1/docs/create-video-generation-task-api |
 | Kling (up to 3.0) | https://app.klingai.com/global/dev/document-api/apiReference/model/textToVideo · https://app.klingai.com/global/dev/document-api/apiReference/model/imageToVideo · https://klingai.com/blog/kling-ai-prompt-guide · https://klingai.com/blog/how-to-make-realistic-ai-videos |
 | Veo | https://ai.google.dev/gemini-api/docs/veo · https://ai.google.dev/gemini-api/docs/video |
 | Gemini Omni | https://ai.google.dev/gemini-api/docs/omni · https://ai.google.dev/gemini-api/docs/changelog |

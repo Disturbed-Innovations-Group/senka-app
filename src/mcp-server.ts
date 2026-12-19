@@ -270,7 +270,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: 'senka_fanout',
     title: 'Fan out to several models',
     description:
-      'Open a session and ask several providers the same prompt at once: consensus (answers compared) or fanout (independent workers). ' +
+      'Open a session and give several providers the same prompt at once: consensus (each answers alone, they challenge each other\'s answers, and a model that did not answer judges; nobody writes) or fanout (each does the task in its own git branch; nothing is merged). ' +
       'Returns the session id immediately.',
     inputSchema: {
       type: 'object',

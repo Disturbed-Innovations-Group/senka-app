@@ -154,9 +154,10 @@ test('a lane is created for every worker, before any of them speaks', async () =
   // before its first word would never appear at all -- which is exactly the
   // case the human needs to see.
   const app = await read('app.js');
-  assert.match(app, /function openRun\(mode, providers, tasks, at\)/);
+  assert.match(app, /function openRun\(mode, providers, tasks, at, round\)/);
   assert.match(app, /providers\.forEach/, 'every provider gets one up front');
-  assert.match(app, /case 'fanout-start':[\s\S]{0,400}openRun\(/, 'opened when the run starts');
+  // The window is wide: the line said before the lanes names the round and the judge kept back.
+  assert.match(app, /case 'fanout-start':[\s\S]{0,1200}openRun\(/, 'opened when the run starts');
 });
 
 test('the status is a word, not only a colour', async () => {

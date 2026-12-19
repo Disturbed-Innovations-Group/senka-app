@@ -399,3 +399,85 @@ test('renaming a session does not change its mode, and vice versa', async () => 
     await close();
   }
 });
+
+// --------------------------------- Plan for ONE message (the Multi menu, 2026-12-19)
+
+test('Plan for one message: the first message of a new session is answered read-only with a plan, and the next one writes again', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'senka-pmwork-'));
+  const told: string[] = [];
+  const turns = [
+    call('write', { path: 'result.txt', content: 'too early' }),
+    call('done', { report: 'what I propose', plan: '1. Write result.txt' }),
+    call('write', { path: 'result.txt', content: 'applied' }),
+    call('done', { report: 'written' }),
+  ];
+  let i = 0;
+  const alpha: Provider = {
+    id: 'alpha',
+    capabilities: ['shell', 'write'],
+    async send(_messages, _tools, system): Promise<Turn> {
+      told.push(system);
+      return turns[i++] ?? { text: 'nothing further', toolCalls: [], stop: 'end' };
+    },
+  };
+  const { base, stateRoot, close } = await boot([alpha]);
+
+  try {
+    // No mode switch first: the session is brand new and its first message carries the mode.
+    const { id } = await post<{ id: string }>(`${base}/api/session`, { title: 't', workDir: work, scope: [] });
+    await post(`${base}/api/session/${id}/send`, { text: 'how would we do this?', plan: true });
+
+    await assert.rejects(() => readFile(join(work, 'result.txt'), 'utf8'), 'nothing was written');
+    assert.match(told[0] ?? '', /PLAN MODE IS ON/, 'the worker was told before its first call');
+    const first = (await get<SessionJson>(`${base}/api/session/${id}`)).records;
+    const refused = first.find((r) => r['t'] === 'result');
+    assert.match(JSON.stringify(refused ?? null), /plan mode/, 'the write was refused for the plan-mode reason');
+    const planned = first.find((r) => r['t'] === 'outcome');
+    assert.equal(planned?.['status'], 'done');
+    assert.equal(planned?.['plan'], '1. Write result.txt', 'the plan is kept for the Plan page and its Run plan button');
+
+    // It switched itself off: nothing was stored about the mode, and the next message is an ordinary one.
+    assert.equal((await new Store(stateRoot).load(id))?.planOnly, false);
+    assert.ok(!first.some((r) => r['t'] === 'mode'), 'the session\'s own plan switch was not touched');
+    await post(`${base}/api/session/${id}/send`, { text: 'Pokreni plan.' });
+    assert.equal(await readFile(join(work, 'result.txt'), 'utf8'), 'applied');
+    assert.doesNotMatch(told[2] ?? '', /PLAN MODE IS ON/);
+  } finally {
+    await close();
+  }
+});
+
+test('Plan for one message never joins a running turn: it is refused, and the running turn does not get it', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'senka-pmwork-'));
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let calls = 0;
+  const slow: Provider = {
+    id: 'alpha',
+    capabilities: ['shell', 'write'],
+    async send(): Promise<Turn> {
+      if (calls++ === 0) await held;
+      return call('done', { report: 'the first turn' });
+    },
+  };
+  const { base, close } = await boot([slow]);
+
+  try {
+    const { id } = await post<{ id: string }>(`${base}/api/session`, { title: 't', workDir: work, scope: [] });
+    const running = post(`${base}/api/session/${id}/send`, { text: 'work on this' });
+    // Until the turn holds the session.
+    for (let n = 0; n < 200 && calls === 0; n++) await new Promise((r) => setTimeout(r, 10));
+
+    const r = await fetch(`${base}/api/session/${id}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'plan the rest', plan: true }) });
+    assert.equal(r.status, 409);
+    assert.match(((await r.json()) as { error: string }).error, /a turn is running in this session: Plan starts a turn of its own/);
+
+    release();
+    await running;
+    const records = (await get<SessionJson>(`${base}/api/session/${id}`)).records;
+    assert.ok(!records.some((x) => x['t'] === 'user' && x['text'] === 'plan the rest'), 'the refused message is nowhere in the log');
+  } finally {
+    release();
+    await close();
+  }
+});

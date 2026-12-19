@@ -12,10 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ChildQueue, MAX_DEPTH, MAX_RUNNING_IN_TREE, MAX_SPLIT_ITEMS, assignProviders, depthOf, rootOf } from './subsessions.ts';
-import { asksForSplit, conversationPlans, lastAnswer, parseSplit, planScatter } from './scatter-plan.ts';
+import { asksForSplit, conversationPlans, lastAnswer, parseSplit, planSplit } from './split-plan.ts';
 import type { Record_ } from './state.ts';
 import { Daemon } from './daemon.ts';
-import type { Provider, Turn } from './providers.ts';
+import { ProviderFailure, type Provider, type Turn } from './providers.ts';
 
 test('limits: depth 3, 10 per split, 16 running in one tree', () => {
   assert.equal(MAX_DEPTH, 3);
@@ -461,7 +461,7 @@ test('conversationPlans: every plan of the log, oldest first, once each; the pla
       return { text: '[]', toolCalls: [], stop: 'end' };
     },
   };
-  const r = await planScatter({ instruction: 'napravi subtaskove za oba plana', context: lastAnswer(records) ?? '', plans, asked: true, mode: 'subtasks', provider, ctx: { workDir: dir, scope: [] }, system: 's' });
+  const r = await planSplit({ instruction: 'napravi subtaskove za oba plana', context: lastAnswer(records) ?? '', plans, asked: true, provider, ctx: { workDir: dir, scope: [] }, system: 's' });
   console.log(`planner input with 2 plans:\n${task}`);
   assert.match(task, /PLANS in this conversation \(2\)[\s\S]*PLAN-A[\s\S]*PLAN-B[\s\S]*PREVIOUS ANSWER[\s\S]*Blokada plana 5[\s\S]*INSTRUCTION:\nnapravi subtaskove/);
   assert.match(sys, /ASKED IN SO MANY WORDS/);
@@ -566,6 +566,81 @@ test('daemon: Subtasks on + "napravi subtaskove" splits at once with every plan;
     assert.match(plannerTasks[1] ?? '', /PLAN-A[\s\S]*PLAN-B/);
   } finally {
     console.error = err;
+    await close();
+  }
+});
+
+// --- Scatter merged into Subtasks (owner, 2026-12-19): one mode splits work; the old name is an alias ---
+
+test('daemon: the old Scatter name is Split work -- a given list is split as given with no planner, one instruction is always split (the next planner takes over when the first is down), and a list past the limit is folded, none dropped', async () => {
+  const { repo } = await gitRepo();
+  let planned = 0;
+  const plannerSystems: string[] = [];
+  const stub = (id: string, downWhenPlanning = false): Provider => ({
+    id,
+    capabilities: [],
+    async send(messages, _tools, system): Promise<Turn> {
+      if (String(system ?? '').includes(SUBTASK_MARK)) {
+        if (downWhenPlanning) throw new ProviderFailure({ kind: 'rate_limit', retryAfterMs: null }, 'slow down');
+        planned++;
+        plannerSystems.push(String(system));
+        return done(JSON.stringify(['Napravi p.txt', 'Napravi q.txt']));
+      }
+      return done(/\(Subtask \d+ of \d+ of a larger task/.test(lastUserText(messages)) ? 'subtask done' : 'ZBIRNI');
+    },
+  });
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-subt-alias-'));
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [stub('pa', true), stub('pb')], system: 'test system' });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+  const { post, records } = rig(base);
+  /** The task text each subtask of the newest split was started with, in order. */
+  const started = async (parent: string): Promise<string[]> => {
+    const split = (await records(parent)).filter((r) => r.t === 'split').pop() as unknown as { children: string[] };
+    const texts: string[] = [];
+    for (const child of split.children) {
+      const first = (await records(child)).find((r) => r.t === 'user');
+      texts.push((first?.text ?? '').split('\n\n(Subtask')[0]!.replace(/\n\(Subtask[\s\S]*$/, '').trim());
+    }
+    return texts;
+  };
+  const summaries = async (parent: string) => (await records(parent)).filter((r) => r.t === 'outcome' && r.report === 'ZBIRNI').length;
+  try {
+    const made = await post('/api/session', { title: 'main task', workDir: repo, seedMessage: 'x', goal: 'x', doneWhen: 'done', scope: [], proveBeforeDone: false });
+    const parent = ((await made.json()) as { id: string }).id;
+    await post(`/api/session/${parent}/mode`, { autoMerge: false });
+
+    // 1. What trigger_scatter.ps1 still sends: the old name with its own task list.
+    const first = await post(`/api/session/${parent}/fanout`, { mode: 'scatter', text: 'two things', tasks: ['Napravi a.txt', 'Napravi b.txt'] });
+    assert.equal(first.status, 202);
+    assert.deepEqual(await first.json(), { ok: true, mode: 'subtasks' }, 'answered under the name of the mode that runs it');
+    await until('the first summary', async () => (await summaries(parent)) === 1);
+    assert.equal(planned, 0, 'a list the caller made is split as given: no planner is asked');
+    assert.deepEqual(await started(parent), ['Napravi a.txt', 'Napravi b.txt']);
+    assert.ok(!(await records(parent)).some((r) => r.t === 'fanout'), 'no Scatter run is written any more');
+
+    // 2. The old name with ONE instruction: always split, as Scatter did -- even a sentence
+    //    Subtasks alone would read as "not asking for the work". pa is down for planning; pb plans.
+    assert.equal((await post(`/api/session/${parent}/fanout`, { mode: 'scatter', text: 'šta misliš o ovome?' })).status, 202);
+    await until('the second summary', async () => (await summaries(parent)) === 2);
+    assert.equal(planned, 1, 'the next model planned after the first was rate limited');
+    assert.match(plannerSystems[0]!, /ASKED IN SO MANY WORDS/, 'no intent check under the old name');
+    assert.deepEqual(await started(parent), ['Napravi p.txt', 'Napravi q.txt']);
+
+    // 3. One task per line, more than one split makes: folded into the limit, every line still there.
+    const lines = Array.from({ length: 12 }, (_, i) => `stavka ${i + 1}`);
+    assert.equal((await post(`/api/session/${parent}/fanout`, { mode: 'scatter', text: lines.join('\n') })).status, 202);
+    await until('the third summary', async () => (await summaries(parent)) === 3);
+    const folded = await started(parent);
+    assert.equal(folded.length, MAX_SPLIT_ITEMS);
+    assert.deepEqual(folded.flatMap((t) => t.match(/stavka \d+/g) ?? []), lines, 'no line was dropped, and the order is the one typed');
+    assert.equal(planned, 1, 'typed lines are the list: no planner');
+
+    // The menu's own name with a list of its own is split the same way.
+    assert.equal((await post(`/api/session/${parent}/fanout`, { mode: 'subtasks', text: 'i ovo', tasks: ['Napravi z.txt'] })).status, 202);
+    await until('the fourth summary', async () => (await summaries(parent)) === 4);
+    assert.deepEqual(await started(parent), ['Napravi z.txt']);
+  } finally {
     await close();
   }
 });

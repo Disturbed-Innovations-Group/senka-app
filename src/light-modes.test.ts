@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide } from './policy.ts';
-import { LIGHT_TOOLS, debatePair, reviewerOf, runDebate, isLightMode } from './light-modes.ts';
+import { LIGHT_TOOLS, reviewerOf, isLightMode } from './light-modes.ts';
 import type { Provider } from './providers.ts';
 
 const ctx = (mode: 'research' | 'review') => ({ workDir: process.cwd(), scope: [], onlyTools: LIGHT_TOOLS[mode] });
@@ -21,35 +21,14 @@ test('research reads no file; review publishes nothing', () => {
   assert.equal(decide({ tool: 'publish_page', input: { title: 'x', markdown: 'x' } }, ctx('review')).kind, 'deny');
 });
 
-test('the debate pair and the reviewer are never one model twice, and never the writer when another exists', () => {
+test('the reviewer is never the writer when another model exists', () => {
   const ps = [{ id: 'claude' }, { id: 'gpt' }, { id: 'kimi' }];
-  assert.deepEqual(debatePair(ps, 'gpt')?.map((p) => p.id), ['gpt', 'claude']);
-  assert.equal(debatePair([{ id: 'claude' }]), null);
   assert.equal(reviewerOf(ps, 'claude')?.id, 'gpt');
   assert.equal(reviewerOf(ps, 'claude', 'claude')?.id, 'gpt', 'the writer cannot review itself even when picked');
   assert.equal(reviewerOf(ps, 'claude', 'kimi')?.id, 'kimi');
   assert.equal(reviewerOf([{ id: 'claude' }], 'claude'), undefined, 'no reviewer rather than the writer reviewing itself');
   assert.ok(isLightMode('chat') && !isLightMode('scatter'));
-});
-
-test('a debate runs A, B, A and a conclusion, each with the other side in its prompt and no tools', async () => {
-  const seen: { id: string; prompt: string; tools: number }[] = [];
-  const fake = (id: string): Provider => ({
-    id,
-    capabilities: [],
-    send: async (messages, tools) => {
-      const last = messages[messages.length - 1];
-      seen.push({ id, prompt: String(last?.content ?? ''), tools: tools.length });
-      return { text: `${id} says ${seen.length}`, toolCalls: [], stop: 'end' } as never;
-    },
-  });
-  const r = await runDebate({ a: fake('claude'), b: fake('gpt'), question: 'tabs or spaces?' });
-  assert.deepEqual(seen.map((s) => s.id), ['claude', 'gpt', 'claude', 'gpt']);
-  assert.ok(seen.every((s) => s.tools === 0));
-  assert.match(seen[1]!.prompt, /claude says 1/);
-  assert.match(seen[2]!.prompt, /gpt says 2/);
-  assert.equal(r.conclusion, 'gpt says 4');
-  assert.deepEqual(r.turns.map((t) => t.label), ['opening', 'reply', 'rebuttal', 'conclusion']);
+  assert.ok(!isLightMode('debate'), 'Debate is gone: the route hands that old name to Consensus');
 });
 
 test('Stop ends a running Verify check: the process tree is killed and the run says it was stopped', async () => {

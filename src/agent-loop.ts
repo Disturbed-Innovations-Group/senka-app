@@ -392,7 +392,7 @@ export function withIdentity(
   label?: string,
   before?: readonly string[],
   replyLang?: ReplyLang,
-  /** False for a run whose caller asks for the whole result (ask all, its supervisor), not the five points. */
+  /** False for a run whose caller asks for the whole result (Consensus, its judge), not the five points. */
   shape = true,
 ): string {
   const name = label !== undefined && label !== '' ? label : id;
@@ -822,7 +822,7 @@ export interface LoopOptions {
    */
   readonly askOwner?: boolean;
   /**
-   * The caller reads the whole result (an ask-all worker, its supervisor):
+   * The caller reads the whole result (a Consensus worker, its judge):
    * the five-point answer shape is not imposed. Measured 2026-11-01: five
    * workers squeezed into three sentences a point said "we made a plan" and
    * no plan reached the person.

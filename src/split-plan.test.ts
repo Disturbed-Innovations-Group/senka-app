@@ -1,6 +1,7 @@
 /**
- * Scatter's planner: "uradi to-do 20" has to become twenty tasks, and nothing
- * that is not a task may become one.
+ * The planner of Split work: "uradi to-do 20" has to become subtasks, and
+ * nothing that is not a task may become one. (Written for Scatter, which was
+ * merged into Subtasks on 2026-12-19 -- what its planner knew moved with it.)
  */
 
 import { test } from 'node:test';
@@ -8,7 +9,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { lastAnswer, parseTasks, planScatter, MAX_SCATTER_TASKS } from './scatter-plan.ts';
+import { groupTasks, lastAnswer, parseTasks, planSplit, SUBTASK_ASKED_SYSTEM, SUBTASK_SYSTEM } from './split-plan.ts';
+import { MAX_SPLIT_ITEMS } from './subsessions.ts';
 import type { Record_ } from './state.ts';
 import type { Provider, Turn, RequestedTool } from './providers.ts';
 
@@ -35,11 +37,33 @@ test('broken JSON, non-strings and an empty list are each refused with a reason'
   assert.match((parseTasks('["", "  "]') as { why: string }).why, /empty/);
 });
 
-test('more than the cap is refused, not trimmed', () => {
-  const many = JSON.stringify(Array.from({ length: MAX_SCATTER_TASKS + 1 }, (_, i) => `t${i}`));
-  const r = parseTasks(many);
-  assert.equal(r.ok, false);
-  assert.match((r as { why: string }).why, new RegExp(`${MAX_SCATTER_TASKS + 1} tasks`));
+test('a list longer than one split is folded into the limit, in its own order, and no item is dropped', () => {
+  // Scatter took up to 40 tasks; one split makes 10 (the owner's choice when the two modes were merged).
+  const few = ['a', 'b', 'c'];
+  assert.deepEqual(groupTasks(few), few, 'a list that fits is split as it stands');
+  assert.deepEqual(groupTasks(Array.from({ length: MAX_SPLIT_ITEMS }, (_, i) => `t${i}`)).length, MAX_SPLIT_ITEMS);
+
+  const many = Array.from({ length: 23 }, (_, i) => `task ${i + 1}`);
+  const groups = groupTasks(many);
+  assert.equal(groups.length, MAX_SPLIT_ITEMS);
+  const found = groups.flatMap((g) => g.match(/task \d+/g) ?? []);
+  assert.deepEqual(found, many, 'every item is in exactly one group, in the order it was given');
+  assert.match(groups[0]!, /^Do each of these 2 items, in this order:\n1\. task 1\n2\. task 2$/);
+  assert.ok(groups.every((g) => g.trim() !== ''), 'no group is empty');
+
+  // Eleven is the smallest case that folds: nine alone and one pair.
+  const eleven = groupTasks(Array.from({ length: 11 }, (_, i) => `t${i + 1}`));
+  assert.equal(eleven.length, MAX_SPLIT_ITEMS);
+  assert.equal(eleven.filter((g) => g.startsWith('Do each of these')).length, 1);
+});
+
+test('what the Scatter planner knew is in the one planner that is left: a typed list as it stands, and the TODO list', () => {
+  for (const system of [SUBTASK_SYSTEM, SUBTASK_ASKED_SYSTEM]) {
+    assert.match(system, /itself a list of tasks[\s\S]*those ARE the subtasks/);
+    assert.match(system, /owner's TODO list[\s\S]*op "list"/);
+    assert.match(system, /never invent one to reach the number/);
+    assert.match(system, new RegExp(`At most ${MAX_SPLIT_ITEMS} subtasks`));
+  }
 });
 
 /** A planner double: scripted turns, recording what the loop hands back. */
@@ -64,7 +88,7 @@ test('the planner reads the TODO list and returns its tasks; it cannot change th
   const dir = await mkdtemp(join(tmpdir(), 'senka-plan-'));
   const seen: string[] = [];
   const ops: unknown[] = [];
-  const r = await planScatter({
+  const r = await planSplit({
     instruction: 'uradi to-do 2',
     provider: scripted(
       [
@@ -76,7 +100,7 @@ test('the planner reads the TODO list and returns its tasks; it cannot change th
     ),
     ctx: { workDir: dir, scope: [] },
     system: 's',
-    todo: async (input) => {
+    todo: async (input: Readonly<Record<string, unknown>>) => {
       ops.push(input['op']);
       return { ok: true, text: '2 open entries:\n- -7. fix A\n- -9. fix B' };
     },
@@ -91,7 +115,7 @@ test('the planner reads the TODO list and returns its tasks; it cannot change th
 
 test('a planner that answers in prose fails the plan, it does not start workers', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'senka-plan2-'));
-  const r = await planScatter({
+  const r = await planSplit({
     instruction: 'split this',
     provider: scripted([{ text: 'I would split it into three parts.', toolCalls: [], stop: 'end' }]),
     ctx: { workDir: dir, scope: [] },
@@ -111,7 +135,7 @@ test('a bare "kreni" is planned with the answer before it: the planner sees what
       return { text: '["CHANGE a FILES a.ts CHECK t", "CHANGE b FILES b.ts CHECK t"]', toolCalls: [], stop: 'end' };
     },
   };
-  const r = await planScatter({ instruction: 'kreni', context: 'Ponudila sam: 1. popravi a.ts 2. popravi b.ts', provider, ctx: { workDir: dir, scope: [] }, system: 's' });
+  const r = await planSplit({ instruction: 'kreni', context: 'Ponudila sam: 1. popravi a.ts 2. popravi b.ts', provider, ctx: { workDir: dir, scope: [] }, system: 's' });
   assert.equal(r.ok, true);
   assert.match(task, /PREVIOUS ANSWER[\s\S]*popravi a\.ts[\s\S]*INSTRUCTION:\nkreni/);
 });

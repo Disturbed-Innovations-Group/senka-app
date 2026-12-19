@@ -3928,6 +3928,30 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
    itself, not as the one thing to press. */
 .fo-repo > .fo-menu-panel .fo-repo-new { justify-items: start; }
 
+/**
+ * The Multi menu (owner, 2026-12-19): eight modes in three groups, and under
+ * each name one line saying when it is the right one -- a column of bare
+ * verbs (Ask all, Fan out, Scatter) left him unsure what any of them did.
+ *
+ * Wider than the mode menu and left-aligned, because its rows are sentences.
+ * Anchored to the face's right edge: the face sits at the right end of the
+ * row, and a centred panel this wide would hang off the window. It scrolls
+ * inside a short window rather than growing past the top of it.
+ */
+.fo-menu[data-menu="multi"] > .fo-menu-panel {
+  --fo-menu-w: min(400px, calc(100vw - 84px));
+  left: auto; right: 0; transform: none;
+  /* Tall enough for all eight rows on a desktop window: a lower cap left
+     Review and Verify under the fold on every screen. */
+  max-height: min(86vh, 820px); overflow-y: auto;
+  animation-name: fo-pop-left; transform-origin: bottom right;
+}
+.fo-menu[data-menu="multi"] > .fo-menu-panel > *,
+.fo-menu[data-menu="multi"] > .fo-menu-panel button { text-align: left; }
+.fo-multi-item { display: grid; gap: 3px; padding: 7px 10px; white-space: normal; }
+.fo-multi-item > b { font-weight: 600; }
+.fo-multi-item > span { font-size: var(--fo-font-xs); line-height: 1.35; font-weight: 400; color: var(--fo-dim); }
+
 /* The face carries a folder name, which varies in length far more than "Multi"
    does. Capped so a deep worktree name cannot push Send off the row. */
 .fo-repo > .fo-menu-face { max-width: 148px; }

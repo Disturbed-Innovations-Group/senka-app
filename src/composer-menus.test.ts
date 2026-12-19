@@ -24,7 +24,7 @@ test('the six folded controls kept the data-act the wiring queries', async () =>
   const src = await app();
   // Every one of these is looked up by `$('[data-act="..."]')` AFTER the
   // template is set, so depth does not matter -- but the attribute does.
-  for (const act of ['auto', 'proof', 'plan-mode', 'ask-all', 'fan-out', 'scatter']) {
+  for (const act of ['auto', 'proof', 'plan-mode', 'consensus', 'fan-out', 'subtasks', 'plan-once']) {
     assert.match(
       src,
       new RegExp(`data-act="${act}"`),
@@ -42,11 +42,11 @@ test('the three switches live inside the mode menu, not loose in the row', async
   }
 });
 
-test('the three fan-out verbs live inside the multi menu', async () => {
+test('the several-model modes and Plan live inside the multi menu', async () => {
   const src = await app();
   const menu = src.match(/<details[^>]*data-menu="multi"[\s\S]*?<\/details>/);
   assert.ok(menu, 'the multi menu must exist');
-  for (const act of ['ask-all', 'fan-out', 'scatter']) {
+  for (const act of ['consensus', 'fan-out', 'subtasks', 'plan-once']) {
     assert.match(menu[0], new RegExp(`data-act="${act}"`), `${act} belongs in the multi menu`);
   }
 });
@@ -132,7 +132,7 @@ test('send and stop share one slot: same box; while busy the arrow REPLACES the 
   }
 
   // The square must appear on the click, before the first network round trip.
-  const send = src.match(/async function send\(\) \{[\s\S]*?\r?\n {2}\}\r?\n/);
+  const send = src.match(/async function send\(plan = false\) \{[\s\S]*?\r?\n {2}\}\r?\n/);
   assert.ok(send, 'send() must exist');
   assert.ok(
     send[0].indexOf('working(true)') < send[0].indexOf('await ensureSession()'),

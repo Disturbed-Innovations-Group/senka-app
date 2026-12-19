@@ -1,6 +1,6 @@
 ---
 name: stvorio-video-seedance
-description: The SeeDance family (ByteDance) in the Stvorio video generator - multi-reference brand work, long takes and native sound, the subject-action-scene-light-camera-style-constraints prompt, ordered shots without forced timings, how references and people are best supplied, sound notation, typical failures and when to leave the family, with one version card per exact model id (2.5, 2.0 Pro, 2.0 Fast, 2.0 Mini). Loaded when one of its models is active.
+description: The SeeDance family (ByteDance) in the Stvorio video generator - multi-reference brand work, long takes and native sound, the subject-action-scene-light-camera-style-constraints prompt, ordered shots without forced timings, how references and people are best supplied, sound notation, typical failures and when to leave the family, with one version card per exact model id (2.6, 2.5, 2.0 Pro, 2.0 Fast, 2.0 Mini). Loaded when one of its models is active.
 ---
 
 # SeeDance family (video)
@@ -11,7 +11,7 @@ description: The SeeDance family (ByteDance) in the Stvorio video generator - mu
 
 - Work built from references: a look from images, motion or camera from a clip, a voice or mood from audio.
 - Sound and picture generated together.
-- Long single takes and multi-shot sequences (longest on 2.5).
+- Long single takes and multi-shot sequences (longest on 2.5 and 2.6).
 - Tight, plain, ordered instructions: it executes a brief more than it interprets one.
 
 ### Weak at
@@ -83,7 +83,7 @@ Short, common words can be drawn on screen, with colour, style, timing and posit
 
 ### Where this comes from
 
-- **vendor**: the prompt order, body-part and quantity wording for action, slow continuous motion over explosive, emotion through the body, one camera move per shot, ordered shots without forced durations, the long-take against separate-clips advice, what each reference contributes, important references first, four or five assets, the face close-up plus full body and the doubles problem, style drift, the constraint phrases, the bracket notation for sound, on-screen text, and the reference and length limits in the cards. Checked against the vendor's own documentation on 2026-11-13.
+- **vendor**: the prompt order, body-part and quantity wording for action, slow continuous motion over explosive, emotion through the body, one camera move per shot, ordered shots without forced durations, the long-take against separate-clips advice, what each reference contributes, important references first, four or five assets, the face close-up plus full body and the doubles problem, style drift, the constraint phrases, the bracket notation for sound, on-screen text, and the reference and length limits in the cards. Checked against the vendor's own documentation on 2026-11-13; the 2.6 card on 2026-12-19.
 - **page**: tags, frames against references, durations, qualities, prompt length and the draft flow are this page's behaviour; the brief wins when it differs.
 - **house**: the 40-to-80-word default, the 2000-character advice, the speed vocabulary, the "comes back" reading and the 8-second cap with a reference video come from the team's earlier practice and are not vendor-confirmed.
 
@@ -99,12 +99,20 @@ One card per exact model id. A card says only what differs from the family rules
 - Check: asked for "a 20 second sequence of the product with three cuts", a correct answer keeps this model, writes Shot 1 to Shot 3 in order with one camera move each and no per-shot seconds, sets 20 s in the duration control, and suggests a draft first.
 - Checked: 2026-11-13 (vendor, page)
 
+### `seedance-2.6`
+- Name: SeeDance 2.6
+- Status: active
+- Differs: same reach as 2.5 (4 to 30 s, up to 30 reference images, 10 reference videos of 2 to 30 s and 30 s together, 10 audio references) with a 4K tier on top: 720p, 1080p, 4K. No 480p and no draft mode, so there is no cheap motion check on this model. Somewhat dearer per second than 2.5 at the same quality.
+- Pick it for: a 4K final longer than 15 s or with many references; the final of a piece whose motion was already checked on 2.5.
+- Check: asked for "a 480p draft first, then the final" while this model is active, a correct answer says 2.6 starts at 720p and has no draft, and offers SeeDance 2.5 for the draft flow or a short 720p take here.
+- Checked: 2026-12-19 (vendor, page)
+
 ### `seedance-2.0-pro`
 - Name: SeeDance 2.0 Pro
 - Status: active
-- Differs: 4 to 15 s. Up to 9 reference images, 3 reference videos, 3 audio references; audio needs an image or a video beside it. The only SeeDance with a 4K tier. With a reference video the output is capped at 8 s, and a reference video above about 2 megapixels per frame is refused.
+- Differs: 4 to 15 s. Up to 9 reference images, 3 reference videos, 3 audio references; audio needs an image or a video beside it. 4K tier. With a reference video the output is capped at 8 s, and a reference video above about 2 megapixels per frame is refused.
 - Pick it for: 4K from a text or frame brief; reference work up to 15 s.
-- Check: asked for "12 seconds following the motion of this clip" with a reference video attached, a correct answer says 2.0 with a reference video stops at 8 s and offers 8 s here or SeeDance 2.5 for the full length.
+- Check: asked for "12 seconds following the motion of this clip" with a reference video attached, a correct answer says 2.0 with a reference video stops at 8 s and offers 8 s here or SeeDance 2.5 or 2.6 for the full length.
 - Checked: 2026-11-13 (vendor, page)
 
 ### `seedance-2.0-fast`

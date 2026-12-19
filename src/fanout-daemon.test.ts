@@ -56,8 +56,10 @@ test('a consensus run collects every answer and keeps them distinct', async () =
     const id = await newSession(base);
     const run = await daemon.fanout(id, 'how do we serialise this?', 'consensus');
 
-    assert.equal(run.asked, 3);
-    assert.equal(run.answered, 3);
+    // Three available and nobody named: the first is kept back to judge (compare.ts consensusRoles).
+    assert.equal(run.asked, 2);
+    assert.equal(run.answered, 2);
+    assert.deepEqual(run.results.map((r) => r.provider).sort(), ['b', 'c']);
     const reports = run.results.filter((r) => r.ok).map((r) => (r.ok ? r.report : ''));
     assert.equal(new Set(reports).size, 2, 'the disagreement survives into the daemon result');
   } finally {
@@ -177,17 +179,16 @@ test('the ANSWERS are written down, not only the summary', async () => {
 
     const r = await fetch(`${base}/api/session/${id}`);
     const snap = (await r.json()) as { records: readonly Record<string, unknown>[] };
-    // The comparison is stored as an `assistant` record too, and it is not one
-    // of the ANSWERS -- which is what this test is about. Excluded by its
-    // provider label rather than by position: it arrives asynchronously, so
+    // The run's closing note is stored as an `assistant` record too, and it is
+    // not one of the ANSWERS -- which is what this test is about. Excluded by
+    // its `round` tag rather than by position: it arrives asynchronously, so
     // where it lands is not fixed.
-    const answers = snap.records.filter(
-      (x) => x['t'] === 'assistant' && !String(x['provider'] ?? '').includes('comparison'),
-    );
+    const answers = snap.records.filter((x) => x['t'] === 'assistant' && x['round'] === undefined);
 
-    assert.deepEqual(answers.map((x) => String(x['text'])).sort(), ['answer from A', 'answer from B']);
+    // Each worker's words are there for both rounds (these two say the same thing twice).
+    assert.deepEqual(answers.map((x) => String(x['text'])).sort(), ['answer from A', 'answer from A', 'answer from B', 'answer from B']);
     // And each one still says who produced it.
-    assert.deepEqual(answers.map((x) => String(x['provider'])).sort(), ['a', 'b']);
+    assert.deepEqual([...new Set(answers.map((x) => String(x['provider'])))].sort(), ['a', 'b']);
   } finally {
     await close();
   }
@@ -216,12 +217,10 @@ test('a worker that answers by calling done() is stored as an answer', async () 
 
     const r = await fetch(`${base}/api/session/${id}`);
     const snap = (await r.json()) as { records: readonly Record<string, unknown>[] };
-    // The comparison is an `assistant` record as well, and is not an answer.
-    const answers = snap.records.filter(
-      (x) => x['t'] === 'assistant' && !String(x['provider'] ?? '').includes('comparison'),
-    );
+    // The run's closing note is an `assistant` record as well, and is not an answer.
+    const answers = snap.records.filter((x) => x['t'] === 'assistant' && x['round'] === undefined);
 
-    assert.equal(answers.length, 2, 'both answers are answers, whichever way they arrived');
+    assert.deepEqual([...new Set(answers.map((x) => String(x['provider'])))].sort(), ['b', 'viadone'], 'both answers are answers, whichever way they arrived');
     assert.ok(
       answers.some((a) => String(a['text']).includes('via done')),
       'the done() answer is not buried among tool results',
@@ -311,148 +310,6 @@ test('a consensus worker never gets an isolate function, so no branch is ever ma
     const id = await newSession(base);
     const run = await daemon.fanout(id, 'q', 'consensus');
     assert.ok(run.results.every((r) => !r.ok || r.branch === undefined), 'no worker reports a branch');
-  } finally {
-    await close();
-  }
-});
-
-/** A throwaway repository: scatter makes real worktrees off its HEAD. */
-async function gitRepo(): Promise<string> {
-  const { execFileSync } = await import('node:child_process');
-  const { writeFile } = await import('node:fs/promises');
-  const dir = await mkdtemp(join(tmpdir(), 'senka-scatter-repo-'));
-  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir });
-  git('init', '-q', '-b', 'main');
-  await writeFile(join(dir, 'a.txt'), 'a\n');
-  git('add', 'a.txt');
-  git('commit', '-qm', 'init');
-  return dir;
-}
-
-/** Plans when it is asked to plan, otherwise reports the task it was given. */
-function planner(id: string, plan: string): Provider {
-  return {
-    id,
-    capabilities: ['shell', 'write'],
-    async send(messages, _tools, system): Promise<Turn> {
-      if (system.includes('splitting ONE instruction')) return { text: plan, toolCalls: [], stop: 'end' };
-      return { text: `did: ${messages.find((m) => m.role === 'user')?.content ?? ''}`, toolCalls: [], stop: 'end' };
-    },
-  };
-}
-
-test('scatter with ONE instruction: a model plans the tasks, and every planned task is done', async () => {
-  // "uradi to-do 20" used to reach one worker as a single task, with the rest idle.
-  const tasks = ['t1', 't2', 't3', 't4', 't5', 't6'];
-  const { daemon, base, close } = await boot([planner('a', JSON.stringify(tasks)), planner('b', '[]')]);
-  try {
-    const repo = await gitRepo();
-    const r = await fetch(`${base}/api/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'sc', workDir: repo }),
-    });
-    const id = ((await r.json()) as { id: string }).id;
-    const run = await daemon.fanout(id, 'do the six things', 'scatter');
-
-    assert.equal(run.asked, 6, 'six planned, six asked -- not one per worker');
-    assert.equal(run.answered, 6);
-    const done = run.results.filter((x) => x.ok).map((x) => (x.ok ? x.report : ''));
-    assert.deepEqual([...done].sort(), tasks.map((t) => `did: ${t}`));
-    assert.deepEqual(new Set(run.results.map((x) => x.provider)), new Set(['a', 'b']), 'both models worked');
-  } finally {
-    await close();
-  }
-});
-
-test('a scatter whose plan fails ends the turn out loud and starts no worker', async () => {
-  const { daemon, base, close } = await boot([planner('a', 'I would split it in three.')]);
-  try {
-    const repo = await gitRepo();
-    const r = await fetch(`${base}/api/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'sc2', workDir: repo }),
-    });
-    const id = ((await r.json()) as { id: string }).id;
-    const run = await daemon.fanout(id, 'do it', 'scatter');
-    assert.equal(run.asked, 0);
-    // The slot is released: the next message is not refused as "already running".
-    const again = await daemon.fanout(id, 'line one\nline two', 'scatter');
-    assert.equal(again.asked, 2);
-  } finally {
-    await close();
-  }
-});
-
-test('the first planner down with a vendor error: the next available model plans', async () => {
-  const { ProviderFailure } = await import('./providers.ts');
-  const downPlanner: Provider = {
-    id: 'a',
-    capabilities: ['shell', 'write'],
-    async send(messages, _tools, system): Promise<Turn> {
-      if (system.includes('splitting ONE instruction')) throw new ProviderFailure({ kind: 'rate_limit', retryAfterMs: null }, 'slow down');
-      return { text: `did: ${messages.find((m) => m.role === 'user')?.content ?? ''}`, toolCalls: [], stop: 'end' };
-    },
-  };
-  const { daemon, base, close } = await boot([downPlanner, planner('b', '["x", "y"]')]);
-  try {
-    const repo = await gitRepo();
-    const r = await fetch(`${base}/api/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'sc3', workDir: repo }),
-    });
-    const id = ((await r.json()) as { id: string }).id;
-    const run = await daemon.fanout(id, 'do two things', 'scatter');
-    assert.equal(run.asked, 2, 'b planned after a was rate limited');
-    assert.equal(run.answered, 2);
-  } finally {
-    await close();
-  }
-});
-
-/** Answers with a fixed token count, so the ledger can be checked to the token. */
-function billed(id: string, opts: { failPlanning?: boolean; rateLimited?: boolean } = {}): Provider {
-  return {
-    id,
-    capabilities: ['shell', 'write'],
-    async send(messages): Promise<Turn> {
-      if (opts.rateLimited === true) {
-        const { ProviderFailure } = await import('./providers.ts');
-        throw new ProviderFailure({ kind: 'rate_limit', retryAfterMs: null }, 'slow down');
-      }
-      await new Promise((r) => setTimeout(r, 5));
-      return {
-        text: `did: ${messages.find((m) => m.role === 'user')?.content ?? ''}`,
-        toolCalls: [],
-        stop: 'end',
-        usage: { inputTokens: 100, outputTokens: 10 },
-        model: 'test-model',
-      };
-    },
-  };
-}
-
-test('scatter spend reaches the ledger exactly once per task, retired and requeued workers included', async () => {
-  // Charge-exactly-once: the ledger moved from one batch at the end to one
-  // write per settled worker. Six tasks, two paying workers and one that is
-  // rate limited (its task requeued, it retires) must be exactly six tasks'
-  // worth -- not seven, not twelve.
-  const { daemon, base, close } = await boot([billed('a'), billed('b'), billed('c', { rateLimited: true })]);
-  try {
-    const repo = await gitRepo();
-    const r = await fetch(`${base}/api/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'sc4', workDir: repo }),
-    });
-    const id = ((await r.json()) as { id: string }).id;
-    const run = await daemon.fanout(id, 't1\nt2\nt3\nt4\nt5\nt6', 'scatter');
-    assert.equal(run.answered, 6);
-    const total = (daemon as unknown as { ledger: { forSession(s: string): { input: number; output: number } } }).ledger.forSession(id);
-    assert.equal(total.input, 600, 'six tasks x 100 input tokens, each counted once');
-    assert.equal(total.output, 60);
   } finally {
     await close();
   }
