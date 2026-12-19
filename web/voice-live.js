@@ -1,6 +1,8 @@
 /**
- * Live voice: a real-time spoken conversation through Gemini Live
- * (src/live-voice.ts explains why, with the measurements).
+ * Live voice: a real-time spoken conversation. openLive asks the daemon which
+ * voice runs; the ChatGPT one (the default) is voice-rtc.js, and the rest of
+ * this file is the other: Gemini Live (src/live-voice.ts explains why, with
+ * the measurements).
  *
  * The daemon hands this module a single-use token and the session setup
  * (POST /api/voice/live); the Gemini key never reaches the page. From then on
@@ -28,6 +30,7 @@
  */
 
 import { rmsOf } from './vad.js';
+import { openTalk } from './voice-rtc.js';
 
 /** Gemini Live wants 16-bit PCM at 16 kHz in, and sends 24 kHz out. */
 export const IN_RATE = 16000;
@@ -119,9 +122,60 @@ export class LiveVoiceError extends Error {
   constructor(reason, message) {
     super(message);
     this.name = 'LiveVoiceError';
-    /** 'not-owner' | 'no-key' | 'rate' | 'rejected' | 'transport' | 'mic' | 'audio' | 'socket' */
+    /** 'not-owner' | 'no-key' | 'rate' | 'rejected' | 'transport' | 'mic' | 'audio' | 'socket' | 'limit' | 'no-codex' | 'not-chatgpt' */
     this.reason = reason;
+    /** True when no other voice may take the talk over (set for the ChatGPT voice, by openLive). */
+    this.final = false;
   }
+}
+
+/** Ask the daemon for a live talk (POST /api/voice/live). A refusal is a LiveVoiceError with the daemon's own reason. */
+export async function askLive(authToken, body) {
+  const res = await fetch('/api/voice/live', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(authToken ? { authorization: `Bearer ${authToken}` } : {}) },
+    body: JSON.stringify(body),
+  }).catch((e) => {
+    throw new LiveVoiceError('transport', `Senka did not answer: ${e?.message ?? e}`);
+  });
+  const grant = await res.json().catch(() => ({}));
+  if (!res.ok) throw new LiveVoiceError(grant.reason ?? 'rejected', grant.error ?? `HTTP ${res.status}`);
+  return grant;
+}
+
+/**
+ * Answer the voice's tool calls, for either voice: voice.js does the work, this
+ * only forwards. Each answer is { id, name, response: { result }, image } --
+ * `image` a picture of the screen the tool answered with, or null.
+ */
+export async function answerCalls(hooks, grant, calls) {
+  const answers = [];
+  for (const fc of calls) {
+    let result;
+    let image = null;
+    try {
+      if (fc.name === 'propose_task') {
+        result = await hooks.propose(fc.args ?? {});
+      } else if (fc.name === 'send_to_senka') {
+        // The gate lives in hooks.send (voice.js): it carries out only
+        // what was proposed, and only after the owner said to go.
+        result = await hooks.send();
+      } else {
+        // The voice's eyes (Senka's own session tools, over /mcp) and the
+        // stop proposal: voice.js answers them, this file only forwards.
+        result = await hooks.tool(fc.name, fc.args ?? {}, grant.hands);
+        if (result !== null && typeof result === 'object') {
+          image = result.image ?? null;
+          result = result.result;
+        }
+      }
+    } catch (e) {
+      // Said to the voice, so it tells the owner instead of claiming success.
+      result = `failed: ${e?.message ?? e}`;
+    }
+    answers.push({ id: fc.id, name: fc.name, response: { result }, image });
+  }
+  return answers;
 }
 
 /**
@@ -141,20 +195,20 @@ export class LiveVoiceError extends Error {
  *   turnEnd(spoke)               the voice's turn ended (Gemini's turnComplete); `spoke` is false
  *                                for a turn with no sound in it -- the gap between two tool calls
  *   keepAlive() -> boolean       true while the worker is busy: silence then is not idleness
- *   closed(reason)               the session ended without close() being called (once)
+ *   closed(reason, kind)         the session ended without close() being called (once); kind 'limit'
+ *                                when the ChatGPT subscription ran out, and `reason` is then the
+ *                                sentence for the owner
  */
 export async function openLive({ token: authToken, sessionId, hooks, greet = false, idleMs = IDLE_MS }) {
-  const res = await fetch('/api/voice/live', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(authToken ? { authorization: `Bearer ${authToken}` } : {}) },
-    body: JSON.stringify(sessionId ? { sessionId } : {}),
-  }).catch((e) => {
-    throw new LiveVoiceError('transport', `Senka did not answer: ${e?.message ?? e}`);
-  });
-  const grant = await res.json().catch(() => ({}));
-  if (!res.ok || typeof grant.token !== 'string') {
-    throw new LiveVoiceError(grant.reason ?? 'rejected', grant.error ?? `HTTP ${res.status}`);
+  const grant = await askLive(authToken, sessionId ? { sessionId } : {});
+  // The daemon says which voice runs. The ChatGPT one (voice-rtc.js) opens nothing of Google's, and
+  // whatever stops it is final: the talk is never moved to another voice behind the owner's back.
+  if (grant.engine === 'chatgpt') {
+    return openTalk({ authToken, sessionId, hooks, greet, idleMs }).catch((e) => {
+      throw Object.assign(e instanceof LiveVoiceError ? e : new LiveVoiceError('audio', String(e?.message ?? e)), { final: true });
+    });
   }
+  if (typeof grant.token !== 'string') throw new LiveVoiceError(grant.reason ?? 'rejected', grant.error ?? 'Senka answered without a session');
 
   let stream = null;
   let inCtx = null;
@@ -330,36 +384,12 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       return;
     }
     if (msg.toolCall) {
-      const responses = [];
-      /** Pictures of the screen a tool answered with: sent as video frames, after the answers. */
-      const frames = [];
-      for (const fc of msg.toolCall.functionCalls ?? []) {
-        let result;
-        try {
-          if (fc.name === 'propose_task') {
-            result = await hooks.propose(fc.args ?? {});
-          } else if (fc.name === 'send_to_senka') {
-            // The gate lives in hooks.send (voice.js): it carries out only
-            // what was proposed, and only after the owner said to go.
-            result = await hooks.send();
-          } else {
-            // The voice's eyes (Senka's own session tools, over /mcp) and the
-            // stop proposal: voice.js answers them, this file only forwards.
-            result = await hooks.tool(fc.name, fc.args ?? {}, grant.hands);
-            if (result !== null && typeof result === 'object') {
-              if (result.image) frames.push(result.image);
-              result = result.result;
-            }
-          }
-        } catch (e) {
-          // Said to the voice, so it tells the owner instead of claiming success.
-          result = `failed: ${e?.message ?? e}`;
-        }
-        responses.push({ id: fc.id, name: fc.name, response: { result } });
-      }
+      const answers = await answerCalls(hooks, grant, msg.toolCall.functionCalls ?? []);
       if (ended) return;
-      send({ toolResponse: { functionResponses: responses } });
-      for (const f of frames) send({ realtimeInput: { video: { data: f.base64, mimeType: f.mime } } });
+      send({ toolResponse: { functionResponses: answers.map(({ image, ...r }) => r) } });
+      touch(); // the silence so far was the tool working, not the owner gone
+      // Pictures of the screen a tool answered with: sent as video frames, after the answers.
+      for (const { image } of answers) if (image !== null) send({ realtimeInput: { video: { data: image.base64, mimeType: image.mime } } });
       // Back to listening until the voice's answer arrives; play() moves it on.
       hooks.state('listening');
       return;
@@ -505,6 +535,7 @@ function parse(data) {
   }
 }
 
-function withTimeout(p, ms, why) {
-  return Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new LiveVoiceError('socket', why)), ms))]);
+export function withTimeout(p, ms, why) {
+  let timer;
+  return Promise.race([p, new Promise((_, reject) => (timer = setTimeout(() => reject(new LiveVoiceError('socket', why)), ms)))]).finally(() => clearTimeout(timer));
 }

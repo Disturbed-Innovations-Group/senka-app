@@ -74,7 +74,9 @@ export const SCREEN_RULES: readonly string[] = [
   'Preparing is yours to do without asking: open the mail or the page, write the message, fill in the form -- everything up to the last step. Then stop, say it is ready to look at, and take the step that sends, pays, deletes or installs only after the owner says so ("pošalji").',
   // Measured 2026-12-19: five clicks on "Compose" were stopped by the owner's own mouse; the address needs no click.
   'A new e-mail in Gmail is an address too: screen_open https://mail.google.com/mail/?view=cm&fs=1&to=<address>&su=<subject>&body=<text>, each value URL-encoded, opens it filled in and sends nothing.',
-  'Sending, paying, deleting and installing are confirmed by the owner with a real click in a window; you cannot confirm them. If a tool says it was not confirmed, STOPPED or PAUSED, say so and do not try another way.',
+  'Sending, paying, deleting and installing are confirmed by the owner with a real click in a window; you cannot confirm them. If a tool says it was not confirmed or STOPPED, say exactly that and do not try another way.',
+  // Owner, 2026-12-19: told to close a YouTube tab she said she could not, and did it when asked why.
+  'Never tell the owner that you cannot do a thing on the screen before you have tried it with a tool. Only a tool\'s own failure is a reason, and then you say what the tool answered, in plain words. A tool that answers PAUSED only waited because the owner\'s hand was on the mouse: say that you are waiting for the mouse to be still and take the same step again; never say that you cannot.',
 ];
 
 const DESKTOP_NAME: Readonly<Record<string, string>> = {
@@ -294,6 +296,8 @@ const talks = new Map<string, Talk>();
  */
 export const STILL_CAP = 2;
 export const STEP_CAP = 30;
+/** How often a step the owner's own mouse paused goes again, each time after the mouse was still. */
+export const PAUSE_TRIES = 3;
 
 export interface ScreenDeps {
   readonly facts: ReadFacts;
@@ -303,8 +307,10 @@ export interface ScreenDeps {
   /** How long the screen gets to settle before it is read, and between a check's readings. */
   readonly settleMs: number;
   readonly checkTries: number;
+  /** How long the owner's mouse must be still before a paused step goes again. */
+  readonly pauseMs: number;
 }
-const REAL: ScreenDeps = { facts: readFacts, run: runDesktop, helper: callHelper, judge: judgeScreen, settleMs: 350, checkTries: 8 };
+const REAL: ScreenDeps = { facts: readFacts, run: runDesktop, helper: callHelper, judge: judgeScreen, settleMs: 350, checkTries: 8, pauseMs: 1000 };
 
 /**
  * One tool call of the voice. `asked` is what the owner said, as the panel heard
@@ -420,6 +426,24 @@ export async function voiceScreen(name: string, input: Record<string, unknown>, 
     return { ok: true, content: `${said}. ${factsLine(f)}${held}${still}`, job: { ...job } };
   };
 
+  /**
+   * The owner's own hand on the mouse pauses the hands (scripts/desktop.ps1), and only their next
+   * words lifted it: a step they had just asked for was refused until they asked why (2026-12-19).
+   * For the voice that is a wait, not a refusal: the step goes again once the mouse has been still.
+   * Esc twice (STOPPED) and an unconfirmed send are never tried again.
+   */
+  const patient = async <T extends { ok?: boolean; error?: string }>(step: () => Promise<T>): Promise<T> => {
+    let r = await step();
+    for (let i = 0; i < PAUSE_TRIES && r.ok !== true && (r.error ?? '').startsWith('PAUSED'); i++) {
+      await d.helper({ action: 'unpause' });
+      await sleep(d.pauseMs);
+      r = await step();
+    }
+    return r;
+  };
+  const refusal = (error: string | undefined, otherwise: string): string =>
+    (error ?? '').startsWith('PAUSED') ? "PAUSED: the owner's hand stayed on the mouse, so this step waited and did not go out. It is not that you cannot do it: say that you are waiting for the mouse to be still, and take the same step again." : error ?? otherwise;
+
   /** Why no further step goes out now, or null. Counts the step it lets through. */
   const stopped = (): string | null => {
     if (talk.steps >= STEP_CAP) return `that is ${STEP_CAP} steps on the screen since the owner last spoke, and it is still not done. Stop: tell the owner plainly what is on the screen and what is missing, and ask whether to go on.`;
@@ -437,8 +461,8 @@ export async function voiceScreen(name: string, input: Record<string, unknown>, 
     const front = await d.facts(false);
     if (front !== null && front.address !== null && plain(front.address) === plain(address)) return { ok: true, content: `That address is already open in front. ${factsLine(front)}` };
     console.log('voice hands: open');
-    const h = await d.helper({ action: 'open', address });
-    if (h.ok !== true) return { ok: false, error: h.error ?? 'the address was not opened' };
+    const h = await patient(() => d.helper({ action: 'open', address }));
+    if (h.ok !== true) return { ok: false, error: refusal(h.error, 'the address was not opened') };
     // Asked is not opened: the page counts once the window in front shows that site.
     let f: Facts | null = null;
     let there = false;
@@ -472,8 +496,8 @@ export async function voiceScreen(name: string, input: Record<string, unknown>, 
     if (desktop === 'type' && f?.focus?.editable === false) return { ok: false, error: `${what}: the keyboard is not in a text field (it is on ${f.focus.type} "${clip(f.focus.name, 60)}"). Click the field first, by its name when it has one.` };
   }
   if (desktop !== 'screenshot' && desktop !== 'list_windows') console.log(`voice hands: ${desktop}`);
-  const r = await d.run(desktop, args);
-  if (!r.ok) return { ok: false, error: 'error' in r ? r.error : 'the action was not carried out' };
+  const r = await patient(() => d.run(desktop, args));
+  if (!r.ok) return { ok: false, error: refusal('error' in r ? r.error : undefined, 'the action was not carried out') };
   if (desktop === 'screenshot') {
     const image = 'images' in r ? r.images?.[0] : undefined;
     // With the picture, what Windows reads there: a speech model reads small print badly

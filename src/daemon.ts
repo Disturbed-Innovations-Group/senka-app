@@ -31,6 +31,7 @@ import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
 import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
 import { githubRepoFromRemote, matchesGithubRef, parseGithubRef, sessionsForRef } from './github-ref.ts';
 import { parseQuery, searchRecords, type SessionHits } from './session-search.ts';
+import { finder } from './voice-find.ts';
 import { Store, ownershipFacts, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
@@ -205,6 +206,7 @@ import {
 import { webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
 import { voiceOutStatus, speakUnavailableWhy } from './tts.ts';
 import { liveKey } from './live-voice.ts';
+import { codexCommand, liveVoiceProvider } from './voice-chatgpt.ts';
 import { Meetings } from './meeting.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { load as loadKnowledge, countMemories, UNNAMED, type KnowledgeSet, type KnowledgePaths } from './knowledge.ts';
@@ -3097,6 +3099,14 @@ export class Daemon {
       // The rail is essential: never served empty before its first build.
     }, ['sessions']);
   }
+
+  /** The live voice's search (voice-find.ts), over the same sessions the rail shows. */
+  private readonly voiceFinder = finder(() => ({
+    sessions: async () => this.railVisible((await (this.statusSnapshot ??= this.createStatusSnapshot()).read()).sessions),
+    conversation: (id) => this.store.conversation(id),
+    downloads: downloadsRoot(this.opts.stateRoot),
+    vault: this.journalPaths().vault,
+  }));
 
   /** The sessions the rail shows anyone; the conversation search reads exactly these, so it can never show more. */
   private railVisible<T extends { readonly id: string }>(rows: readonly T[]): T[] {
@@ -11687,6 +11697,15 @@ export class Daemon {
     void this.runHeldAfterRestart();
     this.startUpdateChecks();
     void this.runtimeReady;
+    // The voice's first "nađi ..." after a restart must not wait for every session and note to be read
+    // (voice-find.ts). Only reads, so like the scan below it is not tracked; a daemon under test has nothing to warm.
+    if (this.opts.providers === undefined) {
+      const t = Date.now();
+      this.voiceFinder.warm().then(
+        () => console.log(`startup ${new Date().toISOString()}: the voice's search is warm after ${Date.now() - t}ms`),
+        (e: unknown) => console.error(`startup: the voice's search was not warmed -- ${String(e)}`),
+      );
+    }
     // NOT through track(): the scan only reads, so an exit loses nothing, and a
     // tracked task is a restart blocker -- a hung scan would hold merged code
     // back with nothing saying why. Bounded instead, and aborted by close().
@@ -16620,11 +16639,12 @@ This request comes from the person's Senka session, where they asked for the res
           ...(speakWhy === null ? {} : { why: speakWhy }),
           backends: voiceOutStatus(),
         },
-        // Live voice (live-voice.ts) for THIS caller: the owner, with a Gemini
-        // key. The panel offers the wake word only then -- a colleague's panel
-        // would otherwise open a microphone and download a speech model for a
-        // live session the daemon refuses them.
-        liveVoice: { available: isOwner(actor, this.people) && liveKey() !== null },
+        // Live voice for THIS caller: the owner, with what the chosen voice
+        // runs on -- Codex for the ChatGPT one (voice-chatgpt.ts), a Gemini key
+        // for Google's (live-voice.ts). The panel offers the wake word only
+        // then -- a colleague's panel would otherwise open a microphone and
+        // download a speech model for a live session the daemon refuses them.
+        liveVoice: ((engine) => ({ engine, available: isOwner(actor, this.people) && (engine === 'chatgpt' ? codexCommand() !== null : liveKey() !== null) }))(liveVoiceProvider()),
         // Whether anything would start this process again if it stopped.
         //
         // Only run-daemon.ps1 sets this, and only run-daemon.ps1 loops on the
@@ -16795,6 +16815,7 @@ This request comes from the person's Senka session, where they asked for the res
         liveLimiter: this.liveLimiter,
         isOwner: isOwner(actor, this.people),
         vaultDir: this.journalPaths().vault,
+        find: this.voiceFinder.find,
         replyLanguage: async () => {
           await this.profiles.load();
           // Only a language the person chose: the default is nobody's choice, and the voice would hold a Serbian speaker to it.
@@ -18903,6 +18924,8 @@ This request comes from the person's Senka session, where they asked for the res
       // Live voice (voice.js imports voice-live.js; voice-live.js loads the
       // worklet by URL through audioWorklet.addModule).
       '/voice-live.js': { file: 'voice-live.js', type: 'text/javascript; charset=utf-8' },
+      // The ChatGPT voice (voice-live.js imports it statically: a missing entry takes voice mode down).
+      '/voice-rtc.js': { file: 'voice-rtc.js', type: 'text/javascript; charset=utf-8' },
       // Meeting recording (index.html imports it beside voice.js).
       '/meeting.js': { file: 'meeting.js', type: 'text/javascript; charset=utf-8' },
       '/live-mic-worklet.js': { file: 'live-mic-worklet.js', type: 'text/javascript; charset=utf-8' },

@@ -16,6 +16,7 @@ import { buildLiveSetup, liveKey, LIVE_MODEL, LIVE_WS_URL, LiveUnavailable, mint
 import { BudgetError, googleBudget, spentMessage } from './google-budget.ts';
 import { issueTicket, LIVE_SOCKET_PATH, liveHandsOpen } from './live-relay.ts';
 import { randomBytes } from 'node:crypto';
+import { ChatgptVoiceUnavailable, chatgptUsage, liveVoiceProvider, openChatgptTalk } from './voice-chatgpt.ts';
 import { voiceScreen } from './voice-screen.ts';
 import { vaultRead, vaultSearch } from './voice-vault.ts';
 import type { CurrentSession } from './live-voice.ts';
@@ -34,6 +35,8 @@ export interface MediaRouteDeps {
   readonly isOwner: boolean;
   /** The owner's Obsidian vault, which the live voice reads (voice-vault.ts); null when there is none. */
   readonly vaultDir: string | null;
+  /** The live voice's one search over the vault, the sessions and the saved files (voice-find.ts finder). */
+  readonly find: (query: string) => Promise<string>;
   /** The name of the language the caller chose in Settings, which the live voice speaks. */
   readonly replyLanguage: () => Promise<string>;
   /** Open meeting recordings (meeting.ts), and the session's downloads folder they are written to. */
@@ -254,7 +257,7 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
     return true;
   }
 
-  /** The live voice reading the owner's Obsidian vault (voice-vault.ts): read-only, and only the owner's. */
+  /** The live voice finding earlier work -- the vault, the sessions, the saved files (voice-find.ts, voice-vault.ts): read-only, and only the owner's. */
   if (path === '/api/voice/vault' && req.method === 'POST') {
     if (!d.isOwner) {
       d.json(res, 403, { error: "the vault is the owner's" });
@@ -271,12 +274,16 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
     const input = (body['input'] ?? {}) as Record<string, unknown>;
     const text = (v: unknown): string => (typeof v === 'string' ? v : '');
     try {
+      if (body['tool'] === 'find') {
+        d.json(res, 200, { ok: true, content: await d.find(text(input['query'])) });
+        return true;
+      }
       if (d.vaultDir === null) throw new Error('no Obsidian vault is set up on this computer');
       const content = body['tool'] === 'vault_read' ? await vaultRead(d.vaultDir, text(input['note']), text(input['about'])) : await vaultSearch(d.vaultDir, text(input['query']));
       d.json(res, 200, { ok: true, content });
     } catch (e) {
       // Said to the voice as a failure: an unreadable vault must never sound like "nothing was written about it".
-      d.json(res, 200, { ok: false, error: `the vault could not be read: ${redact((e as Error).message)}` });
+      d.json(res, 200, { ok: false, error: `${body['tool'] === 'find' ? 'the search failed' : 'the vault could not be read'}: ${redact((e as Error).message)}` });
     }
     return true;
   }
@@ -288,10 +295,12 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
       return true;
     }
     try {
+      // Beside Google's bill: which live voice runs, and what the ChatGPT one last read of the subscription.
+      const view = <T extends object>(state: T) => ({ ...state, live: liveVoiceProvider(), chatgpt: chatgptUsage() });
       if (req.method === 'POST') {
         const limit = (await d.body(req))['limitUsd'];
-        d.json(res, 200, googleBudget().setLimit(typeof limit === 'number' ? limit : Number.NaN));
-      } else d.json(res, 200, googleBudget().state());
+        d.json(res, 200, view(googleBudget().setLimit(typeof limit === 'number' ? limit : Number.NaN)));
+      } else d.json(res, 200, view(googleBudget().state()));
     } catch (e) {
       if (d.isBadBody(e) || e instanceof BudgetError) d.json(res, 400, { error: (e as Error).message });
       else throw e;
@@ -306,16 +315,15 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
    *
    * Owner only: the session runs on the owner's key and is billed per minute;
    * a colleague's panel gets 403 and voice.js falls back to the old loop.
+   *
+   * With the ChatGPT voice (voice-chatgpt.ts, the default) there is no Google in
+   * it: the first call answers which engine runs, the second carries the
+   * browser's WebRTC offer and gets OpenAI's answer. A refusal there is final:
+   * voice-live.js never moves a ChatGPT talk to another voice.
    */
   if (path === '/api/voice/live' && req.method === 'POST') {
     if (!d.isOwner) {
       d.json(res, 403, { error: "live voice is the owner's", reason: 'not-owner' });
-      return true;
-    }
-    const allowed = d.liveLimiter.allow(actor);
-    if (!allowed.ok) {
-      res.setHeader('retry-after', String(Math.ceil(allowed.retryAfterMs / 1000)));
-      d.json(res, 429, { error: `too many live sessions -- try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s`, reason: 'rate' });
       return true;
     }
     let body: Record<string, unknown>;
@@ -334,7 +342,19 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
       d.json(res, 400, { error: 'that is not a session id' });
       return true;
     }
-    const key = liveKey();
+    const chatgpt = liveVoiceProvider() === 'chatgpt';
+    // Asking which engine runs opens nothing, so it is not counted as a talk.
+    if (chatgpt && typeof body['sdp'] !== 'string') {
+      d.json(res, 200, { engine: 'chatgpt' });
+      return true;
+    }
+    const allowed = d.liveLimiter.allow(actor);
+    if (!allowed.ok) {
+      res.setHeader('retry-after', String(Math.ceil(allowed.retryAfterMs / 1000)));
+      d.json(res, 429, { error: `too many live sessions -- try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s`, reason: 'rate' });
+      return true;
+    }
+    const key = chatgpt ? '' : liveKey();
     if (key === null) {
       d.json(res, 503, { error: 'no Gemini key for live voice', reason: 'no-key' });
       return true;
@@ -360,6 +380,18 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
         console.error(`live voice: session ${sid} could not be read for context: ${redact((e as Error).message)}`);
         context = 'unavailable';
       }
+    }
+    if (chatgpt) {
+      try {
+        const talk = await openChatgptTalk({ offer: body['sdp'] as string, context: history, current, language: await d.replyLanguage() });
+        const hands = randomBytes(24).toString('hex');
+        d.json(res, 200, { engine: 'chatgpt', hands, token: issueTicket({ talk, hands }), url: LIVE_SOCKET_PATH, sdp: talk.sdp, context, usedPercent: talk.usedPercent });
+      } catch (e) {
+        if (!(e instanceof ChatgptVoiceUnavailable)) throw e;
+        console.error(`live voice: the ChatGPT talk did not open (${e.reason}): ${e.message}`);
+        d.json(res, e.reason === 'limit' ? 402 : 503, { error: e.message, reason: e.reason });
+      }
+      return true;
     }
     try {
       // No money left (or no way to count it): no token is even asked for.

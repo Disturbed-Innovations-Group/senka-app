@@ -819,6 +819,8 @@ public static class SenkaDesktop {
             Out-Json @{ ok = $true }
         }
         'resume' { [SenkaGuard]::Stopped = $false; $script:paused = $false; [SenkaGuard]::ResetTravel(); Out-Json @{ ok = $true } }
+        # The voice's own second try after the owner's mouse paused it (voice-screen.ts): never lifts a stop.
+        'unpause' { $script:paused = $false; [SenkaGuard]::ResetTravel(); Out-Json @{ ok = $true } }
         'screenshot' {
             Add-Type -AssemblyName System.Drawing
             $bmp = New-Object System.Drawing.Bitmap($sw, $sh)

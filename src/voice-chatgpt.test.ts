@@ -1,0 +1,500 @@
+/**
+ * The corner voice over the ChatGPT subscription (src/voice-chatgpt.ts,
+ * web/voice-rtc.js).
+ *
+ * What a test can hold: the switch between the two voices, the tools as Codex
+ * takes them, the whole talk against a stand-in app-server (who pays, what the
+ * mind is given, a tool call there and back, a message that waits its turn, the
+ * stop), every way the subscription's limit ends a talk, and the panel's side
+ * with a stand-in microphone, peer connection and socket (heard, said, the
+ * states read from her sound, a tap that cuts her off, the limit's sentence).
+ * What it cannot hold is a real voice: that was measured live on 2026-12-19
+ * (the talk opens in 1.2-1.6 s, the first tool call 2.8-4.0 s after the owner
+ * stops) and is proven again by talking.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { LIVE_TOOLS } from './live-voice.ts';
+import { SCREEN_TOOLS } from './voice-screen.ts';
+import { REPLY_LANGS, replyLanguageName } from './reply-lang.ts';
+import { ChatgptVoiceUnavailable, chatgptUsage, dynamicTools, limitMessage, liveVoiceProvider, MIND_MODEL, openChatgptTalk, openingItems, planWindow, voicePrompt } from './voice-chatgpt.ts';
+
+const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+
+async function until(what: string, cond: () => boolean | Promise<boolean>, ms = 8000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('ChatGPT is the live voice unless Google is named, and the environment wins over the file', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'senka-voice-cfg-'));
+  const google = join(dir, 'google.json');
+  const broken = join(dir, 'broken.json');
+  await writeFile(google, '{"live":"google"}');
+  await writeFile(broken, '{"live":');
+  assert.equal(liveVoiceProvider({}, join(dir, 'none.json')), 'chatgpt');
+  assert.equal(liveVoiceProvider({}, google), 'google');
+  assert.equal(liveVoiceProvider({ SENKA_LIVE_VOICE: 'chatgpt' }, google), 'chatgpt');
+  assert.equal(liveVoiceProvider({ SENKA_LIVE_VOICE: 'google' }, join(dir, 'none.json')), 'google');
+  assert.equal(liveVoiceProvider({}, broken), 'chatgpt', 'a file that cannot be read never moves the voice to Google');
+  assert.equal(liveVoiceProvider({}), 'chatgpt', 'the shipped config/voice.json');
+});
+
+test('the mind gets the voice\'s own tools, as JSON Schema; the speech model is told to hand work on and the language follows the person', () => {
+  const live = LIVE_TOOLS[0].functionDeclarations.map((f) => f.name);
+  const screen = SCREEN_TOOLS.functionDeclarations.map((f) => f.name);
+  assert.deepEqual(dynamicTools('linux').map((t) => t.name), live);
+  assert.deepEqual(dynamicTools('win32').map((t) => t.name), [...live, ...screen]);
+  assert.doesNotMatch(JSON.stringify(dynamicTools('win32')), /"type":"[A-Z]+"/, 'Gemini\'s OBJECT/STRING are lower-cased');
+  assert.match(JSON.stringify(dynamicTools('linux')), /"type":"object"/);
+
+  assert.match(voicePrompt(), /Speak the language the owner speaks\./);
+  assert.doesNotMatch(voicePrompt(), /chose/);
+  assert.match(voicePrompt('German'), /chose German as their language in Settings: speak it/);
+  assert.match(voicePrompt(), /You have no tools and no memory of your own\./);
+  assert.match(voicePrompt(), /a new question is handed on again, never answered from what you remember/);
+  // The talk starts with a line in the chosen language, so the first sentence is not heard as English; nobody's choice, no line.
+  assert.deepEqual(openingItems(''), []);
+  assert.deepEqual(openingItems(replyLanguageName('sr')), [{ role: 'assistant', text: 'Zdravo! Tu sam, lepo te čujem. Razumela sam te, reci šta ti treba.' }]);
+  for (const id of REPLY_LANGS) assert.equal(openingItems(replyLanguageName(id)).length, 1, `${id} has its opening line`);
+  assert.match(voicePrompt(), /Never say that something was done, found, opened, sent or stopped unless your mind has just told you so\./);
+});
+
+test('the fullest window of the subscription decides, and a spent one is said in the owner\'s sentence', () => {
+  assert.equal(planWindow(null), null);
+  assert.equal(planWindow({ rateLimits: { primary: null, secondary: null } }), null);
+  const w = planWindow({ rateLimits: { primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1 }, secondary: { usedPercent: 72, windowDurationMins: 10080, resetsAt: 1798000000 } } });
+  assert.deepEqual(w, { usedPercent: 72, resetsAt: 1798000000, weekly: true, reached: false });
+  assert.equal(planWindow({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300 }, secondary: null } })?.reached, true);
+  assert.equal(planWindow({ rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300 }, rateLimitReachedType: 'workspace_owner_usage_limit_reached' } })?.reached, true);
+  assert.match(limitMessage(w), /^Nedeljni ChatGPT limit je potrošen \(obnavlja se [^)]+\)\. Glas staje dok se ne obnovi, a pisanje sa Senkom radi dalje\.$/);
+  assert.match(limitMessage({ resetsAt: null, weekly: false }), /^ChatGPT limit pretplate je potrošen\. Glas staje/);
+});
+
+/** A stand-in for `codex app-server`: answers the calls a talk makes and writes down everything it was sent. */
+const FAKE_SERVER = `
+import { appendFileSync } from 'node:fs';
+const log = (o) => appendFileSync(process.env.FAKE_LOG, JSON.stringify(o) + '\\n');
+const mode = process.env.FAKE_MODE;
+log({ argv: process.argv.slice(2), apiKey: process.env.OPENAI_API_KEY ?? null });
+const out = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+let calls = 0;
+function handle(m) {
+  if (m.method === undefined) {
+    // Senka answered the tool call: the mind says what it found and its turn ends.
+    out({ method: 'thread/realtime/transcript/delta', params: { role: 'assistant', delta: 'Našla ' } });
+    out({ method: 'thread/realtime/transcript/done', params: { role: 'assistant', text: 'Našla sam.' } });
+    return out({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+  }
+  switch (m.method) {
+    case 'initialize': return out({ id: m.id, result: {} });
+    case 'account/read': return out({ id: m.id, result: { account: mode === 'apikey' ? { type: 'apiKey' } : { type: 'chatgpt', planType: 'pro' } } });
+    case 'account/rateLimits/read':
+      return out({ id: m.id, result: { rateLimits: { primary: { usedPercent: mode === 'spent' ? 100 : 12, windowDurationMins: 10080, resetsAt: 1798000000 }, secondary: { usedPercent: 3, windowDurationMins: 300, resetsAt: 1797000000 } } } });
+    case 'thread/start': return out({ id: m.id, result: { thread: { id: 't1' } } });
+    case 'thread/realtime/start':
+      out({ id: m.id, result: {} });
+      return out({ method: 'thread/realtime/sdp', params: { sdp: 'ANSWER' } });
+    case 'turn/start':
+      out({ id: m.id, result: {} });
+      if (m.params.input[0].text.includes('CLOSED')) return out({ method: 'thread/realtime/closed', params: { reason: 'usage limit reached' } });
+      if (m.params.input[0].text.includes('LIMIT')) return out({ method: 'thread/realtime/error', params: { message: 'You have hit your usage limit.' } });
+      if (m.params.input[0].text.includes('BROKEN')) {
+        // Codex says one failure twice: the owner is told once.
+        out({ method: 'turn/started', params: {} });
+        out({ method: 'error', params: { willRetry: false, error: { message: 'the model is overloaded' } } });
+        return out({ method: 'turn/completed', params: { turn: { status: 'failed', error: { message: 'the model is overloaded' } } } });
+      }
+      out({ method: 'turn/started', params: {} });
+      out({ method: 'thread/realtime/transcript/done', params: { role: 'user', text: 'Nađi kuću' } });
+      return out({ id: 900 + ++calls, method: 'item/tool/call', params: { callId: 'c' + calls, tool: 'find', arguments: { query: 'kuća' } } });
+    case 'thread/realtime/stop': return out({ id: m.id, result: {} });
+    default:
+  }
+}
+let buf = '';
+process.stdin.on('data', (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf('\\n')) >= 0) {
+    const m = JSON.parse(buf.slice(0, i));
+    buf = buf.slice(i + 1);
+    log({ got: m });
+    handle(m);
+  }
+});
+`;
+
+async function fakeCodex(mode: string): Promise<{ options: Pick<Parameters<typeof openChatgptTalk>[0], 'command' | 'env' | 'timeoutMs'>; got: () => Promise<any[]>; first: () => Promise<any> }> {
+  const dir = await mkdtemp(join(tmpdir(), 'senka-voice-codex-'));
+  const script = join(dir, 'app-server.mjs');
+  const log = join(dir, 'log.jsonl');
+  await writeFile(script, FAKE_SERVER);
+  await writeFile(log, '');
+  const lines = async (): Promise<any[]> => (await readFile(log, 'utf8')).split('\n').filter((l) => l !== '').map((l) => JSON.parse(l));
+  return {
+    // A paid key in Senka's own environment must never reach the process that opens the talk.
+    options: { command: () => ({ cmd: process.execPath, pre: [script] }), env: { ...process.env, FAKE_LOG: log, FAKE_MODE: mode, OPENAI_API_KEY: 'sk-never-passed-on' }, timeoutMs: 15_000 },
+    got: async () => (await lines()).filter((l) => l.got !== undefined).map((l) => l.got),
+    first: async () => (await lines())[0],
+  };
+}
+
+const talkOf = (fake: Awaited<ReturnType<typeof fakeCodex>>, language = replyLanguageName('sr')) => openChatgptTalk({ offer: 'OFFER', context: '', current: null, language, ...fake.options });
+
+test('a talk on the subscription: who pays, what the mind is given, a tool call there and back, a message that waits its turn, the stop', async () => {
+  const fake = await fakeCodex('ok');
+  const talk = await talkOf(fake);
+  assert.equal(talk.sdp, 'ANSWER');
+  assert.equal(talk.usedPercent, 12, 'the fullest window, read before the talk');
+
+  const events: any[] = [];
+  const ends: [number, string][] = [];
+  const session = talk.attach({ send: (t) => void events.push(JSON.parse(t)), end: (code, reason) => void ends.push([code, reason]) });
+  const toolCalls = () => events.filter((e) => e.toolCall !== undefined).map((e) => e.toolCall.functionCalls[0]);
+  session.fromClient(JSON.stringify({ tell: '[WAKE]' }));
+  session.fromClient(JSON.stringify({ tell: '[SENKA] the worker finished' }));
+  await until('the first tool call', () => toolCalls().length === 1);
+  assert.deepEqual(toolCalls()[0], { id: 'c1', name: 'find', args: { query: 'kuća' } });
+  assert.deepEqual((await fake.got()).filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text), ['[WAKE]'], 'the second message waits for the mind\'s turn to end');
+
+  // The panel answers with words and a picture of the screen: both reach the mind.
+  session.fromClient(JSON.stringify({ toolResponse: { functionResponses: [{ id: 'c1', name: 'find', response: { result: 'FILES: kuca.jpg' }, image: { mime: 'image/jpeg', base64: 'QUJD' } }] } }));
+  await until('the second tool call', () => toolCalls().length === 2);
+  session.fromClient(JSON.stringify({ toolResponse: { functionResponses: [{ id: 'c2', name: 'find', response: { result: 'failed: nothing was found' } }] } }));
+  await until('the second turn to end', () => events.filter((e) => e.brain === 'ended').length === 2);
+
+  assert.deepEqual(events.filter((e) => e.transcript?.role === 'user')[0].transcript, { role: 'user', text: 'Nađi kuću' });
+  assert.deepEqual(events.filter((e) => e.transcript?.role === 'assistant').slice(0, 2).map((e) => e.transcript), [{ role: 'assistant', delta: 'Našla ' }, { role: 'assistant', text: 'Našla sam.' }]);
+  assert.equal(events.filter((e) => e.brain === 'started').length, 2);
+
+  session.stop();
+  await until('the stop to reach Codex', () => ends.length === 1);
+  assert.deepEqual(ends[0], [1000, 'closed']);
+  let got: any[] = [];
+  await until('the stop to be written down', async () => (got = await fake.got()).some((m) => m.method === 'thread/realtime/stop'));
+
+  const first = await fake.first();
+  assert.equal(first.apiKey, null, 'no API key reaches the process: only the ChatGPT sign-in can pay');
+  assert.deepEqual(first.argv.slice(0, 3), ['app-server', '--disable', 'shell_tool'], 'Codex\'s own hands stay off');
+  const start = got.find((m) => m.method === 'thread/start').params;
+  assert.equal(start.model, MIND_MODEL);
+  assert.equal(start.approvalPolicy, 'never');
+  assert.equal(start.sandbox, 'read-only');
+  assert.deepEqual(start.dynamicTools.map((t: { name: string }) => t.name), dynamicTools().map((t) => t.name));
+  assert.match(start.developerInstructions, /realtime_delegation/);
+  const realtime = got.find((m) => m.method === 'thread/realtime/start').params;
+  assert.deepEqual(realtime.transport, { type: 'webrtc', sdp: 'OFFER' });
+  assert.equal(realtime.outputModality, 'audio');
+  assert.match(realtime.prompt, /chose Serbian latinica \(Latin script, never Cyrillic\) as their language/);
+  assert.deepEqual(realtime.initialItems, openingItems(replyLanguageName('sr')));
+  const results = got.filter((m) => m.method === undefined && m.result?.contentItems !== undefined);
+  assert.deepEqual(results[0], { id: 901, result: { contentItems: [{ type: 'inputText', text: 'FILES: kuca.jpg' }, { type: 'inputImage', imageUrl: 'data:image/jpeg;base64,QUJD' }], success: true } });
+  assert.deepEqual(results[1].result, { contentItems: [{ type: 'inputText', text: 'failed: nothing was found' }], success: false }, 'a failed tool is told as failed');
+  assert.deepEqual(got.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text), ['[WAKE]', '[SENKA] the worker finished']);
+
+  // What Settings shows afterwards: the subscription, never a Google bill.
+  const usage = chatgptUsage();
+  assert.equal(usage?.usedPercent, 12);
+  assert.equal(usage?.lastTalk?.usedBefore, 12);
+  assert.equal(typeof usage?.lastTalk?.seconds, 'number');
+});
+
+test('a spent limit stops the voice and says so: before the talk, and in the middle of one', async () => {
+  const spent = await fakeCodex('spent');
+  await assert.rejects(talkOf(spent), (e: unknown) => {
+    assert.ok(e instanceof ChatgptVoiceUnavailable);
+    assert.equal(e.reason, 'limit');
+    assert.match(e.message, /^Nedeljni ChatGPT limit je potrošen .*Glas staje dok se ne obnovi, a pisanje sa Senkom radi dalje\.$/);
+    return true;
+  });
+  assert.equal((await spent.got()).some((m) => m.method === 'thread/start' || m.method === 'thread/realtime/start'), false, 'no talk is opened on a spent limit');
+
+  const fake = await fakeCodex('ok');
+  const talk = await talkOf(fake);
+  const ends: [number, string][] = [];
+  const session = talk.attach({ send: () => {}, end: (code, reason) => void ends.push([code, reason]) });
+  session.fromClient(JSON.stringify({ tell: 'LIMIT' }));
+  await until('the talk to end', () => ends.length === 1);
+  assert.deepEqual(ends[0], [4000, 'ChatGPT limit je potrošen. Glas staje, a pisanje sa Senkom radi dalje.']);
+  assert.ok(Buffer.byteLength(ends[0]![1]) <= 123, 'a WebSocket close reason holds 123 bytes');
+
+  // OpenAI closing the talk over the limit is the limit too, not "the talk was closed".
+  const closed = await talkOf(await fakeCodex('ok'));
+  const closedEnds: [number, string][] = [];
+  closed.attach({ send: () => {}, end: (code, reason) => void closedEnds.push([code, reason]) }).fromClient(JSON.stringify({ tell: 'CLOSED' }));
+  await until('the closed talk to end', () => closedEnds.length === 1);
+  assert.equal(closedEnds[0]![0], 4000);
+});
+
+test('a turn of the mind that fails is said to the owner once, and the talk goes on', async () => {
+  const talk = await talkOf(await fakeCodex('ok'));
+  const events: any[] = [];
+  const ends: unknown[] = [];
+  const session = talk.attach({ send: (t) => void events.push(JSON.parse(t)), end: (...a) => void ends.push(a) });
+  session.fromClient(JSON.stringify({ tell: 'BROKEN' }));
+  await until('the failed turn to end', () => events.some((e) => e.brain === 'ended'));
+  assert.deepEqual(events.filter((e) => e.senkaWarn !== undefined), [{ senkaWarn: 'Senka nije uspela da odgovori: the model is overloaded' }]);
+  assert.deepEqual(ends, [], 'one failed answer does not end the talk');
+  session.stop();
+});
+
+test('no talk without the ChatGPT sign-in: an API key sign-in and a missing Codex are refused with the reason', async () => {
+  const keyed = await fakeCodex('apikey');
+  await assert.rejects(talkOf(keyed), (e: unknown) => {
+    assert.ok(e instanceof ChatgptVoiceUnavailable);
+    assert.equal(e.reason, 'not-chatgpt');
+    assert.match(e.message, /Glas ne sme da troši plaćeni API ključ/);
+    return true;
+  });
+  assert.equal((await keyed.got()).some((m) => m.method === 'thread/start'), false);
+  await assert.rejects(openChatgptTalk({ offer: 'OFFER', context: '', current: null, language: '', command: () => null }), (e: unknown) => e instanceof ChatgptVoiceUnavailable && e.reason === 'no-codex');
+});
+
+// ---------------------------------------------------------------- the panel's side
+
+interface Stage {
+  fetched: { url: string; body: any }[];
+  track: { stopped: boolean };
+  mic: { level: number };
+  voice: { level: number };
+  pc: { closed: boolean; remote: any; ontrack: ((ev: unknown) => void) | null };
+  speaker: { muted: boolean };
+  ws: { sent: any[]; onmessage: ((ev: { data: string }) => void) | null; onclose: ((ev: { code: number; reason: string }) => void) | null };
+  restore(): void;
+}
+
+/** A browser as far as voice-rtc.js needs one. `answer` is what the daemon says to the second call (the one with the offer). */
+function stage(answer: { status: number; body: object }): Stage {
+  const g = globalThis as Record<string, any>;
+  const saved = Object.fromEntries(['navigator', 'AudioContext', 'RTCPeerConnection', 'Audio', 'WebSocket', 'fetch', 'location'].map((k) => [k, Object.getOwnPropertyDescriptor(g, k)]));
+  const s = { fetched: [], track: { stopped: false }, pc: { closed: false, remote: null, ontrack: null }, speaker: { muted: false }, ws: { sent: [], onmessage: null, onclose: null } } as unknown as Stage;
+  const analyser = (): { level: number; fftSize: number; getFloatTimeDomainData(b: Float32Array): void } => ({ level: 0, fftSize: 0, getFloatTimeDomainData(b) { b.fill(this.level); } });
+  const track = { stop: () => void (s.track.stopped = true), onended: null };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  const define = (k: string, value: unknown): void => void Object.defineProperty(g, k, { value, configurable: true, writable: true });
+  define('navigator', { mediaDevices: { getUserMedia: async () => stream } });
+  define('location', { origin: 'http://127.0.0.1:1' });
+  define('AudioContext', class {
+    state = 'running';
+    made = 0;
+    async resume(): Promise<void> {}
+    async close(): Promise<void> {}
+    createAnalyser(): object {
+      const a = analyser();
+      if (this.made++ === 0) s.mic = a;
+      else s.voice = a;
+      return a;
+    }
+    createMediaStreamSource(): object {
+      return { connect() {} };
+    }
+  });
+  define('RTCPeerConnection', class {
+    iceGatheringState = 'complete';
+    connectionState = 'new';
+    localDescription: unknown = null;
+    constructor() {
+      Object.defineProperty(this, 'ontrack', { get: () => s.pc.ontrack, set: (f) => (s.pc.ontrack = f) });
+    }
+    addTrack(): void {}
+    createDataChannel(): object { return {}; }
+    async createOffer(): Promise<object> { return { type: 'offer', sdp: 'OFFER' }; }
+    async setLocalDescription(d: unknown): Promise<void> { this.localDescription = d; }
+    async setRemoteDescription(d: unknown): Promise<void> {
+      s.pc.remote = d;
+      this.connectionState = 'connected';
+    }
+    addEventListener(): void {}
+    close(): void { s.pc.closed = true; }
+  });
+  define('Audio', class {
+    srcObject: unknown = null;
+    get muted(): boolean { return s.speaker.muted; }
+    set muted(v: boolean) { s.speaker.muted = v; }
+    async play(): Promise<void> {}
+    pause(): void {}
+  });
+  define('WebSocket', class {
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      Object.defineProperty(this, 'onmessage', { get: () => s.ws.onmessage, set: (f) => (s.ws.onmessage = f) });
+      Object.defineProperty(this, 'onclose', { get: () => s.ws.onclose, set: (f) => (s.ws.onclose = f) });
+      s.ws.sent.push({ opened: url });
+      setTimeout(() => this.onopen?.(), 5);
+    }
+    send(text: string): void { s.ws.sent.push(JSON.parse(text)); }
+    close(): void { this.readyState = 3; }
+  });
+  define('fetch', async (url: string, init: { body: string }) => {
+    const body = JSON.parse(init.body);
+    s.fetched.push({ url, body });
+    const a = typeof body.sdp === 'string' ? answer : { status: 200, body: { engine: 'chatgpt' } };
+    return { ok: a.status === 200, status: a.status, json: async () => a.body };
+  });
+  s.restore = () => {
+    for (const [k, d] of Object.entries(saved)) {
+      if (d === undefined) delete g[k];
+      else Object.defineProperty(g, k, d);
+    }
+  };
+  return s;
+}
+
+function hooksFor(tool: (name: string, args: unknown, hands: string) => unknown): { hooks: Record<string, (...a: any[]) => any>; seen: { states: string[]; heard: [string, number][]; said: string[]; sounds: (number | null)[]; turnEnds: boolean[]; closed: [string, string | undefined][] } } {
+  const seen = { states: [] as string[], heard: [] as [string, number][], said: [] as string[], sounds: [] as (number | null)[], turnEnds: [] as boolean[], closed: [] as [string, string | undefined][] };
+  return {
+    seen,
+    hooks: {
+      state: (st: string) => void seen.states.push(st),
+      heard: (text: string, turn: number) => void seen.heard.push([text, turn]),
+      said: (text: string) => void seen.said.push(text),
+      level: () => {},
+      sound: (v: number | null) => void seen.sounds.push(v),
+      turnEnd: (spoke: boolean) => void seen.turnEnds.push(spoke),
+      keepAlive: () => false,
+      propose: async () => 'proposed',
+      send: async () => 'sent',
+      tool,
+      closed: (reason: string, kind?: string) => void seen.closed.push([reason, kind]),
+    },
+  };
+}
+
+test('the panel: heard, said, tools, her states read from her sound, a tap that cuts her off, and the limit\'s own sentence', async () => {
+  const s = stage({ status: 200, body: { engine: 'chatgpt', sdp: 'ANSWER', token: 'tk', url: '/api/voice/live/socket', hands: 'h', usedPercent: 37 } });
+  try {
+    const { openLive } = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
+    const toolArgs: unknown[][] = [];
+    const { hooks, seen } = hooksFor((...a) => {
+      toolArgs.push(a);
+      return { result: 'FILES: kuca.jpg', image: { mime: 'image/jpeg', base64: 'QUJD' } };
+    });
+    const session = await openLive({ token: 'auth', sessionId: 'abc', hooks, greet: true, idleMs: 60_000 });
+    const from = (m: object): void => s.ws.onmessage!({ data: JSON.stringify(m) });
+    const last = (): string | undefined => seen.states.at(-1);
+
+    // Two calls to Senka and nothing else: which voice runs, then the offer. No Google address, no bill.
+    assert.deepEqual(s.fetched, [{ url: '/api/voice/live', body: { sessionId: 'abc' } }, { url: '/api/voice/live', body: { sessionId: 'abc', sdp: 'OFFER' } }]);
+    assert.deepEqual(s.pc.remote, { type: 'answer', sdp: 'ANSWER' });
+    assert.deepEqual(s.ws.sent, [{ opened: 'ws://127.0.0.1:1/api/voice/live/socket?access_token=tk' }, { tell: '[WAKE]' }], 'woken by name: she is asked to say she heard');
+    assert.deepEqual(session.plan, { usedPercent: 37 });
+    assert.equal(last(), 'listening');
+
+    from({ transcript: { role: 'user', delta: 'Nađi ' } });
+    from({ transcript: { role: 'user', delta: 'kuću' } });
+    // The whole arrives worse than its pieces: the pieces stay.
+    from({ transcript: { role: 'user', text: ' Nađi ku ću' } });
+    assert.deepEqual(seen.heard, [['Nađi', 1], ['Nađi kuću', 1], ['Nađi kuću', 1]]);
+    from({ brain: 'started' });
+    assert.equal(last(), 'thinking');
+    from({ toolCall: { functionCalls: [{ id: 'c1', name: 'find', args: { query: 'kuća' } }] } });
+    await until('the tool answer', () => s.ws.sent.length === 3);
+    assert.deepEqual(toolArgs, [['find', { query: 'kuća' }, 'h']]);
+    assert.deepEqual(s.ws.sent[2], { toolResponse: { functionResponses: [{ id: 'c1', name: 'find', response: { result: 'FILES: kuca.jpg' }, image: { mime: 'image/jpeg', base64: 'QUJD' } }] } });
+
+    // Her sound is what says she is speaking; the mind's turn ending in the middle of it changes nothing.
+    s.voice.level = 0.1;
+    await until('speaking', () => last() === 'speaking');
+    from({ transcript: { role: 'assistant', delta: 'Našla ' } });
+    from({ transcript: { role: 'assistant', text: 'Našla sam sliku.' } });
+    from({ transcript: { role: 'assistant', text: 'Otvaram je.' } });
+    assert.deepEqual(seen.said, ['Našla', 'Našla sam sliku.', 'Našla sam sliku. Otvaram je.']);
+    from({ brain: 'ended' });
+    assert.equal(last(), 'speaking');
+    assert.ok(seen.sounds.some((v) => typeof v === 'number' && v > 0), 'the mouth gets her loudness');
+    s.voice.level = 0;
+    await until('her turn to end', () => seen.turnEnds.length === 1);
+    assert.deepEqual(seen.turnEnds, [true]);
+    assert.equal(last(), 'listening');
+    assert.equal(seen.sounds.at(-1), null, 'the mouth closes');
+
+    // A tap cuts her off: her sound is off and what she goes on saying is not shown, until the owner speaks.
+    s.voice.level = 0.1;
+    await until('speaking again', () => last() === 'speaking');
+    session.interrupt();
+    assert.equal(s.speaker.muted, true);
+    assert.equal(last(), 'listening');
+    from({ transcript: { role: 'assistant', text: 'i još nešto' } });
+    assert.equal(seen.said.length, 3);
+    from({ transcript: { role: 'user', text: 'Dosta' } });
+    assert.equal(s.speaker.muted, false);
+    assert.deepEqual(seen.heard.at(-1), ['Dosta', 2]);
+    s.voice.level = 0;
+
+    assert.equal(session.report('gotovo'), true);
+    assert.deepEqual(s.ws.sent.at(-1), { tell: '[SENKA] gotovo' });
+
+    // The subscription ran out in the middle: the daemon's sentence reaches the owner whole, marked as the limit.
+    const sentence = 'ChatGPT limit je potrošen. Glas staje, a pisanje sa Senkom radi dalje.';
+    s.ws.onclose!({ code: 4000, reason: sentence });
+    assert.deepEqual(seen.closed, [[sentence, 'limit']]);
+    assert.equal(s.track.stopped, true, 'the microphone is released');
+    assert.equal(s.pc.closed, true);
+    assert.equal(session.report('posle kraja'), false);
+  } finally {
+    s.restore();
+  }
+});
+
+test('the panel: a refused ChatGPT talk is final, said in the daemon\'s words, and releases the microphone', async () => {
+  const sentence = 'Nedeljni ChatGPT limit je potrošen (obnavlja se 24. 12.). Glas staje dok se ne obnovi, a pisanje sa Senkom radi dalje.';
+  const s = stage({ status: 402, body: { error: sentence, reason: 'limit' } });
+  try {
+    const { openLive, LiveVoiceError } = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
+    const { hooks, seen } = hooksFor(() => '');
+    await assert.rejects(openLive({ token: '', sessionId: '', hooks }), (e: any) => {
+      assert.ok(e instanceof LiveVoiceError);
+      assert.equal(e.reason, 'limit');
+      assert.equal(e.final, true, 'voice.js never moves this talk to another voice');
+      assert.equal(e.message, sentence);
+      return true;
+    });
+    assert.equal(s.track.stopped, true);
+    assert.equal(s.pc.closed, true);
+    assert.deepEqual(seen.closed, [], 'a talk that never opened is reported by the rejection alone');
+    assert.deepEqual(s.fetched.map((f) => f.url), ['/api/voice/live', '/api/voice/live']);
+  } finally {
+    s.restore();
+  }
+});
+
+test('voice.js: the strip shows the subscription instead of Google\'s bill, a final refusal is said, and nothing of the ChatGPT voice reaches Google', async () => {
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  const start = voice.indexOf('  function showPlan(plan) {');
+  assert.notEqual(start, -1);
+  const source = voice.slice(start, voice.indexOf('\n  }', start) + 4);
+  for (const [used, beside] of [[37, false], [85, true]] as const) {
+    const env = { detailEl: { textContent: '', hidden: true }, spendLine: null as string | null };
+    (new Function('env', `with (env) {\n${source}\nreturn showPlan;\n}`)(env) as (p: { usedPercent: number | null }) => void)({ usedPercent: used });
+    assert.equal(env.detailEl.textContent, `ChatGPT pretplata: potrošeno ${used} % limita`);
+    assert.equal(env.detailEl.hidden, false);
+    // spendLine is the line NOT repeated beside the icon: only a nearly spent limit is said there.
+    assert.equal(env.spendLine, beside ? null : env.detailEl.textContent);
+  }
+  assert.match(voice, /if \(session\.plan !== undefined\) showPlan\(session\.plan\);\s+else void showGoogleSpend\(seq\);/);
+  assert.match(voice, /e\?\.reason === 'mic' \|\| e\?\.reason === 'audio' \|\| e\?\.final === true/);
+  assert.match(voice, /setState\('error', limit \? reason : `Live voice stopped: \$\{reason\}\. Tap the circle to reconnect\.`\);/);
+  assert.match(voice, /voiceBtn\.hidden = !\(liveAllowed && liveEngine === 'chatgpt'\) && \(!usable \|\| micBtn\?\.hidden === true\);/);
+
+  const rtc = await readFile(join(WEB, 'voice-rtc.js'), 'utf8');
+  const server = await readFile(join(WEB, '..', 'src', 'voice-chatgpt.ts'), 'utf8');
+  for (const [name, src] of [['voice-rtc.js', rtc], ['voice-chatgpt.ts', server]] as const) {
+    assert.doesNotMatch(src, /generativelanguage|googleapis|googleBudget|liveKey|GEMINI|\/api\/voice\/budget/, `${name} has no way to Google`);
+  }
+  // The ChatGPT branch of the route answers before the Google budget and the Gemini token are touched.
+  const routes = await readFile(join(WEB, '..', 'src', 'media-routes.ts'), 'utf8');
+  const branch = routes.indexOf('    if (chatgpt) {');
+  assert.ok(branch !== -1 && branch < routes.indexOf('const money = googleBudget().state();') && branch < routes.indexOf('mintLiveToken('));
+  assert.match(routes.slice(branch, branch + 900), /return true;\n    \}\n    try \{/, 'the branch returns: nothing below it runs for the ChatGPT voice');
+});

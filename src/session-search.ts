@@ -90,7 +90,7 @@ function textsOf(r: Record_): { kind: HitKind; text: string }[] {
   return [];
 }
 
-interface Folded { readonly at: string; readonly kind: HitKind; readonly text: string; readonly folded: string }
+export interface Folded { readonly at: string; readonly kind: HitKind; readonly text: string; readonly folded: string }
 
 /**
  * One session's searchable text, folded once. Keyed on the session's last
@@ -99,7 +99,8 @@ interface Folded { readonly at: string; readonly kind: HitKind; readonly text: s
  */
 const cache = new WeakMap<object, { readonly len: number; readonly items: readonly Folded[] }>();
 
-function foldedOf(records: readonly Record_[]): readonly Folded[] {
+/** Exported for the voice's own search (voice-find.ts), which ranks by what fits best instead of by date. */
+export function foldedOf(records: readonly Record_[]): readonly Folded[] {
   const last = records.at(-1);
   if (last === undefined) return [];
   const hit = cache.get(last);

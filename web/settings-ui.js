@@ -4906,7 +4906,16 @@ function googleLimitRow(host) {
   box.append(row, note);
   const paint = (s) => {
     input.value = String(s.limitUsd);
-    note.textContent = `Live voice, dictation and read-aloud. Spent today: ${s.spentUsd.toFixed(2)} $ of ${s.limitUsd} $.`;
+    // The live voice on the ChatGPT subscription costs Google nothing: its line is the subscription's own limit.
+    const onPlan = s.live === 'chatgpt';
+    const used = s.chatgpt?.usedPercent;
+    const last = s.chatgpt?.lastTalk;
+    const plan = !onPlan
+      ? ''
+      : typeof used !== 'number'
+        ? ' Live voice runs on the ChatGPT subscription; its limit is read when a talk opens.'
+        : ` Live voice runs on the ChatGPT subscription: ${Math.round(used)} % of its limit used, ${Math.max(0, 100 - Math.round(used))} % left${s.chatgpt.resetsAt ? `, renewed ${new Date(s.chatgpt.resetsAt * 1000).toLocaleDateString()}` : ''}.${last ? ` The last talk took ${Math.max(1, Math.round(last.seconds / 60))} min${typeof last.usedBefore === 'number' ? ` and ${Math.max(0, Math.round(used - last.usedBefore))} % of the limit` : ''}.` : ''}`;
+    note.textContent = `${onPlan ? 'Dictation and read-aloud' : 'Live voice, dictation and read-aloud'}. Spent today: ${s.spentUsd.toFixed(2)} $ of ${s.limitUsd} $.${plan}`;
     note.className = 'fo-set-help';
   };
   const failed = (e) => {

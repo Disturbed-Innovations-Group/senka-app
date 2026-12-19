@@ -46,3 +46,24 @@ test('a note is found by spoken words without accents and in another case, read 
     await rm(vault, { recursive: true, force: true });
   }
 });
+
+test('the note whose own line says it comes before a big index that holds every word somewhere (measured 2026-12-19)', async () => {
+  const vault = await mkdtemp(join(tmpdir(), 'senka-vault-'));
+  try {
+    await mkdir(join(vault, 'Daily'));
+    // An index: both words are in it, far apart, among hundreds of lines -- by words counted over the whole note it came first.
+    await writeFile(join(vault, 'MEMORY.md'), `- prečice: gola slova ne rade dok se kuca\n${'- nešto treće\n'.repeat(300)}- slike se čuvaju u folderu sesije\n`);
+    await writeFile(join(vault, 'Daily', '2026-12-09.md'), '- Kuća u Blenderu: objavljeno 26 parova slika pre i posle.\n');
+    await writeFile(join(vault, 'Daily', '2026-12-17.md'), '- Polje za kucanje skače, a ukucano nestane.\n');
+
+    const found = await vaultSearch(vault, 'slike kuće');
+    const lines = found.split('\n');
+    assert.match(lines[0] ?? '', /^2 note\(s\) match/, 'the note about typing ("kucanje", "ukucano") is not about the house');
+    assert.match(lines[1] ?? '', /^- Daily\/2026-12-09\.md/);
+    assert.match(lines[2] ?? '', /> - Kuća u Blenderu: objavljeno 26 parova slika pre i posle\./);
+    assert.match(found, /- MEMORY\.md/);
+    assert.match(await vaultSearch(vault, 'kućama'), /^2 note\(s\) match/, 'any case of the word finds the others');
+  } finally {
+    await rm(vault, { recursive: true, force: true });
+  }
+});

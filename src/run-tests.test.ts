@@ -189,6 +189,7 @@ const PLATFORM_READ = new Map([
   ['src/preview-serve.test.ts', 'stops its test servers with taskkill or a process-group kill per platform; every test runs on both'],
   ['src/accounts.test.ts', "passes platform 'win32' to read a Windows-shaped fixture home; every test runs on both"],
   ['src/git-bin.test.ts', "passes platform 'win32' to resolve Windows-shaped paths with path.win32; every test runs on both"],
+  ['src/voice-chatgpt.test.ts', "passes platform 'win32' to list the screen tools beside the voice's own; every test runs on both"],
   ['src/availability-service.test.ts', 'one test picks a process-group kill (POSIX) or a plain kill (Windows); every test runs on both'],
   ['src/bash-timeout.test.ts', 'reads /proc on Linux so an unreaped zombie counts as dead; every test runs on both'],
   ['src/http2-daemon.test.ts', "passes platform 'win32' to effectiveRemote with a stub lookup; every test runs on both"],

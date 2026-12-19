@@ -24,6 +24,22 @@ export interface LiveGrant {
   readonly model: string;
 }
 
+/** The panel's end of the socket, as the relay hands it on. */
+export interface RelayClient {
+  send(text: string): void;
+  end(code: number, reason: string): void;
+}
+
+/**
+ * A talk the daemon holds itself (voice-chatgpt.ts): the sound goes browser <->
+ * OpenAI, so this socket carries only its events and the panel's tool answers.
+ * Nothing of it is sent to Google and nothing is charged to the Google budget.
+ */
+export interface TalkGrant {
+  readonly hands?: string;
+  readonly talk: { attach(client: RelayClient): { fromClient(text: string): void; stop(): void } };
+}
+
 /** What the relay needs of the socket to Google (node's own WebSocket fits). */
 export interface Upstream {
   binaryType?: string;
@@ -35,19 +51,19 @@ export interface Upstream {
   close(): void;
 }
 
-const tickets = new Map<string, { grant: LiveGrant; until: number }>();
+const tickets = new Map<string, { grant: LiveGrant | TalkGrant; until: number }>();
 /** Screen hands work only while their live conversation is open. */
 const openHands = new Set<string>();
 export const liveHandsOpen = (key: string): boolean => openHands.has(key);
 
-export function issueTicket(grant: LiveGrant, now = Date.now()): string {
+export function issueTicket(grant: LiveGrant | TalkGrant, now = Date.now()): string {
   for (const [k, v] of tickets) if (v.until < now) tickets.delete(k);
   const ticket = randomBytes(24).toString('hex');
   tickets.set(ticket, { grant, until: now + 60_000 });
   return ticket;
 }
 
-function takeTicket(ticket: string): LiveGrant | null {
+function takeTicket(ticket: string): LiveGrant | TalkGrant | null {
   const t = tickets.get(ticket);
   tickets.delete(ticket);
   return t !== undefined && t.until >= Date.now() ? t.grant : null;
@@ -139,7 +155,7 @@ export function estimateUsd(msg: Record<string, any>): number {
 export function meter(
   grant: LiveGrant,
   up: Upstream,
-  client: { send(text: string): void; end(code: number, reason: string): void },
+  client: RelayClient,
   budget: GoogleBudget = googleBudget(),
 ): { fromClient(text: string): void; stop(): void } {
   let open = false;
@@ -251,7 +267,7 @@ export function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer
   const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
 
-  const session = meter(grant, connect(grant.upstreamUrl), {
+  const client: RelayClient = {
     send: (text) => {
       if (!socket.writableEnded) socket.write(frame(1, Buffer.from(text)));
     },
@@ -261,7 +277,8 @@ export function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer
       body.writeUInt16BE(code, 0);
       socket.end(frame(8, body));
     },
-  });
+  };
+  const session = 'talk' in grant ? grant.talk.attach(client) : meter(grant, connect(grant.upstreamUrl), client);
   if (grant.hands !== undefined) openHands.add(grant.hands);
   const read = frameReader((opcode, data) => {
     if (opcode === 8) session.stop();

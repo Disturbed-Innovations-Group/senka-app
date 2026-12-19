@@ -10,8 +10,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { PRICES } from './google-budget.ts';
-import { JUDGE_MODEL, SCREEN_RULES, SCREEN_TOOLS, STEP_CAP, plain, toPixel, unmet, voiceScreen, type Facts, type ScreenDeps, type Verdict } from './voice-screen.ts';
+import { JUDGE_MODEL, PAUSE_TRIES, SCREEN_RULES, SCREEN_TOOLS, STEP_CAP, plain, toPixel, unmet, voiceScreen, type Facts, type ScreenDeps, type Verdict } from './voice-screen.ts';
 
 const HOME = 'https://www.youtube.com/';
 const RESULTS = 'https://www.youtube.com/results?search_query=Geberit+ugradni+vodokotli%C4%87+instalacija';
@@ -47,6 +48,7 @@ function deps(screens: (Facts | null)[], calls: Record<string, unknown>[] = [], 
     },
     settleMs: 0,
     checkTries: 2,
+    pauseMs: 0,
   };
 }
 
@@ -208,4 +210,55 @@ test('the voice is given the check and told that only it means done; the judge h
   assert.match(rules, /0 to 1000/);
   // No known price means Google is not called (google-budget.ts): the judge would silently never answer.
   assert.ok(PRICES[JUDGE_MODEL], `${JUDGE_MODEL} has no price`);
+});
+
+test(`the owner's hand on the mouse is a wait, never "I cannot": the step goes again, a stop does not (owner, 2026-12-19)`, async () => {
+  const PAUSED = 'PAUSED: the person took the mouse. Ask them, and continue only after they say so.';
+  /** `answers` are what the hands answer to each try of the step, in order; the last one stays. */
+  const hands = (answers: string[], calls: Record<string, unknown>[]): ScreenDeps => {
+    let i = 0;
+    return {
+      ...deps([page(WATCH)], calls),
+      run: async (tool, input) => {
+        calls.push({ tool, ...input });
+        const a = answers[Math.min(i++, answers.length - 1)] ?? '';
+        return a === '' ? { ok: true, content: `${tool} done` } : { ok: false, error: a };
+      },
+    };
+  };
+  const tries = (calls: Record<string, unknown>[]): number => calls.filter((c) => c['tool'] === 'key').length;
+  const lifted = (calls: Record<string, unknown>[]): number => calls.filter((c) => c['action'] === 'unpause').length;
+
+  // Told to close the tab while the owner's hand was on the mouse: she said she could not, and did it when asked why.
+  const once: Record<string, unknown>[] = [];
+  const r = await voiceScreen('screen_key', { combo: 'ctrl+w' }, 'pause-once', 1, 'Ugasi YouTube', hands([PAUSED, ''], once));
+  assert.equal(r.ok, true, 'the same step went out on the second try, with no word from the owner');
+  assert.equal(tries(once), 2);
+  assert.equal(lifted(once), 1, 'only the pause is lifted, by its own action');
+  assert.equal(once.some((c) => c['action'] === 'resume'), false, 'never the action that also lifts a stop');
+
+  // A hand that stays on the mouse: the truth, and what to say -- not a refusal.
+  const held: Record<string, unknown>[] = [];
+  const h = await voiceScreen('screen_key', { combo: 'ctrl+w' }, 'pause-held', 1, 'Ugasi YouTube', hands([PAUSED], held));
+  assert.equal(h.ok, false);
+  assert.equal(tries(held), 1 + PAUSE_TRIES);
+  assert.match(h.error ?? '', /^PAUSED: the owner's hand stayed on the mouse.{0,80}It is not that you cannot do it: say that you are waiting for the mouse to be still, and take the same step again\./);
+
+  // Esc twice is the owner's stop, and a send nobody confirmed stays unsent: neither is tried again.
+  for (const no of ['STOPPED: the owner pressed Esc twice. Do nothing more on the screen until they ask again.', 'not done: the person did not confirm (slanje). Do not try another way; ask them.']) {
+    const calls: Record<string, unknown>[] = [];
+    const s = await voiceScreen('screen_key', { combo: 'ctrl+w' }, `no-${no.slice(0, 7)}`, 1, 'Ugasi YouTube', hands([no, ''], calls));
+    assert.equal(s.ok, false);
+    assert.equal(s.error, no);
+    assert.equal(tries(calls), 1);
+    assert.equal(lifted(calls), 0);
+  }
+
+  const rules = SCREEN_RULES.join(' ');
+  assert.match(rules, /Never tell the owner that you cannot do a thing on the screen before you have tried it with a tool/);
+  assert.match(rules, /A tool that answers PAUSED only waited because the owner's hand was on the mouse/);
+  assert.match(rules, /If a tool says it was not confirmed or STOPPED, say exactly that and do not try another way/);
+  // The helper's own action, so the voice's second try can never lift an Esc-Esc stop.
+  const helper = await readFile(new URL('../scripts/desktop.ps1', import.meta.url), 'utf8');
+  assert.match(helper, /'unpause' \{ \$script:paused = \$false; \[SenkaGuard\]::ResetTravel\(\); Out-Json @\{ ok = \$true \} \}/);
 });

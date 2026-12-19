@@ -17,9 +17,11 @@
  *   Voice mode   the button beside the microphone (owner, 2026-10-13: "like
  *                ChatGPT -- switch it on and talk"). Two engines behind it:
  *
- *     live       the first choice (voice-live.js): a real-time Gemini Live
- *                conversation -- first sound about a second after the owner
- *                stops talking, and talking over Senka stops her. Real work
+ *     live       the first choice (voice-live.js): a real-time conversation,
+ *                over the owner's ChatGPT subscription (voice-rtc.js) or,
+ *                where the daemon is switched to it, Gemini Live -- first
+ *                sound about a second after the owner stops talking, and
+ *                talking over Senka stops her. Real work
  *                goes to the worker through the send_to_senka tool, which is
  *                answered here by submitting through the SAME composer a
  *                human types into; the worker's report goes back to the voice.
@@ -50,6 +52,11 @@ import { createWake } from './wake.js';
 const WAKE_KEY = 'fo-wake';
 /** A session opened by the name ends sooner when nobody speaks: it was a call, not a sitting. */
 const WAKE_IDLE_MS = 45_000;
+/**
+ * How long one search of the vault, the sessions and the saved files may take. Longer than
+ * the first one after a start of Senka (voice-find.ts finder): given up on sooner, what exists is said not to be there.
+ */
+const FIND_TIMEOUT_MS = 120_000;
 /** How long send_to_senka waits for the owner's "pošalji" transcript to catch up with the tool call. */
 const GO_LAG_MS = 1500;
 
@@ -382,6 +389,8 @@ export function mount(root, host) {
    * order waits for the owner's word after all: what it read can ask for anything.
    */
   let toldSinceOwner = false;
+  /** Searches on their way (askVault): the talk is not silent while one runs. */
+  let searching = 0;
   /** The owner's last utterances as heard, by their number: what the judge of a screen job reads. */
   const ownerSaid = new Map();
   /** The wake word listener (wake.js), created when the toggle is first used. */
@@ -389,8 +398,10 @@ export function mount(root, host) {
   // OFF unless the owner switched it on in this browser: getStored answers
   // true only for a stored '1', so a missing key is off (supervisor, CP1 open).
   let wakeOn = getStored(WAKE_KEY);
-  /** Whether /api/status says live voice is open to this caller (owner + Gemini key). */
+  /** Whether /api/status says live voice is open to this caller (the owner, with what the chosen voice runs on). */
   let liveAllowed = false;
+  /** Which live voice the daemon runs (/api/status liveVoice.engine): 'chatgpt' or 'google'. */
+  let liveEngine = 'google';
   /** Waiting for the page's first click before the microphone may start. */
   let wakeNeedsClick = false;
   /** The wake listener reported an error; only the owner re-arms it. */
@@ -450,7 +461,8 @@ export function mount(root, host) {
   function renderAvailability() {
     const usable = anyVoiceAvailable();
     speakBtn.hidden = !usable;
-    voiceBtn.hidden = !usable || micBtn?.hidden === true;
+    // The ChatGPT voice hears and speaks by itself and never falls back to the slower loop, so it needs neither half.
+    voiceBtn.hidden = !(liveAllowed && liveEngine === 'chatgpt') && (!usable || micBtn?.hidden === true);
     // The wake word is the owner's: only where the daemon says live voice is
     // available to THIS caller (/api/status liveVoice).
     wakeBtn.hidden = voiceBtn.hidden || !liveAllowed;
@@ -478,6 +490,7 @@ export function mount(root, host) {
       const status = await res.json();
       serverAvailable = status?.speak?.available === true;
       liveAllowed = status?.liveVoice?.available === true;
+      liveEngine = status?.liveVoice?.engine === 'chatgpt' ? 'chatgpt' : 'google';
       // The same poll is how the voice learns that ANOTHER session's turn
       // ended: the outcome event reaches only the open conversation, whose
       // report arrives through it, so the open one is left out here.
@@ -496,6 +509,15 @@ export function mount(root, host) {
       serverAvailable = false;
     }
     renderAvailability();
+  }
+
+  /** How much of the ChatGPT subscription's limit is used, under the strip until the first words replace it. Nothing of Google's is read for it. */
+  function showPlan(plan) {
+    if (plan.usedPercent === null || !detailEl.hidden) return;
+    detailEl.textContent = `ChatGPT pretplata: potrošeno ${Math.round(plan.usedPercent)} % limita`;
+    detailEl.hidden = false;
+    // Beside the icon only once most of the limit is gone, as with Google's bill.
+    spendLine = plan.usedPercent >= 80 ? null : detailEl.textContent;
   }
 
   /** What Google has cost today, under the strip until the first words replace it. */
@@ -546,7 +568,7 @@ export function mount(root, host) {
   // A click on the icon, or the hotkey (app/main.js): start talking, or stop.
   addEventListener('senka-talk', () => {
     if (active) endBtn.click();
-    else if (voiceBtn.hidden) figure?.postMessage({ state: 'error', text: 'Glas nije dostupan. Proveri Google ključ u Settings.' });
+    else if (voiceBtn.hidden) figure?.postMessage({ state: 'error', text: liveEngine === 'chatgpt' ? 'Glas nije dostupan. Proveri da li je Codex na ovom računaru prijavljen ChatGPT nalogom.' : 'Glas nije dostupan. Proveri Google ključ u Settings.' });
     else voiceBtn.click();
   });
 
@@ -1093,13 +1115,21 @@ export function mount(root, host) {
 
   /** The owner's Obsidian vault, read by the daemon (src/voice-vault.ts). */
   async function askVault(tool, input) {
-    const res = await fetch('/api/voice/vault', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
-      body: JSON.stringify({ tool, input }),
-    });
-    const r = await res.json().catch(() => ({}));
-    return res.ok && r.ok === true ? r.content : `failed: ${r.error ?? `HTTP ${res.status}`}`;
+    searching++;
+    try {
+      const res = await fetch('/api/voice/vault', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
+        body: JSON.stringify({ tool, input }),
+        signal: AbortSignal.timeout(FIND_TIMEOUT_MS),
+      });
+      const r = await res.json();
+      return res.ok && r.ok === true ? r.content : `failed: ${r.error ?? `HTTP ${res.status}`}`;
+    } catch (e) {
+      return `failed: the search gave no answer (${e?.message ?? e}). Say that it did not finish; that is not "nothing found".`;
+    } finally {
+      searching--;
+    }
   }
 
   async function voiceTool(name, args, hands) {
@@ -1131,7 +1161,7 @@ export function mount(root, host) {
       return { result: r.content, image: r.image };
     }
     if (name === 'propose_stop') return proposeStop(args);
-    if (name === 'vault_search' || name === 'vault_read') {
+    if (name === 'find' || name === 'vault_read') {
       toldSinceOwner = true;
       return askVault(name, args ?? {});
     }
@@ -1299,10 +1329,12 @@ export function mount(root, host) {
           send: () =>
             seq === liveSeq && active ? sendApproved() : Promise.resolve('failed: voice mode was ended; nothing was sent.'),
           tool: (name, args, hands) => (seq === liveSeq && active ? voiceTool(name, args, hands) : 'Voice mode was ended.'),
-          keepAlive: () => seq === liveSeq && active && stopBtn !== null && !stopBtn.hidden,
-          closed: (reason) => {
+          keepAlive: () => seq === liveSeq && active && (searching > 0 || (stopBtn !== null && !stopBtn.hidden)),
+          closed: (reason, kind) => {
             if (seq !== liveSeq || !active) return;
             live = null;
+            // A spent subscription limit is the daemon's own sentence, said whole: tapping again would not bring the voice back.
+            const limit = kind === 'limit';
             // A call made by name that simply went quiet goes back to waiting
             // for the name. Any OTHER ending is a failure the owner must see:
             // re-arming over it would chime, connect and fall silent on every
@@ -1311,10 +1343,10 @@ export function mount(root, host) {
             // name; a failure is said beside the icon instead of parking here.
             if (fromWake && wakeOn) {
               end();
-              if (!/^ended after \d+ s of silence$/.test(reason)) figure?.postMessage({ note: `Razgovor je prekinut: ${reason}` });
+              if (!/^ended after \d+ s of silence$/.test(reason)) figure?.postMessage({ note: limit ? reason : `Razgovor je prekinut: ${reason}` });
               return;
             }
-            setState('error', `Live voice stopped: ${reason}. Tap the circle to reconnect.`);
+            setState('error', limit ? reason : `Live voice stopped: ${reason}. Tap the circle to reconnect.`);
           },
         },
       });
@@ -1324,15 +1356,19 @@ export function mount(root, host) {
       }
       live = session;
       engine = 'live';
-      void showGoogleSpend(seq);
+      // The ChatGPT voice comes with what it used of the subscription; only Google's has a bill to read.
+      if (session.plan !== undefined) showPlan(session.plan);
+      else void showGoogleSpend(seq);
     } catch (e) {
       if (seq !== liveSeq || !active) return;
       // This attempt is over: nothing it opened may report into the next one.
       liveSeq++;
       console.warn('voice: live voice unavailable', e);
-      if (e?.reason === 'mic' || e?.reason === 'audio') {
-        // A local problem the slower voice would hit too: say it, and let a
-        // tap on the circle (a fresh gesture) try live again.
+      if (e?.reason === 'mic' || e?.reason === 'audio' || e?.final === true) {
+        // A local problem the slower voice would hit too, or the ChatGPT
+        // voice's own refusal (a spent limit, Codex not signed in), which no
+        // other voice takes over: say it, and let a tap on the circle (a
+        // fresh gesture) try live again.
         engine = 'live';
         setState('error', e.message);
         return;
