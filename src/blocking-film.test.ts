@@ -1,0 +1,106 @@
+/**
+ * blocking-film.ts: Senka's own reading of a film description. The probe film
+ * and its numbers are the ones Stvorio's player is tested against, so a
+ * mismatch between the two repositories fails here or there, never silently.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkReport, expected, filmProblems, frames, PART_SECONDS, splitParts, type BlockingFilm } from './blocking-film.ts';
+import { PROBE_EXPECTED, PROBE_FILM } from './test-fixtures/blocking-probe-film.ts';
+
+type Loose = { [k: string]: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
+/** The probe film with one thing changed. */
+function changed(edit: (f: Loose) => void): unknown {
+  const f = structuredClone(PROBE_FILM) as Loose;
+  edit(f);
+  return f;
+}
+
+test('the probe film is usable, and its objects land where the shared numbers say', () => {
+  assert.deepEqual(filmProblems(PROBE_FILM), []);
+  for (const e of PROBE_EXPECTED) {
+    const shot = PROBE_FILM.shots[e.shot];
+    assert.ok(shot);
+    const got = expected(PROBE_FILM, shot, e.frame)[e.id];
+    assert.ok(got);
+    assert.ok(Math.abs(got.x - e.x) < 1e-5 && Math.abs(got.y - e.y) < 1e-5, `${e.id}: ${got.x},${got.y}`);
+    assert.equal(got.in_frame, e.in_frame);
+  }
+  assert.deepEqual(PROBE_FILM.shots.map((s) => frames(PROBE_FILM, s)), [72, 96, 72]);
+});
+
+test('filmProblems names what is wrong with the shape', () => {
+  assert.deepEqual(filmProblems('a film'), ['the film description is not a JSON object']);
+  const one = (edit: (f: Loose) => void): string => filmProblems(changed(edit)).join(' | ');
+  assert.match(one((f) => (f['film'].width = 1281)), /film\.width must be an even whole number/);
+  assert.match(one((f) => (f['film'].width = 3840)), /film\.width must be an even whole number from 16 to 1920/);
+  assert.match(one((f) => (f['shots'][0].seconds = 3.01)), /shot 1: 3\.01 s is not a whole number of frames at 24 fps/);
+  assert.match(one((f) => (f['shots'][1].objects.ghost = { keys: [{ t: 0, pos: [0, 0, 0] }] })), /shot 2: ghost is not one of the film's objects/);
+  assert.match(one((f) => (f['shots'][2].id = 1)), /shot 1: the id is used twice/);
+  assert.match(one((f) => (f['objects'][1].id = 'hero')), /object hero: the id is used twice/);
+  assert.match(one((f) => (f['objects'][0].color = 'red')), /object hero: color must be like/);
+  assert.match(one((f) => (f['shots'][0].camera.keys[1].t = 9)), /shot 1 camera: key 1 needs t from 0 to 3/);
+  assert.match(one((f) => f['shots'][2].camera.keys.reverse()), /shot 3 camera: key 1 \(t 2\.5\) is not after the key before it/);
+  assert.match(one((f) => f['shots'][0].camera.keys.forEach((k: Loose) => delete k['fov_v_deg'])), /shot 1 camera: no key gives fov_v_deg/);
+  assert.match(one((f) => (f['shots'][0].objects = {})), /shot 1: lists no object/);
+  assert.match(one((f) => (f['world'].light.ambient = 2)), /world\.light must give/);
+});
+
+test('filmProblems names a film that is well-formed and still not a film', () => {
+  const one = (edit: (f: Loose) => void): string => filmProblems(changed(edit)).join(' | ');
+  // Straight down: there is no telling which way is up in the picture.
+  assert.match(one((f) => (f['shots'][0].camera.keys = [{ t: 0, pos: [0, 0, 9], look_at: [0, 0, 0], fov_v_deg: 40 }])), /shot 1: the camera looks straight up or down at frame 0/);
+  assert.match(one((f) => (f['shots'][0].camera.keys = [{ t: 0, pos: [0, 0, 1], look_at: [0, 0, 1], fov_v_deg: 40 }])), /shot 1: the camera's pos and look_at are the same point/);
+  assert.match(one((f) => f['shots'][0].camera.keys.forEach((k: Loose) => (k['pos'][2] = -1))), /shot 1: the camera is at or below the ground/);
+  // Turned its back on everything.
+  const away = one((f) => f['shots'][0].camera.keys.forEach((k: Loose) => (k['look_at'] = [0, -50, 0.9])));
+  assert.match(away, /shot 1: the camera sees none of the shot's objects at frame 0 of 72/);
+  assert.match(away, /shot 1: hero is never in the picture/);
+  // One object parked far off to the side.
+  assert.deepEqual(filmProblems(changed((f) => (f['shots'][0].objects.can.keys[0].pos = [400, 0, 0]))), [
+    'shot 1: can is never in the picture; aim the camera at it or leave it out of the shot',
+  ]);
+});
+
+test('checkReport: the player\'s own numbers pass, a shifted or missing object does not', () => {
+  const shot = PROBE_FILM.shots[2];
+  assert.ok(shot);
+  const report = (dx: number): { frame: number; objects: Loose } => ({
+    frame: 10,
+    objects: Object.fromEntries(Object.entries(expected(PROBE_FILM, shot, 10)).map(([id, s]) => [id, { x: s.x + dx, y: s.y, in_frame: s.in_frame }])),
+  });
+  assert.deepEqual(checkReport(PROBE_FILM, shot, 10, report(0)), { worst: 0, problem: null });
+  const near = checkReport(PROBE_FILM, shot, 10, report(0.015));
+  assert.equal(near.problem, null);
+  assert.ok(Math.abs(near.worst - 0.015) < 1e-9);
+  assert.match(String(checkReport(PROBE_FILM, shot, 10, report(0.05)).problem), /^shot 3 frame 10: \w+ is drawn at [\d.]+,[\d.]+; the description puts it at/);
+  const missing = report(0);
+  delete missing.objects['can'];
+  assert.match(String(checkReport(PROBE_FILM, shot, 10, missing).problem), /reports no x, y and in_frame for can/);
+  assert.match(String(checkReport(PROBE_FILM, shot, 11, report(0)).problem), /shot 3 frame 11: the player's report is not for this frame/);
+  const flipped = report(0);
+  flipped.objects['hero'].in_frame = false;
+  assert.match(String(checkReport(PROBE_FILM, shot, 10, flipped).problem), /says hero is out of the picture/);
+});
+
+test('splitParts: a part ends on a cut, and only a shot longer than a part is cut', () => {
+  const total = (f: BlockingFilm, s: number): number => splitParts(f, s).reduce((a, p) => a + p.frames, 0);
+  assert.equal(PART_SECONDS, 45);
+  // Ten seconds fit one part of 45.
+  assert.deepEqual(splitParts(PROBE_FILM), [{ frames: 240, segments: [{ shot: 0, from: 0, to: 72 }, { shot: 1, from: 0, to: 96 }, { shot: 2, from: 0, to: 72 }] }]);
+  // 3 + 4 fill a 7 s part exactly; the third shot opens the next.
+  assert.deepEqual(splitParts(PROBE_FILM, 7).map((p) => p.segments), [[{ shot: 0, from: 0, to: 72 }, { shot: 1, from: 0, to: 96 }], [{ shot: 2, from: 0, to: 72 }]]);
+  // 5 s: the 4 s shot does not fit after the 3 s one, so it moves whole -- the part is short rather than the shot cut.
+  assert.deepEqual(splitParts(PROBE_FILM, 5).map((p) => p.frames), [72, 96, 72]);
+  // 2 s: every shot is longer than a part and is cut at the limit, each starting a part of its own.
+  assert.deepEqual(splitParts(PROBE_FILM, 2).map((p) => p.segments), [
+    [{ shot: 0, from: 0, to: 48 }],
+    [{ shot: 0, from: 48, to: 72 }],
+    [{ shot: 1, from: 0, to: 48 }],
+    [{ shot: 1, from: 48, to: 96 }],
+    [{ shot: 2, from: 0, to: 48 }],
+    [{ shot: 2, from: 48, to: 72 }],
+  ]);
+  for (const s of [0.5, 2, 5, 7, 45]) assert.equal(total(PROBE_FILM, s), 240, `${s} s parts keep every frame`);
+});

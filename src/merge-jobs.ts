@@ -1210,6 +1210,18 @@ export class MergeQueue {
             ? null
             : await adopt(job, landing).catch((e: unknown) => `${branch} not brought up to the resolution: ${String(e)}`);
           await end(job, 'merged', { ...effects, ...(adopted !== null ? { adopted } : {}) }, `merged into ${job.target}`);
+        } else if (landing !== job.branch && landing !== healedTo && (await this.deps.isAncestor(job, landing))) {
+          // The copy landed, but the session committed after the copy was made, so the
+          // branch's tip is not in the target yet (2026-12-17 e2e7957f, 2026-12-19 ef178c85:
+          // reported as "not in development"). The newer commits go through the line too.
+          const effects = await this.afterLanding(job);
+          if (job.attempt + 1 >= MAX_ATTEMPTS) {
+            await toAuthor(job, `${landing} landed in ${job.target}, but ${job.branch} has newer commits that are not there yet (stopped after ${MAX_ATTEMPTS} tries)`, effects);
+            return;
+          }
+          job = await this.set(job, 'queued', { ...effects, attempt: job.attempt + 1 }, `the first part landed in ${job.target}; merging the newer commits of ${job.branch}`);
+          landing = job.branch;
+          continue;
         } else if (r.code === 0 || r.code === 21) {
           await end(job, 'failed', { reason: `mq.ps1 answered ${r.code}, but ${job.branch} is not in ${job.target}: ${tail(r.output)}` });
         } else {

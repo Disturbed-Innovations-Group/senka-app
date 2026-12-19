@@ -1,0 +1,419 @@
+/**
+ * The film description a blocking video is drawn from, as Senka reads it.
+ *
+ * The description IS the film: proxy shapes on a checker ground, a camera,
+ * hard cuts. A model writes it (blocking-write.ts), the three.js player in
+ * Stvorio draws it (src/lib/blocking-film/ there -- the Director's monitor and
+ * the page blocking-render.ts films), and this file is Senka's OWN reading of
+ * the same rules, written apart from the player on purpose: a player that
+ * drifts is caught by numbers, not by eye. Both repositories test against the
+ * same probe film and the same expected numbers (test-fixtures/blocking-probe-film.ts).
+ *
+ * World: right-handed, Z up, metres; the ground is z = 0. Frame i of a shot
+ * shows t = i / fps on the shot's own clock. Every keyed value is interpolated
+ * linearly between the two keys around t and holds the nearest key outside them.
+ */
+
+export type Vec3 = readonly [number, number, number];
+
+export type BlockingObject =
+  | { readonly id: string; readonly shape: 'box'; readonly size_xyz_m: Vec3; readonly color: string }
+  | { readonly id: string; readonly shape: 'cylinder'; readonly radius_m: number; readonly height_m: number; readonly color: string };
+
+export interface CameraKey {
+  readonly t: number;
+  readonly pos?: Vec3;
+  readonly look_at?: Vec3;
+  readonly fov_v_deg?: number;
+}
+
+export interface ObjectKey {
+  readonly t: number;
+  readonly pos?: Vec3;
+  readonly yaw_deg?: number;
+}
+
+export interface BlockingShot {
+  /** Stays with the shot when shots are reordered. */
+  readonly id: string | number;
+  readonly name?: string;
+  readonly seconds: number;
+  readonly camera: { readonly keys: readonly CameraKey[] };
+  readonly objects: Readonly<Record<string, { readonly keys: readonly ObjectKey[] }>>;
+}
+
+export interface BlockingFilm {
+  readonly film: { readonly name?: string; readonly fps: number; readonly width: number; readonly height: number };
+  readonly world: {
+    readonly background: string;
+    readonly ground: { readonly square_m: number; readonly half_extent_m: number; readonly colors: readonly [string, string] };
+    readonly light: { readonly direction_to_light: Vec3; readonly ambient: number };
+  };
+  readonly objects: readonly BlockingObject[];
+  readonly shots: readonly BlockingShot[];
+}
+
+/**
+ * The longest ONE part of a blocking video, in seconds (owner, 2026-12-18: no
+ * limit on a film's length, delivered in parts; his "45sec" is read as this).
+ * If he meant the whole film's limit instead, this is the one number to move:
+ * a film over it would then be refused in filmProblems rather than split.
+ */
+export const PART_SECONDS = 45;
+
+/** How far the player's position may be from Senka's own, in fractions of the picture: the tolerance every engine was measured against. */
+export const POSITION_TOLERANCE = 0.02;
+/** This close to the picture's edge, "in frame" may honestly differ by rounding. */
+const EDGE_SKIP = 0.03;
+/** The longer side a video model takes in a reference clip (SeeDance 2.5, carried from the first plan, not measured again). */
+const MAX_SIDE = 1920;
+const MAX_PROBLEMS = 20;
+
+// ---------------------------------------------------------------- maths
+
+const UP: Vec3 = [0, 0, 1];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: Vec3): Vec3 => {
+  const l = Math.hypot(a[0], a[1], a[2]);
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+const mix = (x: number, y: number, u: number): number => x + (y - x) * u;
+
+interface Keyed {
+  readonly t: number;
+}
+
+/** The two keys around t that carry the field, and how far t is between them. */
+function span<K extends Keyed>(keys: readonly K[], t: number, has: (k: K) => boolean): readonly [K, K, number] | null {
+  const ks = keys.filter(has);
+  const first = ks[0];
+  const last = ks[ks.length - 1];
+  if (first === undefined || last === undefined) return null;
+  if (t <= first.t) return [first, first, 0];
+  if (t >= last.t) return [last, last, 0];
+  const j = ks.findIndex((k) => k.t > t);
+  const a = ks[j - 1] ?? first;
+  const b = ks[j] ?? last;
+  return [a, b, (t - a.t) / (b.t - a.t)];
+}
+
+function numAt<K extends Keyed>(keys: readonly K[], t: number, get: (k: K) => number | undefined): number | undefined {
+  const s = span(keys, t, (k) => get(k) !== undefined);
+  if (s === null) return undefined;
+  return mix(get(s[0]) ?? 0, get(s[1]) ?? 0, s[2]);
+}
+
+function vecAt<K extends Keyed>(keys: readonly K[], t: number, get: (k: K) => Vec3 | undefined): Vec3 | undefined {
+  const s = span(keys, t, (k) => get(k) !== undefined);
+  if (s === null) return undefined;
+  const a = get(s[0]);
+  const b = get(s[1]);
+  if (a === undefined || b === undefined) return undefined;
+  return [mix(a[0], b[0], s[2]), mix(a[1], b[1], s[2]), mix(a[2], b[2], s[2])];
+}
+
+function cameraAt(shot: BlockingShot, t: number): { readonly pos: Vec3; readonly look: Vec3; readonly fov: number } | null {
+  const pos = vecAt(shot.camera.keys, t, (k) => k.pos);
+  const look = vecAt(shot.camera.keys, t, (k) => k.look_at);
+  const fov = numAt(shot.camera.keys, t, (k) => k.fov_v_deg);
+  return pos === undefined || look === undefined || fov === undefined ? null : { pos, look, fov };
+}
+
+const heightOf = (o: BlockingObject): number => (o.shape === 'box' ? o.size_xyz_m[2] : o.height_m);
+
+export const frames = (film: BlockingFilm, shot: BlockingShot): number => Math.round(shot.seconds * film.film.fps);
+
+export interface Seen {
+  /** Across the picture: 0 at the left edge, 1 at the right. */
+  readonly x: number;
+  /** Down the picture: 0 at the top edge, 1 at the bottom. */
+  readonly y: number;
+  /** Metres along the view axis; not above 0 means behind the camera. */
+  readonly depth: number;
+  readonly in_frame: boolean;
+}
+
+/** Where the CENTRE of each object of the shot (its base plus half its height) must land in the picture at frame i. */
+export function expected(film: BlockingFilm, shot: BlockingShot, i: number): Record<string, Seen> {
+  const t = i / film.film.fps;
+  const cam = cameraAt(shot, t);
+  if (cam === null) throw new Error(`shot ${shot.id}: the camera keys do not give pos, look_at and fov_v_deg`);
+  const f = norm(sub(cam.look, cam.pos));
+  const r = norm(cross(f, UP));
+  const u = cross(r, f);
+  const tan = Math.tan((cam.fov * Math.PI) / 360);
+  const aspect = film.film.width / film.film.height;
+  const out: Record<string, Seen> = {};
+  for (const [id, track] of Object.entries(shot.objects)) {
+    const o = film.objects.find((x) => x.id === id);
+    const base = vecAt(track.keys, t, (k) => k.pos);
+    if (o === undefined || base === undefined) throw new Error(`shot ${shot.id}: ${id} is not an object of the film with a position`);
+    const v = sub([base[0], base[1], base[2] + heightOf(o) / 2], cam.pos);
+    const depth = dot(v, f);
+    const x = 0.5 + dot(v, r) / (depth * tan * aspect) / 2;
+    const y = 0.5 - dot(v, u) / (depth * tan) / 2;
+    out[id] = { x, y, depth, in_frame: depth > 0 && x >= 0 && x <= 1 && y >= 0 && y <= 1 };
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- the check
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isPos = (v: unknown): v is number => isNum(v) && v > 0;
+const isVec = (v: unknown): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every(isNum);
+const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+
+interface Field {
+  readonly name: string;
+  readonly ok: (v: unknown) => boolean;
+  readonly what: string;
+  /** At least one key of the track must carry it. */
+  readonly needed: boolean;
+}
+
+const CAMERA_FIELDS: readonly Field[] = [
+  { name: 'pos', ok: isVec, what: 'three numbers', needed: true },
+  { name: 'look_at', ok: isVec, what: 'three numbers', needed: true },
+  { name: 'fov_v_deg', ok: (v) => isNum(v) && v >= 5 && v <= 120, what: 'a number from 5 to 120', needed: true },
+];
+const OBJECT_FIELDS: readonly Field[] = [
+  { name: 'pos', ok: isVec, what: 'three numbers', needed: true },
+  { name: 'yaw_deg', ok: isNum, what: 'a number', needed: false },
+];
+
+function keyProblems(where: string, keys: unknown, seconds: number, fields: readonly Field[], say: (text: string) => void): void {
+  if (!Array.isArray(keys) || keys.length === 0) return say(`${where}: needs at least one key`);
+  const has = new Set<string>();
+  let last = -Infinity;
+  for (const [k, key] of keys.entries()) {
+    const t: unknown = isObj(key) ? key['t'] : undefined;
+    if (!isObj(key) || !isNum(t) || t < 0 || t > seconds + 1e-9) {
+      say(`${where}: key ${k} needs t from 0 to ${seconds}`);
+      continue;
+    }
+    if (t <= last) say(`${where}: key ${k} (t ${t}) is not after the key before it`);
+    last = t;
+    for (const f of fields) {
+      if (key[f.name] === undefined) continue;
+      if (f.ok(key[f.name])) has.add(f.name);
+      else say(`${where}: key ${k} ${f.name} must be ${f.what}`);
+    }
+  }
+  for (const f of fields) if (f.needed && !has.has(f.name)) say(`${where}: no key gives ${f.name}`);
+}
+
+/** What a well-formed film still gets wrong as a FILM: a camera that cannot be aimed, or one that looks at nothing. */
+function senseProblems(film: BlockingFilm): string[] {
+  const out: string[] = [];
+  for (const shot of film.shots) {
+    const said = new Set<string>();
+    const say = (text: string): void => {
+      if (said.has(text) || out.length >= MAX_PROBLEMS) return;
+      said.add(text);
+      out.push(text);
+    };
+    const n = frames(film, shot);
+    const shown = new Set<string>();
+    let aimed = true;
+    for (let i = 0; i < n && aimed; i++) {
+      const cam = cameraAt(shot, i / film.film.fps);
+      if (cam === null) break;
+      const f = sub(cam.look, cam.pos);
+      const len = Math.hypot(f[0], f[1], f[2]);
+      if (len < 1e-6) {
+        say(`shot ${shot.id}: the camera's pos and look_at are the same point at frame ${i}`);
+        aimed = false;
+      } else if (Math.hypot(f[0], f[1]) / len < 1e-3) {
+        say(`shot ${shot.id}: the camera looks straight up or down at frame ${i}, which leaves its roll undefined`);
+        aimed = false;
+      } else {
+        if (cam.pos[2] <= 0) say(`shot ${shot.id}: the camera is at or below the ground`);
+        let inView = 0;
+        for (const [id, s] of Object.entries(expected(film, shot, i))) {
+          if (!s.in_frame) continue;
+          shown.add(id);
+          inView++;
+        }
+        if (inView === 0 && (i === 0 || i === Math.floor(n / 2) || i === n - 1)) say(`shot ${shot.id}: the camera sees none of the shot's objects at frame ${i} of ${n}`);
+      }
+    }
+    if (!aimed) continue;
+    for (const id of Object.keys(shot.objects)) {
+      if (!shown.has(id)) say(`shot ${shot.id}: ${id} is never in the picture; aim the camera at it or leave it out of the shot`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Everything wrong with a film description, in words a model can act on; empty
+ * means the film can be drawn. Shape first -- sense is only asked of a film
+ * that is well-formed.
+ */
+export function filmProblems(x: unknown): string[] {
+  if (!isObj(x)) return ['the film description is not a JSON object'];
+  const out: string[] = [];
+  const say = (text: string): void => {
+    if (out.length < MAX_PROBLEMS) out.push(text);
+  };
+
+  const f = x['film'];
+  const fps: unknown = isObj(f) ? f['fps'] : undefined;
+  if (!isObj(f)) say('film: missing');
+  else {
+    if (!isNum(fps) || !Number.isInteger(fps) || fps < 1 || fps > 60) say('film.fps must be a whole number from 1 to 60');
+    for (const side of ['width', 'height'] as const) {
+      const v: unknown = f[side];
+      // Even: the clip is yuv420p, which has no odd sizes.
+      if (!isNum(v) || !Number.isInteger(v) || v % 2 !== 0 || v < 16 || v > MAX_SIDE) say(`film.${side} must be an even whole number from 16 to ${MAX_SIDE}`);
+    }
+  }
+
+  const w = x['world'];
+  if (!isObj(w)) say('world: missing');
+  else {
+    if (!isHex(w['background'])) say('world.background must be a colour like "#c8ccd0"');
+    const g = w['ground'];
+    const colors: unknown = isObj(g) ? g['colors'] : undefined;
+    if (!isObj(g) || !isPos(g['square_m']) || !isPos(g['half_extent_m']) || !Array.isArray(colors) || colors.length !== 2 || !colors.every(isHex)) {
+      say('world.ground must give square_m above 0, half_extent_m above 0 and two colours');
+    }
+    const l = w['light'];
+    const dir: unknown = isObj(l) ? l['direction_to_light'] : undefined;
+    const ambient: unknown = isObj(l) ? l['ambient'] : undefined;
+    if (!isVec(dir) || Math.hypot(dir[0], dir[1], dir[2]) === 0 || !isNum(ambient) || ambient < 0 || ambient > 1) {
+      say('world.light must give direction_to_light (not all zeros) and ambient from 0 to 1');
+    }
+  }
+
+  const ids = new Set<string>();
+  const objects = x['objects'];
+  if (!Array.isArray(objects) || objects.length === 0) say('objects: the film needs at least one object');
+  else {
+    for (const [k, o] of objects.entries()) {
+      const id: unknown = isObj(o) ? o['id'] : undefined;
+      if (!isObj(o) || typeof id !== 'string' || id === '') {
+        say(`objects[${k}]: needs an id`);
+        continue;
+      }
+      const where = `object ${id}`;
+      if (ids.has(id)) say(`${where}: the id is used twice`);
+      ids.add(id);
+      if (!isHex(o['color'])) say(`${where}: color must be like "#d02828"`);
+      const size: unknown = o['size_xyz_m'];
+      if (o['shape'] === 'box') {
+        if (!isVec(size) || !size.every((n) => n > 0)) say(`${where}: a box needs size_xyz_m, three numbers above 0`);
+      } else if (o['shape'] === 'cylinder') {
+        if (!isPos(o['radius_m']) || !isPos(o['height_m'])) say(`${where}: a cylinder needs radius_m and height_m above 0`);
+      } else say(`${where}: shape must be "box" or "cylinder"`);
+    }
+  }
+
+  const shots = x['shots'];
+  if (!Array.isArray(shots) || shots.length === 0) say('shots: the film needs at least one shot');
+  else {
+    const seen = new Set<string | number>();
+    for (const [k, s] of shots.entries()) {
+      const id: unknown = isObj(s) ? s['id'] : undefined;
+      if (!isObj(s) || (typeof id !== 'string' && typeof id !== 'number')) {
+        say(`shot at index ${k}: needs an id`);
+        continue;
+      }
+      const where = `shot ${id}`;
+      if (seen.has(id)) say(`${where}: the id is used twice`);
+      seen.add(id);
+      const seconds: unknown = s['seconds'];
+      if (!isPos(seconds)) {
+        say(`${where}: seconds must be above 0`);
+        continue;
+      }
+      if (isNum(fps) && fps > 0) {
+        const n = seconds * fps;
+        if (Math.round(n) < 1 || Math.abs(n - Math.round(n)) > 1e-6) say(`${where}: ${seconds} s is not a whole number of frames at ${fps} fps`);
+      }
+      const cam = s['camera'];
+      keyProblems(`${where} camera`, isObj(cam) ? cam['keys'] : undefined, seconds, CAMERA_FIELDS, say);
+      const listed = s['objects'];
+      if (!isObj(listed) || Object.keys(listed).length === 0) {
+        say(`${where}: lists no object; a blocking shot shows at least one`);
+        continue;
+      }
+      for (const [oid, track] of Object.entries(listed)) {
+        if (!ids.has(oid)) say(`${where}: ${oid} is not one of the film's objects`);
+        keyProblems(`${where} ${oid}`, isObj(track) ? track['keys'] : undefined, seconds, OBJECT_FIELDS, say);
+      }
+    }
+  }
+  return out.length > 0 ? out : senseProblems(x as unknown as BlockingFilm);
+}
+
+/** One frame's report from the player against Senka's own reading: the largest offset seen, and what is wrong (null when nothing is). */
+export function checkReport(film: BlockingFilm, shot: BlockingShot, i: number, report: unknown): { readonly worst: number; readonly problem: string | null } {
+  const at = `shot ${shot.id} frame ${i}`;
+  const objects: unknown = isObj(report) ? report['objects'] : undefined;
+  if (!isObj(report) || report['frame'] !== i || !isObj(objects)) return { worst: 0, problem: `${at}: the player's report is not for this frame` };
+  let worst = 0;
+  for (const [id, want] of Object.entries(expected(film, shot, i))) {
+    const got = objects[id];
+    const gx: unknown = isObj(got) ? got['x'] : undefined;
+    const gy: unknown = isObj(got) ? got['y'] : undefined;
+    const gin: unknown = isObj(got) ? got['in_frame'] : undefined;
+    if (!isNum(gx) || !isNum(gy) || typeof gin !== 'boolean') return { worst, problem: `${at}: the player reports no x, y and in_frame for ${id}` };
+    // Far outside the picture the numbers run towards infinity and say nothing.
+    if (want.depth > 0 && want.x > -0.25 && want.x < 1.25 && want.y > -0.25 && want.y < 1.25) {
+      const d = Math.max(Math.abs(gx - want.x), Math.abs(gy - want.y));
+      worst = Math.max(worst, d);
+      if (d > POSITION_TOLERANCE) {
+        return { worst, problem: `${at}: ${id} is drawn at ${gx.toFixed(3)},${gy.toFixed(3)}; the description puts it at ${want.x.toFixed(3)},${want.y.toFixed(3)}` };
+      }
+    }
+    const edge = Math.min(want.x, 1 - want.x, want.y, 1 - want.y);
+    if (Math.abs(edge) >= EDGE_SKIP && gin !== want.in_frame) return { worst, problem: `${at}: the player says ${id} is ${gin ? 'in' : 'out of'} the picture; the description says the opposite` };
+  }
+  return { worst, problem: null };
+}
+
+// ---------------------------------------------------------------- parts
+
+/** Frames `from` (inclusive) to `to` (exclusive) of the shot at index `shot`. */
+export interface Segment {
+  readonly shot: number;
+  readonly from: number;
+  readonly to: number;
+}
+
+export interface Part {
+  readonly segments: readonly Segment[];
+  readonly frames: number;
+}
+
+/**
+ * The film as parts no longer than `partSeconds`. A part ends on a CUT: a shot
+ * that does not fit goes whole into the next part, so a part's end never falls
+ * inside a camera move. Only a shot longer than a whole part is cut, at the limit.
+ */
+export function splitParts(film: BlockingFilm, partSeconds: number = PART_SECONDS): Part[] {
+  const cap = Math.max(1, Math.round(partSeconds * film.film.fps));
+  const parts: Segment[][] = [[]];
+  let room = cap;
+  for (const [s, shot] of film.shots.entries()) {
+    const n = frames(film, shot);
+    let from = 0;
+    while (from < n) {
+      const open = parts[parts.length - 1] ?? [];
+      if (room === 0 || (from === 0 && n > room && open.length > 0)) {
+        parts.push([]);
+        room = cap;
+      }
+      const take = Math.min(n - from, room);
+      parts[parts.length - 1]?.push({ shot: s, from, to: from + take });
+      from += take;
+      room -= take;
+    }
+  }
+  return parts.filter((p) => p.length > 0).map((segments) => ({ segments, frames: segments.reduce((a, g) => a + g.to - g.from, 0) }));
+}

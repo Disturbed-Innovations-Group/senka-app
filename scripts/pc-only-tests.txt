@@ -32,3 +32,5 @@ src/connector-vault.test.ts
 # They compose real pictures with ffmpeg, like media.test.ts and strip-meta.test.ts.
 src/copilot-tools.test.ts
 src/frame-compose.test.ts
+# Draws in a real browser and encodes with ffmpeg.
+src/blocking-render.test.ts

@@ -257,6 +257,71 @@ test('a conflict is resolved on a copy, the copy lands, and the copy is gone bef
   assert.deepEqual(calls, ['isAncestor abc', 'preCheck', 'resolve 1', 'land feat/x--resolved-1', 'isAncestor abc', 'after', 'cleanup 1']);
 });
 
+/** A small stand-in for git: what is in the target is what a successful `land` put there. */
+async function runMoving(tips: string[], mqCode = 0) {
+  const store = new MergeJobStore(await mkdtemp(join(tmpdir(), 'senka-mj-')));
+  const { deps, calls } = fakes({ fixRed: [], returnToSession: [true] });
+  const inTarget = new Set<string>();
+  let tip = tips.shift() as string;
+  let red = true;
+  const q = new MergeQueue(store, {
+    ...deps,
+    branchTip: async () => tip,
+    isAncestor: async (_j, ref) => inTarget.has(ref),
+    async fixRed(j, n, r, s, from) {
+      const base = tip;
+      const fixed = await deps.fixRed!(j, n, r, s, from);
+      copies.set(`feat/x--fixed-${n}`, base);
+      tip = tips.shift() ?? tip; // the session commits while the copy is being fixed
+      return fixed;
+    },
+    async land(_j, branch) {
+      calls.push(`land ${branch}`);
+      if (red) {
+        red = false;
+        return { code: 30, output: MQ_RED };
+      }
+      inTarget.add(branch).add(copies.get(branch) ?? tip);
+      return { code: mqCode, output: '  worktree uklonjen, lock pusten.\n\nSLEDECE:  ./scripts/merge-queue.ps1 plan   (preracunava ostatak)' };
+    },
+  });
+  const copies = new Map<string, string>();
+  const job = await q.enqueue({ ...REQ, tip });
+  await q.idle('r');
+  return { job: q.get(job.id) as MergeJob, calls, inTarget };
+}
+
+test('jobs e2e7957f, ef178c85: the session commits while its copy is fixed -> the copy landed, so the newer commit lands next; never "not in development"', async () => {
+  for (const code of [0, 124]) {
+    const { job, calls, inTarget } = await runMoving(['old', 'new'], code);
+    assert.equal(job.state, 'merged', JSON.stringify(job));
+    assert.equal(job.tip, 'new');
+    assert.ok(inTarget.has('new'), 'merged is said only with the newer commit in the target');
+    assert.deepEqual(calls.filter((c) => c.startsWith('land ')), ['land feat/x', 'land feat/x--fixed-11', 'land feat/x']);
+    assert.equal(calls.filter((c) => c === 'after').length, 2, 'each landing is followed');
+    assert.match((job.repairs ?? []).join('; '), /newer commits/);
+  }
+});
+
+test('a branch that keeps moving is not merged forever: after three tries its author hears what landed and what did not', async () => {
+  const { job, calls } = await run({
+    ancestor: [false, false, false, false, false, false, true],
+    land: [{ code: 20 }, { code: 20 }, { code: 30, output: MQ_RED }, { code: 0 }],
+    fixRed: [],
+    returnToSession: [true],
+  });
+  assert.equal(job.state, 'failed');
+  assert.match(job.reason ?? '', /feat\/x--fixed-11 landed in main, but feat\/x has newer commits that are not there yet/);
+  assert.equal(calls.filter((c) => c.startsWith('returnToSession')).length, 1);
+});
+
+test('a copy mq says it landed but git does not find in the target is still a failure', async () => {
+  const { job, calls } = await run({ tips: ['abc', 'def'], land: [{ code: 30, output: MQ_RED }, { code: 0 }], fixRed: [] });
+  assert.equal(job.state, 'failed');
+  assert.match(job.reason ?? '', /mq\.ps1 answered 0, but feat\/x is not in main/);
+  assert.equal(calls.filter((c) => c.startsWith('land ')).length, 2, 'nothing is landed again on a merge that is not there');
+});
+
 test('a resolved copy that landed is handed back to the branch while the copy still exists; a clean merge is not', async () => {
   const mk = async (clean: boolean) => {
     const store = new MergeJobStore(await mkdtemp(join(tmpdir(), 'senka-mj-')));

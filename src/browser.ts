@@ -1190,6 +1190,11 @@ export class BrowserInstance {
     return `${out.trimEnd()}${notes.length > 0 ? `\n[TRUNCATED: ${notes.join('; ')}]` : ''}`;
   }
 
+  /** A page value for CODE, whole. `eval` below is the model's tool and cuts its answer at OUTPUT_CAP. */
+  value(js: string, timeoutMs?: number): Promise<unknown> {
+    return this.evaluate(js, timeoutMs);
+  }
+
   async eval(js: string): Promise<string> {
     const v = await this.evaluate(js);
     const s = v === undefined ? 'undefined' : (JSON.stringify(v, null, 2) ?? String(v));
