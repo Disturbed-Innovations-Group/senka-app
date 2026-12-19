@@ -1,14 +1,17 @@
 /**
- * Senka's figure (figure.html): breathes and blinks while idle, moves its
- * mouth while Senka speaks.
+ * Senka's figure (figure.html): asleep with its eyes shut while idle, awake and
+ * blinking in every other state, and moving its mouth while Senka speaks.
  *
  * The main page (voice.js) plays the speech and measures it; it posts here on
  * the 'senka-figure' BroadcastChannel -- same origin, same Electron session,
  * so no preload and no IPC is needed:
  *   { speaking: true|false }   speech started / ended
  *   { mouth: 0|1|2 }           how open the mouth is right now, from the sound
- *   { state, text }            idle|listening|thinking|speaking|working|waiting|error,
- *                              and the line beside the icon (what she heard or does)
+ *   { state, text, who }       idle|listening|thinking|speaking|working|waiting|error,
+ *                              the line beside the icon, and whose words it is:
+ *                              'senka' (she says it), 'owner' (she hears it), '' (a note)
+ *   { note, tone }             a passing line of the panel's own; tone 'ok' or 'bad' is
+ *                              Senka's reading of the screen after a job
  * Speech that is not measured (the browser's own voice, live voice) sends no
  * mouth: while speaking with nothing measured, the mouth moves on its own.
  */
@@ -43,33 +46,44 @@ function stopChatter() {
 
 const corner = document.getElementById('corner');
 const bubble = document.getElementById('bubble');
+const say = document.getElementById('say');
 const LOOKS = ['senka', 'iskra', 'kap', 'oblacko'];
 let noteTimer = null;
-let lastText = '';
+let last = { text: '', who: '' };
+
+function line(text, who) {
+  // A line that grows as it is spoken: the latest words are the ones to show.
+  say.textContent = text.length > 120 ? `…${text.slice(-120)}` : text;
+  bubble.dataset.who = ['senka', 'owner', 'ok', 'bad'].includes(who) ? who : '';
+  bubble.hidden = text === '';
+  say.scrollTop = say.scrollHeight; // more lines than fit: the last ones show
+}
 
 /** The window (app/main.js) calls these: the chosen character, and a passing line of its own. */
 window.senkaLook = (look) => {
   if (!LOOKS.includes(look)) return;
   for (const img of fig.querySelectorAll('img')) img.src = `/figure-${look}-${img.dataset.part}.png`;
 };
-window.senkaNote = (text) => {
-  bubble.textContent = text;
+window.senkaNote = (text, tone = '') => {
+  line(text, tone);
   clearTimeout(noteTimer);
   noteTimer = setTimeout(() => {
     noteTimer = null;
-    bubble.textContent = lastText;
+    line(last.text, last.who);
   }, 6000);
 };
 // The window asks for the chosen character in the address, so no other one flashes first.
 const asked = new URLSearchParams(location.search);
 window.senkaLook(asked.get('look'));
 
-function show(state, text) {
+function show(state, text, who = '') {
   corner.dataset.state = state;
-  lastText = text;
-  if (noteTimer === null) bubble.textContent = text;
+  last = { text, who };
+  if (noteTimer === null) line(text, who);
+  // Asleep keeps its eyes shut; waking opens them at once, not at the next blink.
+  fig.dataset.eyes = state === 'idle' ? 'closed' : 'open';
 }
-if (asked.has('state')) show(asked.get('state'), asked.get('text') ?? '');
+if (asked.has('state')) show(asked.get('state'), asked.get('text') ?? '', asked.get('who') ?? '');
 
 // Clicks and dragging belong to the window: the page only says where the mouse is.
 const shell = window.senkaCorner;
@@ -92,8 +106,8 @@ if (shell) {
 
 channel.onmessage = (e) => {
   const msg = e.data ?? {};
-  if (typeof msg.note === 'string') window.senkaNote(msg.note);
-  if (typeof msg.state === 'string') show(msg.state, typeof msg.text === 'string' ? msg.text : '');
+  if (typeof msg.note === 'string') window.senkaNote(msg.note, msg.tone);
+  if (typeof msg.state === 'string') show(msg.state, typeof msg.text === 'string' ? msg.text : '', msg.who);
   if (typeof msg.speaking === 'boolean' && msg.speaking !== speaking) {
     speaking = msg.speaking;
     if (speaking) startChatter();
@@ -108,17 +122,18 @@ channel.onmessage = (e) => {
   }
 };
 
-// Idle: a blink every 3-6 s. A timer that sleeps between blinks, not a loop.
+// Awake: a blink every 3-6 s. Asleep the eyes stay shut (show). A timer that sleeps between blinks, not a loop.
+const awake = () => corner.dataset.state !== 'idle';
 function blink() {
-  fig.dataset.eyes = 'closed';
+  if (awake()) fig.dataset.eyes = 'closed';
   setTimeout(() => {
-    fig.dataset.eyes = 'open';
+    if (awake()) fig.dataset.eyes = 'open';
     setTimeout(blink, 3000 + Math.random() * 3000);
   }, 130);
 }
 setTimeout(blink, 2000);
 
-// Idle: breathing, a 5 s rise and fall of under 2 %. Stepped 8 times a second,
+// Always: breathing, a 5 s rise and fall of under 2 %. Stepped 8 times a second,
 // not animated at 60: a step moves it by under 0.1 %, too little to see, and
 // a 60 fps animation kept this always-visible window at ~1.8 % of a core
 // (measured 2026-12-17) for a motion nobody can tell apart.

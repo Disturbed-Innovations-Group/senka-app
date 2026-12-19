@@ -163,3 +163,23 @@ test('the icon hidden from its own menu comes back from the one beside the clock
   assert.match(await readFile(join(WEB, 'figure.js'), 'utf8'), /addEventListener\('mousemove', \(e\) => shell\.hover\(corner\.contains\(e\.target\)\)\)/);
   assert.match(main, /function showFigure\(\)[\s\S]*?figure\.showInactive\(\)/);
 });
+
+test('the icon sleeps while idle and is awake otherwise, and its line says whose words it holds', async () => {
+  const html = await readFile(join(WEB, 'figure.html'), 'utf8');
+  const js = await readFile(join(WEB, 'figure.js'), 'utf8');
+  // Asleep is how the page starts: eyes shut and the sleeping mark, until the panel says otherwise.
+  assert.match(html, /<div id="corner" data-state="idle"/);
+  assert.match(html, /<div id="fig" data-mouth="0" data-eyes="closed">/);
+  assert.match(html, /#corner\[data-state="idle"\] #zzz \{ display: block; \}/);
+  assert.match(html, /#corner:not\(\[data-state="idle"\]\) #fig \{ animation: pulse/);
+  assert.match(js, /fig\.dataset\.eyes = state === 'idle' \? 'closed' : 'open';/);
+  assert.match(js, /if \(awake\(\)\) fig\.dataset\.eyes = 'closed';/, 'a blink never opens the eyes of a sleeping icon');
+  // Senka's words are a cloud with its tail towards her, the owner's another colour with none; the panel says which.
+  assert.match(html, /#bubble\[data-who="senka"\]::after/);
+  assert.doesNotMatch(html, /#bubble\[data-who="owner"\]::after/);
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  assert.match(voice, /figure\.postMessage\(\{ state: now, text, who \}\)/);
+  // A turn that ends while a step is on its way waits for the step: the verdict is never read mid-click.
+  assert.match(voice, /if \(stepping > 0\) \{\s*turnEnded = \(\) => ended\(spoke\);\s*return;/);
+  assert.match(voice, /if \(stepping === 0 && turnEnded !== null\) \{/);
+});

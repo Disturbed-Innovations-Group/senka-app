@@ -274,7 +274,9 @@ public static class SenkaDesktop {
     public static uint TapAlt() {
         // Windows refuses SetForegroundWindow to a background process unless it
         // received the last input event. A synthetic Alt tap is that event.
-        var l = new List<INPUT>(); l.Add(Key(0x12, 0, 0)); l.Add(Key(0x12, 0, 2)); return Send(l);
+        // An unassigned key inside the tap: Alt alone would move the keyboard to the
+        // window's menu (measured in Chrome: it landed on the "Chrome" button).
+        var l = new List<INPUT>(); l.Add(Key(0x12, 0, 0)); l.Add(Key(0xE8, 0, 0)); l.Add(Key(0xE8, 0, 2)); l.Add(Key(0x12, 0, 2)); return Send(l);
     }
 
     public static List<object[]> Windows() {
@@ -372,9 +374,57 @@ public static class SenkaDesktop {
         return @{ name = [string]$name; type = [string]$type; window = [SenkaDesktop]::Title([SenkaDesktop]::GetForegroundWindow()) }
     }
 
-    # A control by its name, in the named window or the one in front.
+    # The page a browser window shows. A browser keeps the pages of its other tabs
+    # in the same tree (measured in Chrome, 2026-12-18), with places on the screen
+    # they no longer have: read from one of those, a link was clicked where it was
+    # not, and the address was another tab's. So the page is the one that is really
+    # UNDER a point of the window; only when that cannot be told, the one the
+    # window's title is named after. Null when neither says -- never a guess.
+    function Get-Address($doc) {
+        $p = $null
+        if ($null -ne $doc -and $doc.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p) -and ([string]$p.Current.Value) -match '^[a-z][a-z0-9+.-]*:') { return [string]$p.Current.Value }
+        return $null
+    }
+
+    function Get-Page($root, [string]$title) {
+        $AE = [System.Windows.Automation.AutomationElement]
+        $CT = [System.Windows.Automation.ControlType]
+        try {
+            $r = $root.Current.BoundingRectangle
+            if (-not $r.IsEmpty -and $r.Width -gt 0) {
+                $up = $AE::FromPoint((New-Object System.Windows.Point(($r.X + $r.Width / 2), ($r.Y + $r.Height * 0.6))))
+                $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+                $doc = $null; $mine = $false
+                for ($i = 0; $i -lt 80 -and $null -ne $up; $i++) {
+                    if ($up.Current.ControlType -eq $CT::Document) { $doc = $up }
+                    if ($up -eq $root) { $mine = $true; break }
+                    $up = $walker.GetParent($up)
+                }
+                # Under the point but in another window (this one is covered): not this window's page.
+                if ($mine -and $null -ne $doc) { return $doc }
+                if ($mine) { return $null }
+            }
+        } catch { } # a window that is closing cannot be asked what is under a point: its title decides, below
+        $docs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Document)))
+        $best = $null; $bestLen = 0; $same = 0
+        foreach ($d in $docs) {
+            $n = [string]$d.Current.Name
+            if ($n.Length -eq 0 -or -not $title.StartsWith($n, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($n.Length -gt $bestLen) { $best = $d; $bestLen = $n.Length; $same = 1 } elseif ($n.Length -eq $bestLen) { $same++ }
+        }
+        # Two tabs with the same title: which one is in front cannot be told from here.
+        if ($same -eq 1) { return $best }
+        return $null
+    }
+
+    # A control by its name, in the named window or the one in front: the exact
+    # name first, else the first control whose name CONTAINS it ("Geberit" finds
+    # the link of a video about it). In a browser only the page in front and the
+    # browser's own buttons count, never a tab nobody sees.
     function Find-Control($req) {
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+        $AE = [System.Windows.Automation.AutomationElement]
+        $CT = [System.Windows.Automation.ControlType]
         $h = [SenkaDesktop]::GetForegroundWindow()
         if ($req.window) {
             $want = ([string]$req.window).ToLower()
@@ -382,16 +432,138 @@ public static class SenkaDesktop {
             if ($null -eq $match) { throw "no visible window title contains: $($req.window)" }
             $h = [IntPtr]::new([long]$match[0])
         }
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
-        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, [string]$req.name, [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase)
-        $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-        if ($null -eq $el) { throw "no control named `"$($req.name)`" there; take a screenshot and click by x and y" }
-        $r = $el.Current.BoundingRectangle
-        if ($r.IsEmpty -or $r.Width -le 0) { throw "the control `"$($req.name)`" is not on screen" }
-        $cx = ($r.X + $r.Width / 2 - $left) * $scale
-        $cy = ($r.Y + $r.Height / 2 - $top) * $scale
-        if ($cx -lt 0 -or $cy -lt 0 -or $cx -ge $iw -or $cy -ge $ih) { throw "the control `"$($req.name)`" is not on this screen; give `"screen`"" }
-        return @{ x = [Math]::Round($cx, 1); y = [Math]::Round($cy, 1) }
+        $root = $AE::FromHandle($h)
+        $page = Get-Page $root ([SenkaDesktop]::Title($h))
+        $name = ([string]$req.name).Trim()
+        $kinds = @('Hyperlink', 'Button', 'SplitButton', 'Edit', 'ComboBox', 'ListItem', 'MenuItem', 'TabItem', 'CheckBox', 'RadioButton', 'Image', 'Text') | ForEach-Object { New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::$_) }
+        $any = New-Object System.Windows.Automation.OrCondition($kinds)
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $inPage = {
+            param($el)
+            $up = $el
+            for ($i = 0; $i -lt 80 -and $null -ne $up; $i++) {
+                if ($up.Current.ControlType -eq $CT::Document) { return $true }
+                $up = $walker.GetParent($up)
+            }
+            return $false
+        }
+        $exact = $null; $part = $null; $partWeak = $false; $hidden = 0
+        # A label inside a link says the same words as the link: the thing to press wins.
+        $weak = @('Text', 'Image')
+        # Names and places come back with the search, in one call: asking each control costs a call apiece.
+        $cache = New-Object System.Windows.Automation.CacheRequest
+        $cache.Add($AE::NameProperty); $cache.Add($AE::ControlTypeProperty); $cache.Add($AE::BoundingRectangleProperty)
+        $onScreen = {
+            param($r)
+            if ($r.IsEmpty -or $r.Width -le 0) { return $null }
+            $cx = ($r.X + $r.Width / 2 - $left) * $scale
+            $cy = ($r.Y + $r.Height / 2 - $top) * $scale
+            if ($cx -lt 0 -or $cy -lt 0 -or $cx -ge $iw -or $cy -ge $ih) { return $null }
+            return @{ x = [Math]::Round($cx, 1); y = [Math]::Round($cy, 1) }
+        }
+        # A page opened a moment ago is still putting itself together, in bursts (measured on
+        # YouTube: a shell of 5 controls, then 48, then 256 over five seconds; until the last,
+        # its "Search" button stood where the microphone button ended up and the search field
+        # did not exist). Nothing on it is chosen until it has shown the same count three times
+        # running, for at most 6 s after it was opened (a page that keeps growing is not waited for longer).
+        $settled = 0; $was = -1
+        while ($null -ne $page -and $settled -lt 2 -and $script:opened -is [DateTime] -and ([DateTime]::UtcNow - $script:opened).TotalSeconds -lt 6) {
+            $now = $page.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any).Count
+            if ($now -ge 20 -and $now -eq $was) { $settled++ } else { $settled = 0 }
+            $was = $now
+            if ($settled -lt 2) { Start-Sleep -Milliseconds 300; $page = Get-Page $root ([SenkaDesktop]::Title($h)) }
+        }
+        if ($null -ne $page) { $script:opened = $null } # it had its time: the next step does not wait again
+        $exactField = $false
+        $fields = @('Edit', 'ComboBox')
+        $scan = {
+            param($from)
+            $use = $cache.Activate()
+            try { $found = $from.FindAll([System.Windows.Automation.TreeScope]::Descendants, $any) } finally { $use.Dispose() }
+            foreach ($el in $found) {
+                $n = [string]$el.Cached.Name
+                if ($n.IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+                if ($from -eq $root -and $null -ne $page -and (& $inPage $el)) { continue }
+                if ($null -eq (& $onScreen $el.Cached.BoundingRectangle)) { $hidden++; continue }
+                $kind = $el.Cached.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+                if ($n.Trim() -ieq $name) {
+                    # A field and a button under one name ("Search"): the field. Clicking it only
+                    # puts the keyboard there; the button acts.
+                    $isField = $fields -contains $kind
+                    if ($null -eq $exact -or ($isField -and -not $exactField)) { $exact = $el; $exactField = $isField }
+                    continue
+                }
+                $isWeak = $weak -contains $kind
+                if ($null -eq $part -or ($partWeak -and -not $isWeak)) { $part = $el; $partWeak = $isWeak }
+            }
+        }
+        # The page in front first, then the window's own controls. A page still loading has no
+        # controls yet (measured: "Search" then found the browser's own "Address and search bar",
+        # and the words went to Google). So the browser's own controls answer at once only by the
+        # exact name; one that merely contains the words waits until the page has stopped
+        # growing (the same count three times running) or its time is up.
+        $web = $null -ne $page -or $null -ne $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Document)))
+        $tries = if ($web) { 12 } else { 1 }
+        $own = $null; $ownHidden = 0; $count = -1; $same = 0
+        for ($t = 0; $t -lt $tries -and $null -eq $exact -and $null -eq $part -and $hidden -eq 0; $t++) {
+            if ($t -gt 0) { Start-Sleep -Milliseconds 300; $page = Get-Page $root ([SenkaDesktop]::Title($h)) }
+            if ($null -ne $page) {
+                $was = $count
+                . $scan $page
+                $count = $found.Count
+                if ($count -gt 0 -and $count -eq $was) { $same++ } else { $same = 0 }
+            }
+            if ($t -eq 0 -and $null -eq $exact -and $null -eq $part -and $hidden -eq 0) {
+                # The window's own controls, skipping every page (those are other tabs): read once,
+                # they do not change while a page loads.
+                . $scan $root
+                if ($null -eq $exact) { $own = $part; $ownHidden = $hidden; $part = $null; $partWeak = $false; $hidden = 0 }
+            }
+            if ($same -ge 2 -or ($null -eq $page -and $t -ge 4)) { break }
+        }
+        if ($null -eq $exact -and $null -eq $part -and $hidden -eq 0) { $part = $own; $hidden = $ownHidden }
+        $el = if ($null -ne $exact) { $exact } else { $part }
+        if ($null -ne $el) {
+            # A page that is still loading moves what is on it (measured on YouTube's results:
+            # the link was clicked where it had been a moment before). Its place is read
+            # until it stands still, and only then answered.
+            $r = $el.Current.BoundingRectangle
+            for ($i = 0; $i -lt 8; $i++) {
+                Start-Sleep -Milliseconds 200
+                $now = $el.Current.BoundingRectangle
+                if ($now -eq $r) { break }
+                $r = $now
+            }
+            # What is at that spot must be the control itself, a part of it, or what it sits in.
+            # Measured on YouTube while it was still laying itself out: "Search" stood still for a
+            # moment, then the microphone button moved to its place and took the click; and a
+            # dialog over the page took 27 clicks meant for what was under it. Only something
+            # ELSE at the spot holds the click: a browser first answers with the whole page
+            # around the control and names the control itself when asked again.
+            $under = {
+                param($r)
+                if ($r.IsEmpty -or $r.Width -le 0) { return '' } # not on screen: said just below
+                try { $hit = $AE::FromPoint((New-Object System.Windows.Point(($r.X + $r.Width / 2), ($r.Y + $r.Height / 2)))) }
+                catch { return '' } # Windows cannot say what is there: the click is not held for that
+                $up = $hit
+                for ($i = 0; $i -lt 15 -and $null -ne $up; $i++) { if ($up -eq $el) { return '' }; $up = $walker.GetParent($up) }
+                $up = $el
+                for ($i = 0; $i -lt 40 -and $null -ne $up; $i++) { $up = $walker.GetParent($up); if ($null -ne $up -and $up -eq $hit) { return $(if ($i -lt 3) { '' } else { 'around' }) } }
+                $what = [string]$hit.Current.Name
+                return (($hit.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') + ' "' + $what.Substring(0, [Math]::Min(60, $what.Length)) + '"')
+            }
+            $other = & $under $r
+            for ($i = 0; $i -lt 3 -and $other -ne ''; $i++) { Start-Sleep -Milliseconds 300; $r = $el.Current.BoundingRectangle; $other = & $under $r }
+            if ($other -ne '' -and $other -ne 'around') { throw "`"$name`" is not what is at its place on the screen: $other is there (it moved, or a dialog or a menu is on top of it). Look at the screen first" }
+            $at = & $onScreen $r
+            if ($null -eq $at) { throw "`"$name`" moved out of the visible part of this screen: look again" }
+            $n = [string]$el.Cached.Name
+            $at.label = $n.Substring(0, [Math]::Min(120, $n.Length))
+            $at.kind = ($el.Cached.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+            return $at
+        }
+        if ($hidden -gt 0) { throw "`"$name`" is there but not in the visible part of this screen: scroll to it, or give `"screen`"" }
+        throw "no control named `"$name`" there; take a screenshot and click by x and y"
     }
 
     # The owner's yes for one action. Only a REAL click on the button, or a real
@@ -497,7 +669,123 @@ public static class SenkaDesktop {
     Set-Screen $req.screen
     switch ([string]$req.action) {
         'probe' { Out-Json @{ ok = $true; element = (Get-Element $req) } }
-        'find' { $at = Find-Control $req; Out-Json @{ ok = $true; x = $at.x; y = $at.y } }
+        'find' { $at = Find-Control $req; Out-Json @{ ok = $true; x = $at.x; y = $at.y; label = $at.label; kind = $at.kind } }
+        'open' {
+            # A web address in the default browser; nothing else is ever started this way.
+            $address = [string]$req.address
+            if ($address -notmatch '^https?://[^\s"''<>`]+$') { throw 'only a web address is opened' }
+            # The default browser's process, so another program's changing title is not taken for it.
+            $browser = $null
+            try {
+                $progId = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice').ProgId
+                $cmd = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\$progId\shell\open\command").'(default)'
+                if ($cmd -match '([^\\"]+)\.exe') { $browser = $Matches[1] }
+            } catch { } # no default browser on record: then any window whose title changes took the tab
+            $ofBrowser = { param($w) $null -eq $browser -or ((Get-Process -Id ([int]$w[2]) -ErrorAction SilentlyContinue).ProcessName -eq $browser) }
+            $before = @{}
+            foreach ($w in [SenkaDesktop]::Windows()) { $before[[string]$w[0]] = [string]$w[1] }
+            Start-Process $address
+            # The browser opens the tab, but Windows may leave it BEHIND the window in
+            # front (measured: the page opened under Senka's own window, and the keys
+            # that followed went into Senka). The browser window whose title changed
+            # is the one that took the tab: it is brought forward.
+            $h = [IntPtr]::Zero
+            $until = [DateTime]::UtcNow.AddSeconds(5)
+            while ($h -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $until) {
+                Start-Sleep -Milliseconds 150
+                foreach ($w in [SenkaDesktop]::Windows()) {
+                    if ($before[[string]$w[0]] -ne [string]$w[1] -and (& $ofBrowser $w)) { $h = [IntPtr]::new([long]$w[0]); break }
+                }
+            }
+            if ($h -eq [IntPtr]::Zero -and $null -ne $browser) {
+                $first = [SenkaDesktop]::Windows() | Where-Object { & $ofBrowser $_ } | Select-Object -First 1
+                if ($null -ne $first) { $h = [IntPtr]::new([long]$first[0]) }
+            }
+            $shown = ($h -ne [IntPtr]::Zero -and [SenkaDesktop]::GetForegroundWindow() -eq $h)
+            if ($h -ne [IntPtr]::Zero -and -not $shown) {
+                if ([SenkaDesktop]::IsIconic($h)) { [void][SenkaDesktop]::ShowWindow($h, 9) }
+                [void][SenkaDesktop]::TapAlt()
+                [void][SenkaDesktop]::SetForegroundWindow($h)
+                Start-Sleep -Milliseconds 100
+                $shown = ([SenkaDesktop]::GetForegroundWindow() -eq $h)
+            }
+            # From here the page gets its time to put itself together (Find-Control).
+            $script:opened = [DateTime]::UtcNow
+            Out-Json @{ ok = $true; shown = $shown }
+        }
+        'state' {
+            # What is REALLY in front, read from Windows and not from a picture:
+            # the window, the page address (a browser's page says it), what has
+            # the keyboard, and on request the words on the page. Reads only.
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+            $AE = [System.Windows.Automation.AutomationElement]
+            $h = [SenkaDesktop]::GetForegroundWindow()
+            $out = @{ ok = $true; title = [SenkaDesktop]::Title($h); address = $null; focus = $null; text = $null; links = $null }
+            try {
+                $root = $AE::FromHandle($h)
+                $page = Get-Page $root $out.title
+                $out.address = Get-Address $page
+                if ($req.text) {
+                    $from = if ($null -ne $page) { $page } else { $root }
+                    $kinds = @('Text', 'Hyperlink', 'Edit', 'ComboBox', 'Button', 'ListItem') | ForEach-Object { New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::$_) }
+                    $names = New-Object System.Collections.Generic.List[string]
+                    $cache = New-Object System.Windows.Automation.CacheRequest
+                    $cache.Add($AE::NameProperty)
+                    $use = $cache.Activate()
+                    try { $found = $from.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.OrCondition($kinds))) } finally { $use.Dispose() }
+                    foreach ($e in $found) {
+                        if ($names.Count -ge 1500) { break }
+                        $n = [string]$e.Cached.Name
+                        if ($n.Trim() -ne '') { $names.Add($n.Substring(0, [Math]::Min(300, $n.Length))) }
+                    }
+                    $out.text = ($names -join "`n")
+                }
+                if ($req.links) {
+                    # The links a person sees on this screen, by name: what a click by name can reach.
+                    $from = if ($null -ne $page) { $page } else { $root }
+                    $cache = New-Object System.Windows.Automation.CacheRequest
+                    $cache.Add($AE::NameProperty); $cache.Add($AE::BoundingRectangleProperty)
+                    $use = $cache.Activate()
+                    try { $found = $from.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink))) } finally { $use.Dispose() }
+                    $seen = New-Object System.Collections.Generic.List[string]
+                    foreach ($e in $found) {
+                        if ($seen.Count -ge 40) { break }
+                        $n = ([string]$e.Cached.Name).Trim()
+                        $r = $e.Cached.BoundingRectangle
+                        if ($n.Length -lt 4 -or $r.IsEmpty -or $r.Width -le 0) { continue }
+                        $cx = ($r.X + $r.Width / 2 - $left) * $scale
+                        $cy = ($r.Y + $r.Height / 2 - $top) * $scale
+                        if ($cx -lt 0 -or $cy -lt 0 -or $cx -ge $iw -or $cy -ge $ih) { continue }
+                        $n = $n.Substring(0, [Math]::Min(100, $n.Length))
+                        if (-not $seen.Contains($n)) { $seen.Add($n) }
+                    }
+                    $out.links = @($seen)
+                }
+            } catch { $out.unread = $_.Exception.Message }
+            try {
+                $f = $AE::FocusedElement
+                if ($null -ne $f) {
+                    $type = $f.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+                    $name = [string]$f.Current.Name
+                    $value = $null; $editable = $null
+                    if ($f.Current.IsPassword) { $editable = $true }
+                    else {
+                        $p = $null
+                        if ($f.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
+                            $value = [string]$p.Current.Value
+                            $value = $value.Substring(0, [Math]::Min(400, $value.Length))
+                            if (-not $p.Current.IsReadOnly) { $editable = $true } elseif ($type -eq 'Document') { $editable = $false }
+                        }
+                        if ($null -eq $editable) {
+                            if (@('Edit', 'ComboBox') -contains $type) { $editable = $true }
+                            elseif (@('Button', 'SplitButton', 'Hyperlink', 'ListItem', 'Image', 'MenuItem', 'TabItem', 'CheckBox', 'RadioButton', 'Text') -contains $type) { $editable = $false }
+                        }
+                    }
+                    $out.focus = @{ type = $type; name = $name.Substring(0, [Math]::Min(120, $name.Length)); value = $value; editable = $editable }
+                }
+            } catch { $out.unread = $_.Exception.Message }
+            Out-Json $out
+        }
         'confirm' {
             $front = [SenkaDesktop]::GetForegroundWindow()
             $yes = [bool](Show-Confirm ([string]$req.text))
@@ -655,7 +943,7 @@ public static class SenkaDesktop {
     }
 
     [void][SenkaGuard]::Start($stdout)
-    $inputs = @('mouse_move', 'click', 'type', 'key', 'scroll', 'focus_window')
+    $inputs = @('mouse_move', 'click', 'type', 'key', 'scroll', 'focus_window', 'open')
     $script:paused = $false
     $lastInput = 0
     while ($null -ne ($line = $reader.ReadLine())) {

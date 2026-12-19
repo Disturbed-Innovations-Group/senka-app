@@ -240,7 +240,9 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
       d.json(res, 403, { error: 'the screen is used only from the owner\'s open live conversation' });
       return true;
     }
-    d.json(res, 200, await voiceScreen(String(body['tool'] ?? ''), (body['input'] ?? {}) as Record<string, unknown>, body['hands'], Number(body['turn'] ?? 0)));
+    // `asked` is what the owner said as the panel heard it: the judge of a screen job reads it (voice-screen.ts).
+    const asked = typeof body['asked'] === 'string' ? body['asked'].slice(0, 2000) : '';
+    d.json(res, 200, await voiceScreen(String(body['tool'] ?? ''), (body['input'] ?? {}) as Record<string, unknown>, body['hands'], Number(body['turn'] ?? 0), asked));
     return true;
   }
 

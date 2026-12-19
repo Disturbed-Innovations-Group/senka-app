@@ -58,7 +58,7 @@ test('the list is read off KNOWN_PROVIDERS, nothing invented: the claude, codex 
   }
   assert.deepEqual(new Set(HUB_MODEL_IDS), expected);
   // As measured on 2026-11-18 in providers.ts; a change there shows here by name.
-  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-3.8-flash-medium', 'gemini-4-argon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
+  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-3.8-flash-medium', 'gemini-4-argon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
   assert.equal(new Set(HUB_MODEL_IDS).size, HUB_MODEL_IDS.length, 'no id twice');
   assert.deepEqual(HUB_MODELS.map((m) => m.cli), ['claude', 'claude', 'claude', 'codex', 'codex', 'agy', 'agy', 'key', 'key', 'key', 'key', 'key']);
   assert.equal(hubCliOf('gemini-4-argon-high'), 'agy', 'Gemini runs on the hub since 2026-12-01 (agy)');
@@ -88,9 +88,9 @@ test('decideRun: the grant is the provider -- any Claude id stored allows every 
   const p = { ...base, models: ['claude-sonnet-5-5'] };
   assert.deepEqual(decideRun(p, 'claude', 'claude-opus-5-5'), { ok: true });
   assert.deepEqual(decideRun(p, 'claude', 'claude-sonnet-5-5'), { ok: true });
-  const gpt = decideRun(p, 'codex', 'gpt-6.2-astra');
+  const gpt = decideRun(p, 'codex', 'gpt-6.3-astra');
   assert.equal(gpt.ok, false);
-  assert.match((gpt as { error: string }).error, /gpt-6.2-astra/);
+  assert.match((gpt as { error: string }).error, /gpt-6.3-astra/);
   assert.equal(decideKeyCall(p, 'kimi', 'k3').ok, false, 'Kimi not ticked');
   assert.deepEqual(decideKeyCall({ ...p, models: ['kimi-for-coding'] }, 'kimi', 'k3.1-pro'), { ok: true }, 'every Kimi model once Kimi is ticked');
   assert.equal(decideRun({ ...base, models: ['claude-opus-4-1'] }, 'claude', 'claude-opus-5-5').ok, false, 'an id off the list grants nothing');
@@ -110,7 +110,7 @@ test('every policy keeps at least the models it allowed before (per-model check 
 });
 
 test('decideRun: null models means every listed model, never any string', () => {
-  assert.deepEqual(decideRun(base, 'codex', 'gpt-6.2-astra'), { ok: true });
+  assert.deepEqual(decideRun(base, 'codex', 'gpt-6.3-astra'), { ok: true });
   assert.equal(decideRun(base, 'claude', 'claude-opus-4-1').ok, false, 'an id the hub does not list');
   assert.equal(decideRun(base, 'claude', 'gpt-6.2-sol').ok, false, 'a Codex model asked of the Claude CLI');
 });

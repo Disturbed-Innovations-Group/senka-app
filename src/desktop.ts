@@ -318,12 +318,15 @@ export async function runDesktop(
 ): Promise<ToolResult> {
   const req = request(tool, input);
   if (typeof req === 'string') return { ok: false, error: req };
+  let pressed = '';
 
   if (typeof req['name'] === 'string') {
     const found = await callHelper({ action: 'find', name: req['name'], ...(req['window'] !== undefined ? { window: req['window'] } : {}), ...(req['screen'] !== undefined ? { screen: req['screen'] } : {}) }, signal);
     if (found.ok !== true) return { ok: false, error: found.error ?? 'the control was not found' };
     req['x'] = found['x'];
     req['y'] = found['y'];
+    // A name can match by a part of it: the answer says what was really pressed.
+    if (typeof found['label'] === 'string') pressed = ` on ${String(found['kind'] ?? 'control')} "${found['label']}"`;
   }
   const refused = await gate(req, signal);
   if (refused !== null) return { ok: false, error: refused };
@@ -372,6 +375,6 @@ export async function runDesktop(
     case 'type':
       return { ok: true, content: `typed ${String(h['characters'])} characters${into}` };
     default:
-      return { ok: true, content: `${tool} done${into}` };
+      return { ok: true, content: `${tool} done${pressed}${into}` };
   }
 }

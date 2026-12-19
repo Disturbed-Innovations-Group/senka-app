@@ -7,12 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { copilotToolAllowed, hostToolsFor, putFile, PUT_FILE_TOOL } from './copilot-tools.ts';
 import { decide } from './policy.ts';
 import { Daemon } from './daemon.ts';
+import { ffmpeg, run } from './media.ts';
+import type { PolicyContext } from './policy.ts';
 import type { Message, Provider, Turn } from './providers.ts';
 import type { ToolDefinition } from './tools.ts';
 
@@ -88,7 +90,78 @@ test('put_file through the host tools: an error comes back as ERROR text, never 
   assert.equal(r.ok, false);
   assert.match(r.text, /^ERROR: put_file: only https/);
   assert.match(PUT_FILE_TOOL.description, /upload_asset.*"init".*presigned PUT url.*put_file.*"complete".*reference image/s);
-  assert.deepEqual(host.defs.map((d) => d.name), ['put_file', 'senka_list_sessions', 'senka_status']);
+  assert.deepEqual(host.defs.map((d) => d.name), ['put_file', 'compose_frame', 'check_frame', 'senka_list_sessions', 'senka_status']);
+});
+
+test('Copilot host tools compose masked layers in order and reject invalid sources without exposing their locations', async (t) => {
+  const available = await run(ffmpeg(), ['-version']).catch(() => null);
+  if (available?.code !== 0) {
+    t.skip('ffmpeg is not installed');
+    return;
+  }
+
+  const root = await mkdtemp(join(tmpdir(), 'senka-copilot-frame-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = await mkdtemp(join(root, 'work-'));
+  const ctx = { workDir: dir, scope: [], readFence: { named: [] } } as PolicyContext;
+  const host = hostToolsFor({ senka: async () => ({}), decide });
+  for (const [file, source] of [
+    ['background.png', 'color=c=blue:s=64x64'],
+    ['foreground.png', 'color=c=red:s=64x64'],
+    ['mask.png', 'color=c=white:s=64x64,drawbox=x=32:y=0:w=32:h=64:c=black:t=fill'],
+    ['small.png', 'color=c=white:s=32x32'],
+  ] as const) {
+    const r = await run(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', source, '-frames:v', '1', join(dir, file)]);
+    assert.equal(r.code, 0, r.stderr);
+  }
+  await writeFile(join(dir, 'invalid.png'), 'not an image');
+  const background = { source: 'background.png', name: 'background' };
+  const foreground = { source: 'foreground.png', name: 'foreground', mask: 'mask.png' };
+  const compose = (layer: typeof foreground) => host.call('compose_frame', {
+    width: 64, height: 64, layers: [background, layer],
+  }, ctx);
+
+  const result = await compose(foreground);
+  assert.equal(result.ok, true, result.text);
+  const frame = JSON.parse(result.text);
+  const frames = join(dir, 'frames');
+  assert.equal(dirname(frame.path), frames);
+  assert.deepEqual(frame.layers.map((layer: { name: string }) => layer.name), ['background', 'foreground']);
+  assert.equal(frame.layers[1].masked, true);
+  const raw = join(dir, 'frame.rgb');
+  const readback = await run(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-i', frame.path, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', raw]);
+  assert.equal(readback.code, 0, readback.stderr);
+  const pixels = await readFile(raw);
+  const left = (32 * 64 + 16) * 3;
+  const right = (32 * 64 + 48) * 3;
+  assert.ok(pixels[left]! > 200 && pixels[left + 2]! < 50, 'white mask reveals red over blue');
+  assert.ok(pixels[right]! < 50 && pixels[right + 2]! > 200, 'black mask reveals the blue layer behind');
+
+  const secretMarker = 'fixture-token-do-not-print';
+  const outside = join(root, `${secretMarker}.png`);
+  await writeFile(outside, await readFile(join(dir, 'foreground.png')));
+  assert.equal(decide({ tool: 'read', input: { path: outside } }, ctx).kind, 'deny');
+  const before = await readdir(frames);
+  for (const [layer, expected] of [
+    [{ ...foreground, source: `http://example.invalid/a.png?key=${secretMarker}` }, /foreground \(layers\[1\]\.source\): only https urls/],
+    [{ ...foreground, source: outside }, /foreground \(layers\[1\]\.source\): refused by policy: the file is outside the allowed reads/],
+    [{ ...foreground, source: 'invalid.png' }, /foreground \(layers\[1\]\.source\): the picture cannot be decoded/],
+    [{ ...foreground, mask: 'small.png' }, /foreground \(layers\[1\]\.mask\): mask is 32x32; expected 64x64/],
+  ] as const) {
+    const failed = await compose(layer);
+    assert.equal(failed.ok, false, failed.text);
+    assert.match(failed.text, /^ERROR: compose_frame:/);
+    assert.match(failed.text, expected);
+    assert.ok(!failed.text.includes(root) && !failed.text.includes(secretMarker), failed.text);
+    assert.deepEqual(await readdir(frames), before);
+  }
+
+  const checked = await host.call('check_frame', { image: frame.path, composite: frame.path, aspect_ratio: '1:1' }, ctx);
+  assert.equal(checked.ok, true, checked.text);
+  assert.deepEqual(JSON.parse(checked.text).problems.map((problem: { code: string }) => problem.code), ['unchanged']);
+  assert.deepEqual(await host.call('check_frame', { image: 'invalid.png' }, ctx), {
+    ok: false, text: 'ERROR: check_frame: image: the picture cannot be decoded',
+  });
 });
 
 test('the Copilot allow-list: read-only and host tools in, shell / writes / git / delegates out, MCP decided elsewhere', () => {
@@ -137,7 +210,7 @@ test('an owner\'s Copilot turn is offered put_file, senka_list_sessions and senk
     const sid = await store.create('copilot', stateRoot, [], false, false, false);
     await daemon.send(sid, 'what runs in Senka now? upload this file', 'claude', 'owner', undefined, undefined, 'copilot');
     const owner = seen[seen.length - 1] ?? [];
-    for (const t of ['put_file', 'senka_list_sessions', 'senka_status', 'mcp__app__upload_asset']) assert.ok(owner.includes(t), `${t} missing on the owner's turn: ${owner.join(',')}`);
+    for (const t of ['put_file', 'compose_frame', 'check_frame', 'senka_list_sessions', 'senka_status', 'mcp__app__upload_asset']) assert.ok(owner.includes(t), `${t} missing on the owner's turn: ${owner.join(',')}`);
     for (const t of ['bash', 'write', 'edit', 'delegate', 'senka_send', 'senka_start']) assert.ok(!owner.includes(t), `${t} on the owner's Copilot turn`);
 
     // The session tools really answer, through the daemon's own routes, as the owner.
@@ -151,7 +224,7 @@ test('an owner\'s Copilot turn is offered put_file, senka_list_sessions and senk
 
     await daemon.send(sid, 'what runs in Senka now?', 'claude', 'owner', undefined, undefined, 'copilot', undefined, undefined, { actorUserId: 'member-1' });
     const member = seen[seen.length - 1] ?? [];
-    for (const t of ['put_file', 'senka_list_sessions', 'senka_status', 'mcp__app__upload_asset', 'bash']) assert.ok(!member.includes(t), `${t} on a member's turn: ${member.join(',')}`);
+    for (const t of ['put_file', 'compose_frame', 'check_frame', 'senka_list_sessions', 'senka_status', 'mcp__app__upload_asset', 'bash']) assert.ok(!member.includes(t), `${t} on a member's turn: ${member.join(',')}`);
   } finally {
     await close();
   }

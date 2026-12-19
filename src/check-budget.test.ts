@@ -134,10 +134,16 @@ test('a check takes all its threads or none, a smaller one runs beside it, and a
     a = h.child;
     // Three more do not fit beside three of four: no room, and not one thread kept.
     const b = await run(p, 'b', `
+$script:napped = 0
+function Start-Sleep([int]$Milliseconds) { $script:napped += $Milliseconds; [System.Threading.Thread]::Sleep($Milliseconds) }
 $t = Enter-CheckBudget -Threads 3 -NoCap -MaxWaitSec 2
-Write-Host "B outcome=$script:CheckBudgetOutcome got=$($null -ne $t)"`);
+Write-Host "B outcome=$script:CheckBudgetOutcome got=$($null -ne $t) napped=$script:napped"`);
     assert.match(b, /B outcome=timeout got=False/, b);
-    assert.match(b, /no room for 3 thread\(s\) after 2 s/, b);
+    assert.match(b, new RegExp(`no room for 3 thread\\(s\\) after \\d+ s -- in use: 3 by pid ${h.child.pid} \\(holder\\)\\.`), b);
+    // The message carries the measured time, which a busy computer stretches; the naps asked for do not
+    // depend on load, and whole 1.5 s naps would add up to 3 s of a 2 s limit.
+    assert.ok(Number(/after (\d+) s/.exec(b)?.[1]) >= 2, b);
+    assert.ok(Number(/napped=(\d+)/.exec(b)?.[1]) < 2500, b);
     // One does: as many checks run as fit.
     const c = await run(p, 'c', `
 $t = Enter-CheckBudget -Threads 1 -NoCap -MaxWaitSec 20

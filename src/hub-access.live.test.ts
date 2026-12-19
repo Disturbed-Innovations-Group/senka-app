@@ -253,7 +253,7 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
   });
 
   it('member A cannot see member B\'s policy: not by table, not by my_hub_policy, not by team_hub_policies', async () => {
-    await set(owner, memberB.id, 'seats', ['gpt-6.2-astra']);
+    await set(owner, memberB.id, 'seats', ['gpt-6.3-astra']);
     const table = await rest(`/rest/v1/hub_policies?team_id=eq.${team}&select=user_id,models`, { method: 'GET', bearer: memberA.token });
     assert.deepEqual(table.body, [{ user_id: memberA.id, models: ['claude-sonnet-5-5'] }], 'A reads only A');
     const listAll = await rpc('team_hub_policies', { p_team: team }, memberA.token);

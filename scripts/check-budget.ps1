@@ -382,7 +382,9 @@ function Enter-CheckBudget([int]$Threads = 0, [switch]$Merge, [int]$MaxWaitSec =
                 Write-Host "check-budget: waiting for $need of $total thread(s) -- $why."
                 $saidAt = Get-Date
             }
-            Start-Sleep -Milliseconds 1500
+            # The last nap ends at the limit: whole naps made a 2 s wait last 3 s.
+            $nap = if ($MaxWaitSec -gt 0) { [Math]::Min(1500.0, [Math]::Ceiling(($MaxWaitSec - $elapsed) * 1000)) } else { 1500 }
+            Start-Sleep -Milliseconds ([int]$nap)
         }
         $ticket.Dispose(); $ticket = $null
         $waited = [int]((Get-Date) - $start).TotalSeconds

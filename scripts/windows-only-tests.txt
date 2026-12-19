@@ -77,3 +77,6 @@ src/review-gate-merge.test.ts
 src/ship-deletion-approval.test.ts
 src/safe-mode.test.ts
 src/connector-vault.test.ts
+# Real ffmpeg, which the Linux worker lacks: they skip themselves there.
+src/copilot-tools.test.ts
+src/frame-compose.test.ts

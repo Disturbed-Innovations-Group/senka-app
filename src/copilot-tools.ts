@@ -23,6 +23,7 @@ import { isAbsolute, resolve as resolvePath } from 'node:path';
 import type { ToolDefinition } from './tools.ts';
 import type { PolicyContext } from './policy.ts';
 import { TOOLS as SENKA_MCP_TOOLS } from './mcp-server.ts';
+import { CHECK_FRAME_TOOL, COMPOSE_FRAME_TOOL, checkFrame, composeFrame } from './frame-compose.ts';
 
 /**
  * Built-in tools a Copilot turn may use. Read-only on disk and on the web,
@@ -37,7 +38,7 @@ export const COPILOT_BUILTINS: ReadonlySet<string> = new Set([
   'plan', 'done', 'history',
   'skill', 'recall',
   'web_search', 'research',
-  'put_file', 'senka_list_sessions', 'senka_status',
+  'put_file', 'compose_frame', 'check_frame', 'senka_list_sessions', 'senka_status',
 ]);
 
 /** Senka's own session tools an owner's Copilot turn gets: read only, never send/start/stop/fanout/wait. */
@@ -192,8 +193,21 @@ export interface HostToolDeps {
 /** The owner's Copilot host tools: put_file, senka_list_sessions, senka_status. Never build this for a member's turn. */
 export function hostToolsFor(deps: HostToolDeps): HostTools {
   return {
-    defs: [PUT_FILE_TOOL, ...senkaSessionToolDefs()],
+    defs: [PUT_FILE_TOOL, COMPOSE_FRAME_TOOL as unknown as ToolDefinition, CHECK_FRAME_TOOL as unknown as ToolDefinition, ...senkaSessionToolDefs()],
     async call(name, input, ctx) {
+      if (name === COMPOSE_FRAME_TOOL.name || name === CHECK_FRAME_TOOL.name) {
+        const source = {
+          resolvePath: (p: string) => (isAbsolute(p) ? p : resolvePath(ctx.workDir, p)),
+          refuse: (abs: string) => deps.decide({ tool: 'read', input: { path: abs } }, ctx).kind === 'allow'
+            ? null : 'the file is outside the allowed reads for this conversation',
+        };
+        try {
+          const r = name === COMPOSE_FRAME_TOOL.name ? await composeFrame(input, resolvePath(ctx.workDir, 'frames'), source) : await checkFrame(input, source);
+          return { ok: true, text: JSON.stringify(r) };
+        } catch (e) {
+          return { ok: false, text: `ERROR: ${name}: ${e instanceof Error ? e.message : String(e)}` };
+        }
+      }
       if (name === PUT_FILE_TOOL.name) {
         try {
           const r = await putFile(input, {

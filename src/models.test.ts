@@ -147,7 +147,7 @@ describe('listModels', () => {
     const r = await listModels(byId('gpt'), { run: ran('', null, { timedOut: true }), env: REAL });
     assert.equal(r.source, 'builtin');
     assert.match(r.error ?? '', /did not answer/);
-    assert.ok(r.models.includes('gpt-6.2-astra'));
+    assert.ok(r.models.includes('gpt-6.3-astra'));
   });
 
   it('a CLI the daemon may not run falls back without spawning', async () => {

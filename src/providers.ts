@@ -1638,10 +1638,12 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
     // nano and mini removed 2026-09-24 as small models; standard and hard are
     // both Sol, told apart by reasoning depth rather than by a weaker model.
     // 6.2 since 2026-11-18 (owner); Codex CLI >= 0.170.0 lists it.
+    // Frontier is 6.3 Astra since 2026-12-18 (owner); Codex CLI 0.177.1 lists
+    // it and answered on it. There is no 6.3 Sol, so the lower rungs stay 6.2.
     tiers: {
       standard: 'gpt-6.2-sol',
       hard: 'gpt-6.2-sol',
-      frontier: 'gpt-6.2-astra',
+      frontier: 'gpt-6.3-astra',
     },
     capabilities: ['shell', 'repo', 'write', 'judgement'],
     // Images as `--image` files; Codex takes nothing else.

@@ -138,6 +138,8 @@ export class LiveVoiceError extends Error {
  *   propose(args) -> string      a task for one session, for the owner to approve; nothing is sent
  *   send() -> Promise<string>    carry out the approved proposal; refuses without the owner's go
  *   tool(name, args) -> string   every other tool the voice calls: its eyes (over /mcp) and propose_stop
+ *   turnEnd(spoke)               the voice's turn ended (Gemini's turnComplete); `spoke` is false
+ *                                for a turn with no sound in it -- the gap between two tool calls
  *   keepAlive() -> boolean       true while the worker is busy: silence then is not idleness
  *   closed(reason)               the session ended without close() being called (once)
  */
@@ -286,7 +288,11 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   ws.binaryType = 'arraybuffer';
   let heard = '';
   let said = '';
+  /** Her turn ended since her last word: the next one starts after a space ("te.Video" was two answers, measured). */
+  let saidTurnOver = false;
   let ownerTurn = 0;
+  /** Whether the voice made a sound in the turn that is ending. */
+  let spoke = false;
 
   const ready = new Promise((resolve, reject) => {
     const failOpen = (why) => reject(new LiveVoiceError('socket', why));
@@ -383,9 +389,14 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       hooks.heard(heard.trim(), ownerTurn);
     }
     for (const p of sc.modelTurn?.parts ?? []) {
-      if (p.inlineData?.data && /^audio\//.test(p.inlineData.mimeType ?? 'audio/pcm')) play(base64ToBytes(p.inlineData.data));
+      if (p.inlineData?.data && /^audio\//.test(p.inlineData.mimeType ?? 'audio/pcm')) {
+        spoke = true;
+        play(base64ToBytes(p.inlineData.data));
+      }
     }
     if (sc.outputTranscription?.text && !muted) {
+      if (saidTurnOver && said !== '' && !/\s$/.test(said)) said += ' ';
+      saidTurnOver = false;
       said += sc.outputTranscription.text;
       hooks.said(said.trim());
     }
@@ -393,6 +404,9 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       if (sc.turnComplete) {
         muted = false;
         heard = '';
+        saidTurnOver = true;
+        hooks.turnEnd?.(spoke);
+        spoke = false;
       }
       turnDone = true;
       settleIfQuiet();

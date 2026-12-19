@@ -24,6 +24,8 @@ export const PRICES: Readonly<Record<string, { in: Rates; out: Rates }>> = {
   'gemini-3.8-live': { in: { TEXT: 0.75, AUDIO: 3, IMAGE: 1, VIDEO: 1 }, out: { TEXT: 4.5, AUDIO: 12 } },
   'gemini-3.5-transcribe': { in: { TEXT: 2, AUDIO: 2 }, out: { TEXT: 12 } },
   'gemini-3.8-flash-tts': { in: { TEXT: 1 }, out: { AUDIO: 18 } },
+  // The judge of a voice screen job (voice-screen.ts), read 2026-12-18; doubles on 2027-01-01, the higher price is used.
+  'gemini-3.8-flash': { in: { TEXT: 1.5 }, out: { TEXT: 7.5 } },
 };
 
 export class BudgetError extends Error {

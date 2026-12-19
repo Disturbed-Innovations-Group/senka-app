@@ -354,6 +354,25 @@ export function mount(root, host) {
   /** Whether Senka has spoken since the owner's latest utterance began. */
   let voiceSpokeSinceOwner = false;
   let approved = false;
+  /**
+   * The voice's own steps on the screen (src/voice-screen.ts). `handsKey` is
+   * the open talk's key; `screenJob` is the daemon's count of the steps and
+   * what its last check said of them; `handsBusy` is true from a step until
+   * the voice stops talking, for the icon.
+   */
+  let handsKey = null;
+  let screenJob = null;
+  let handsBusy = false;
+  let receiptTimer = null;
+  /** [CHECK]s told since the owner last spoke: two at most, so a voice that never checks cannot loop. */
+  let receipts = 0;
+  /** The last check's line beside the icon while it still stands (no step since): shown again after the voice speaks. */
+  let lastVerdict = null;
+  /** Steps on their way to the daemon, and the voice's turn that ended while one was: taken when the step answers. */
+  let stepping = 0;
+  let turnEnded = null;
+  /** The owner's last utterances as heard, by their number: what the judge of a screen job reads. */
+  const ownerSaid = new Map();
   /** The wake word listener (wake.js), created when the toggle is first used. */
   let wake = null;
   // OFF unless the owner switched it on in this browser: getStored answers
@@ -481,21 +500,27 @@ export function mount(root, host) {
 
   // ---------------------------------------------------------------- the icon in the corner
 
-  // What the icon shows is read once a second from what is already on screen,
-  // and posted only when it changes (figure.js).
+  // What the icon shows is read from what is already on screen -- once a
+  // second, and at once when someone speaks or a hand moves -- and posted only
+  // when it changes (figure.js). `idle` is the icon asleep: nobody is listening
+  // and nothing runs.
   let told = '';
-  if (figure !== null) {
-    setInterval(() => {
-      const asking = root.querySelector('[data-approval] button:not(:disabled)') !== null;
-      const busy = stopBtn !== null && !stopBtn.hidden;
-      const now = asking ? 'waiting' : active && state !== 'idle' ? (state === 'listening' && busy ? 'working' : state) : busy ? 'working' : 'idle';
-      const text = asking ? 'Čekam tvoju potvrdu u Senki.' : active && !detailEl.hidden ? detailEl.textContent : '';
-      const line = `${now}|${text}`;
-      if (line === told) return;
-      told = line;
-      figure.postMessage({ state: now, text });
-    }, 1000);
+  function tellFigure() {
+    if (figure === null) return;
+    const asking = root.querySelector('[data-approval] button:not(:disabled)') !== null;
+    const busy = stopBtn !== null && !stopBtn.hidden;
+    const working = state !== 'speaking' && state !== 'error' && (handsBusy || (state === 'listening' && busy));
+    const now = asking ? 'waiting' : active && state !== 'idle' ? (working ? 'working' : state) : busy ? 'working' : 'idle';
+    const detail = asking ? 'Čekam tvoju potvrdu u Senki.' : active && !detailEl.hidden ? detailEl.textContent : '';
+    // Whose words the line is: the strip writes them as "You: ..." and "Senka: ...".
+    const who = asking ? '' : detail.startsWith('You: ') ? 'owner' : detail.startsWith('Senka: ') ? 'senka' : '';
+    const text = who === '' ? detail : detail.slice(detail.indexOf(': ') + 2);
+    const line = `${now}|${who}|${text}`;
+    if (line === told) return;
+    told = line;
+    figure.postMessage({ state: now, text, who });
   }
+  if (figure !== null) setInterval(tellFigure, 1000);
 
   // A click on the icon, or the hotkey (app/main.js): start talking, or stop.
   addEventListener('senka-talk', () => {
@@ -992,15 +1017,69 @@ export function mount(root, host) {
   }
 
   /** The voice's eyes -- Senka's read-only session tools, answered through /mcp -- and the stop proposal. */
+  async function askScreen(tool, input) {
+    const res = await fetch('/api/voice/desktop', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
+      body: JSON.stringify({ hands: handsKey, tool, input, turn: ownerTurn, asked: [...ownerSaid.values()].join(' ... ') }),
+    });
+    const r = await res.json().catch(() => ({}));
+    return res.ok && r.ok === true ? r : { ok: false, error: r.error ?? `HTTP ${res.status}` };
+  }
+
+  /**
+   * The voice stopped talking after steps on the screen that no check followed
+   * (owner, 2026-12-18: it said "done" with nothing done). The daemon judges
+   * the screen against the owner's words; the owner sees the verdict beside
+   * the icon, and a job that is not done is told to the voice.
+   */
+  async function screenReceipt(seq) {
+    const checkedJob = screenJob;
+    handsBusy = false;
+    tellFigure();
+    try {
+      const r = await askScreen('screen_receipt', {});
+      if (seq !== liveSeq || screenJob !== checkedJob || stepping > 0) return;
+      screenJob = null;
+      if (r.ok !== true) throw new Error(r.error);
+      if (r.job?.acted === 0) return;
+      const done = r.job?.confirmed === true;
+      // ✔ and ✖ are drawn by the icon (figure.html); the words are the judge's, in the owner's language.
+      if (r.seen) figure?.postMessage({ note: r.seen, tone: done ? 'ok' : 'bad' });
+      if (done || typeof r.content !== 'string' || r.content === '' || receipts >= 2) return;
+      receipts++;
+      live?.tell(r.content);
+    } catch (e) {
+      console.warn('voice: the screen could not be read back after the voice stopped', e);
+      if (seq === liveSeq) figure?.postMessage({ note: 'Nisam mogla da proverim šta je na ekranu.', tone: 'bad' });
+    }
+  }
+
   async function voiceTool(name, args, hands) {
-    if (name.startsWith('screen_')) {
-      const res = await fetch('/api/voice/desktop', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
-        body: JSON.stringify({ hands, tool: name, input: args ?? {}, turn: ownerTurn }),
-      });
-      const r = await res.json().catch(() => ({}));
-      if (!res.ok || r.ok !== true) return `failed: ${r.error ?? `HTTP ${res.status}`}`;
+    // screen_receipt is the panel's own question (screenReceipt), never the voice's.
+    if (name.startsWith('screen_') && name !== 'screen_receipt') {
+      clearTimeout(receiptTimer);
+      handsKey = hands;
+      handsBusy = true;
+      tellFigure();
+      stepping++;
+      let r;
+      try {
+        r = await askScreen(name, args ?? {});
+        if (r.ok === true && r.job) screenJob = r.job;
+      } finally {
+        stepping--;
+        // A turn that ended while this step was on its way is taken now, whatever became of the step.
+        if (stepping === 0 && turnEnded !== null) {
+          const late = turnEnded;
+          turnEnded = null;
+          late();
+        }
+      }
+      if (r.ok !== true) return `failed: ${r.error}`;
+      // The verdict beside the icon is Senka's own reading of the screen, whatever the voice goes on to say.
+      lastVerdict = name === 'screen_check' && r.seen ? { note: r.seen, tone: r.job?.confirmed === true ? 'ok' : 'bad' } : name === 'screen_check' || r.job ? null : lastVerdict;
+      if (name === 'screen_check' && lastVerdict) figure?.postMessage(lastVerdict);
       return { result: r.content, image: r.image };
     }
     if (name === 'propose_stop') return proposeStop(args);
@@ -1059,6 +1138,12 @@ export function mount(root, host) {
     clearPending();
     ownerTurn = 0;
     voiceSpokeSinceOwner = false;
+    screenJob = null;
+    handsBusy = false;
+    receipts = 0;
+    lastVerdict = null;
+    turnEnded = null;
+    ownerSaid.clear();
     setState('thinking', 'Connecting…');
     try {
       const session = await openLive({
@@ -1068,7 +1153,8 @@ export function mount(root, host) {
         idleMs: fromWake ? WAKE_IDLE_MS : undefined,
         hooks: {
           state: (s, detail) => {
-            if (seq === liveSeq) setState(s, detail ?? detailEl.textContent);
+            // "Connecting…" ends with the connection: kept, the icon said it beside a voice that already listens.
+            if (seq === liveSeq) setState(s, detail ?? (detailEl.textContent === 'Connecting…' ? '' : detailEl.textContent));
           },
           heard: (t, turn) => {
             if (seq !== liveSeq) return;
@@ -1077,7 +1163,13 @@ export function mount(root, host) {
             if (typeof turn === 'number' && turn !== ownerTurn) {
               ownerTurn = turn;
               voiceSpokeSinceOwner = false;
+              receipts = 0;
             }
+            if (typeof turn === 'number') {
+              ownerSaid.set(turn, t);
+              if (ownerSaid.size > 3) ownerSaid.delete(ownerSaid.keys().next().value);
+            }
+            tellFigure();
             if (pendingTask === null) return;
             if (isStopWord(t)) approved = false;
             // Only an utterance that began after Senka spoke about the
@@ -1088,6 +1180,7 @@ export function mount(root, host) {
             if (seq !== liveSeq) return;
             detailEl.textContent = `Senka: ${t}`;
             detailEl.hidden = false;
+            tellFigure();
             voiceSpokeSinceOwner = true;
             // Senka has now spoken about the pending task (said it back,
             // asked): the owner's NEXT utterance may carry the order.
@@ -1097,6 +1190,34 @@ export function mount(root, host) {
             if (seq === liveSeq && state === 'listening') {
               bar.style.setProperty('--fo-voice-level', Math.min(1, rms * 12).toFixed(3));
             }
+          },
+          // The voice's turn ended. Steps on the screen that no check followed get Senka's own verdict:
+          // soon after the voice SAID something (it is reporting to the owner), and after a longer
+          // quiet when it said nothing -- a silent turn is the gap between two steps (measured: a
+          // verdict sent there cut the job in half), unless no step follows.
+          turnEnd: function ended(spoke) {
+            if (seq !== liveSeq) return;
+            // A turn that ends while a step is still on its way is taken when the step answers, so the
+            // quiet is counted from there (measured: an 8 s wait ran out inside a 9 s step, and the
+            // verdict was read from the screen before the click had landed).
+            if (stepping > 0) {
+              turnEnded = () => ended(spoke);
+              return;
+            }
+            clearTimeout(receiptTimer);
+            // The owner is shown the verdict every time; the voice is told it twice at most (screenReceipt).
+            const owed = screenJob !== null && screenJob.acted > 0 && screenJob.confirmed === null;
+            if (spoke) {
+              handsBusy = false;
+              tellFigure();
+            }
+            if (owed) receiptTimer = setTimeout(screenReceipt, spoke ? 1200 : 8000, seq);
+            // A check that said no still stands: whatever the voice has just said, the owner sees it again.
+            else if (spoke && screenJob?.confirmed === false && lastVerdict !== null) receiptTimer = setTimeout((v) => figure?.postMessage(v), 1200, lastVerdict);
+            else if (!spoke) receiptTimer = setTimeout(() => {
+              handsBusy = false;
+              tellFigure();
+            }, 8000);
           },
           // Not gated: a session that is closing must still shut the figure's mouth.
           sound: (rms) => figure?.postMessage(rms === null ? { speaking: false } : { speaking: true, mouth: mouthFor(rms) }),
@@ -1176,6 +1297,9 @@ export function mount(root, host) {
     engine = 'classic';
     fromWake = false;
     clearTimeout(settleTimer);
+    clearTimeout(receiptTimer);
+    handsBusy = false;
+    screenJob = null;
     pendingText = null;
     graceUntil = 0;
     clearPending();

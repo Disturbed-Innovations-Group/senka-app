@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { decide, DESKTOP_TOOLS, type PolicyContext } from './policy.ts';
 import { execute, TOOLS } from './tools.ts';
-import { callHelper, DESKTOP_TOOL_DEFS } from './desktop.ts';
+import { callHelper, closeDesktopHelper, DESKTOP_TOOL_DEFS } from './desktop.ts';
 
 const WIN = process.platform === 'win32';
 const INPUT = process.env['SENKA_DESKTOP_INPUT_TESTS'] === '1';
@@ -119,6 +119,23 @@ test('screenshot returns a real PNG with the size it claims', { skip: !WIN }, as
   assert.ok(w > 0 && h > 0);
   assert.match(ok.content, new RegExp(`${w}x${h} pixels`), 'the text names the size of the image actually sent');
   assert.ok(Math.max(w, h) <= 1568, 'scaled to the long-edge limit');
+});
+
+test('the helper reads the window in front and refuses missing controls and non-web addresses', { skip: !WIN }, async () => {
+  try {
+    const s = await callHelper({ action: 'state' });
+    assert.equal(s.ok, true, s.error);
+    assert.equal(typeof s['title'], 'string');
+    assert.ok('address' in s && 'focus' in s);
+    const f = await callHelper({ action: 'find', name: 'no control anywhere is called this 7c1e' });
+    assert.equal(f.ok, false);
+    assert.match(f.error ?? '', /no control named/);
+    const o = await callHelper({ action: 'open', address: 'calc.exe' });
+    assert.equal(o.ok, false);
+    assert.match(o.error ?? '', /only a web address/);
+  } finally {
+    closeDesktopHelper();
+  }
 });
 
 test('coordinate arithmetic round-trips on synthetic screens', { skip: !WIN }, async () => {

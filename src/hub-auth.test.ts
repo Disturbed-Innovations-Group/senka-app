@@ -142,7 +142,7 @@ test('owner unticks Claude: the hub refuses that member\'s Opus and Sonnet runs 
     await call(s.base, `/hub/run/${liveOpus}/stdin`, member, { data: '{"type":"user"}\n', end: true });
 
     // Settings -> Team -> Edit access: Claude unticked, GPT kept, Save (set_hub_policy) ...
-    s.cloud.set(MEMBER, 'seats', ['gpt-6.2-sol', 'gpt-6.2-astra']);
+    s.cloud.set(MEMBER, 'seats', ['gpt-6.2-sol', 'gpt-6.3-astra']);
     // ... and the owner's Senka tells the hub (hub-routes.ts tellHub).
     const told = await call(s.base, '/hub/policy-changed', owner, { team: TEAM, userId: MEMBER });
     assert.deepEqual([told.status, told.json['checked'], told.json['ended']], [200, 1, 1], JSON.stringify(told.json));

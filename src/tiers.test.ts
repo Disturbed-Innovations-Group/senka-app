@@ -468,7 +468,7 @@ test('the CLIs get the depth in their own flags', async () => {
     await createProvider(cfg('gpt'), tuningFor(cfg('gpt'), 'frontier')!).send([{ role: 'user', content: 'hi' }], [], 's');
   });
   assert.equal(argAfter(gpt[0]!.argv, '-c'), 'model_reasoning_effort="xhigh"', 'Codex: max maps to xhigh');
-  assert.equal(argAfter(gpt[0]!.argv, '-m'), 'gpt-6.2-astra');
+  assert.equal(argAfter(gpt[0]!.argv, '-m'), 'gpt-6.3-astra');
 });
 
 test('an auto turn through the Router: the depth it reports is the depth the CLI process got', async () => {
