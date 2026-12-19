@@ -1,8 +1,7 @@
 /**
- * A session the stall check flags reaches the owner's phone (daemon.ts
- * `notifyOwner('stalled')`) -- once per turn, however many notices the turn
- * raises. The owner keeps several sessions unwatched; a stuck one otherwise
- * sits until someone happens to look.
+ * A run the stall check ENDS reaches the owner's phone (daemon.ts
+ * `notifyOwner('stall-stopped')`). Its quiet "may be stuck" notice does not:
+ * it is mostly long work, so it stays in the session.
  */
 
 import { test } from 'node:test';
@@ -13,7 +12,7 @@ import { join } from 'node:path';
 import { Daemon } from './daemon.ts';
 import type { Provider, Turn } from './providers.ts';
 
-test('a stalled turn pushes "may be stuck" once and "was stopped" once when the check ends it', async () => {
+test('a stalled turn notes "may be stuck" in the session and pushes only "was stopped"', async () => {
   const work = await mkdtemp(join(tmpdir(), 'senka-stall-push-'));
   await writeFile(join(work, 'x.txt'), 'unchanged\n', 'utf8');
   let n = 0;
@@ -55,18 +54,15 @@ test('a stalled turn pushes "may be stuck" once and "was stopped" once when the 
     // The push is fired beside the turn, not awaited by it.
     for (let i = 0; i < 40 && pushed.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 200));
-    // Both pushes are fired beside the turn; give the second one its moment.
-    for (let i = 0; i < 40 && pushed.length < 2; i++) await new Promise((r) => setTimeout(r, 50));
-    const stuck = pushed.filter((p) => p.title === 'Senka session may be stuck');
-    assert.equal(stuck.length, 1, `pushed: ${JSON.stringify(pushed)}`);
-    assert.match(stuck[0]?.body ?? '', /^stuck one -- no durable progress for 40 steps/);
-    // The end is its own push: "may be stuck" alone cannot say it is over.
+    const stuck = pushed.filter((p) => /may be stuck/.test(`${p.title} ${p.body}`) || /no durable progress/.test(p.body));
+    assert.equal(stuck.length, 0, `pushed: ${JSON.stringify(pushed)}`);
     const stopped = pushed.filter((p) => p.title === 'Senka session was stopped');
     assert.equal(stopped.length, 1, `pushed: ${JSON.stringify(pushed)}`);
     assert.match(stopped[0]?.body ?? '', /x\.txt was read 12 times/);
     const recs = ((await (await fetch(`${base}/api/session/${id}`)).json()) as { records: { t: string; status?: string; report?: string }[] }).records;
     const outcome = recs.filter((r) => r.t === 'outcome').pop();
     assert.equal(outcome?.status, 'failed');
+    assert.match(JSON.stringify(recs), /no durable progress for 40 steps/, 'the quiet notice is still in the session');
     assert.match(outcome?.report ?? '', /x\.txt was read 12 times/, 'the run went on to its second stall event');
   } finally {
     await close();

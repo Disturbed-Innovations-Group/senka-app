@@ -73,7 +73,7 @@ Nema nikakve blokade za deep link: id sesije je poznat na svakom od tih mesta.
 | 1 | Potez se završio **pitanjem** (`outcome.asked`) | 4575 → `notifyOwner('question')` 5507-5531 | `Senka has a question` | samo naziv sesije | `/` | `s-<id8>` |
 | 2 | **Blokiran poziv** čeka odobrenje (`status === 'blocked'`) ili **diff zadržan** za pregled (`review` + `proposal`) | 4575 → `notifyOwner('approval')` | `Senka needs your approval` | samo naziv sesije | `/` | `s-<id8>` |
 | 3 | Supervizor **odbio** posle poslednje fix runde (`stage === 'escalated'`) | 5327 → `notifyOwner('rejected')` | `Senka needs your decision` | naziv | `/` | `s-<id8>` |
-| 4 | **Zaglavljeno** / stall-check zaustavio (`stall-guard.ts`) | 3004, 3007 → `notifyOwner('stalled' \| 'stall-stopped')` | `Senka session may be stuck` / `… was stopped` | naziv + merena linija (160) | `/` | `s-<id8>` |
+| 4 | **Zaustavljeno**: stall-check zaustavio (`stall-guard.ts`) | 3004, 3007 → `notifyOwner('stall-stopped')` | `Senka session was stopped` (tiha napomena o zastoju ostaje samo u sesiji, od 2026-12-19) | naziv + merena linija (160) | `/` | `s-<id8>` |
 | 5 | **Plan spreman** (plan mode) | 4582 → `notifyPlanReady` 5486-5500 | `Senka: the plan is ready` | `<naziv> — open the plan and accept it` | **`/?session=`** ✔ | `plan-<id8>` |
 | 6 | **Merge stao** (`needs-owner` / `failed`, svež < 120 s) | 1296-1306 → `notifyMergeStopped` 5549 → `sendMergePush` 5537 | `Merge is waiting for you` / `Merge failed` | `<grana> → <target> -- razlog` | `/` | `m-<job8>` |
 | 7 | Merge lock nije u redu | 8377 | `Merge lock is not right` | … | `/` | `m-lock-…` |

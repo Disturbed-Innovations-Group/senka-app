@@ -5270,12 +5270,7 @@ export class Daemon {
       prep.mark('load+user');
       onAccepted?.(userAt);
 
-      /**
-       * The stall pushes: at most one "may be stuck" and one "was stopped" per
-       * turn. Two, not one: a phone that only ever says "may be stuck" cannot
-       * tell a session still circling from one the check already ended.
-       */
-      let stallNoticePushed = false;
+      /** At most one "was stopped" push per turn. */
       let stallStopPushed = false;
       // A background process is not probed per call (agent-loop probeShell),
       // so it may write unseen: never "changed no files" (reviewPlan).
@@ -5327,19 +5322,15 @@ export class Daemon {
         if (e.type === 'usage' && e.model !== undefined) {
           this.broadcast(sessionId, { type: 'usage-model', provider: e.provider, model: e.model });
         }
-        // The stall check's notice or its verdict (agent-loop.ts): the owner
-        // keeps several unwatched sessions, and a stuck one otherwise sits
-        // until someone happens to look. Its nudges (`tool` events) are the
+        // The stall check's verdict (agent-loop.ts) reaches the phone. Its quiet
+        // notice stays in the session only: mostly long work that finished
+        // fine, so the push was a false alarm (owner, 2026-12-19). Its nudges (`tool` events) are the
         // model's business and push nothing.
         if (e.type === 'error' && e.toolName === 'stall-check') {
           // The verdict's wording is fixed by stall-guard.ts.
-          const ended = e.detail.startsWith('Ended by the stall check');
-          if (ended && !stallStopPushed) {
+          if (e.detail.startsWith('Ended by the stall check') && !stallStopPushed) {
             stallStopPushed = true;
             void this.track(() => this.notifyOwner(sessionId, 'stall-stopped', e.detail));
-          } else if (!ended && !stallNoticePushed) {
-            stallNoticePushed = true;
-            void this.track(() => this.notifyOwner(sessionId, 'stalled', e.detail));
           }
         }
         const { resultImages: _internalImages, resultApp: _internalApp, ...display } = e;
@@ -8254,8 +8245,8 @@ export class Daemon {
    */
   private async notifyOwner(
     sessionId: string,
-    why: 'approval' | 'question' | 'rejected' | 'stalled' | 'stall-stopped',
-    /** For the stall kinds: the stall check's measured line (counts, not the work), shortened. */
+    why: 'approval' | 'question' | 'rejected' | 'stall-stopped',
+    /** For 'stall-stopped': the stall check's measured line (counts, not the work), shortened. */
     line?: string,
   ): Promise<void> {
     try {

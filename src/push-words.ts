@@ -28,7 +28,6 @@ export type PushWord =
   | 'approval'
   | 'question'
   | 'rejected'
-  | 'stalled'
   | 'stall-stopped'
   | 'plan'
   | 'done'
@@ -45,7 +44,6 @@ export const PUSH_WORDS: Readonly<Record<PanelLang, Readonly<Record<PushWord, st
     approval: 'Senka traži tvoje odobrenje',
     question: 'Senka ima pitanje',
     rejected: 'Senka traži tvoju odluku',
-    stalled: 'Senka sesija možda stoji',
     'stall-stopped': 'Senka sesija je zaustavljena',
     plan: 'Senka: plan je spreman',
     done: 'Senka: posao je gotov',
@@ -61,7 +59,6 @@ export const PUSH_WORDS: Readonly<Record<PanelLang, Readonly<Record<PushWord, st
     approval: 'Senka needs your approval',
     question: 'Senka has a question',
     rejected: 'Senka needs your decision',
-    stalled: 'Senka session may be stuck',
     'stall-stopped': 'Senka session was stopped',
     plan: 'Senka: the plan is ready',
     done: 'Senka: the work is done',
