@@ -177,6 +177,8 @@ export interface Turn {
   readonly model?: string;
   /** The vendor's own blocks, when replaying them is required. See `NativeTurn`. */
   readonly native?: NativeTurn;
+  /** These calls belong to the model step before: a live CLI hands calls the model sent together over one by one (cli-live.ts). Not a new step of any budget. */
+  readonly sameStep?: boolean;
 }
 
 export type ProviderError =

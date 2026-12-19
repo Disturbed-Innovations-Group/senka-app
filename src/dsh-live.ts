@@ -272,6 +272,7 @@ export async function dshLiveStep(
     stop: p.toolCalls.length > 0 ? 'tools' : 'end',
     model,
     ...(p.usage !== undefined ? { usage: p.usage } : {}),
+    ...(p.sameStep === true ? { sameStep: true } : {}),
   });
   const drive = async (run: LiveRun, first: () => Promise<string | null>): Promise<Turn | null> => {
     try {

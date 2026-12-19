@@ -355,6 +355,8 @@ interface Parsed {
   /** Media files agy was given and never opened, and those it could not (agy.ts). */
   readonly unviewed?: readonly string[];
   readonly mediaErrors?: readonly string[];
+  /** Part of the model step before (cli-live.ts SAME_STEP_MS). */
+  readonly sameStep?: boolean;
 }
 
 /**
@@ -2494,6 +2496,7 @@ export function cliProvider(cfg: ProviderConfig, kind: CliKind, model: string, e
         stop: toolCalls.length > 0 ? 'tools' : 'end',
         model: r.model ?? model,
         ...(r.usage !== undefined ? { usage: r.usage } : {}),
+        ...(r.sameStep === true ? { sameStep: true } : {}),
       };
     },
   };

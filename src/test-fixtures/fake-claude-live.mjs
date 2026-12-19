@@ -7,6 +7,8 @@
 //   { "messages": [[{name, input}, ...], ...], "text": "final words", "dieAfter"?: n }
 //   Each inner list is ONE assistant message; its calls go out one at a time.
 //   `dieAfter`: exit right after the n-th tool result, without an answer.
+//   `thinkMs`: the model's time before each message after the first; without it they
+//   follow at once, as the calls of ONE model step do (the CLI streams each alone).
 //   `lingerMs`: stay alive this long after printing `result`, as the real CLI
 //   does (~2.2 s measured 2026-10-15) -- the answer must not wait for it.
 // FAKE_LIVE_LOG: one JSON line per process ({ start }), per prompt received
@@ -87,6 +89,7 @@ async function main() {
   let n = 0;
   let k = 0;
   for (const message of plan.messages) {
+    if (k > 0 && plan.thinkMs !== undefined) await new Promise((r) => setTimeout(r, plan.thinkMs));
     streamStart(k);
     out({ type: 'assistant', message: { content: [{ type: 'text', text: `step ${k}` }, ...message.map((c, i) => ({ type: 'tool_use', id: `toolu_${k}_${i}`, name: `mcp__senka__${c.name}`, input: c.input }))] } });
     streamEnd(k);

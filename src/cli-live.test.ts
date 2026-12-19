@@ -29,6 +29,7 @@ interface Plan {
   readonly text: string;
   readonly dieAfter?: number;
   readonly echo?: readonly { name: string; input: unknown }[];
+  readonly thinkMs?: number;
   readonly lingerMs?: number;
   readonly idleDieMs?: number;
   readonly hangAfterFeed?: boolean;
@@ -128,6 +129,38 @@ test('one CLI process runs every tool call of the turn, and each result reaches 
   assert.match(seen.results[2]!.result, /BETA/);
   assert.ok(seen.results.slice(0, 3).every((x) => !x.isError));
   assert.equal(parkedCount(), 0, 'nothing is left parked once the loop has ended');
+});
+
+/** Seven single-call messages and `done` under a budget of 5 model steps (below 5 the budget's own warnings would change the instructions, which starts a new process). */
+async function eightCallsOnFiveSteps(thinkMs?: number): Promise<Awaited<ReturnType<Router['run']>> | undefined> {
+  const w = await work();
+  let r: Awaited<ReturnType<Router['run']>> | undefined;
+  const calls = [
+    { name: 'read', input: { path: 'notes.txt' } },
+    { name: 'read', input: { path: 'a.txt' } },
+    { name: 'read', input: { path: 'b.txt' } },
+    { name: 'list', input: { path: '.' } },
+    { name: 'glob', input: { pattern: '*.txt' } },
+    { name: 'glob', input: { pattern: 'a*' } },
+    { name: 'grep', input: { pattern: 'ALPHA' } },
+    { name: 'done', input: { report: 'it says seven' } },
+  ];
+  await withLive([{ messages: calls.map((c) => [c]), text: 'finished', ...(thinkMs !== undefined ? { thinkMs } : {}) }], async () => {
+    r = await new Router([createProvider(claude)]).run({ task: 'what do the notes say?', ctx: { workDir: w, scope: [] } as never, system: 's', prefer: 'claude', maxSteps: 5 });
+  });
+  return r;
+}
+
+test('calls the model sent together cost ONE step of the budget, though the CLI hands them over one by one (session 0a72ef8a)', async () => {
+  // 2026-12-16: 13 model steps were charged as 20 (one step held 7 calls), so a light turn was ended "exhausted" with its report and page delivered.
+  const r = await eightCallsOnFiveSteps();
+  assert.equal(r?.kind, 'completed');
+  if (r?.kind === 'completed') assert.equal(r.outcome.status, 'done', r.outcome.report);
+});
+
+test('calls the model thought about one after another are still charged a step each', async () => {
+  const r = await eightCallsOnFiveSteps(1_500);
+  assert.ok(r !== undefined && 'outcome' in r && r.outcome?.status === 'exhausted', JSON.stringify(r).slice(0, 300));
 });
 
 test('a live turn that ends with done carries every message\'s tokens, not 0 (TODO -339)', async () => {

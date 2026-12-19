@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runAgentLoop, stepBudgetNote } from './agent-loop.ts';
+import { runAgentLoop, stepBudgetNote, type LoopOutcome } from './agent-loop.ts';
 import { ProviderFailure, type Provider, type Turn } from './providers.ts';
 import type { PolicyContext } from './policy.ts';
 import type { McpRegistry, McpTool } from './mcp.ts';
@@ -264,6 +264,25 @@ test('a maxSteps-only run (a delegate) is told its budget and warned before the 
   assert.equal(out.status, 'done');
   assert.match(systems[0] ?? '', /STEP BUDGET: .*5 model steps/);
   assert.match(systems[3] ?? '', /LAST STEPS: 2 step/);
+});
+
+test('a maxSteps-only run (a delegate, Research) is not charged for the further calls of one model step (session 0a72ef8a)', async () => {
+  const ctx = await workspace();
+  const run = (sameStep: boolean): Promise<LoopOutcome> => {
+    let n = 0;
+    const provider: Provider = {
+      id: 'live',
+      capabilities: ['shell', 'write'],
+      async send(): Promise<Turn> {
+        n++;
+        const t = n === 8 ? call('done', { report: 'answered' }) : call('list', { path: `.${'/.'.repeat(n)}` });
+        return n > 1 && sameStep ? { ...t, sameStep } : t;
+      },
+    };
+    return runAgentLoop({ ...base, ctx, provider, maxSteps: 3 });
+  };
+  assert.equal((await run(true)).status, 'done');
+  assert.equal((await run(false)).status, 'exhausted', 'separate model steps still run out');
 });
 
 test('a provider failure is rethrown so the router can switch, not swallowed', async () => {

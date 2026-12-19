@@ -2005,7 +2005,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     emit({ type: 'tool', provider: opts.provider.id, detail: `DeepSeek turn expanded to the standard ${limit}-step budget` });
   };
 
-  for (let step = 0; step < maxSteps && (opts.stepBudget === undefined || opts.stepBudget.used < opts.stepBudget.limit); step++) {
+  /** Loop rounds that were not a model step of their own (Turn.sameStep): charged to no budget. */
+  let sameStepRounds = 0;
+  for (let step = 0; step - sameStepRounds < maxSteps && (opts.stepBudget === undefined || opts.stepBudget.used < opts.stepBudget.limit); step++) {
     if (opts.shouldStop?.() === true) {
       return {
         status: 'stopped',
@@ -2123,9 +2125,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     ) + (opts.stepBudget !== undefined
       ? stepBudgetNote(opts.stepBudget.limit, opts.stepBudget.used, wroteFiles, approvedExecution, unshown())
       : Number.isFinite(maxSteps)
-        ? stepBudgetNote(maxSteps, step, wroteFiles, approvedExecution, unshown()) // delegates and other maxSteps-only runs
+        ? stepBudgetNote(maxSteps, step - sameStepRounds, wroteFiles, approvedExecution, unshown()) // delegates and other maxSteps-only runs
         : '');
-    onLastSteps = (opts.stepBudget !== undefined ? opts.stepBudget.limit - opts.stepBudget.used : maxSteps - step) <= 2;
+    onLastSteps = (opts.stepBudget !== undefined ? opts.stepBudget.limit - opts.stepBudget.used : maxSteps - (step - sameStepRounds)) <= 2;
     stoppedForBudget = false;
     if (opts.contextSink !== undefined) {
       const text = (m: Message): string => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''));
@@ -2140,6 +2142,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       });
     }
     let turn;
+    let charged = false;
     try {
       const asked = await untilStopped(
         (signal) => {
@@ -2148,7 +2151,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           // its proof waited for a test slot). Bounded, so endless waiting still ends.
           const sentAt = Date.now();
           if (opts.stepBudget !== undefined) {
-            if (!(freeWaitMs < FREE_WAIT_MS && waitedOnLiveProcess(messages))) opts.stepBudget.used++;
+            charged = !(freeWaitMs < FREE_WAIT_MS && waitedOnLiveProcess(messages));
+            if (charged) opts.stepBudget.used++;
             else freeWaitMs += sentAt - lastSendAt;
           }
           lastSendAt = sentAt;
@@ -2171,6 +2175,11 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       // the one place every vendor's answer passes, so no worker is exempt.
       // Not for an English reader (reply-lang.ts): there is nothing to convert.
       turn = latinTurn(withObjectInputs(asked.value), process.env, opts.replyLang);
+      // Known only now: the model sent these calls with the previous ones, so the charge above is given back.
+      if (turn.sameStep === true) {
+        sameStepRounds++;
+        if (charged && opts.stepBudget !== undefined) opts.stepBudget.used--;
+      }
     } catch (e) {
       if (e instanceof ProviderFailure) {
         // Rethrown so the ROUTER decides. The loop must not silently pick another

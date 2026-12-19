@@ -53,6 +53,8 @@ export interface LiveParsed {
    * docs/PLAN-effort.md Faza 0.
    */
   readonly usage?: LiveUsage;
+  /** The call came too soon after the last answer for the model to have seen it (SAME_STEP_MS). */
+  readonly sameStep?: boolean;
 }
 
 const ZERO: Required<LiveUsage> = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0 };
@@ -296,6 +298,16 @@ export interface LiveDeps {
  * only bounds a loop that is waiting -- on an approval, a long tool.
  */
 export const PARK_MS = 10 * 60_000;
+/**
+ * A call arriving this soon after the last answer was sent WITH the one before
+ * it: no model reads a result and asks again that fast. Codex runs the calls of
+ * one step one after another and its stream does not say they belong together,
+ * so time is the only sign. Measured 2026-12-19 over the sessions active since
+ * 2026-12-10: 9 000 Codex gaps under 0.7 s, 142 from 0.7 to 1.5 s, 8 800 above
+ * 1.5 s. Until then each such call was charged as a step: session
+ * 0a72ef8a paid 20 for 13 and was ended with its work delivered.
+ */
+const SAME_STEP_MS = 1_000;
 /** How long the stream may lag behind a call that already arrived. */
 const ANNOUNCE_WAIT_MS = 1_000;
 /** How long the init event may lag behind the first call. */
@@ -397,6 +409,8 @@ export class LiveRun {
   private callsFile = '';
   private cleanup: (() => Promise<void>) | undefined;
   private parkTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the last batch was answered in full; undefined before the first. */
+  private answeredAt: number | undefined;
   /** The batch handed to the loop and not yet answered. */
   private batch: RequestedTool[] = [];
   private checked = false;
@@ -673,6 +687,7 @@ export class LiveRun {
       const { usage: _whole, ...answer } = parsed;
       return { kind: 'end', parsed: { ...answer, ...(rest !== undefined ? { usage: rest } : {}) } };
     }
+    const sameStep = this.answeredAt !== undefined && Date.now() - this.answeredAt < SAME_STEP_MS;
     // The first tool call is the first moment a tool would run: the session
     // must be proven subscription-billed and toolless before it does.
     if (!this.checked) {
@@ -710,7 +725,7 @@ export class LiveRun {
     }
     const usage = this.handOver();
     this.park();
-    return { kind: 'calls', parsed: { text, toolCalls: this.batch, ...(usage !== undefined ? { usage } : {}) } };
+    return { kind: 'calls', parsed: { text, toolCalls: this.batch, ...(usage !== undefined ? { usage } : {}), ...(sameStep ? { sameStep } : {}) } };
   }
 
   private park(): void {
@@ -753,6 +768,7 @@ export class LiveRun {
       this.answered.push(call);
     }
     this.batch = [];
+    this.answeredAt = Date.now();
     return null;
   }
 
