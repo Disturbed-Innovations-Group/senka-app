@@ -35,7 +35,7 @@ test('only a dispatch with a confirmed price marks its app turn, and the mark en
     const direct = daemon as unknown as {
       dispatchToCopilot(sessionId: string, title: string, input: Record<string, unknown>, attachments?: unknown[], confirmed?: boolean): Promise<unknown>;
     };
-    await direct.dispatchToCopilot('s1', 'S', { request: 'render 2', generator: 'image' }, [], true);
+    await direct.dispatchToCopilot('s1', 'S', { request: 'render 2', generator: 'image', renders: true, targets: ['slika'], must: ['isti kadar'], change: 'prvi put' }, [], true);
     await direct.dispatchToCopilot('s1', 'S', { request: 'list the canvas', generator: 'image' });
     assert.deepEqual(seen, [{ turn: 'turn-1', marked: true }, { turn: 'turn-2', marked: false }]);
     assert.equal(marks().size, 0, 'no mark outlives its dispatch');

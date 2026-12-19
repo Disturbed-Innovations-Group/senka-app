@@ -10,9 +10,10 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expected, frames, type BlockingFilm } from './blocking-film.ts';
 import { renderFilm, SEAM_PSNR_MIN } from './blocking-render.ts';
 import { findBrowser } from './browser.ts';
@@ -140,7 +141,24 @@ test('a player that counts other frames than the description is refused before a
   assert.equal(existsSync(join(dir, 'film.mp4')), false);
 });
 
-test('a description that is not a film is refused without a browser', async () => {
+test('a description that is not a film is refused without a browser, and an earlier render does not stay as its result', async () => {
+  const dir = await outDir();
+  const stale = async (): Promise<void> => {
+    for (const name of ['film.mp4', 'render.json', 'part-01.mp4', 'timeline.json']) await writeFile(join(dir, name), 'earlier render');
+  };
+  const onlyTimelineLeft = async (): Promise<void> => assert.deepEqual((await readdir(dir)).filter((n) => n !== 'film.json'), ['timeline.json']);
+
+  await stale();
   const bad = { ...FILM, shots: [] } as BlockingFilm;
-  await assert.rejects(renderFilm(bad, { playerUrl: 'http://127.0.0.1:9/', outDir: join(tmpdir(), 'senka-blocking-never') }), /cannot be drawn:\nshots: the film needs at least one shot/);
+  await assert.rejects(renderFilm(bad, { playerUrl: 'http://127.0.0.1:9/', outDir: dir }), /cannot be drawn:\nshots: the film needs at least one shot/);
+  await onlyTimelineLeft();
+
+  // From the command line, a film.json that is not even JSON.
+  await stale();
+  await writeFile(join(dir, 'film.json'), '{ cut off');
+  const r = await run(process.execPath, ['--experimental-strip-types', fileURLToPath(new URL('./blocking-render.ts', import.meta.url)), join(dir, 'film.json'), dir, 'http://127.0.0.1:9/']);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(r.stderr, /BLOCKING RENDER FAILED/);
+  await onlyTimelineLeft();
+  assert.equal(existsSync(join(dir, 'film.json')), true, 'the description itself is not the render\'s to remove');
 });

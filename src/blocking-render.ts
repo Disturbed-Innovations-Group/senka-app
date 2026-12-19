@@ -121,8 +121,9 @@ async function timing(video: string, fps: number, scratch: string, signal?: Abor
   return { frames: n, offBeat };
 }
 
-/** Removes what a render writes in its folder (the film, the parts, the seam pictures, render.json) and nothing else. */
+/** Makes the folder and removes what a render writes in it (the film, the parts, the seam pictures, render.json) and nothing else. */
 async function clearRender(outDir: string): Promise<void> {
+  await mkdir(outDir, { recursive: true });
   for (const name of await readdir(outDir)) {
     if (name === 'film.mp4' || name === 'render.json' || /^part-\d+(\.mp4|-first\.png|-last\.png)$/.test(name)) await rm(join(outDir, name), { force: true });
   }
@@ -145,6 +146,8 @@ function within(p: Promise<unknown>, ms: number): Promise<boolean> {
 
 export async function renderFilm(film: BlockingFilm, o: RenderOptions): Promise<RenderResult> {
   const t0 = Date.now();
+  // First of all, before anything can refuse: a stale film, part or render.json would read as this render's result.
+  await clearRender(o.outDir);
   const bad = filmProblems(film);
   if (bad.length > 0) throw new Error(`the film description cannot be drawn:\n${bad.join('\n')}`);
   const found = findBrowser();
@@ -154,9 +157,6 @@ export async function renderFilm(film: BlockingFilm, o: RenderOptions): Promise<
   const parts = splitParts(film, o.partSeconds ?? PART_SECONDS);
   const total = parts.reduce((a, p) => a + p.frames, 0);
   const filmFile = join(o.outDir, 'film.mp4');
-  await mkdir(o.outDir, { recursive: true });
-  // Nothing of an earlier render may stand beside this one: a stale part or render.json would read as this render's result.
-  await clearRender(o.outDir);
   const scratch = await mkdtemp(join(tmpdir(), 'senka-blocking-'));
   const rendered: RenderedPart[] = [];
   let worst = 0;
@@ -287,6 +287,7 @@ async function main(argv: readonly string[]): Promise<number> {
     return 2;
   }
   try {
+    await clearRender(outDir); // a film.json that cannot be read is a failed render too
     const film = JSON.parse(await readFile(filmPath, 'utf8')) as BlockingFilm; // renderFilm refuses what is not a film
     let said = 0;
     const r = await renderFilm(film, {

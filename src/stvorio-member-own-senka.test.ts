@@ -63,7 +63,7 @@ test("a team member in their own Senka works on the owner's shared Stvorio throu
 
   const member = daemon.mcpFor(reg, 'owner', [], 'Member session', { sessionId: 'member-own-senka', copilot: false });
   const names = member.tools.map((t) => t.name);
-  assert.deepEqual(names.filter((n) => n.startsWith('mcp__app__')), ['mcp__app__list_canvas', 'mcp__app__run_in_copilot'], 'looks directly, spends through the room door: no budget tool, no price step');
+  assert.deepEqual(names.filter((n) => n.startsWith('mcp__app__')), ['mcp__app__list_canvas', 'mcp__app__run_in_copilot', 'mcp__app__judge_result', 'mcp__app__keep_original'], 'looks directly, spends through the room door: no budget tool, no price step');
   assert.ok(names.includes('mcp__notes__write'), 'their own servers stay');
   assert.equal((await member.call('mcp__app__list_canvas', {})).text, 'team:app/list_canvas', "runs on the team owner's computer");
   await assert.rejects(member.call('mcp__app__generate_video', {}), /use mcp__app__run_in_copilot/);

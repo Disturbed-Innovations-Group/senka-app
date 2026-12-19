@@ -98,7 +98,7 @@ function resultUrl(detail: string): string | undefined {
 }
 
 /** resultUrl, with what the answer says about the file: video or picture, and a poster when it gave one. */
-function resultFile(detail: string): { url: string; kind?: 'image' | 'video'; poster?: string } | undefined {
+export function resultFile(detail: string): { url: string; kind?: 'image' | 'video'; poster?: string } | undefined {
   const line = /^URL: (https:\/\/\S+)$/m.exec(detail)?.[1];
   if (line !== undefined) return { url: line };
   const j = jsonOf(detail);
@@ -115,7 +115,7 @@ function resultFile(detail: string): { url: string; kind?: 'image' | 'video'; po
 }
 
 /** The job id a generate answer hands back: `job_id: x` line or a JSON `job_id` / `jobId`. */
-function jobIdOf(detail: string): string | undefined {
+export function jobIdOf(detail: string): string | undefined {
   const line = /^job_id: (\S+)$/m.exec(detail)?.[1];
   if (line !== undefined) return line;
   const j = jsonOf(detail);

@@ -31,11 +31,39 @@ export function copilotDispatchTool(server: string, product: string): McpTool {
         generator: { type: 'string', enum: ['image', 'video', 'audio', 'model', 'storyboard'], description: 'Which generator conversation owns this work.' },
         project_id: { type: 'string', description: 'Optional folder id. Omit for the existing default MCP folder.' },
         renders: { type: 'boolean', description: 'true when the request generates, upscales or otherwise spends credits: the room renders it without asking anyone.' },
+        targets: { type: 'array', items: { type: 'string' }, description: 'With renders: true for image or video: one short name per result the person asked for (e.g. "pogled prema stepenicama"). Keep the SAME name on every attempt: a picture has 3 attempts and 50 credits, a video 2 attempts, and Senka counts them.' },
+        must: { type: 'array', items: { type: 'string' }, description: 'The list each result is compared with, from the person\'s own words (e.g. "nema nameštaja", "isti kadar"). Needed the first time a target is named.' },
+        change: { type: 'string', description: 'How this attempt is made, and after the first one what is done differently. The same method twice is refused.' },
+        removes: { type: 'boolean', description: 'true when things are taken out of the person\'s own picture: the result is then carried into a copy of the original with keep_original, only where things stood.' },
+        source: { type: 'string', description: 'The person\'s original picture, when there is one: an absolute path in your downloads folder or its https address. Shown beside every attempt.' },
         local_files: { type: 'array', items: { type: 'string' }, description: 'Optional absolute paths of PNG, JPEG, WebP, GIF, MP4, WebM or MOV files belonging to this session or explicitly named by the owner.' },
       },
       required: ['request', 'generator'],
     },
   };
+}
+
+/** The two tools that close an attempt (render-attempts.ts): Senka's own, free, beside the app's. */
+export function attemptTools(server: string): McpTool[] {
+  const tool = (bareName: string, description: string, properties: Record<string, unknown>, required: string[]): McpTool =>
+    ({ name: `mcp__${server}__${bareName}`, server, bareName, description, parameters: { type: 'object', properties, required } });
+  const target = { type: 'string', description: 'The target name given to run_in_copilot.' };
+  const attempt = { type: 'number', description: 'Which attempt; absent = the last one.' };
+  return [
+    tool('judge_result',
+      'Write down how one attempt compares with its `must` list, after you LOOKED at it beside the original (view_media on both). Needed after every render: the next attempt does not start without it, and Senka picks the best attempt and writes the final report from it. Be strict and concrete. Free.',
+      { target, attempt, wrong: { type: 'array', items: { type: 'string' }, description: 'What does not meet the list, one short plain sentence each, in the person\'s language; [] only when everything does.' } },
+      ['target', 'wrong']),
+    tool('keep_original',
+      'Carry only the marked places of an attempt into a NEW copy of the person\'s original picture; every other pixel stays the original\'s, and that is measured. The original file is never changed. Use it whenever things are taken out of a photograph, then look at the copy and judge it. May be repeated with better regions without a new render. Free.',
+      {
+        target, attempt,
+        path: { type: 'string', description: 'Absolute path of the original picture.' },
+        regions: { type: 'array', items: { type: 'array', items: { type: 'array', items: { type: 'number' } } }, description: 'Polygons around what was removed, with its shadow: [[[x,y],[x,y],[x,y]], ...] in the ORIGINAL picture\'s pixels.' },
+        feather: { type: 'number', description: 'Soft edge in pixels, inside the polygon (default 6, at most 60).' },
+      },
+      ['target', 'path', 'regions']),
+  ];
 }
 
 /**
@@ -63,6 +91,10 @@ export function appMap(server: string, product: string, bare: readonly string[])
     ...line('what it can do and what it costs', ['list_capabilities', 'list_models', 'list_styles', 'get_balance', 'get_profile']),
     ...line('a render\'s status and client review', ['check_job', 'list_review_projects', 'get_review_comments', 'get_review_status']),
     `Everything that renders, edits, upscales or otherwise spends credits goes through mcp__${server}__run_in_copilot: never ask and price nothing first; only a render over the account's daily limit comes back to the owner; report what was spent. So do saving to the Library and sending to client review -- and those two only when the owner asked for exactly that.`,
+    ...(has('judge_result') ? [
+      'A picture or video is worked on until it is right or its attempts are spent (the owner, 2026-12-18): name it in `targets`, render, open the result beside the original, write what is wrong with judge_result, change the METHOD and go on by yourself -- a picture has 3 attempts and 50 credits, a video 2 attempts and then the person decides. Never stop after one attempt with something still wrong, and never end with "I looked at it and made nothing". When things are taken out of a photograph (removes: true), carry only those places into a copy of the original with keep_original. Senka adds the attempts, the credits and the best result to your report herself: do not repeat them.',
+      'A refusal that names a wrong folder id or a missing field is yours to fix: leave project_id out (this session\'s folder is used) and send it again. Never ask the person for permission over it.',
+    ] : []),
     `Moving work between generators is yours to do: take the result's url from the canvas and name it in the next run_in_copilot request as the start frame, end frame or reference of the other generator; a file on this computer goes in local_files. Never ask the owner to carry a picture from one generator to another.`,
     `Deleting does not exist: no tool removes an asset, a folder, an element or an event. Asked to delete, say so in one sentence and stop -- no follow-up question, no other way around.${missing.length > 0 ? ` Not built yet either: ${missing.join('; ')}. Say "that is not built in ${product}", never "I cannot do that from here".` : ''}`,
     `After a result, name one or two concrete things ${product} can do with it as the next step (animate the still, upscale it, a reference sheet or an Element from it, sound for the video, a 3D model, send it to review).`,
@@ -86,14 +118,17 @@ export function throughCopilot(
   // `renders`: the room renders it itself (daemon.ts spendConfirmedTurns). Nothing is priced or opened first:
   // the app counts the account's daily total on its server and refuses only past the limit.
   dispatch: (args: Record<string, unknown>, renders: boolean) => Promise<McpResult>,
+  // judge_result and keep_original, and what a free look told about a render still being made.
+  attempts?: { readonly run: (bare: string, args: Record<string, unknown>) => Promise<McpResult>; readonly saw: (bare: string, args: Record<string, unknown>, answer: string) => Promise<void> },
 ): McpRegistry {
   const synthetic = copilotDispatchTool(server, product);
+  const own = attempts === undefined ? [] : attemptTools(server);
   const hasServer = (): boolean => view.tools.some((t) => t.server === server);
   // The free tools that look and organise pass; everything that spends goes through the room.
   const passes = (t: McpTool): boolean => t.server !== server || DIRECT_APP_TOOLS.has(t.bareName);
   const tools = (): readonly McpTool[] => [
     ...view.tools.filter(passes),
-    ...(hasServer() ? [synthetic] : []),
+    ...(hasServer() ? [synthetic, ...own] : []),
   ];
   const send = async (args: Record<string, unknown>): Promise<McpResult> => answered(await dispatch(args, args['renders'] === true));
   return {
@@ -104,12 +139,19 @@ export function throughCopilot(
       if (toolName === synthetic.name) {
         return hasServer() ? send(args) : Promise.reject(new Error(`unknown MCP tool: ${toolName}`));
       }
+      const mine = own.find((t) => t.name === toolName);
+      if (mine !== undefined && attempts !== undefined && hasServer()) return attempts.run(mine.bareName, args);
       const hidden = view.tools.find((t) => t.name === toolName && !passes(t));
       if (hidden !== undefined) return Promise.reject(new Error(`unknown MCP tool: ${toolName}; use ${synthetic.name}`));
-      return view.call(toolName, args);
+      const looked = attempts === undefined ? undefined : view.tools.find((t) => t.name === toolName && t.server === server);
+      if (looked === undefined) return view.call(toolName, args);
+      return view.call(toolName, args).then(async (r) => {
+        await attempts?.saw(looked.bareName, args, r.text);
+        return r;
+      });
     },
     retryFailed: (opts) => view.retryFailed(opts),
-    visibleTo: (owner) => throughCopilot(view.visibleTo(owner), server, product, dispatch),
+    visibleTo: (owner) => throughCopilot(view.visibleTo(owner), server, product, dispatch, attempts),
     close: () => view.close(),
   };
 }

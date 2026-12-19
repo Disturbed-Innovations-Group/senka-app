@@ -103,3 +103,21 @@ export const COPILOT_LOG_TOOL: ToolDefinition = {
     },
   },
 };
+
+/**
+ * A folder id copied with a slip -- a block left out, a few characters wrong -- of the folder this
+ * session already works in. Measured 2026-12-18 (e151bb41 #619): one dropped block was refused as
+ * somebody else's folder and stopped the work. Two real ids differ in far more places.
+ */
+export function slipOf(given: string, bound: string): boolean {
+  const a = given.toLowerCase().replace(/[^0-9a-z]/g, '');
+  const b = bound.toLowerCase().replace(/[^0-9a-z]/g, '');
+  if (a === b || b.length !== 32 || Math.abs(a.length - b.length) > 4) return false;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next.push(Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    row = next;
+  }
+  return row[b.length]! <= 4;
+}

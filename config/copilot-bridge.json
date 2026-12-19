@@ -2,6 +2,7 @@
   "enabled": true,
   "product": "Stvorio",
   "mcpServer": "stvorio",
+  "imageModel": "google/gemini-nano-banana-3",
   "url": "https://gkaphrfttecamzkjcxjy.supabase.co/functions/v1/copilot-agent-bridge",
   "key": "${STVORIO_MCP_KEY_PROD}",
   "label": "Senka (desktop)",

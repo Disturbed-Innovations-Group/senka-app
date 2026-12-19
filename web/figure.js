@@ -1,6 +1,7 @@
 /**
  * Senka's figure (figure.html): asleep with its eyes shut while idle, awake and
- * blinking in every other state, and moving its mouth while Senka speaks.
+ * blinking with a green light under it in every other state, and moving its
+ * mouth while Senka speaks.
  *
  * The main page (voice.js) plays the speech and measures it; it posts here on
  * the 'senka-figure' BroadcastChannel -- same origin, same Electron session,
@@ -76,8 +77,13 @@ window.senkaNote = (text, tone = '') => {
 const asked = new URLSearchParams(location.search);
 window.senkaLook(asked.get('look'));
 
+/** The word under her, beside the light. */
+const DOING = { idle: 'spava', listening: 'sluša', thinking: 'razmišlja', speaking: 'govori', working: 'radi', waiting: 'čeka te', error: 'ne radi' };
+const nap = document.getElementById('nap');
+
 function show(state, text, who = '') {
   corner.dataset.state = state;
+  nap.textContent = DOING[state] ?? state;
   last = { text, who };
   if (noteTimer === null) line(text, who);
   // Asleep keeps its eyes shut; waking opens them at once, not at the next blink.

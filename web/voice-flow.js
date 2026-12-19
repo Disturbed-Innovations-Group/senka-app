@@ -104,6 +104,21 @@ export function gateSend({ pending, approved }) {
 }
 
 /**
+ * Whether a task the voice calls the owner's plain order (propose_task with
+ * `direct`) is made of the owner's own words: at least half of its longer words
+ * were said in `said`, the owner's last utterances as the panel heard them.
+ * A task that came from somewhere else -- a page, a note, a report the voice
+ * read -- does not pass, and waits for the owner's word like any proposal.
+ */
+export function isOwnersOrder(task, said) {
+  const fold = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const heard = fold(said);
+  // shortcut: a word counts by its first five letters ("istrazi" / "istrazivanje"); upgrade if real orders are refused.
+  const words = fold(task).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3);
+  return words.length > 0 && words.filter((w) => heard.includes(w.slice(0, 5))).length * 2 >= words.length;
+}
+
+/**
  * Where an approved proposal goes. The open conversation is driven through
  * the composer, so the panel shows the message as if typed; every other
  * target is ONE call to Senka's own MCP server (src/mcp-server.ts) -- the

@@ -17,6 +17,7 @@ import { BudgetError, googleBudget, spentMessage } from './google-budget.ts';
 import { issueTicket, LIVE_SOCKET_PATH, liveHandsOpen } from './live-relay.ts';
 import { randomBytes } from 'node:crypto';
 import { voiceScreen } from './voice-screen.ts';
+import { vaultRead, vaultSearch } from './voice-vault.ts';
 import type { CurrentSession } from './live-voice.ts';
 import { MeetingError, type Meetings } from './meeting.ts';
 import type { RateLimiter } from './rate-limit.ts';
@@ -31,6 +32,10 @@ export interface MediaRouteDeps {
   readonly liveLimiter: RateLimiter;
   /** Whether the caller is the owner. Live voice is the owner's, like the key it spends. */
   readonly isOwner: boolean;
+  /** The owner's Obsidian vault, which the live voice reads (voice-vault.ts); null when there is none. */
+  readonly vaultDir: string | null;
+  /** The name of the language the caller chose in Settings, which the live voice speaks. */
+  readonly replyLanguage: () => Promise<string>;
   /** Open meeting recordings (meeting.ts), and the session's downloads folder they are written to. */
   readonly meetings: Meetings;
   readonly downloadsFor: (sessionId: string, title: string) => Promise<string>;
@@ -249,6 +254,33 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
     return true;
   }
 
+  /** The live voice reading the owner's Obsidian vault (voice-vault.ts): read-only, and only the owner's. */
+  if (path === '/api/voice/vault' && req.method === 'POST') {
+    if (!d.isOwner) {
+      d.json(res, 403, { error: "the vault is the owner's" });
+      return true;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await d.body(req);
+    } catch (e) {
+      if (!d.isBadBody(e)) throw e;
+      d.json(res, 400, { error: (e as Error).message });
+      return true;
+    }
+    const input = (body['input'] ?? {}) as Record<string, unknown>;
+    const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+    try {
+      if (d.vaultDir === null) throw new Error('no Obsidian vault is set up on this computer');
+      const content = body['tool'] === 'vault_read' ? await vaultRead(d.vaultDir, text(input['note']), text(input['about'])) : await vaultSearch(d.vaultDir, text(input['query']));
+      d.json(res, 200, { ok: true, content });
+    } catch (e) {
+      // Said to the voice as a failure: an unreadable vault must never sound like "nothing was written about it".
+      d.json(res, 200, { ok: false, error: `the vault could not be read: ${redact((e as Error).message)}` });
+    }
+    return true;
+  }
+
   /** Today's Google spend; only the owner changes the limit, and only from here. */
   if (path === '/api/voice/budget') {
     if (!d.isOwner) {
@@ -337,7 +369,7 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
         return true;
       }
       const { token, expiresAt } = await mintLiveToken(key);
-      const setup = buildLiveSetup(history, current);
+      const setup = buildLiveSetup(history, current, await d.replyLanguage());
       // The browser talks to the daemon, the daemon to Google (live-relay.ts).
       const hands = randomBytes(24).toString('hex');
       const ticket = issueTicket({ upstreamUrl: `${LIVE_WS_URL}?access_token=${encodeURIComponent(token)}`, setup, model: LIVE_MODEL, hands });

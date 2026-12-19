@@ -24,6 +24,7 @@ import { releaseParked } from './cli-live.ts';
 import { FAST_PROOF_ENV, failedStep, findProof, gateVerdict, runProof, proofMessage, type GateVerdict } from './proof.ts';
 import { creativeProof } from './creative.ts';
 import { filesSince, strayPath } from './downloads.ts';
+import { SAME_ANSWER, sameAnswer } from './repeat-answer.ts';
 import { VisualWork, visualMessage, visualOpenLine, visualVerdict, type VisualVerdict } from './visual-proof.ts';
 import { gateRun, isNearMissProof, mayReuseProof, recordRun, type ReuseVerdict, type SeenRun } from './proof-reuse.ts';
 import { unkeptPromise, promiseRefusal } from './stop-promise.ts';
@@ -583,6 +584,9 @@ export interface LoopOptions {
    * transliteration. Absent: no language line, and Latin conversion as before.
    */
   readonly replyLang?: ReplyLang;
+  /** The last answer the person got before this message: the same one again is sent back (repeat-answer.ts). */
+  readonly previousAnswer?: string;
+  readonly renderNext?: () => Promise<string | undefined>;
   /**
    * The OWNER's reply language, for the tools that write the owner's own files
    * (journal, todo): those are read by the owner whoever's turn it is.
@@ -1763,6 +1767,17 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   let sentBackReadOnly = false;
   /** An answer that does not say where the problems it met went is sent back once per run. */
   let sentBackTodo = false;
+  /** The answer the person already got, given again: sent back at most twice per run. */
+  let sameAnswers = 0;
+  const renderNudges = new Map<string, number>();
+  const unfinishedRender = async (): Promise<string | undefined> => {
+    if (onLastSteps || opts.ctx.planOnly === true) return undefined;
+    const next = await opts.renderNext?.();
+    if (next === undefined || (renderNudges.get(next) ?? 0) >= 2) return undefined;
+    renderNudges.set(next, (renderNudges.get(next) ?? 0) + 1);
+    return next;
+  };
+  const repeats = (said: string): boolean => opts.previousAnswer !== undefined && sameAnswers < 2 && !onLastSteps && sameAnswer(said, opts.previousAnswer) && ++sameAnswers > 0;
   const lacksTodoPoint = (said: string): boolean => !sentBackTodo && opts.todo !== undefined && missesTodoPoint(said);
   const todoPointBack = (): string => {
     sentBackTodo = true;
@@ -1976,7 +1991,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   // word filter left generate_image out and the room answered "I have no tool that renders images".
   // Spending is limited by the app's daily total on its server, never by what is offered here.
   const roomRender = new Set(roomRenderTools(opts.ctx));
-  const namedMcp = mcpTools.filter((t) => t.name.startsWith('mcp__') && (opts.system.includes(t.name) || opts.task.includes(t.name) || roomRender.has(t.name) || /__run_in_copilot$/.test(t.name))).map((t) => t.name);
+  const namedMcp = mcpTools.filter((t) => t.name.startsWith('mcp__') && (opts.system.includes(t.name) || opts.task.includes(t.name) || roomRender.has(t.name) || /__(?:run_in_copilot|judge_result|keep_original)$/.test(t.name))).map((t) => t.name);
   // A Copilot room gets EVERY tool of the app it answers for, unfiltered (owner, 2026-11-22): the word
   // filter dropped edit_image from one turn and the room said it had no edit tool. The other servers are still filtered.
   // Named by the daemon, not read off the spend gate: a message typed into a Copilot session in Senka's
@@ -2293,6 +2308,17 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         continue;
       }
 
+      const renderWork = await unfinishedRender();
+      if (renderWork !== undefined) {
+        emit({ type: 'tool', provider: opts.provider.id, detail: renderWork, toolName: 'stop-check' });
+        messages.push({ role: 'user', content: renderWork });
+        continue;
+      }
+      if (repeats(turn.text)) {
+        emit({ type: 'tool', provider: opts.provider.id, detail: 'prose ending refused: the same answer the person already got', toolName: 'stop-check' });
+        messages.push({ role: 'user', content: SAME_ANSWER });
+        continue;
+      }
       if (!onLastSteps && lacksTodoPoint(turn.text)) {
         emit({ type: 'tool', provider: opts.provider.id, detail: 'prose ending refused: no word on where the problems it met went', toolName: 'stop-check' });
         messages.push({ role: 'user', content: todoPointBack() });
@@ -3662,6 +3688,19 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           messages.push({ role: 'tool', content: back, toolCallId: call.id });
           continue;
         }
+      }
+      if (call.name === 'done' && r.ok) {
+        const renderWork = await unfinishedRender();
+        if (renderWork !== undefined) {
+          emit({ type: 'result', provider: opts.provider.id, detail: renderWork, callId: call.id, ok: false, full: renderWork });
+          messages.push({ role: 'tool', content: renderWork, toolCallId: call.id });
+          continue;
+        }
+      }
+      if (call.name === 'done' && r.ok && repeats(String((call.input as { report?: unknown } | null)?.report ?? ''))) {
+        emit({ type: 'result', provider: opts.provider.id, detail: SAME_ANSWER.slice(0, 300), callId: call.id, ok: false, full: SAME_ANSWER });
+        messages.push({ role: 'tool', content: SAME_ANSWER, toolCallId: call.id });
+        continue;
       }
       if (call.name === 'done' && r.ok && !onLastSteps && lacksTodoPoint(String((call.input as { report?: unknown } | null)?.report ?? ''))) {
         const back = todoPointBack();

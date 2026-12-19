@@ -80,5 +80,6 @@ src/connector-vault.test.ts
 # Real ffmpeg, which the Linux worker lacks: they skip themselves there.
 src/copilot-tools.test.ts
 src/frame-compose.test.ts
+src/keep-original.test.ts
 # Real ffmpeg and a real browser together.
 src/blocking-render.test.ts

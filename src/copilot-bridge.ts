@@ -43,6 +43,8 @@ export interface CopilotNames {
   readonly product: string;
   /** The MCP server name as Senka sees it (tools arrive as mcp__<name>__*). Empty: none. */
   readonly mcpServer: string;
+  /** The model the person's pictures are made with unless he names another (render-attempts.ts). Absent: the app's own choice. */
+  readonly imageModel?: string;
 }
 
 const DEFAULT_NAMES: CopilotNames = { product: 'the app', mcpServer: '' };
@@ -85,7 +87,7 @@ export async function readBridgeConfig(
   } catch (e) {
     return { problem: `${path} is not valid JSON (${e instanceof Error ? e.message : String(e)})` };
   }
-  const o = parsed as { enabled?: unknown; url?: unknown; key?: unknown; label?: unknown; product?: unknown; mcpServer?: unknown; pages?: unknown; keyPage?: unknown };
+  const o = parsed as { enabled?: unknown; url?: unknown; key?: unknown; label?: unknown; product?: unknown; mcpServer?: unknown; pages?: unknown; keyPage?: unknown; imageModel?: unknown };
   if (o.enabled === false) return { off: true };
   const product = typeof o.product === 'string' && o.product.trim() !== '' ? o.product.trim().slice(0, 60) : DEFAULT_NAMES.product;
   const mcpServer = typeof o.mcpServer === 'string' && /^[\w-]{1,60}$/.test(o.mcpServer) ? o.mcpServer : '';
@@ -117,6 +119,7 @@ export async function readBridgeConfig(
       names: {
         product,
         mcpServer,
+        ...(typeof o.imageModel === 'string' && o.imageModel !== '' ? { imageModel: o.imageModel } : {}),
       },
     },
   };

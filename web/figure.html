@@ -9,9 +9,10 @@
   full-frame mouth and blink layers of the SAME size so a layer can never sit a
   pixel off the face beneath it. What it shows comes from the main page
   (figure.js), and the two looks follow that state and nothing else:
-    asleep  (data-state="idle": nobody listens, nothing runs) eyes shut, dimmed, "z z z" and the word;
+    asleep  (data-state="idle": the voice is off) eyes shut, dimmed, "z z z" and the word "spava";
     awake   (every other state) eyes open and blinking, the outline glowing and
-            pulsing in the state's colour.
+            pulsing in the state's colour, and under her a green light with what
+            she is doing -- the sign that she is on (owner, 2026-12-19).
   The line beside it says whose words it holds: Senka's are a light cloud with
   its tail towards her, the owner's another colour with no tail.
 -->
@@ -56,8 +57,11 @@
   @keyframes z1 { 10% { opacity: 1; } }
   @keyframes z2 { 35% { opacity: 1; } }
   @keyframes z3 { 60% { opacity: 1; } }
-  #nap { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); padding: 1px 8px; border-radius: 9px; background: rgb(24 21 19 / .9); color: #cbbfa8; font-size: 11px; display: none; }
-  #corner[data-state="idle"] #nap { display: block; }
+  /* The word under her (figure.js DOING). Awake it carries the light: green while she is on, the state's own colour when she waits or fails. */
+  #nap { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); padding: 1px 8px; border-radius: 9px; background: rgb(24 21 19 / .92); color: #cbbfa8; font-size: 11px; white-space: nowrap; border: 1px solid transparent; }
+  #corner:not([data-state="idle"]) #nap { --on: #4fd38a; color: #eafff3; border-color: var(--on); }
+  #corner:not([data-state="idle"]) #nap::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--on); box-shadow: 0 0 6px var(--on); }
+  #corner[data-state="waiting"] #nap, #corner[data-state="error"] #nap { --on: var(--c); }
 
   @media (prefers-reduced-motion: reduce) {
     #corner:not([data-state="idle"]) #fig { animation: none; filter: drop-shadow(0 0 2px var(--c)) drop-shadow(0 0 5px var(--c)); }

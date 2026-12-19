@@ -43,7 +43,7 @@
  */
 
 import { createVad, start as vadStart, feed as vadFeed, rmsOf } from './vad.js';
-import { afterListen, stateLabel, speakableText, mouthFor, isGoWord, isStopWord, gateSend, planAction, listText, statusText } from './voice-flow.js';
+import { afterListen, stateLabel, speakableText, mouthFor, isGoWord, isStopWord, gateSend, isOwnersOrder, planAction, listText, statusText } from './voice-flow.js';
 import { openLive } from './voice-live.js';
 import { createWake } from './wake.js';
 
@@ -371,6 +371,17 @@ export function mount(root, host) {
   /** Steps on their way to the daemon, and the voice's turn that ended while one was: taken when the step answers. */
   let stepping = 0;
   let turnEnded = null;
+  /** go_to_sleep was called: the talk ends once she has said goodnight (`napReady`), 4 s after the call at the latest. */
+  let napTimer = null;
+  let napReady = false;
+  /** Today's Google spend as written on the strip, while it is not worth a line beside the icon. */
+  let spendLine = null;
+  /**
+   * The voice was given words that are not the owner's -- the screen, a note, a
+   * session's report -- since the owner last spoke. A task it then calls a plain
+   * order waits for the owner's word after all: what it read can ask for anything.
+   */
+  let toldSinceOwner = false;
   /** The owner's last utterances as heard, by their number: what the judge of a screen job reads. */
   const ownerSaid = new Map();
   /** The wake word listener (wake.js), created when the toggle is first used. */
@@ -414,6 +425,8 @@ export function mount(root, host) {
       next === 'speaking' ? 'Interrupt' : next === 'listening' ? (engine === 'live' ? 'Listening' : 'Send now') : 'Listen',
     );
     if (next !== 'listening') bar.style.removeProperty('--fo-voice-level');
+    // At once, not at the next second's reading: a click that ends the talk must put the icon to sleep now.
+    tellFigure();
   }
 
   function renderButtons() {
@@ -489,10 +502,15 @@ export function mount(root, host) {
   async function showGoogleSpend(seq) {
     try {
       const res = await fetch('/api/voice/budget', { headers: host.token ? { authorization: `Bearer ${host.token}` } : {} });
-      if (!res.ok || seq !== liveSeq || !active || !detailEl.hidden) return;
+      if (!res.ok) return;
       const s = await res.json();
-      detailEl.textContent = `Google danas: ${s.spentUsd.toFixed(2)} $ od ${s.limitUsd} $`;
+      // Asked only once the whole answer is read: End or a new talk in between must not get an old bill.
+      if (seq !== liveSeq || !active || !detailEl.hidden) return;
+      // The live voice IS Google's (src/live-voice.ts LIVE_MODEL), paid from the owner's key: this is its bill for today.
+      detailEl.textContent = `Google glas danas: ${s.spentUsd.toFixed(2)} $ od ${s.limitUsd} $`;
       detailEl.hidden = false;
+      // Beside the icon only once most of the day's money is gone: at every start it was noise (owner, 2026-12-19).
+      spendLine = s.spentUsd >= s.limitUsd * 0.8 ? null : detailEl.textContent;
     } catch (e) {
       console.warn('voice: could not read today\'s Google spend', e);
     }
@@ -502,18 +520,21 @@ export function mount(root, host) {
 
   // What the icon shows is read from what is already on screen -- once a
   // second, and at once when someone speaks or a hand moves -- and posted only
-  // when it changes (figure.js). `idle` is the icon asleep: nobody is listening
-  // and nothing runs.
+  // when it changes (figure.js). `idle` is the icon asleep: the voice is off. A
+  // session that works on, or waits for an approval, while the voice is off
+  // does not keep it awake (owner, 2026-12-19: a click ended the talk and the
+  // icon stayed awake, so it read as "she will not go to sleep").
   let told = '';
   function tellFigure() {
     if (figure === null) return;
     const asking = root.querySelector('[data-approval] button:not(:disabled)') !== null;
     const busy = stopBtn !== null && !stopBtn.hidden;
     const working = state !== 'speaking' && state !== 'error' && (handsBusy || (state === 'listening' && busy));
-    const now = asking ? 'waiting' : active && state !== 'idle' ? (working ? 'working' : state) : busy ? 'working' : 'idle';
-    const detail = asking ? 'Čekam tvoju potvrdu u Senki.' : active && !detailEl.hidden ? detailEl.textContent : '';
+    const now = !active ? 'idle' : asking ? 'waiting' : working && state !== 'idle' ? 'working' : state;
+    const waiting = now === 'waiting';
+    const detail = waiting ? 'Čekam tvoju potvrdu u Senki.' : active && !detailEl.hidden && detailEl.textContent !== spendLine ? detailEl.textContent : '';
     // Whose words the line is: the strip writes them as "You: ..." and "Senka: ...".
-    const who = asking ? '' : detail.startsWith('You: ') ? 'owner' : detail.startsWith('Senka: ') ? 'senka' : '';
+    const who = waiting ? '' : detail.startsWith('You: ') ? 'owner' : detail.startsWith('Senka: ') ? 'senka' : '';
     const text = who === '' ? detail : detail.slice(detail.indexOf(': ') + 2);
     const line = `${now}|${who}|${text}`;
     if (line === told) return;
@@ -816,6 +837,7 @@ export function mount(root, host) {
       // the report stripped of markdown and code, which it would only stumble on.
       // With the live session gone (the error state), the answer is read by
       // the ordinary voice instead of being dropped.
+      toldSinceOwner = true;
       if (live === null || !live.report(speakableText(text, 3000))) speak(text, () => {});
       return;
     }
@@ -928,7 +950,7 @@ export function mount(root, host) {
    * up would otherwise reach the daemon and come back as "no such session",
    * which the voice reads as a wrong guess about a session that exists.
    */
-  function proposeFromVoice(args) {
+  async function proposeFromVoice(args) {
     const text = String(args?.task ?? '').trim();
     if (text === '') return 'failed: the proposed task was empty.';
     const raw = String(args?.session ?? '').trim();
@@ -938,7 +960,20 @@ export function mount(root, host) {
     }
     const repo = String(args?.repo ?? '').trim();
     propose({ kind: 'task', task: text, session, ...(session === 'new' && repo !== '' ? { repo } : {}) });
+    // A plain order of the owner (owner, 2026-12-19: "što joj kažem da radi, to mora da radi"): sent now,
+    // through the same gate and the same door as a proposal the owner said "pošalji" to.
+    if (args?.direct === true && !toldSinceOwner) {
+      // The order must be the owner's own words as heard; their transcript can lag the call it caused.
+      const ordered = () => isOwnersOrder(text, [...ownerSaid.values()].join(' '));
+      const deadline = Date.now() + GO_LAG_MS;
+      while (!ordered() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      if (ordered()) {
+        approved = true;
+        return sendApproved();
+      }
+    }
     const where = session === 'current' ? 'the open conversation' : session === 'new' ? 'a new session' : `the session "${titleOf(session)}"`;
+    if (args?.direct === true) return `Proposed for ${where} and shown to the owner. NOTHING was sent: it is not the owner's own words, or you have read the screen, a note or a report since the owner last spoke, so this needs the owner's word. Say the task in one sentence, ask whether to send it, then wait.`;
     return `Proposed for ${where} and shown to the owner. NOTHING was sent. Ask whether you understood it right and whether to send it, then wait.`;
   }
 
@@ -1048,6 +1083,7 @@ export function mount(root, host) {
       if (r.seen) figure?.postMessage({ note: r.seen, tone: done ? 'ok' : 'bad' });
       if (done || typeof r.content !== 'string' || r.content === '' || receipts >= 2) return;
       receipts++;
+      toldSinceOwner = true;
       live?.tell(r.content);
     } catch (e) {
       console.warn('voice: the screen could not be read back after the voice stopped', e);
@@ -1055,9 +1091,21 @@ export function mount(root, host) {
     }
   }
 
+  /** The owner's Obsidian vault, read by the daemon (src/voice-vault.ts). */
+  async function askVault(tool, input) {
+    const res = await fetch('/api/voice/vault', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
+      body: JSON.stringify({ tool, input }),
+    });
+    const r = await res.json().catch(() => ({}));
+    return res.ok && r.ok === true ? r.content : `failed: ${r.error ?? `HTTP ${res.status}`}`;
+  }
+
   async function voiceTool(name, args, hands) {
     // screen_receipt is the panel's own question (screenReceipt), never the voice's.
     if (name.startsWith('screen_') && name !== 'screen_receipt') {
+      toldSinceOwner = true;
       clearTimeout(receiptTimer);
       handsKey = hands;
       handsBusy = true;
@@ -1083,6 +1131,17 @@ export function mount(root, host) {
       return { result: r.content, image: r.image };
     }
     if (name === 'propose_stop') return proposeStop(args);
+    if (name === 'vault_search' || name === 'vault_read') {
+      toldSinceOwner = true;
+      return askVault(name, args ?? {});
+    }
+    if (name === 'go_to_sleep') {
+      // She says goodnight first; the end of that turn closes the talk (hooks.state), this timer when no word comes.
+      clearTimeout(napTimer);
+      napReady = false;
+      napTimer = setTimeout(end, 4000);
+      return 'You are going to sleep: the microphone closes as soon as you stop talking. Say goodnight in two or three words.';
+    }
     if (name === 'senka_list_sessions') {
       const n = Number.isInteger(args?.limit) && args.limit >= 1 ? Math.min(100, args.limit) : 12;
       const r = await mcpCall('senka_list_sessions', { limit: n });
@@ -1122,6 +1181,7 @@ export function mount(root, host) {
     const r = await mcpCall('senka_status', { session: row.id, lines: 3 });
     if (r.ok && r.result.state === 'running') return;
     const what = r.ok ? statusText(r.result, false) : `The session "${row.title}" is now ${row.state}.`;
+    toldSinceOwner = true;
     if (live?.tell(`[SENKA] Another session's turn ended. ${what}`) === true) {
       awaiting.delete(row.id);
       return;
@@ -1141,6 +1201,11 @@ export function mount(root, host) {
     screenJob = null;
     handsBusy = false;
     receipts = 0;
+    toldSinceOwner = false;
+    // A reconnect inside the 4 s after go_to_sleep must not be ended by the old talk's timer.
+    clearTimeout(napTimer);
+    napTimer = null;
+    napReady = false;
     lastVerdict = null;
     turnEnded = null;
     ownerSaid.clear();
@@ -1153,8 +1218,14 @@ export function mount(root, host) {
         idleMs: fromWake ? WAKE_IDLE_MS : undefined,
         hooks: {
           state: (s, detail) => {
+            if (seq !== liveSeq) return;
+            // She was told to sleep and has said goodnight: the talk ends here.
+            if (napReady && s === 'listening') {
+              end();
+              return;
+            }
             // "Connecting…" ends with the connection: kept, the icon said it beside a voice that already listens.
-            if (seq === liveSeq) setState(s, detail ?? (detailEl.textContent === 'Connecting…' ? '' : detailEl.textContent));
+            setState(s, detail ?? (detailEl.textContent === 'Connecting…' ? '' : detailEl.textContent));
           },
           heard: (t, turn) => {
             if (seq !== liveSeq) return;
@@ -1163,6 +1234,7 @@ export function mount(root, host) {
             if (typeof turn === 'number' && turn !== ownerTurn) {
               ownerTurn = turn;
               voiceSpokeSinceOwner = false;
+              toldSinceOwner = false;
               receipts = 0;
             }
             if (typeof turn === 'number') {
@@ -1197,6 +1269,7 @@ export function mount(root, host) {
           // verdict sent there cut the job in half), unless no step follows.
           turnEnd: function ended(spoke) {
             if (seq !== liveSeq) return;
+            if (napTimer !== null && spoke) napReady = true;
             // A turn that ends while a step is still on its way is taken when the step answers, so the
             // quiet is counted from there (measured: an 8 s wait ran out inside a 9 s step, and the
             // verdict was read from the screen before the click had landed).
@@ -1298,6 +1371,9 @@ export function mount(root, host) {
     fromWake = false;
     clearTimeout(settleTimer);
     clearTimeout(receiptTimer);
+    clearTimeout(napTimer);
+    napTimer = null;
+    napReady = false;
     handsBusy = false;
     screenJob = null;
     pendingText = null;

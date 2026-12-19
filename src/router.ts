@@ -58,6 +58,9 @@ export interface RouteRequest {
   readonly system: string;
   /** The reply language of the person this turn answers (agent-loop.ts LoopOptions.replyLang). */
   readonly replyLang?: ReplyLang;
+  /** The last answer the person got (agent-loop.ts LoopOptions.previousAnswer). */
+  readonly previousAnswer?: string;
+  readonly renderNext?: LoopOptions['renderNext'];
   /** The owner's reply language, for the owner's-files tools (agent-loop.ts LoopOptions.ownerLang). */
   readonly ownerLang?: ReplyLang;
   /** The supervisor's direction, still on its way (agent-loop.ts LoopOptions.gate). */
@@ -625,6 +628,8 @@ export class Router {
           ctx: req.ctx,
           system: req.system,
           ...(req.replyLang !== undefined ? { replyLang: req.replyLang } : {}),
+          ...(req.previousAnswer !== undefined ? { previousAnswer: req.previousAnswer } : {}),
+          ...(req.renderNext !== undefined ? { renderNext: req.renderNext } : {}),
           ...(req.ownerLang !== undefined ? { ownerLang: req.ownerLang } : {}),
           ...(req.gate !== undefined ? { gate: req.gate } : {}),
           task:

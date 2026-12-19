@@ -92,7 +92,7 @@ test('unanswered preparation (taken or not) ends at the limit with a final messa
 
     // 4. A render is never on the preparation clock.
     script = 'never';
-    const render = direct.dispatchToCopilot('render', 'Render', { request: 'generiši', generator: 'video', renders: true });
+    const render = direct.dispatchToCopilot('render', 'Render', { request: 'generiši', generator: 'video', renders: true, targets: ['klip'], must: ['5 sekundi'], change: 'prvi put' });
     const outcome = await Promise.race([render.then(() => 'answered', () => 'failed'), new Promise((r) => setTimeout(() => r('still waiting'), LIMIT * 3))]);
     assert.equal(outcome, 'still waiting', 'a render waits past the preparation limit');
     console.log(`normal flow: taken request answered inside the limit, render still waited for after ${LIMIT * 3} ms`);

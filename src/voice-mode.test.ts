@@ -164,6 +164,62 @@ test('the icon hidden from its own menu comes back from the one beside the clock
   assert.match(main, /function showFigure\(\)[\s\S]*?figure\.showInactive\(\)/);
 });
 
+test('the icon follows the voice at once: asleep the moment the talk ends, a green light under it while it is on (owner, 2026-12-19)', async () => {
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  // Every change of state is told to the icon in the same breath, not at the next second's reading.
+  const setState = voice.match(/function setState\([\s\S]*?\n {2}\}/);
+  assert.ok(setState);
+  assert.match(setState[0], /tellFigure\(\);/);
+  // The voice off is the icon asleep, whatever a session is doing or asking: a click that ended the talk left it awake.
+  const now = voice.match(/function tellFigure\(\) \{[\s\S]*?const now = ([^;]+);/)?.[1];
+  assert.ok(now);
+  const icon = new Function('active', 'state', 'asking', 'working', `return (${now});`) as (active: boolean, state: string, asking: boolean, working: boolean) => string;
+  assert.equal(icon(false, 'listening', true, true), 'idle', 'a worker\'s approval or a working session cannot keep it awake');
+  assert.equal(icon(true, 'listening', true, false), 'waiting', 'an approval still shows while the voice is on');
+  assert.equal(icon(true, 'listening', false, true), 'working');
+  assert.equal(icon(true, 'speaking', false, false), 'speaking');
+  // The click and the key end the talk through the page's own End.
+  assert.match(voice, /addEventListener\('senka-talk', \(\) => \{\s*if \(active\) endBtn\.click\(\);/);
+  // Today's Google bill stays on the strip; beside the icon only when most of the day's money is gone.
+  assert.match(voice, /spendLine = s\.spentUsd >= s\.limitUsd \* 0\.8 \? null : detailEl\.textContent;/);
+
+  const html = await readFile(join(WEB, 'figure.html'), 'utf8');
+  const js = await readFile(join(WEB, 'figure.js'), 'utf8');
+  assert.match(html, /#corner:not\(\[data-state="idle"\]\) #nap \{ --on: #4fd38a;/, 'green while she is on');
+  assert.match(html, /#corner:not\(\[data-state="idle"\]\) #nap::before \{[^}]*background: var\(--on\)/);
+  assert.match(js, /nap\.textContent = DOING\[state\] \?\? state;/);
+  for (const s of ['idle', 'listening', 'thinking', 'speaking', 'working', 'waiting', 'error']) assert.match(js, new RegExp(`${s}: '`), `${s} has its word`);
+});
+
+test('a Google bill that answers after the talk ended is thrown away, one that answers in time is shown', async () => {
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  const start = voice.indexOf('  async function showGoogleSpend(seq) {');
+  assert.notEqual(start, -1);
+  const source = voice.slice(start, voice.indexOf('\n  }', start) + 4);
+  type Bill = { spentUsd: number; limitUsd: number };
+  for (const ended of [false, true]) {
+    let release: (b: Bill) => void = () => {};
+    const body = new Promise<Bill>((resolve) => {
+      release = resolve;
+    });
+    const env = { fetch: async () => ({ ok: true, json: () => body }), host: { token: '' }, liveSeq: 1, active: true, detailEl: { textContent: '', hidden: true }, spendLine: null as string | null };
+    // The shipped function over this state: End lands between the answer and its body.
+    const show = new Function('env', `with (env) {\n${source}\nreturn showGoogleSpend;\n}`)(env) as (seq: number) => Promise<void>;
+    const pending = show(1);
+    await Promise.resolve();
+    if (ended) {
+      env.active = false;
+      env.liveSeq++;
+    }
+    release({ spentUsd: 0.19, limitUsd: 2 });
+    await pending;
+    const line = ended ? '' : 'Google glas danas: 0.19 $ od 2 $';
+    assert.equal(env.detailEl.textContent, line);
+    assert.equal(env.detailEl.hidden, ended);
+    assert.equal(env.spendLine, ended ? null : line);
+  }
+});
+
 test('the icon sleeps while idle and is awake otherwise, and its line says whose words it holds', async () => {
   const html = await readFile(join(WEB, 'figure.html'), 'utf8');
   const js = await readFile(join(WEB, 'figure.js'), 'utf8');

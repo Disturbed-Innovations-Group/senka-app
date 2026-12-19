@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { Daemon } from './daemon.ts';
 import type { Message, Provider, Turn } from './providers.ts';
 import type { ToolDefinition } from './tools.ts';
+import type { RenderBooks } from './render-attempts.ts';
 
 const THREAD = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const FOLDER = '7d0c3b1e-2a4f-4c6b-9e8d-1f2a3b4c5d6e';
@@ -33,16 +34,20 @@ interface Call { readonly name: string; readonly input: Record<string, unknown> 
 const call = (name: string, input: Record<string, unknown> = {}): Call => ({ name, input });
 
 interface Env {
-  say(text: string, steps: Call[][]): Promise<{ offered: string[]; system: string; sends: string[]; result: (name: string) => string }>;
+  say(text: string, steps: Call[][], by?: string): Promise<{ offered: string[]; system: string; sends: string[]; result: (name: string) => string }>;
   readonly raw: { name: string; args: Record<string, unknown> }[];
   readonly dispatched: Record<string, unknown>[];
   readonly stateRoot: string;
   readonly outside: string;
   readonly frame: string;
   readonly daemon: Daemon;
+  readonly sid: string;
   log(): Promise<string>;
   close(): Promise<void>;
 }
+
+/** What the worker says when it ends, in order; 'Gotovo.' once they are used up. */
+const finals: string[] = [];
 
 async function boot(): Promise<Env> {
   let queue: Call[][] = [];
@@ -61,7 +66,7 @@ async function boot(): Promise<Env> {
       sends.push(`${tools.length} tools, door ${offered.includes('mcp__app__run_in_copilot')}, map ${sys.includes('OWN ACCOUNT')}`);
       for (const m of messages) if (m.role === 'tool' && m.toolCallId !== undefined) results.set(m.toolCallId, m.content);
       const next = queue.shift();
-      if (next === undefined) return { text: 'Gotovo.', toolCalls: [], stop: 'end' };
+      if (next === undefined) return { text: (tools.length > 0 ? finals.shift() : undefined) ?? 'Gotovo.', toolCalls: [], stop: 'end' };
       return {
         text: '',
         toolCalls: next.map((c, i) => {
@@ -129,12 +134,12 @@ async function boot(): Promise<Env> {
   const sid = await store.create('Kampanja', work, [], false, true, false);
   const log = (): Promise<string> => readFile(join(stateRoot, 'sessions', `${sid}.jsonl`), 'utf8');
   return {
-    raw, dispatched, stateRoot, outside, frame, daemon, log, close,
-    async say(text, steps) {
+    raw, dispatched, stateRoot, outside, frame, daemon, sid, log, close,
+    async say(text, steps, by = 'owner') {
       turn++;
       queue = steps.map((s) => [...s]);
       sends = [];
-      await daemon.send(sid, text, 'claude', 'owner');
+      await daemon.send(sid, text, 'claude', by, undefined, by === 'supervisor' ? { klass: 'standard', round: 1, direction: null, task: text } as never : undefined);
       const mine = turn;
       return { offered, system, sends, result: (name) => results.get(ids.get(`${mine}:${name}`) ?? '') ?? `(no answer for ${name})` };
     },
@@ -183,7 +188,7 @@ test('4. "Uzmi poslednju sliku iz generatora slika i napravi od nje video od pet
   const before = e.dispatched.length;
   const r = await e.say('Uzmi poslednju sliku iz generatora slika i napravi od nje video od pet sekundi.', [
     [call('mcp__app__list_canvas')],
-    [call('mcp__app__run_in_copilot', { request: 'use the newest image on the canvas as the start frame, 5 seconds', generator: 'video', renders: true })],
+    [call('mcp__app__run_in_copilot', { request: 'use the newest image on the canvas as the start frame, 5 seconds', generator: 'video', renders: true, targets: ['video od slike'], must: ['traje 5 sekundi'], change: 'prvi put' })],
   ]);
   ran(r, 'mcp__app__list_canvas');
   assert.match(r.result('mcp__app__run_in_copilot'), /room answer/);
@@ -293,4 +298,62 @@ test('10. the owner\'s app server in a chat turn: the owner and a team member th
     await assert.rejects(v.call('mcp__app__generate_video', {}), /unknown MCP tool/, who);
   }
   assert.deepEqual(ran, ['mcp__app__generate_video'], 'only the verified member\'s call reached the app');
+});
+
+const render = (o: Record<string, unknown> = {}): Call => call('mcp__app__run_in_copilot', { request: 'isprazni sobu', generator: 'image', renders: true, targets: ['stepenice'], must: ['nema nameštaja'], change: 'prvi put', ...o });
+const books = (e: Env): RenderBooks => (e.daemon as unknown as { renderBooks: RenderBooks }).renderBooks;
+
+test('11. a fix round with a folder id copied wrong works in the session\'s own folder, with the shell (measured: e151bb41 #620)', async () => {
+  const e = await the();
+  const bound = e.dispatched.at(-1)?.['projectId'] ?? FOLDER;
+  assert.equal(bound, FOLDER);
+  const before = e.dispatched.length;
+  const r = await e.say('Supervisor review, fix round 1. The picture is not finished.', [[
+    render({ project_id: FOLDER.replace('-4c6b', '') }),
+    call('mcp__app__list_canvas', { project_id: FOLDER }),
+    call('bash', { command: 'echo fix-round-shell' }),
+  ]], 'supervisor');
+  assert.match(r.result('mcp__app__run_in_copilot'), /room answer/);
+  assert.equal(e.dispatched.length, before + 1);
+  assert.equal(e.dispatched.at(-1)?.['projectId'], FOLDER, 'the slip is this folder');
+  ran(r, 'mcp__app__list_canvas');
+  assert.match(r.result('bash'), /fix-round-shell/);
+});
+
+test('12. a render that came late is taken over, not paid again', async () => {
+  const e = await the();
+  await books(e).edit(e.sid, (b) => { b.pending = { turnId: 'turn-late', threadId: THREAD, projectId: FOLDER, generator: 'image', at: new Date().toISOString(), targets: ['stepenice'] }; });
+  const before = e.dispatched.length;
+  const r = await e.say('Nastavi sa slikom na Stvoriju.', [[render({ change: 'drugačije' })]]);
+  assert.match(r.result('mcp__app__run_in_copilot'), /EARLIER request.*NOT sent/);
+  assert.equal(e.dispatched.length, before, 'nothing new was started');
+  assert.equal((await books(e).read(e.sid)).pending, undefined);
+});
+
+test('13. the answer ends with every attempt, the spend and what is still wrong, whatever the worker wrote', async () => {
+  const e = await the();
+  await books(e).edit(e.sid, (b) => {
+    b.targets = [{ name: 'stepenice', kind: 'image', must: ['prazno'], removes: false, ownModel: false, round: 1, attempts: [1, 2].map((n) => ({
+      n, at: new Date(Date.now() + 60_000).toISOString(), round: 1, status: 'made' as const, change: `način ${n}`, estimate: 9, credits: 9, url: `https://s3.example/${n}.png`, wrong: n === 1 ? ['utičnica'] : ['utičnica', 'luk'],
+    })) }];
+  });
+  await e.say('Dokle si stigla sa slikom na Stvoriju?', []);
+  const last = (await e.log()).trim().split('\n').map((l) => JSON.parse(l) as { t: string; report?: string }).filter((x) => x.t === 'outcome').at(-1);
+  assert.match(last?.report ?? '', /(?:pokušaja 2 od 3, potrošeno 18 od 50|attempts 2 of 3, 18 of 50)/);
+  assert.match(last?.report ?? '', /(?:najbolji je pokušaj 1|attempt 1 is the best)/);
+  assert.doesNotMatch(last?.report ?? '', /nije mogao da se sastavi|could not be made/);
+});
+
+test('14. "ne razumem" asks for a short answer with a picture, and the same answer again never reaches him', async () => {
+  const e = await the();
+  await books(e).edit(e.sid, (b) => { b.targets = []; });
+  const answer = 'Slika pogleda prema stepenicama još nije završena, jer se u prolazu ispod luka i dalje vide predmeti, a na desnom zidu je dodata utičnica koja u stvarnosti ne postoji.';
+  const other = 'U prolazu su ostale stvari. Pravim novu sliku.';
+  finals.push(answer);
+  await e.say('Pokaži sliku sa Stvorija.', []);
+  finals.push(answer.replace('još nije završena', 'nije gotova'), other);
+  const r = await e.say('Ne razumem. Molim te generiši.', []);
+  assert.match(r.system, /does not understand|did not understand|ne razum/i);
+  const last = (await e.log()).trim().split('\n').map((l) => JSON.parse(l) as { t: string; report?: string }).filter((x) => x.t === 'outcome').at(-1);
+  assert.match(last?.report ?? '', /Pravim novu sliku/);
 });

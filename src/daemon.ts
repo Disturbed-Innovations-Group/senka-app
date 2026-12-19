@@ -15,7 +15,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { request as httpsRequest } from 'node:https';
 import { createSecureServer as createHttp2SecureServer } from 'node:http2';
 import { asHttp1Request, connSocket, logSessionTrouble } from './http2-compat.ts';
-import { readFile, stat, mkdir, writeFile, rename, unlink } from 'node:fs/promises';
+import { copyFile, readFile, stat, mkdir, writeFile, rename, rm, unlink } from 'node:fs/promises';
 import { createReadStream, existsSync, mkdirSync, openSync, closeSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { noteProfile, readRepoProfile, type RepoProfile, type Site } from './repo-profile.ts';
@@ -134,7 +134,7 @@ import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, ra
 import { Profiles } from './profiles.ts';
 import { publicCopyUrl, pushVerdict } from './public-copy.ts';
 import { checkInstallers, setupReleaseBase, SETUP_WAITING, type SetupReceipt } from './installer-proof.ts';
-import { panelLang, replyLangFor, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
+import { panelLang, replyLangFor, replyLangKey, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
 import { PageStore, currentSession, pageDesignBrief, pageRoute, pagesApiRoute, pageTools, sharePath } from './pages.ts';
@@ -334,7 +334,11 @@ import { redactResult, runAgentLoop, runMcp, untilStopped, withSupervisorDirecti
 import { BLOCKER_PREFIX } from './known-blocker.ts';
 import { BackgroundProcs, bgRoute, type WatchEvent } from './background.ts';
 import { INTERRUPTION_SOURCE, commandTimeoutMs, interruptionText, span, type InterruptionKind } from './interruption.ts';
-import { copilotRequest, copilotRoomOf, mediaLinks, namedFolders, namesProduct, ownerNamedLookup } from './copilot-scope.ts';
+import { copilotRequest, copilotRoomOf, mediaLinks, namedFolders, namesProduct, ownerNamedLookup, slipOf } from './copilot-scope.ts';
+import { attemptsGallery, attemptsText, judgeAttempt, noteCanvas, noteJob, openTargets, reconcile, RenderBooks, renderNext, targetOf, touchedSince, withAttempts, type OwnerAsk, type RoomGuard } from './render-attempts.ts';
+import { keepOriginal, polygonsOf } from './keep-original.ts';
+import { galleryHtml } from './page-gallery.ts';
+import { confusedNote, isConfused } from './repeat-answer.ts';
 import type { DesktopAuditEntry, PolicyContext } from './policy.ts';
 import { Checkpoints } from './checkpoints.ts';
 import { appendVolatile, flatSystem } from './cache-boundary.ts';
@@ -1069,6 +1073,12 @@ export function turnPerson(by: string | undefined, records: readonly Record_[]):
     if (!system(who)) return who;
   }
   return undefined;
+}
+
+/** The answer the person already has when he writes again, for the same-answer check (repeat-answer.ts). */
+function previousAnswerOf(records: readonly Record_[]): { previousAnswer?: string } {
+  const last = [...records].reverse().find((r) => r.t === 'outcome' && r.status === 'done' && r.report.trim() !== '');
+  return last?.t === 'outcome' ? { previousAnswer: last.report } : {};
 }
 
 function firstLine(description: string): string {
@@ -3287,7 +3297,10 @@ export class Daemon {
   /** App turns Senka's door started after opening a price the person confirmed: the only room turns that may spend. */
   private readonly spendConfirmedTurns = new Set<string>();
   /** The files each room turn Senka's door started finished, by the app's turn id, until the door hands them back. */
-  private readonly dispatchTurns = new Map<string, { ownerTexts: readonly string[]; media: TurnMedia[] }>();
+  private readonly dispatchTurns = new Map<string, { ownerTexts: readonly string[]; media: TurnMedia[]; guard?: RoomGuard }>();
+  /** Every asked-for picture and video with its attempts, per session (render-attempts.ts). */
+  private get renderBooks(): RenderBooks { return (this.renderBooksMade ??= new RenderBooks(this.opts.stateRoot)); }
+  private renderBooksMade: RenderBooks | undefined;
   /** Dispatches still waiting for the app's answer: a room turn waits for them before it reads spendConfirmedTurns. */
   private readonly dispatchPosts = new Set<Promise<unknown>>();
 
@@ -3358,9 +3371,10 @@ export class Daemon {
     attachments: readonly { path: string; mime: string; bytes: number; name?: string }[] = [],
     spendConfirmed = false,
     ownerTexts: readonly string[] = [],
+    render: { readonly owner?: OwnerAsk; readonly look?: (bare: string, args: Record<string, unknown>) => Promise<McpResult> } = {},
   ): Promise<McpResult> {
     const previous = this.copilotDispatchRuns.get(sessionId) ?? Promise.resolve();
-    const run = previous.catch(() => undefined).then(() => this.dispatchToCopilotNow(sessionId, sessionTitle, input, ownerTexts, attachments, spendConfirmed));
+    const run = previous.catch(() => undefined).then(() => this.dispatchToCopilotNow(sessionId, sessionTitle, input, ownerTexts, attachments, spendConfirmed, render));
     this.copilotDispatchRuns.set(sessionId, run);
     void run.finally(() => {
       if (this.copilotDispatchRuns.get(sessionId) === run) this.copilotDispatchRuns.delete(sessionId);
@@ -3411,6 +3425,7 @@ export class Daemon {
     ownerTexts: readonly string[],
     attachments: readonly { path: string; mime: string; bytes: number; name?: string }[],
     spendConfirmed = false,
+    render: { readonly owner?: OwnerAsk; readonly look?: (bare: string, args: Record<string, unknown>) => Promise<McpResult> } = {},
   ): Promise<McpResult> {
     const post = this.reportPost;
     if (post === null) throw new Error('App Copilot bridge is not connected');
@@ -3428,12 +3443,31 @@ export class Daemon {
     const generator = typeof input['generator'] === 'string' ? input['generator'].trim() : '';
     if (request === '') throw new Error('request is required');
     if (!['image', 'video', 'audio', 'model', 'storyboard'].includes(generator)) throw new Error('generator must be image, video, audio, model or storyboard');
-    const projectId = typeof input['project_id'] === 'string' && input['project_id'].trim() !== '' ? input['project_id'].trim() : undefined;
-    attachments = await this.cleanForCopilot(sessionId, attachments, input['local_files']);
-
+    const given = typeof input['project_id'] === 'string' && input['project_id'].trim() !== '' ? input['project_id'].trim() : undefined;
     const bindings = await this.loadCopilotDispatchBindings();
     const previous = bindings[sessionId];
-    const posting = post({
+    // This session's own folder, copied with a slip: the right id is known here, so it is used (copilot-scope.ts slipOf).
+    const projectId = given !== undefined && previous !== undefined && slipOf(given, previous.projectId) ? previous.projectId : given;
+    let guard: RoomGuard | undefined;
+    let waiting: { turnId: string; threadId: string; projectId: string; at: string } | undefined;
+    if (!prep && (generator === 'image' || generator === 'video')) {
+      const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim()) : []);
+      const names = texts(input['targets']);
+      const change = typeof input['change'] === 'string' ? input['change'].trim() : '';
+      const source = typeof input['source'] === 'string' && input['source'].trim() !== '' ? input['source'].trim() : undefined;
+      waiting = (await this.renderBooks.read(sessionId)).pending;
+      if (waiting === undefined) {
+        // Paid once: an earlier render nobody answered for is looked up before a new one starts.
+        if (render.look !== undefined) await reconcile(this.renderBooks, sessionId, projectId ?? previous?.projectId, render.look);
+        await this.renderBooks.edit(sessionId, (b) => openTargets(b, { names, kind: generator, must: texts(input['must']), change, removes: input['removes'] === true, ...(source !== undefined ? { source } : {}), ...(render.owner !== undefined ? { owner: render.owner } : {}) }));
+        const imageModel = this.opts.copilotBridge?.names.imageModel;
+        guard = { kind: generator, names, change, ...(imageModel !== undefined ? { imageModel } : {}), edit: (work) => this.renderBooks.edit(sessionId, work) };
+      }
+    }
+    attachments = waiting === undefined ? await this.cleanForCopilot(sessionId, attachments, input['local_files']) : [];
+
+    const late = waiting;
+    const posting = late !== undefined ? Promise.resolve({ ok: true, ...late, decision: 'reuse' } as Record<string, unknown>) : post({
       action: 'dispatch',
       senkaSessionId: sessionId,
       title: sessionTitle,
@@ -3456,13 +3490,19 @@ export class Daemon {
     try {
       opened = await posting;
       // Marked before the room's turn can read it (copilotTurn waits for dispatchPosts).
-      if (spendConfirmed && opened['ok'] === true && typeof opened['turnId'] === 'string') this.spendConfirmedTurns.add(opened['turnId']);
-      if (opened['ok'] === true && typeof opened['turnId'] === 'string') this.dispatchTurns.set(opened['turnId'], { ownerTexts, media: [] });
+      if (spendConfirmed && late === undefined && opened['ok'] === true && typeof opened['turnId'] === 'string') this.spendConfirmedTurns.add(opened['turnId']);
+      if (opened['ok'] === true && typeof opened['turnId'] === 'string') {
+        const turn = this.dispatchTurns.get(opened['turnId']);
+        if (late === undefined || turn === undefined) this.dispatchTurns.set(opened['turnId'], { ownerTexts, media: [], ...(guard !== undefined ? { guard } : {}) });
+      }
     } finally {
       this.dispatchPosts.delete(posting);
     }
     if (opened['ok'] !== true || typeof opened['turnId'] !== 'string' || typeof opened['threadId'] !== 'string' || typeof opened['projectId'] !== 'string') {
-      throw new Error(`App Copilot did not accept the request: ${typeof opened['error'] === 'string' ? opened['error'] : JSON.stringify(opened).slice(0, 300)}`);
+      const folder = given !== undefined && previous !== undefined && given !== previous.projectId
+        ? ` This session's own folder is ${previous.projectId}: leave project_id out to use it, and send the request again once.`
+        : '';
+      throw new Error(`App Copilot did not accept the request: ${typeof opened['error'] === 'string' ? opened['error'] : JSON.stringify(opened).slice(0, 300)}${folder}`);
     }
     void this.copilotList?.refresh();
     bindings[sessionId] = { threadId: opened['threadId'], projectId: opened['projectId'], generator };
@@ -3473,6 +3513,13 @@ export class Daemon {
     });
 
     const turnId = opened['turnId'];
+    if (guard !== undefined && late === undefined) {
+      const { threadId, projectId } = opened;
+      const targets = guard.names;
+      await this.renderBooks.edit(sessionId, (b) => {
+        b.pending = { turnId, threadId, projectId, generator, at: new Date(startedMs).toISOString(), targets };
+      });
+    }
     const limitMs = 15 * 60_000;
     const deadline = Date.now() + limitMs;
     // A request that renders nothing waits only what is left of the message's one preparation limit
@@ -3480,6 +3527,12 @@ export class Daemon {
     // na isteku roka Senka kaze koji odgovor nedostaje". An answer inside the limit is never cut.
     let taken = false;
     const stopAt = (): number => (prep ? Math.min(deadline, startedMs + prepLeft) : deadline);
+    let keepTurn = guard !== undefined || late !== undefined;
+    const settled = async (): Promise<void> => {
+      if (!keepTurn) return;
+      await this.renderBooks.edit(sessionId, (b) => { if (b.pending?.turnId === turnId) delete b.pending; });
+      keepTurn = false;
+    };
     try {
       while (Date.now() < stopAt()) {
         const wait = await untilStopped(() => post({ action: 'turn_status', turnId }), () => this.cancelled.has(sessionId) || Date.now() >= stopAt());
@@ -3495,8 +3548,10 @@ export class Daemon {
           const result = typeof state['result'] === 'object' && state['result'] !== null ? state['result'] as Record<string, unknown> : {};
           const reply = typeof result['reply'] === 'string' ? result['reply'] : JSON.stringify(result);
           const media = this.dispatchTurns.get(turnId)?.media ?? [];
+          await settled();
           return {
             text: [
+              ...(late !== undefined ? ['This is the answer to the EARLIER request, which came late. Your new request was NOT sent and nothing new was started: look at this result first.'] : []),
               `${this.opts.copilotBridge?.names.product ?? 'App'} Copilot finished in session ${opened['threadId']}.`,
               `destination: ${opened['projectId']} / ${generator}`,
               `binding: ${String(opened['decision'] ?? 'unknown')}${bindingWarning}`,
@@ -3509,6 +3564,7 @@ export class Daemon {
           };
         }
         if (status === 'failed' || status === 'cancelled') {
+          await settled();
           throw new Error(`App Copilot ${status}: ${typeof state['error'] === 'string' ? state['error'] : 'no reason returned'}`);
         }
         await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, Math.min(1_000, stopAt() - Date.now()))));
@@ -3522,11 +3578,86 @@ export class Daemon {
         throw new Error(`${BLOCKER_PREFIX}App Copilot ${taken ? 'took this request but gave no answer' : 'did not take this request'} within ${Math.round(prepLimit / 1000)} s of preparation (it renders nothing, so it is not waited for longer). It was withdrawn; nothing was started or spent.`);
       }
       await this.noteInterruption(sessionId, 'remote-timeout', { limitMs, detail: 'App Copilot' });
+      if (keepTurn) {
+        throw new Error('App Copilot did not finish within 15 minutes; the session remains in the App Copilot rail. The result may still come: send the same request again and Senka first waits for that one, so nothing is paid twice.');
+      }
       throw new Error('App Copilot did not finish within 15 minutes; the session remains in the App Copilot rail');
     } finally {
       // A mark the room never read (the turn failed before it started) does not outlive its dispatch.
       this.spendConfirmedTurns.delete(turnId);
-      this.dispatchTurns.delete(turnId);
+      if (!keepTurn) this.dispatchTurns.delete(turnId);
+    }
+  }
+
+  /** judge_result and keep_original (copilot-dispatch.ts attemptTools). */
+  private async attemptTool(sessionId: string, title: string, bare: string, args: Record<string, unknown>): Promise<McpResult> {
+    if (bare === 'judge_result') return { text: await this.renderBooks.edit(sessionId, (b) => judgeAttempt(b, args)), images: [] };
+    const book = await this.renderBooks.read(sessionId);
+    const t = targetOf(book, args);
+    const made = t.attempts.filter((a) => a.status === 'made' && a.url !== undefined);
+    const a = typeof args['attempt'] === 'number' ? made.find((x) => x.n === args['attempt']) : made.at(-1);
+    if (a?.url === undefined) throw new Error(`"${t.name}" has no finished attempt to take places from`);
+    const original = typeof args['path'] === 'string' ? args['path'] : '';
+    if (!isAbsolute(original)) throw new Error('path must be the absolute path of the original picture');
+    const dir = await downloadsDir(downloadsRoot(this.opts.stateRoot), { id: sessionId, title });
+    await mkdir(dir, { recursive: true });
+    const slug = t.name.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 40) || 'slika';
+    let n = 1;
+    const name = (): string => join(dir, `${slug}-pokusaj-${a.n}-preneto${n === 1 ? '' : `-${n}`}.png`);
+    while (existsSync(name())) n++;
+    const out = name();
+    const answer = await fetch(a.url, { signal: AbortSignal.timeout(60_000) });
+    if (!answer.ok) throw new Error(`the attempt could not be downloaded: HTTP ${answer.status}`);
+    const temp = join(tmpdir(), `senka-keep-${randomUUID()}`);
+    let r: Awaited<ReturnType<typeof keepOriginal>>;
+    try {
+      await writeFile(temp, Buffer.from(await answer.arrayBuffer()));
+      r = await keepOriginal({ original, result: temp, regions: polygonsOf(args['regions']), out, ...(typeof args['feather'] === 'number' ? { feather: args['feather'] } : {}) });
+    } finally {
+      await rm(temp, { force: true });
+    }
+    // Shown beside every attempt, so it has to be a file a page may show.
+    let shown: string | undefined = original;
+    if ((await this.savedPicture(sessionId, original)) === null) {
+      shown = join(dir, `${slug}-original${extname(original) || '.png'}`);
+      if (!existsSync(shown)) await copyFile(original, shown);
+    }
+    await this.renderBooks.edit(sessionId, (b) => {
+      const now = targetOf(b, { target: t.name, kind: t.kind });
+      const x = now.attempts.find((y) => y.n === a.n);
+      if (x !== undefined) { x.merged = out; delete x.wrong; }
+      if (shown !== undefined && (now.source === undefined || !/^https:/i.test(now.source))) now.source = shown;
+    });
+    return { text: `Saved: ${out}\n${r.w}x${r.h}, the original's own size. ${(r.changedShare * 100).toFixed(1)}% of the picture comes from attempt ${a.n}; pixels changed outside the marked places: ${r.changedOutside}. The original file is untouched.\nNow open it with view_media beside the original and call judge_result.`, images: [] };
+  }
+
+  /** Where this turn's pictures and videos stand, with the page of every attempt; '' when it made none. Never fails the turn. */
+  private async attemptsReport(sessionId: string, since: string, by: string, sr: boolean): Promise<string> {
+    try {
+      const targets = touchedSince(await this.renderBooks.read(sessionId), since);
+      if (targets.length === 0) return '';
+      const items: { title: string; now: string[]; before: string[]; changed: string[]; open: string[] }[] = [];
+      const urls = new Map<string, string>();
+      const usable = async (f: string): Promise<boolean> => {
+        const url = /^https:\/\//i.test(f) ? f : await this.savedPicture(sessionId, f);
+        if (url !== null) urls.set(f, url);
+        return url !== null;
+      };
+      for (const it of attemptsGallery(targets, sr)) {
+        const now = it.now[0];
+        if (now === undefined || !(await usable(now))) continue;
+        items.push({ ...it, before: it.before[0] !== undefined && (await usable(it.before[0])) ? it.before : [] });
+      }
+      let page: { title: string; link: string } | undefined;
+      if (items.length > 0) {
+        const title = sr ? 'Svi pokušaji' : 'Every attempt';
+        const { meta } = await this.pages.publish({ id: `pokusaji-${sessionId.slice(0, 8).toLowerCase()}`, title, html: galleryHtml(title, { items }, (f) => urls.get(f) ?? '', sr) }, { actor: by, session: sessionId, owner: isOwner(by, this.people) });
+        page = { title, link: `${this.pagesBase ?? ''}${sharePath(meta)}` };
+      }
+      return `\n\n${attemptsText(targets, sr, page)}`;
+    } catch (e) {
+      console.error(`session ${sessionId}: the attempts were not added to the report -- ${String(e)}`);
+      return sr ? '\n\nPregled pokušaja nije mogao da se sastavi; razlog je u dnevniku Senke.' : '\n\nThe list of attempts could not be made; the reason is in Senka\'s log.';
     }
   }
 
@@ -3546,6 +3677,8 @@ export class Daemon {
       /** A team member the app verified (Stvorio copilot-team-host.ts) in its chat: works on the owner's app server like the owner (owner, 2026-12-03). */
       readonly appMember?: boolean;
       readonly ownerTexts?: readonly string[];
+      /** The person's own message this turn answers; absent on a fix round or a restart (render-attempts.ts). */
+      readonly owner?: OwnerAsk;
       readonly attachments?: readonly { path: string; mime: string; bytes: number; name?: string }[];
     },
   ): McpRegistry | null {
@@ -3563,8 +3696,22 @@ export class Daemon {
     // A session this turn opens through senka_start / senka_fanout is filed under it (subsessions.ts).
     const filed = route === undefined ? named : withParent(named, route.sessionId);
     if (route?.copilot !== false || names === undefined || names.mcpServer === '') return filed;
+    const title = name || session || route.sessionId;
+    const look = (bare: string, args: Record<string, unknown>): Promise<McpResult> => filed.call(`mcp__${names.mcpServer}__${bare}`, args);
     return throughCopilot(filed, names.mcpServer, names.product, (args, renders) =>
-      this.dispatchToCopilot(route.sessionId, name || session || route.sessionId, args, route.attachments ?? [], renders, route.ownerTexts));
+      this.dispatchToCopilot(route.sessionId, title, args, route.attachments ?? [], renders, route.ownerTexts, { look, ...(route.owner !== undefined ? { owner: route.owner } : {}) }), {
+      run: (bare, args) => this.attemptTool(route.sessionId, title, bare, args),
+      saw: async (bare, args, answer) => {
+        const id = args['job_id'];
+        try {
+          if (bare === 'check_job' && typeof id === 'string') await this.renderBooks.edit(route.sessionId, (b) => noteJob(b, id, answer));
+          if (bare === 'list_canvas') await this.renderBooks.edit(route.sessionId, (b) => noteCanvas(b, answer));
+        } catch (e) {
+          // A free look still answers; the next render reads the same book and refuses with the reason.
+          console.error(`session ${route.sessionId}: the attempts were not updated after ${bare} -- ${String(e)}`);
+        }
+      },
+    });
   }
 
   /** Settings -> Team's list: this computer's global servers, each with its tick; a ticked server that is gone stays listed so it can be unticked. */
@@ -4887,7 +5034,7 @@ export class Daemon {
      * shell (policy's `shell: false`). Absent -- today always, the app sends
      * no such field yet -- nothing changes.
      */
-    actor?: { readonly actorUserId?: string; readonly generator?: string; readonly model?: string; readonly models?: readonly string[]; readonly threadId?: string; readonly shown?: string; readonly mediaUrls?: readonly string[]; readonly ownerTexts?: readonly string[]; readonly files?: readonly string[] },
+    actor?: { readonly actorUserId?: string; readonly generator?: string; readonly model?: string; readonly models?: readonly string[]; readonly threadId?: string; readonly shown?: string; readonly mediaUrls?: readonly string[]; readonly ownerTexts?: readonly string[]; readonly files?: readonly string[]; readonly guard?: RoomGuard },
     /**
      * Called once the message is in the transcript and the turn has begun --
      * the point after which the sender has nothing left to wait for. The
@@ -5414,7 +5561,10 @@ export class Daemon {
       for (const url of ownerTexts.flatMap(mediaLinks)) roomUrls.add(url);
       // The owner and the app account are one person (owner, 2026-11-22): the whole account is open to the owner's turn, and an
       // ordinary session of theirs is fenced from Senka's own storage and nothing else.
-      const ownerTurn = !notOwner && (by === undefined || isOwner(by, this.people));
+      // A fix round is sent by 'supervisor' and works for the last person who wrote (turnPerson): asked of `by` alone it lost the
+      // folder, the shell and the app's free tools, and the work stopped there (session e151bb41 #620, TODO -495).
+      const person = by === 'supervisor' ? turnPerson(by, snap.records) ?? '' : by;
+      const ownerTurn = !notOwner && (person === undefined || isOwner(person, this.people));
       const imageStore = join(this.opts.stateRoot, 'images');
       const readFence = kind !== 'commit' && (copilotWork || copilotServer !== undefined)
         ? {
@@ -5444,7 +5594,7 @@ export class Daemon {
             ...(roomPlace?.folderId !== undefined ? { roomProject: roomPlace.folderId } : {}),
             canSelectProject: (projectId: string) => {
               const current = this.copilotDispatchBindings?.[sessionId]?.projectId;
-              return ownerTurn || current === projectId || ownerNamedPlace(projectId);
+              return ownerTurn || current === projectId || (current !== undefined && slipOf(projectId, current)) || ownerNamedPlace(projectId);
             },
             stateRoot: this.opts.stateRoot,
             ...(copilotServer !== undefined ? { server: copilotServer } : {}),
@@ -5454,15 +5604,18 @@ export class Daemon {
       // Only files on THIS ordinary message follow its synthetic Copilot call.
       // Earlier attachments stay in the parent transcript and cannot be
       // accidentally uploaded again by a later "make another one" request.
+      // A fix round corrects the same task, so it works from the same pictures as the person's message.
+      const taskImages = images ?? (fixRound === undefined ? [] : [...snap.records].reverse().find((r) => r.t === 'user' && r.by !== 'supervisor' && r.by !== AUTO_COMMIT_BY));
       const dispatchAttachments = kind === 'copilot'
         ? []
-        : (images ?? []).map((a) => ({ ...a, path: imagePath(this.opts.stateRoot, sessionId, a.id) }));
+        : (Array.isArray(taskImages) ? taskImages : (taskImages as { images?: typeof images } | undefined)?.images ?? []).map((a) => ({ ...a, path: imagePath(this.opts.stateRoot, sessionId, a.id) }));
       const mcpRoute = {
         sessionId,
         copilot: kind === 'copilot',
         // actorUserId comes only from the app, after it checked the person is an accepted member of the team this Senka serves.
         appMember: kind === 'copilot' && notOwner,
         ownerTexts,
+        ...(!continues && ownerTexts.length > 0 ? { owner: { at: userAt, text } } : {}),
         ...(dispatchAttachments.length > 0 ? { attachments: dispatchAttachments } : {}),
       };
       const turnMcp = notOwner
@@ -5471,9 +5624,12 @@ export class Daemon {
       // An app Copilot session renders into its own folder (withFolder); a place from before 2026-11-10 has no id and keeps the MCP folder.
       const ownFolder = roomPlace?.folderId;
       const appServer = this.opts.copilotBridge?.names.mcpServer ?? '';
-      const mcp = turnMcp !== null && ownFolder !== undefined && appServer !== ''
+      const inFolder = turnMcp !== null && ownFolder !== undefined && appServer !== ''
         ? withFolder(turnMcp, appServer, ownFolder, (id) => ownerTurn || ownerNamedPlace(id))
         : turnMcp;
+      // A request from Senka's door: every paid call is counted against what the person asked for.
+      const mcp = inFolder !== null && kind === 'copilot' && actor?.guard !== undefined && appServer !== '' ? withAttempts(inFolder, appServer, actor.guard) : inFolder;
+      if (kind === undefined && fixRound === undefined && isConfused(text)) system = `${system}\n\n${confusedNote(text)}`;
       // The owner's ordinary session that works with the app -- bound to a room, used an app tool before, or the
       // message names the product: it is told what the app is and holds every free tool its door lets through.
       const appTalk = kind !== 'copilot' && ownerTurn && appServer !== '' &&
@@ -6322,6 +6478,17 @@ export class Daemon {
         },
         system,
         ...(replyLang !== undefined ? { replyLang } : {}),
+        ...(kind === undefined && fixRound === undefined ? previousAnswerOf(snap.records) : {}),
+        ...(kind === undefined && appBare.includes('judge_result') ? {
+          renderNext: async () => {
+            try {
+              return renderNext(await this.renderBooks.read(sessionId), userAt);
+            } catch (e) {
+              console.error(`session ${sessionId}: render progress could not be read -- ${String(e)}`);
+              return undefined;
+            }
+          },
+        } : {}),
         // The journal and TODO are the owner's files: the owner's language,
         // whoever's turn it is. Only asked when those tools are offered.
         ...((paths.vault !== null || paths.todo !== null) && kind !== 'copilot'
@@ -6780,7 +6947,10 @@ export class Daemon {
           !proposedBefore(now.records) &&
           drovesScene(now.records.filter((r) => r.at >= userAt)) &&
           (await findProof(endDir).catch(() => ({ cmd: 'unreadable' }))) === null;
-        const reportFull = proposeCreative ? result.outcome.report + proposalNote((await this.replyLangOf(by)) === 'sr') : result.outcome.report;
+        const srReply = (await this.replyLangOf(by)) === 'sr';
+        // Written by Senka from her own count, whatever way the turn ended.
+        const standing = kind === undefined && result.outcome.asked !== true ? await this.attemptsReport(sessionId, userAt, turnPerson(by, snap.records) ?? 'owner', srReply) : '';
+        const reportFull = `${result.outcome.report}${proposeCreative ? proposalNote(srReply) : ''}${standing}`;
         const appServer = this.opts.copilotBridge?.names.mcpServer ?? '';
         // A Copilot turn answers the app's chat, which needs its addresses in the text; it keeps the app's gallery as before.
         const moved = kind === 'copilot' ? null : moveLinks(reportFull);
@@ -12459,7 +12629,7 @@ This request comes from the person's own Senka session: nobody is at this page t
     const fromSenka = carried + (spendConfirmed
       ? `
 
-This request comes from the person's Senka session, where they asked for the result. Render it yourself now with the generation tools (mcp__${appServer}__generate_image or generate_video, one call per item asked for), wait for the results and report their urls. Do not offer Run it and do not ask about credits.`
+This request comes from the person's Senka session, where they asked for the result. Render it yourself now with the generation tools (mcp__${appServer}__generate_image or generate_video, one call per item asked for), wait for the results and report their urls. Do not offer Run it and do not ask about credits.${dispatch?.guard === undefined ? '' : ` Make exactly: ${dispatch.guard.names.join('; ')} -- one render each, then report; the session looks at the result and sends the next attempt itself. A refusal that says attempts or credits are used up is final: report it.`}`
       : '');
     this.copilotRunning.set(turn.id, sessionId);
     // Remembered BEFORE the turn runs, for its corrective retry.
@@ -12497,6 +12667,7 @@ This request comes from the person's Senka session, where they asked for the res
           ...(typeof turn.request.userMessage === 'string' ? { shown: turn.request.userMessage } : {}),
           mediaUrls: referenceMedia(turn).map((reference) => reference.url),
           ...(dispatch !== undefined ? { ownerTexts: dispatch.ownerTexts } : {}),
+          ...(dispatch?.guard !== undefined ? { guard: dispatch.guard } : {}),
           // The files Senka's door forwarded with this request: the room may open them (send()'s readFence `own`).
           ...(Array.isArray(turn.request.senkaAttachments)
             ? { files: turn.request.senkaAttachments.flatMap((a: unknown) => (typeof (a as { path?: unknown } | null)?.path === 'string' ? [(a as { path: string }).path] : [])) }
@@ -16492,6 +16663,13 @@ This request comes from the person's Senka session, where they asked for the res
         speakLimiter: this.speakLimiter,
         liveLimiter: this.liveLimiter,
         isOwner: isOwner(actor, this.people),
+        vaultDir: this.journalPaths().vault,
+        replyLanguage: async () => {
+          await this.profiles.load();
+          // Only a language the person chose: the default is nobody's choice, and the voice would hold a Serbian speaker to it.
+          const chosen = this.profiles.get(replyLangKey(actor, this.people)).replyLang;
+          return chosen === undefined ? '' : replyLanguageName(chosen);
+        },
         meetings: this.meetings,
         downloadsFor: (id, title) => downloadsDir(downloadsRoot(this.opts.stateRoot), { id, title }),
         body: (r) => this.body(r),
