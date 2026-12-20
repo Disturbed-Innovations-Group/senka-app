@@ -1588,10 +1588,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
    * Whether a finish is proven. Loop adds the proof only to a run that WROTE
    * something: a question answered through `done` must not pay for a test run.
    */
-  const prove = (): boolean => approvedExecution || opts.creative === true || (opts.proveBeforeDone === true && !(priced && !wroteFiles)) || (loopOn && wroteFiles);
+  const proofEnabled = opts.ctx.planOnly !== true && opts.proveBeforeDone === true;
+  const prove = (): boolean => opts.ctx.planOnly !== true &&
+    (approvedExecution || opts.creative === true || (proofEnabled && !(priced && !wroteFiles)) || (loopOn && wroteFiles));
   /** The folder when the turn began; waited for before the first tool runs, so it is never read after a change. */
   const startState =
-    opts.startState ?? (opts.creative !== true && (opts.proveBeforeDone === true || loopOn) ? turnState(currentWorkDir(opts.ctx).dir) : Promise.resolve(null));
+    opts.startState ?? (opts.creative !== true && (proofEnabled || loopOn) ? turnState(currentWorkDir(opts.ctx).dir) : Promise.resolve(null));
   /**
    * Whether this ending has something to prove. A turn that leaves the folder exactly as it
    * found it has not (2026-12-13: 219 of 513 proofs in two weeks, ~22 h); a state git could not

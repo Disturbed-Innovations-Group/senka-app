@@ -1103,6 +1103,10 @@ async function executeTool(
       }
 
       case 'grep': {
+        const glob = str('glob');
+        if (/\{[^{}]*,[^{}]*\}/.test(glob)) {
+          return { ok: false, error: 'grep glob does not support brace alternatives such as *.{ts,tsx}; run one search per extension' };
+        }
         const root = abs(str('path') === '' ? '.' : str('path'));
         let re: RegExp;
         try {
@@ -1117,7 +1121,6 @@ async function executeTool(
         else files.push(root);
 
         const hits: string[] = [];
-        const glob = str('glob');
         for (const f of files) {
           if (!matchesGlob(f.split(sep).pop() ?? '', glob === '' ? undefined : glob)) continue;
           const text = await readFile(f, 'utf8').catch(() => null);

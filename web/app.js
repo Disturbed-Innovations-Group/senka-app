@@ -171,6 +171,24 @@ function enCount(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+function fanoutTraceText(event, tr) {
+  const names = event.providers.join(', ');
+  if (event.round === 'challenge') {
+    return tr(`consensus · round 2: ${names} challenge each other's answers`, `Consensus · runda 2: ${names} osporavaju odgovore jedni drugima`);
+  }
+  if (event.round === 'break') {
+    return tr(`consensus · round 3: nobody disputes the conclusion, so ${names} tries to break it`, `Consensus · runda 3: niko ne osporava zaključak, pa ${names} pokušava da ga obori`);
+  }
+  if (event.mode !== 'consensus') {
+    return `${event.mode === 'scatter' ? 'scattering to' : event.mode === 'fanout' ? 'same task to' : 'asking'} ${event.providers.length} model${event.providers.length === 1 ? '' : 's'}: ${names}`;
+  }
+  const count = event.providers.length;
+  const start = tr(`asking ${count} model${count === 1 ? '' : 's'}: ${names}`, `Pitam ${count} modela: ${names}`);
+  return start + (event.judge
+    ? tr(` · kept back to judge: ${event.judge}`, ` · sudija: ${event.judge}`)
+    : tr(' · no judge (a model never judges its own answer)', ' · bez sudije (model ne sudi o svom odgovoru)'));
+}
+
 /**
  * The compass's row names and their marks.
  *
@@ -4465,7 +4483,9 @@ export function mount(root, host) {
         words.className = 'fo-user-text';
         b.append(words);
         renderText(words, text);
-      } else if (!((kind === 'outcome' || kind === 'assistant') && renderPoints(b, text))) {
+      } else if (kind === 'outcome' || kind === 'assistant') {
+        if (!renderPoints(b, text)) renderAnswerText(b, text);
+      } else {
         renderText(b, text);
       }
       if (COPYABLE.has(kind) && typeof text === 'string' && text.trim() !== '') b.append(copyButton(text));
@@ -4785,7 +4805,7 @@ export function mount(root, host) {
           a.textContent = b.trim();
           a.onclick = (e) => { e.preventDefault(); void openPlanDoc(false); };
           wrap.append(a);
-        } else renderText(wrap, b.trim());
+        } else renderAnswerText(wrap, b.trim());
       } else {
         wrap.className = 'fo-point';
         const h = document.createElement('div');
@@ -4793,7 +4813,7 @@ export function mount(root, host) {
         h.textContent = m[1].trim().replace(/[:\s]+$/, '');
         const p = document.createElement('div');
         p.className = 'fo-point-b';
-        renderText(p, m[2].trim());
+        renderAnswerText(p, m[2].trim());
         linkPlanPhrase(p);
         wrap.append(h, p);
       }
@@ -4819,6 +4839,30 @@ export function mount(root, host) {
       t.after(a);
       return;
     }
+  }
+
+  function renderAnswerText(node, text, headings = true) {
+    const tokens = headings
+      ? /^ {0,3}(```+|~~~+)[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))|^ {0,3}(#{1,6})[ \t]+(.+)\n?|\*\*([^*\n]+)\*\*/gm
+      : /\*\*([^*\n]+)\*\*/g;
+    let last = 0;
+    for (const match of text.matchAll(tokens)) {
+      renderText(node, text.slice(last, match.index));
+      if (headings && match[1]) {
+        renderText(node, match[0]);
+      } else if (headings && match[2]) {
+        const heading = document.createElement(`h${Math.max(2, match[2].length)}`);
+        heading.className = 'fo-point-h';
+        renderAnswerText(heading, match[3].trim(), false);
+        node.append(heading);
+      } else {
+        const strong = document.createElement('strong');
+        renderText(strong, headings ? match[4] : match[1]);
+        node.append(strong);
+      }
+      last = match.index + match[0].length;
+    }
+    renderText(node, text.slice(last));
   }
 
   /** Make path:line mentions clickable when the host can open them. */
@@ -6245,11 +6289,11 @@ export function mount(root, host) {
     });
   }
 
-  /** The newest snippet a conversation search found in this session for the word in the box, or null. */
+  /** The conversation result for this session and the word still in the box. */
   function textHitOf(id) {
     const said = state.textSearch;
     if (!said || said.word !== String(state.filterWord ?? '').trim().toLowerCase()) return null;
-    return said.hits?.get(id)?.[0] ?? null;
+    return said.hits?.get(id) ?? null;
   }
 
   /** Your tags, the most used first: the chips under the find box and the suggestions. */
@@ -8149,10 +8193,15 @@ export function mount(root, host) {
         open.append(pq);
       }
       // Found by what was said: the words around the newest hit, the hit marked. DOM nodes only, never HTML.
-      const said = typeof textHitOf === 'function' ? textHitOf(s.id) : null;
-      if (said !== null) {
+      const result = typeof textHitOf === 'function' ? textHitOf(s.id) : null;
+      const said = result?.top?.[0];
+      if (said != null) {
         const line = document.createElement('div');
         line.className = 'fo-row-said';
+        if (Number.isInteger(result.hits) && result.hits > 0) {
+          const n = result.hits;
+          line.append(document.createTextNode(tr(`Matching messages: ${n} · `, `Pronađene poruke: ${n} · `)));
+        }
         let pos = 0;
         for (const [a, b] of said.mark) {
           if (a < pos) continue;
@@ -11084,7 +11133,7 @@ export function mount(root, host) {
         return void turn(
           'trace',
           '',
-          `${e.provider} is judging: it did not answer, it reads every round and checks what is still disputed…`,
+          tr(`${e.provider} is judging: it did not answer, it reads every round and checks what is still disputed…`, `Sudi ${e.provider}: nije učestvovao u odgovaranju, čita svaku rundu i proverava šta je još sporno…`),
         );
       case 'comparison':
         // Rendered as an answer rather than a trace: it is the thing the
@@ -11274,13 +11323,7 @@ export function mount(root, host) {
         turn(
           'trace',
           '',
-          e.round === 'challenge'
-            ? `consensus · round 2: ${e.providers.join(', ')} challenge each other's answers`
-            : e.round === 'break'
-              ? `consensus · round 3: nobody disputes the conclusion, so ${e.providers.join(', ')} tries to break it`
-              : `${e.mode === 'scatter' ? 'scattering to' : e.mode === 'fanout' ? 'same task to' : 'asking'} ${e.providers.length} model${e.providers.length === 1 ? '' : 's'}: ${e.providers.join(', ')}` +
-                // The judge does not answer: said up front, so a missing lane is not read as a missing model.
-                (e.judge ? ` · kept back to judge: ${e.judge}` : e.mode === 'consensus' ? ' · no judge (a model never judges its own answer)' : ''),
+          fanoutTraceText(e, tr),
         );
         openRun(e.mode, e.providers, e.tasks, e.at, e.round);
         phaseMany(e.providers);
@@ -11353,7 +11396,7 @@ export function mount(root, host) {
     if (e.mode === 'subtasks') return void turn('outcome', `subtasks · ${e.answered}`, e.report || '', e.answered > 0 ? 'done' : 'failed');
     const el = turn(
       'outcome',
-      `${e.mode === 'scatter' ? 'scatter' : e.mode === 'fanout' ? 'same task to all' : 'consensus'}${e.round === 'challenge' ? ' · round 2 (challenge)' : e.round === 'break' ? ' · round 3 (breaking the agreement)' : ''} · ${e.answered} of ${e.asked}`,
+      `${e.mode === 'scatter' ? 'scatter' : e.mode === 'fanout' ? 'same task to all' : 'consensus'}${e.round === 'challenge' ? tr(' · round 2 (challenge)', ' · runda 2 (osporavanje)') : e.round === 'break' ? tr(' · round 3 (breaking the agreement)', ' · runda 3 (pokušaj obaranja)') : ''} · ${tr(`${e.answered} of ${e.asked}`, `${e.answered} od ${e.asked}`)}`,
       '',
       e.answered === 0 ? 'failed' : 'done',
     );
@@ -18316,7 +18359,7 @@ export function mount(root, host) {
     try {
       const result = await host.api(`/api/sessions/search?${query}`);
       if (state.textSearch !== request) return;
-      request.hits = new Map(result.sessions.map((x) => [x.id, x.top]));
+      request.hits = new Map(result.sessions.map((x) => [x.id, x]));
     } catch (err) {
       if (state.textSearch !== request) return;
       request.hits = new Map();

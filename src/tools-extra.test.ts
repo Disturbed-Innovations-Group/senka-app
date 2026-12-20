@@ -29,6 +29,21 @@ async function tree(): Promise<string> {
 
 const ctx = (workDir: string) => ({ workDir, scope: [] });
 
+test('grep reports unsupported brace alternatives rather than returning no matches', async () => {
+  const dir = await tree();
+  await writeFile(join(dir, 'src', 'widget.tsx'), 'export const component = null;', 'utf8');
+  const input = { path: 'src', pattern: 'export const' };
+
+  const unsupported = await execute({ tool: 'grep', input: { ...input, glob: '*.{ts,tsx}' } }, ctx(dir));
+  assert.ok(!unsupported.ok && 'error' in unsupported);
+  assert.match(unsupported.error, /does not support brace alternatives/);
+
+  for (const glob of ['*.ts', '*.tsx']) {
+    const result = await execute({ tool: 'grep', input: { ...input, glob } }, ctx(dir));
+    assert.match(result.ok ? result.content : '', /export const/);
+  }
+});
+
 test('glob finds files by path pattern', async () => {
   const dir = await tree();
   const r = await execute({ tool: 'glob', input: { pattern: 'src/**/*.ts' } }, ctx(dir));

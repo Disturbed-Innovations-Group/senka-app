@@ -78,6 +78,22 @@ test('a passing proof lets the worker finish', async () => {
   assert.equal(out.proof?.kind, 'pass');
 });
 
+test('a plan ends without a proof record even in a repository with a proof command', async () => {
+  const events: LoopEvent[] = [];
+  const out = await runAgentLoop({
+    provider: alwaysDone(),
+    ctx: { workDir: await repoWithProof(1), scope: [], planOnly: true },
+    system: 's',
+    task: 'plan it',
+    proveBeforeDone: true,
+    onEvent: (event) => events.push(event),
+  });
+
+  assert.equal(out.status, 'done');
+  assert.equal(out.proof, undefined);
+  assert.ok(!events.some((event) => 'toolName' in event && event.toolName === 'proof'));
+});
+
 test('a FAILING proof does not end the turn', async () => {
   // The property that makes this a gate rather than a label: the eager model
   // calls done every step and the claim is never accepted.

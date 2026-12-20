@@ -148,7 +148,7 @@ export async function renderFilm(film: BlockingFilm, o: RenderOptions): Promise<
   const t0 = Date.now();
   // First of all, before anything can refuse: a stale film, part or render.json would read as this render's result.
   await clearRender(o.outDir);
-  const bad = filmProblems(film);
+  const bad = filmProblems(film, false); // who is in the picture was the writer's check; the person may have cut shots since
   if (bad.length > 0) throw new Error(`the film description cannot be drawn:\n${bad.join('\n')}`);
   const found = findBrowser();
   if ('why' in found) throw new Error(`there is no browser to draw with: ${found.why}`);

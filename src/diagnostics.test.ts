@@ -19,11 +19,19 @@ test('tsc --pretty false lines become file:line:col, relative to the work folder
   assert.deepEqual(out, [{ file: 'src/a.ts', line: 10, col: 5, message: "TS2322: Type 'string' is not assignable to type 'number'." }]);
 });
 
-test('eslint --format unix lines with an absolute Windows path', () => {
-  const out = parseEslint('C:\\w\\src\\b.ts:3:7: \'x\' is assigned a value but never used. [Error/no-unused-vars]\n\n1 problem\n', 'C:\\w');
-  assert.equal(out.length, 1);
-  assert.equal(out[0]?.file, 'src/b.ts');
-  assert.equal(out[0]?.line, 3);
+test('ESLint JSON keeps the location, severity, rule, and ignored-file note', () => {
+  const dir = resolve('fixture');
+  const out = parseEslint(JSON.stringify([
+    { filePath: join(dir, 'src', 'b.ts'), messages: [
+      { line: 3, column: 7, severity: 1, ruleId: '@typescript-eslint/no-explicit-any', message: 'Unexpected any.' },
+    ] },
+    { filePath: join(dir, 'ignored.ts'), messages: [{ severity: 1, ruleId: null, message: 'File ignored by config.' }] },
+  ]), dir);
+  assert.deepEqual(out, [
+    { file: 'src/b.ts', line: 3, col: 7, message: 'Unexpected any. [Warning/@typescript-eslint/no-explicit-any]' },
+    { file: 'ignored.ts', line: 0, col: 0, message: 'File ignored by config. [Warning]' },
+  ]);
+  assert.equal(parseEslint('broken output', dir), null);
 });
 
 test('reference paths are read through comments and trailing commas, never from compilerOptions.paths', () => {

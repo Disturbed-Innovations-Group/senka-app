@@ -114,6 +114,23 @@ test('an address is open once the window in front shows that site, not once it w
   }
 });
 
+test('opening the same Gmail draft twice reuses the rewritten default-account address', async () => {
+  const address = 'https://mail.google.com/mail/?view=cm&to=test%40example.com&su=Draft&body=Two%20words';
+  const visible = 'https://mail.google.com/mail/u/0/?tf=cm&body=Two+words&su=Draft&to=test%40example.com&view=cm';
+  const calls: Record<string, unknown>[] = [];
+  const d = deps([opaque, page(visible)], calls);
+  assert.equal((await voiceScreen('screen_open', { address }, 'gmail-repeat', 0, '', d)).ok, true);
+  assert.match((await voiceScreen('screen_open', { address }, 'gmail-repeat', 0, '', d)).content ?? '', /already open/);
+  assert.deepEqual(calls, [{ action: 'open', address }]);
+
+  for (const different of [address.replace('Draft', 'draft'), address.replace('/mail/', '/mail/u/1/'), address + '&cc=other%40example.com']) {
+    const opened: Record<string, unknown>[] = [];
+    const result = await voiceScreen('screen_open', { address: different }, 'gmail-different', 0, '', deps([page(visible)], opened));
+    assert.deepEqual(opened, [{ action: 'open', address: different }]);
+    assert.match(result.content ?? '', /WARNING: .*does not show the requested Gmail draft/);
+  }
+});
+
 test('what must be true is compared with the reading, word by word and without accents', () => {
   assert.equal(plain('Vodokotli%C4%87+u+ZID'), 'vodokotlic u zid');
   assert.deepEqual(unmet({ address: 'youtube.com/results geberit vodokotlić' }, page(RESULTS)), []);

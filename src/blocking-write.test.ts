@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { filmProblems } from './blocking-film.ts';
 import { filmFromAnswer, timelineBrief, timelineProblems, writeFilm, WriteFailed, WRITE_ATTEMPTS, type Timeline } from './blocking-write.ts';
-import type { Message, Provider } from './providers.ts';
+import { ProviderFailure, type Message, type Provider, type ProviderError } from './providers.ts';
 import { PROBE_FILM } from './test-fixtures/blocking-probe-film.ts';
 
 const TIMELINE: Timeline = {
@@ -69,7 +69,34 @@ test('a refused description goes back with its reasons, and the corrected one is
   const second = m.asked[1] ?? [];
   assert.equal(second.length, 3);
   assert.equal(second[1]?.role, 'assistant');
-  assert.match(second[2]?.content ?? '', /^Your description was refused \(attempt 1 of 3\):\n- shot 2: the timeline gives it 4 s, the answer 5 s\n/);
+  assert.match(second[2]?.content ?? '', /^Your film description was refused \(attempt 1 of 3\):\n- shot 2: the timeline gives it 4 s, the answer 5 s\n/);
+});
+
+test('a passing failure is asked once more, any other is told at once', async () => {
+  const failing = (detail: ProviderError, times: number): { provider: Provider; calls: () => number } => {
+    const m = model([good]);
+    let calls = 0;
+    return {
+      calls: () => calls,
+      provider: {
+        ...m.provider,
+        send: async (...a) => {
+          if (++calls <= times) throw new ProviderFailure(detail, 'it failed');
+          return m.provider.send(...a);
+        },
+      },
+    };
+  };
+  const busy: ProviderError = { kind: 'transient', status: 503, retryAfterMs: 1 };
+  const once = failing(busy, 1);
+  assert.equal((await writeFilm(once.provider, TIMELINE)).attempts.length, 1);
+  assert.equal(once.calls(), 2);
+  const always = failing(busy, 9);
+  await assert.rejects(writeFilm(always.provider, TIMELINE), /it failed/);
+  assert.equal(always.calls(), 2);
+  const signedOut = failing({ kind: 'auth' }, 9);
+  await assert.rejects(writeFilm(signedOut.provider, TIMELINE), /it failed/);
+  assert.equal(signedOut.calls(), 1);
 });
 
 test('what an answer can get wrong is named', () => {

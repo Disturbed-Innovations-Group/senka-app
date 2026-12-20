@@ -156,6 +156,24 @@ test('reading a stash or applying one is not destruction', () => {
   assert.equal(decide(sh('git stash pop'), ctx).kind, 'allow');
 });
 
+test('a search for a keyboard event is not a secret read; a key file beside it still is', () => {
+  const search = `grep -n 'key === "Tab"\\|e.key ===\\|event.key ===' src/components/canvas/CanvasFlowBoard.tsx | head -20; echo "--- keys"`;
+  assert.equal(decide(sh(search), ctx).kind, 'allow');
+  for (const cmd of [
+    `${search}; cat server.key`,
+    `${search}; cat .env.local`,
+    `${search}; cat vault.dpapi.json`,
+    'cat server.key ===',
+    'cat *e.key ===',
+    'cat "serv"e.key ===',
+    'cat certs/e.key ===',
+    'cat e.key',
+    'cat e.key ===',
+    'cat "e.key" ===',
+    "cat 'a' e.key === 'b'",
+  ]) assert.equal(decide(sh(cmd), ctx).kind, 'deny', cmd);
+});
+
 test('secret stores are denied by path and by shell read', () => {
   assert.equal(decide(read('.env.local'), ctx).kind, 'deny');
   assert.equal(decide(read('supabase/.env'), ctx).kind, 'deny');

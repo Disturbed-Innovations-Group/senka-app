@@ -5189,7 +5189,8 @@ button.fo-resume.fo-state:focus-visible {
 .fo-log pre, .fo-log code, .fo-diff, .fo-trace, .fo-code,
 .fo-branch-name, .fo-ship-branch, .fo-commit, .fo-sha,
 [data-commit], [data-sha] { font-family: var(--fo-code); }
-.fo-points .fo-point-h { font: 600 calc(18px * var(--fo-text-scale, 1))/1.45 var(--fo-sans); letter-spacing: -.01em; }
+.fo-bubble .fo-point-h { font: 600 calc(18px * var(--fo-text-scale, 1))/1.45 var(--fo-sans); letter-spacing: -.01em; }
+.fo-bubble :is(h2, h3, h4, h5, h6).fo-point-h { margin: 0; }
 
 /* --------------------------------------- phase 3: conversation (Notion, Aesop)
    Senka's words are a document: no bubble, no frame, no fill. Only the

@@ -145,7 +145,7 @@ test('the rail discards late answers after the conversation scope changes', asyn
   };
   type Search = { hits: Map<string, unknown> };
   const state = { filterWord: 'Flamingu', filterRepo: '', filterExclude: true, selectedFolder: null as string | null, textSearch: null as Search | null };
-  type Answer = { sessions: { id: string; top: unknown[] }[] };
+  type Answer = { sessions: { id: string; hits?: number; top: unknown[] }[] };
   const calls: { url: string; respond: (res: Answer) => void }[] = [];
   const host = { api: (url: string) => new Promise<Answer>((respond) => calls.push({ url, respond })) };
   const make = new Function('state', 'host', `
@@ -168,12 +168,12 @@ test('the rail discards late answers after the conversation scope changes', asyn
   scheduleTextSearch(false);
   const latest = openTextSearch(state.textSearch!);
   assert.equal(calls[2]?.url, '/api/sessions/search?q=flamingu&repo=%2Frepos%2Fsenka');
-  calls[2]!.respond({ sessions: [{ id: 'current', top: [] }] });
+  calls[2]!.respond({ sessions: [{ id: 'current', hits: 2, top: [] }] });
   await latest;
   calls[1]!.respond({ sessions: [{ id: 'excluded', top: [] }] });
   calls[0]!.respond({ sessions: [{ id: 'all', top: [] }] });
   await Promise.all([old, excluded]);
-  assert.deepEqual([...state.textSearch!.hits.keys()], ['current']);
+  assert.deepEqual([...state.textSearch!.hits], [['current', { id: 'current', hits: 2, top: [] }]]);
 });
 
 test('the route searches the rail\'s rows: a removed session is in neither', async () => {

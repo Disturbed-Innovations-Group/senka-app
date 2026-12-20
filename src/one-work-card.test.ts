@@ -242,6 +242,7 @@ async function world(busy = false, systemTurn: string | null = null, extra: Reco
     'paintCard',
     'countTokens',
     'followByReader',
+    'renderAnswerText',
     'turn',
   ].map((n) => lift(src, n));
   const body = `${fns.join('\n')}\nreturn { turn, countTokens, paintCard, noteCardWorker, noteCardEnd };`;
@@ -277,6 +278,17 @@ test('narration between two tool steps stays in the one card; the answer stays o
     'every step and every sentence, in the order they happened',
   );
   assert.equal(log.children[2]!.children.at(-1)!.textContent, 'Done: b.ts is fixed.');
+});
+
+test('research headings and emphasis are rendered in an answer bubble', async () => {
+  const { turn } = await world();
+  const answer = turn('assistant', 'gpt', '## Zaključak\n**Nalaz**\n\n### Obrazloženje');
+  const bubble = answer.children.at(-1)!;
+  assert.deepEqual(bubble.children.map(({ className, textContent }) => [className, textContent]), [
+    ['fo-point-h', 'Zaključak'],
+    ['', 'Nalaz'],
+    ['fo-point-h', 'Obrazloženje'],
+  ]);
 });
 
 test('a note after the answer joins the SAME card and leaves the answer in view', async () => {

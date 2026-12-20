@@ -507,6 +507,35 @@ export function changesAgain(sql: string, c: MigrationCheck): boolean {
 }
 
 /**
+ * The check a migration's author wrote for it in ship/changes (`object_check.sql`, one SELECT answering
+ * `present`), for a file whose SQL says nothing Senka can look for. Null when no manifest names the file.
+ */
+async function declaredCheck(where: string, commit: string, file: string): Promise<{ readonly manifest: string; readonly sql: string } | { readonly why: string } | null> {
+  const found = await git(['grep', '-l', '-F', '-e', file, commit, '--', 'ship/changes'], where);
+  if (found.code === 1) return null;
+  if (found.code !== 0) return { why: `the manifests in ship/changes were not searched for ${file}` };
+  for (const line of found.text.split('\n')) {
+    const manifest = line.trim().slice(commit.length + 1);
+    if (!manifest.endsWith('.json')) continue;
+    const text = await git(['show', `${commit}:${manifest}`], where);
+    if (text.code !== 0) return { why: `${manifest} not read` };
+    let migrations: unknown;
+    try {
+      migrations = (JSON.parse(text.text) as { migrations?: unknown } | null)?.migrations;
+    } catch {
+      return { why: `${manifest} is not valid JSON` };
+    }
+    const entry = Array.isArray(migrations) ? (migrations as { file?: unknown; object_check?: { sql?: unknown } }[]).find((m) => m?.file === file) : undefined;
+    const sql = entry?.object_check?.sql;
+    if (typeof sql !== 'string') continue;
+    const statements = splitStatements(sql);
+    if (statements.length !== 1 || !/^select\b/i.test(statements[0] ?? '')) return { why: `the check in ${manifest} is not one SELECT` };
+    return { manifest, sql };
+  }
+  return null;
+}
+
+/**
  * The backend of the work `brought` (its merge into the integration branch)
  * changed: which edge functions and migrations, and whether production holds
  * each. `files` are the paths that merge changed; `production` is the
@@ -577,6 +606,7 @@ export async function backendInProduction(
   // Migrations: by the objects each file leaves behind.
   const migs = touchedMigs.filter((p) => present.has(p));
   if (migDir === null || migs.length === 0) return { kind: 'in' };
+  const checked: string[] = [];
   const all: { file: string; check: MigrationCheck }[] = [];
   for (const file of migs) {
     const text = await git(['show', `${brought}:${file}`], where);
@@ -584,14 +614,25 @@ export async function backendInProduction(
     const objects = migrationChecks(text.text);
     // Rows only when the file changes no schema: a mixed file is judged by its objects alone.
     const checks = objects.length > 0 ? objects : upsertChecks(text.text);
-    if (checks.length === 0) return { kind: 'unknown', why: `${b.name}: ${file.slice(migDir.length)} creates nothing Senka can look for on production` };
+    if (checks.length === 0) {
+      const own = await declaredCheck(where, brought, file);
+      if (own === null) return { kind: 'unknown', why: `${b.name}: ${file.slice(migDir.length)} creates nothing Senka can look for on production` };
+      if ('why' in own) return { kind: 'unknown', why: `${b.name}: ${own.why}` };
+      const answer = await read.query(b, own.sql);
+      if (!Array.isArray(answer)) return { kind: 'unknown', why: `${b.name}: ${(answer as { why: string }).why}` };
+      const there = answer[0]?.['present'];
+      // shortcut: a row a later migration changed again reads as missing, upgrade when a real one does.
+      if (there === false) return { kind: 'not-yet', missing: `migration ${file.slice(migDir.length)}: its own check in ${own.manifest} does not pass on ${b.name}` };
+      if (there !== true) return { kind: 'unknown', why: `${b.name}: the check in ${own.manifest} answered no "present"` };
+      checked.push(`${file.slice(migDir.length)} by its own check in ${own.manifest}`);
+    }
     for (const check of checks) all.push({ file, check });
   }
+  if (all.length === 0) return { kind: 'in', checked };
   const rows = await read.query(b, checksSql(all.map((a) => a.check)));
   if (!Array.isArray(rows)) return { kind: 'unknown', why: `${b.name}: ${(rows as { why: string }).why}` };
   const row = rows[0];
   if (row === undefined) return { kind: 'unknown', why: `${b.name}: the database answered no row` };
-  const checked: string[] = [];
   for (const [i, { file, check }] of all.entries()) {
     const v = row[`c${i}`];
     if (v === true) {

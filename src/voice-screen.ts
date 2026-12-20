@@ -274,6 +274,19 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
 const hostOf = (address: string): string => (URL.canParse(address) ? new URL(address).hostname.replace(/^www\./, '') : '');
 const sameSite = (a: string, b: string): boolean => a !== '' && b !== '' && (a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`));
+/** Gmail rewrites a default-account compose link when it opens the draft. */
+function gmailComposeKey(address: string): string | null {
+  if (!URL.canParse(address)) return null;
+  const url = new URL(address);
+  if (url.origin !== 'https://mail.google.com' || url.username !== '' || url.password !== '' ||
+      url.hash !== '' || !/^\/mail\/(?:u\/\d+\/)?$/.test(url.pathname) ||
+      url.searchParams.get('view') !== 'cm') return null;
+  const params = url.searchParams;
+  if (params.get('tf') === 'cm' && params.getAll('tf').length === 1) params.delete('tf');
+  params.sort();
+  return `${url.pathname.replace(/^\/mail\/$/, '/mail/u/0/')}?${params}`;
+}
+
 /** Windows cannot say what has the keyboard: a window that shows nothing of its inside. */
 const blind = (f: Facts | null): boolean => f === null || f.focus === null || f.focus.type === 'Window' || f.focus.type === 'Pane';
 const sameScreen = (a: Facts, b: Facts): boolean => a.title === b.title && a.address === b.address && JSON.stringify(a.focus) === JSON.stringify(b.focus);
@@ -459,7 +472,14 @@ export async function voiceScreen(name: string, input: Record<string, unknown>, 
     if (!/^https?:\/\/[^\s"'<>`]+$/i.test(address) || !URL.canParse(address)) return { ok: false, error: 'give the full address, starting with https://' };
     // Asked twice for the page that is already in front: no second tab (measured: a dozen of them).
     const front = await d.facts(false);
-    if (front !== null && front.address !== null && plain(front.address) === plain(address)) return { ok: true, content: `That address is already open in front. ${factsLine(front)}` };
+    const requestedDraft = gmailComposeKey(address);
+    if (front !== null && front.address !== null) {
+      const visibleDraft = gmailComposeKey(front.address);
+      const alreadyOpen = requestedDraft !== null || visibleDraft !== null
+        ? requestedDraft === visibleDraft
+        : plain(front.address) === plain(address);
+      if (alreadyOpen) return { ok: true, content: `That address is already open in front. ${factsLine(front)}` };
+    }
     console.log('voice hands: open');
     const h = await patient(() => d.helper({ action: 'open', address }));
     if (h.ok !== true) return { ok: false, error: refusal(h.error, 'the address was not opened') };
@@ -469,9 +489,14 @@ export async function voiceScreen(name: string, input: Record<string, unknown>, 
     for (let i = 0; i < d.checkTries && !there; i++) {
       await sleep(d.settleMs);
       f = await d.facts(false);
-      there = f !== null && f.address !== null && sameSite(hostOf(f.address), hostOf(address));
+      there = f !== null && f.address !== null && (requestedDraft !== null
+        ? gmailComposeKey(f.address) === requestedDraft
+        : sameSite(hostOf(f.address), hostOf(address)));
     }
-    return acted(there ? 'the browser is in front and shows that site' : 'WARNING: the browser was asked, but the window in front does not show that site', { known: f });
+    const destination = requestedDraft !== null ? 'the requested Gmail draft' : 'that site';
+    return acted(there
+      ? `the browser is in front and shows ${destination}`
+      : `WARNING: the browser was asked, but the window in front does not show ${destination}`, { known: f });
   }
 
   const desktop = DESKTOP_NAME[name];

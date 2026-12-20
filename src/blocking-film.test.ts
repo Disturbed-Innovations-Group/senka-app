@@ -61,6 +61,19 @@ test('filmProblems names a film that is well-formed and still not a film', () =>
   assert.deepEqual(filmProblems(changed((f) => (f['shots'][0].objects.can.keys[0].pos = [400, 0, 0]))), [
     'shot 1: can is never in the picture; aim the camera at it or leave it out of the shot',
   ]);
+  // A house stands behind shot 1's camera where shot 2 shows it: that is the set, not a mistake. Standing anywhere else, it is one.
+  const house = (f: Loose, inFirst: number[]): void => {
+    f['objects'].push({ id: 'house', shape: 'box', size_xyz_m: [6, 4, 3], color: '#a87a2c' });
+    const cam = f['shots'][1].camera.keys[0];
+    const ahead = cam.look_at.map((v: number, k: number) => (k === 2 ? 0 : v));
+    f['shots'][1].objects.house = { keys: [{ t: 0, pos: ahead, yaw_deg: 0 }] };
+    f['shots'][0].objects.house = { keys: [{ t: 0, pos: inFirst.length > 0 ? inFirst : ahead, yaw_deg: 0 }] };
+    f['shots'][0].camera.keys.forEach((k: Loose) => (k['pos'] = [ahead[0], ahead[1] - 6, 1.7]));
+    f['shots'][0].camera.keys.forEach((k: Loose) => (k['look_at'] = [ahead[0], ahead[1] - 20, 0.9]));
+    for (const id of Object.keys(f['shots'][0].objects)) if (id !== 'house') f['shots'][0].objects[id].keys = [{ t: 0, pos: [ahead[0], ahead[1] - 15, 0], yaw_deg: 0 }];
+  };
+  assert.deepEqual(filmProblems(changed((f) => house(f, []))), []);
+  assert.deepEqual(filmProblems(changed((f) => house(f, [300, 300, 0]))), ['shot 1: house is never in the picture; aim the camera at it or leave it out of the shot']);
 });
 
 test('checkReport: the player\'s own numbers pass, a shifted or missing object does not', () => {

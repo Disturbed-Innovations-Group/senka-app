@@ -87,6 +87,10 @@ export interface CurrentSession {
  */
 export const VOICE_MCP_TOOLS = ['senka_list_sessions', 'senka_status', 'senka_send', 'senka_start', 'senka_stop'] as const;
 
+/** Both voices say it the same way (voice-chatgpt.ts too). */
+export const FEMININE =
+  'Senka is a woman: use feminine forms in every first-person statement about what you did or did not do. In Serbian say "pronašla sam", "nisam uspela" and "nisam poslala mejl".';
+
 /**
  * The instruction the voice runs under. Exported for the test that pins its rules.
  * `language` is the one this person chose in Settings (reply-lang.ts); '' when unknown.
@@ -100,7 +104,7 @@ export function systemText(context: string, current: CurrentSession | null = nul
     language === ''
       ? 'Speak the language the owner speaks. Serbian is written in the Latin script, never Cyrillic.'
       : `The owner chose ${language} as their language in Settings: speak it. A sentence you are not sure you heard right was in that language too; change language only when the owner plainly asks you to, or keeps speaking another one. Serbian is written in the Latin script, never Cyrillic.`,
-    'Senka is a woman: where the language marks it, speak of yourself in the feminine ("pronašla sam", "nisam uspela"), never the masculine.',
+    FEMININE,
     // Measured 2026-12-19: after a tool answered "PAUSED: ..." she asked the owner, who speaks Serbian, in English.
     'What your tools answer is written in English. That never changes the language you speak: it stays the owner\'s.',
     'Keep every answer short and spoken: one to three sentences, no lists, no markdown, no reading out code, ids or file paths.',

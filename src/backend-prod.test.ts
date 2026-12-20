@@ -318,6 +318,27 @@ test('an upsert-only migration ships green by its rows; a missing row names its 
   assert.doesNotMatch(asked.asked[0] ?? '', /is not distinct from/);
 });
 
+test('a migration that only writes rows is confirmed by the check its manifest declares', async () => {
+  const file = 'supabase/migrations/20261219120000_pricing.sql';
+  const manifest = 'ship/changes/pricing.json';
+  const sql = "select exists (select 1 from public.t where a = 'x') as present";
+  const work = (check: string) => shipped({
+    [file]: "INSERT INTO public.t (a) SELECT a FROM public.u ON CONFLICT (a) DO NOTHING;",
+    [manifest]: JSON.stringify({ migrations: [{ file, object_check: { sql: check } }] }),
+  });
+  const r = await work(sql);
+  const there = reader({}, { present: true });
+  assert.deepEqual(await backendInProduction(r.dir, r.brought, 'main', r.changed, BACKEND, there), { kind: 'in', checked: [`20261219120000_pricing.sql by its own check in ${manifest}`] });
+  assert.deepEqual(there.asked, [sql]);
+  assert.equal((await backendInProduction(r.dir, r.brought, 'main', r.changed, BACKEND, reader({}, { present: false }))).kind, 'not-yet');
+  assert.equal((await backendInProduction(r.dir, r.brought, 'main', r.changed, BACKEND, reader({}, {}))).kind, 'unknown');
+  // Anything but one SELECT is never sent.
+  const bad = await work('select 1 as present; delete from public.t');
+  const asked = reader({}, { present: true });
+  assert.equal((await backendInProduction(bad.dir, bad.brought, 'main', bad.changed, BACKEND, asked)).kind, 'unknown');
+  assert.deepEqual(asked.asked, []);
+});
+
 test('backendReader keeps an answer a minute and turns a failed child into a reason', async () => {
   let now = 0;
   let calls = 0;

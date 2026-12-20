@@ -229,6 +229,7 @@ import { withDeadline, withDeadlineAbort, PREP_DEADLINE_MS } from './deadline.ts
 import { measureBranchFacts, branchFactsText, branchFactsUnmeasured } from './branch-facts.ts';
 import { measureShellNoise, noiseCache } from './shell-noise.ts';
 import { findBash } from './shell.ts';
+import { BlockingWorker, fetchPicture, putVideo } from './blocking-jobs.ts';
 import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn, type CopilotSetup } from './copilot-bridge.ts';
 import { PROMPT_PAGE_PREFIX, promptPageId, promptSend, refsFromTurn, versionsFromTurn } from './prompt-page.ts';
 import { COPILOT_WORK_ROOT, copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
@@ -10158,10 +10159,13 @@ export class Daemon {
     }
 
     const n = 1 + (rounds.second.length > 0 ? 1 : 0) + (rounds.broke !== null ? 1 : 0);
-    const note =
-      `[${good.length} of ${answers.length} answers, ${n} round${n === 1 ? '' : 's'}` +
-      `${missing.length > 0 ? `; no answer from ${missing.join(', ')}` : ''}` +
-      `; ${by !== null ? `judged by ${by.id}, which did not answer` : 'nobody judged'}]`;
+    const note = sr
+      ? `[Odgovori: ${good.length} od ${answers.length}, broj rundi: ${n}` +
+        (missing.length > 0 ? `. Bez odgovora: ${missing.join(', ')}` : '') +
+        `. ${by !== null ? `Presudio je ${by.id}, koji nije učestvovao u odgovaranju` : 'Presuda nije doneta'}]`
+      : `[${good.length} of ${answers.length} answers, ${n} round${n === 1 ? '' : 's'}` +
+        `${missing.length > 0 ? `; no answer from ${missing.join(', ')}` : ''}` +
+        `; ${by !== null ? `judged by ${by.id}, which did not answer` : 'nobody judged'}]`;
     // Every worker's whole result under the verdict, so nothing rests on the judge's reading alone.
     const full = run.results
       .map((r) => {
@@ -11604,6 +11608,21 @@ export class Daemon {
       );
       this.copilot.start();
       console.log(`copilot-bridge: answering the ${cfg.names.product} Copilot via ${new URL(cfg.url).host}`);
+      // The video Director's blocking jobs: the same bridge and key, a queue of their own (blocking-jobs.ts).
+      const page = cfg.pages?.['video'];
+      if (page !== undefined) {
+        this.blocking = new BlockingWorker({
+          post,
+          writer: () => this.blockingWriter(),
+          playerUrl: new URL('/blocking-player.html', page).href,
+          put: putVideo,
+          picture: fetchPicture,
+          track: (work) => this.track(work),
+          log: (line) => console.log(line),
+          blockedPorts: () => (this.listenPort === undefined ? [] : [this.listenPort]),
+        });
+        this.blocking.start();
+      }
     }
 
     /**
@@ -11813,6 +11832,8 @@ export class Daemon {
           void this.opts.mcpRoster?.close();
           // The Copilot bridge's poll timer must not outlive the daemon either.
           this.copilot?.stop();
+          this.blocking?.stop();
+          this.blocking = null;
           this.copilot = null;
           this.reportPost = null;
           this.stallProbe?.stop();
@@ -11937,6 +11958,18 @@ export class Daemon {
 
   /** The Stvorio Copilot bridge, when configured. Stopped in close(). */
   private copilot: CopilotBridge | null = null;
+  private blocking: BlockingWorker | null = null;
+
+  /** Who writes a blocking film: GPT's strongest (Astra, the owner's decision), else the strongest of whoever is up. */
+  private blockingWriter(): Provider | null {
+    const configs = this.registry.effective().providers;
+    for (const base of pinFirst(this.router.eligible([]), 'gpt')) {
+      const cfg = configs.find((c) => c.id === base.id);
+      const model = cfg === undefined ? null : modelFor(cfg, 'frontier');
+      if (model !== null) return base.at?.({ model, effort: 'high' }) ?? base;
+    }
+    return null;
+  }
   /** The app's Copilot session list for the rail (copilot-sessions.ts); null without a bridge. */
   private copilotList: CopilotSessionList | null = null;
   private copilotMapWrite: Promise<unknown> = Promise.resolve();
@@ -13224,6 +13257,7 @@ This request comes from the person's Senka session, where they asked for the res
       this.restartDeadline = Date.now() + (this.opts.restartDeadlineMs ?? RESTART_DEADLINE_MS);
       // Draining: the Copilot takes no new turn either (its heartbeat goes on, so messages wait for the new process).
       this.copilot?.stopClaiming();
+      this.blocking?.stopClaiming();
       console.log(`restart: draining -- no new turns; goes when nothing runs, at the latest ${new Date(this.restartDeadline).toISOString()}`);
       this.restartTimer = setInterval(() => void this.restartLook(), this.opts.restartCheckMs ?? 15_000);
     }
@@ -16136,6 +16170,7 @@ This request comes from the person's Senka session, where they asked for the res
       // next message waits for the restarted process instead of falling back.
       const bridge = this.copilot;
       bridge?.stopClaiming();
+      this.blocking?.stopClaiming();
       const waitFor = bridge !== null && !bridge.idle;
       let leaving = false;
       const leave = (): void => {

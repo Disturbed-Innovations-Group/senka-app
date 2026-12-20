@@ -207,8 +207,11 @@ function keyProblems(where: string, keys: unknown, seconds: number, fields: read
 }
 
 /** What a well-formed film still gets wrong as a FILM: a camera that cannot be aimed, or one that looks at nothing. */
-function senseProblems(film: BlockingFilm): string[] {
+function senseProblems(film: BlockingFilm, seen: boolean): string[] {
   const out: string[] = [];
+  /** "id@place" of what stands still and is seen; and of what stands unseen, with its shot. */
+  const stood = new Set<string>();
+  const unseen: { readonly at: string; readonly text: string }[] = [];
   for (const shot of film.shots) {
     const said = new Set<string>();
     const say = (text: string): void => {
@@ -238,23 +241,34 @@ function senseProblems(film: BlockingFilm): string[] {
           shown.add(id);
           inView++;
         }
-        if (inView === 0 && (i === 0 || i === Math.floor(n / 2) || i === n - 1)) say(`shot ${shot.id}: the camera sees none of the shot's objects at frame ${i} of ${n}`);
+        if (seen && inView === 0 && (i === 0 || i === Math.floor(n / 2) || i === n - 1)) say(`shot ${shot.id}: the camera sees none of the shot's objects at frame ${i} of ${n}`);
       }
     }
-    if (!aimed) continue;
-    for (const id of Object.keys(shot.objects)) {
-      if (!shown.has(id)) say(`shot ${shot.id}: ${id} is never in the picture; aim the camera at it or leave it out of the shot`);
+    if (!aimed || !seen) continue;
+    // Who moves must be seen moving. What stands (a house, a hedge) is the set: it belongs in a
+    // shot that shows only its corner, or the wall vanishes from behind its own door. It may go
+    // unseen only where another shot shows it standing.
+    for (const [id, o] of Object.entries(shot.objects)) {
+      const places = new Set(o.keys.flatMap((k) => (k.pos === undefined ? [] : [k.pos.join()])));
+      const at = places.size === 1 ? `${id}@${[...places].join()}` : null;
+      const text = `shot ${shot.id}: ${id} is never in the picture; aim the camera at it or leave it out of the shot`;
+      if (shown.has(id)) {
+        if (at !== null) stood.add(at);
+      } else if (at !== null) unseen.push({ at, text });
+      else say(text);
     }
   }
+  for (const u of unseen) if (!stood.has(u.at) && out.length < MAX_PROBLEMS) out.push(u.text);
   return out;
 }
 
 /**
  * Everything wrong with a film description, in words a model can act on; empty
  * means the film can be drawn. Shape first -- sense is only asked of a film
- * that is well-formed.
+ * that is well-formed. `seen: false` leaves out who is in the picture: a
+ * model's film must show what it lists, but a shot the person cut in two may not.
  */
-export function filmProblems(x: unknown): string[] {
+export function filmProblems(x: unknown, seen = true): string[] {
   if (!isObj(x)) return ['the film description is not a JSON object'];
   const out: string[] = [];
   const say = (text: string): void => {
@@ -348,7 +362,7 @@ export function filmProblems(x: unknown): string[] {
       }
     }
   }
-  return out.length > 0 ? out : senseProblems(x as unknown as BlockingFilm);
+  return out.length > 0 ? out : senseProblems(x as unknown as BlockingFilm, seen);
 }
 
 /** One frame's report from the player against Senka's own reading: the largest offset seen, and what is wrong (null when nothing is). */

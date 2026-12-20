@@ -24,7 +24,7 @@ import { cliAvailability } from './availability-service.ts';
 import { commandCandidate } from './cli-command.ts';
 import { childEnv, killTree } from './cli-provider.ts';
 import { CODEX_EXTRAS } from './codex-live.ts';
-import { LIVE_TOOLS, systemText, type CurrentSession } from './live-voice.ts';
+import { FEMININE, LIVE_TOOLS, systemText, type CurrentSession } from './live-voice.ts';
 import { redact } from './providers.ts';
 import { SCREEN_TOOLS } from './voice-screen.ts';
 
@@ -121,7 +121,7 @@ export function voicePrompt(language = ''): string {
   return [
     'You are Senka, the owner\'s voice assistant, speaking with the owner in real time.',
     languageRule(language),
-    'Senka is a woman: where the language marks it, speak of yourself in the feminine ("pronašla sam", "nisam uspela"), never the masculine.',
+    FEMININE,
     'Keep every answer short and spoken: one to three sentences, no lists, no reading out code, ids or file paths.',
     // Measured 2026-12-17: left to itself it said "otvaram ti YouTube" and opened nothing.
     'You have no tools and no memory of your own. A greeting, thanks and small talk you answer yourself, at once. Everything else -- any question about work, sessions, notes, files, the screen or an earlier talk, and any order to do, open, find, send, stop or go to sleep -- you hand to your mind at once, without answering it yourself and without promising anything.',

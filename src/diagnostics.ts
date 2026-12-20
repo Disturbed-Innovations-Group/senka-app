@@ -70,13 +70,29 @@ export function parseTsc(text: string, workDir: string): Diagnostic[] {
   return out;
 }
 
-/** `C:\x\src\a.ts:10:5: message [Error/rule]` -- eslint --format unix. */
-export function parseEslint(text: string, workDir: string): Diagnostic[] {
+/** ESLint's JSON formatter is built into both ESLint 8 and 9. */
+export function parseEslint(text: string, workDir: string): Diagnostic[] | null {
+  let reports: unknown;
+  try {
+    reports = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(reports)) return null;
   const out: Diagnostic[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const m = /^(.+?):(\d+):(\d+): (.*)$/.exec(line.trim());
-    if (m === null) continue;
-    out.push({ file: rel(workDir, m[1] ?? ''), line: Number(m[2]), col: Number(m[3]), message: m[4] ?? '' });
+  for (const report of reports) {
+    if (typeof report?.filePath !== 'string' || !Array.isArray(report.messages)) return null;
+    for (const item of report.messages) {
+      if (typeof item?.message !== 'string') return null;
+      const severity = item.severity === 2 ? 'Error' : 'Warning';
+      const rule = typeof item.ruleId === 'string' ? `/${item.ruleId}` : '';
+      out.push({
+        file: rel(workDir, report.filePath),
+        line: Number.isInteger(item.line) ? item.line : 0,
+        col: Number.isInteger(item.column) ? item.column : 0,
+        message: `${item.message} [${severity}${rule}]`,
+      });
+    }
   }
   return out;
 }
@@ -206,15 +222,16 @@ async function eslint(inp: DiagnosticsInput, paths: readonly string[]): Promise<
 
   // No --no-warn-ignored: the "File ignored" note is how an excluded file is
   // told apart from a clean one.
-  const r = await runProcess(process.execPath, [bin, '--format', 'unix', ...files], {
+  const r = await runProcess(process.execPath, [bin, '--format', 'json', ...files], {
     cwd: inp.workDir,
     timeoutMs: inp.eslintTimeoutMs ?? 90_000,
     ...(inp.signal !== undefined ? { signal: inp.signal } : {}),
   });
   if (r.killed !== undefined) return `ESLint: not finished -- ${r.killed === 'timeout' ? 'timed out' : 'stopped'} before it answered`;
-  const all = parseEslint(r.text, inp.workDir);
   // Exit 1 is "problems found"; anything else is ESLint itself failing.
   if (r.code !== 0 && r.code !== 1) return `ESLint: exited ${r.code}:\n${r.text.trim().slice(-2000)}`;
+  const all = parseEslint(r.stdout.toString('utf8'), inp.workDir);
+  if (all === null) return `ESLint: not checked -- invalid JSON output:\n${r.text.trim().slice(-2000)}`;
   const ignored = [...new Set(all.filter(isIgnoredNote).map((d) => d.file))];
   const found = all.filter((d) => !isIgnoredNote(d));
   if (r.code === 1 && found.length === 0) return `ESLint: reported problems it did not list:\n${r.text.trim().slice(-2000)}`;

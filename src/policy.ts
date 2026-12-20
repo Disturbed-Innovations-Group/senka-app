@@ -788,6 +788,14 @@ export function printsSecretValue(cmd: string): string | null {
   return null;
 }
 
+/**
+ * `e.key ===` in a search is a keyboard event compared, not a key file. Only these names, only as a
+ * whole word, before a comparison and inside the same quotes as it: `server.key`, `*.key` and an
+ * unquoted `e.key ===` (a file named as an argument) stay refused.
+ */
+const KEY_EVENT = /(?<=(?:^|[\s(|!&])["']?)(?:e|ev|evt|event)\\?\.key(?=\s*[!=]==?)/g;
+const withoutKeyEvents = (cmd: string): string => cmd.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (quoted) => quoted.replace(KEY_EVENT, ''));
+
 export function looksSecret(p: string): boolean {
   return SECRET_PATTERNS.some((re) => re.test(p));
 }
@@ -1138,7 +1146,7 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
     for (const { re, why } of GIT_FORBIDDEN) {
       if (/\bgit\b/.test(cmd) && (re.test(cmd) || re.test(unquoted))) return { kind: 'deny', reason: why };
     }
-    if (SECRET_PATTERNS.some((re) => re.test(cmd)) && /\b(cat|type|Get-Content|more|head|tail)\b/i.test(cmd)) {
+    if (looksSecret(withoutKeyEvents(cmd)) && /\b(cat|type|Get-Content|more|head|tail)\b/i.test(cmd)) {
       return { kind: 'deny', reason: 'reading a secret store' };
     }
     const secretPrint = printsSecretValue(cmd);

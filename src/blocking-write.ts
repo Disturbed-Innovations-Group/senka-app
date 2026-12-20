@@ -15,10 +15,11 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { filmProblems, type BlockingFilm } from './blocking-film.ts';
 import type { Usage } from './cost.ts';
-import type { Message, Provider } from './providers.ts';
+import type { Attachment, Message, Provider } from './providers.ts';
 
 export interface TimelineShot {
   /** Stays with the shot: the film's shot carries the same id. */
@@ -83,12 +84,13 @@ HOW THE PLAYER READS IT (binding)
 - Camera: at "pos", looking at "look_at", up is +Z, no roll. "fov_v_deg" is the full VERTICAL field of view (20 is a long lens, 40 is normal, 60 is wide). The picture is 16:9.
 - Between two keys the camera moves in a STRAIGHT line. A curved path (an orbit, an arc around someone) needs a key every half second along the curve.
 - Objects: "pos" is the centre of the object's BASE, where it stands on the ground (z = 0 unless it is lifted). "yaw_deg" turns it about the vertical axis, counter-clockwise seen from above. A box has size_xyz_m = [along its X, along its Y, height]. A cylinder stands upright.
-- A shot draws only the objects it lists. List what the shot shows and nothing else.
+- A shot draws only the objects it lists: a house left out of a shot is gone from behind its own door.
 
 HOW TO BLOCK (binding)
 - Every person and every prop that matters is one object with its own id and its own clearly different, saturated colour ("#rrggbb"). A standing person is a box about 0.5 x 0.35 x 1.8 m; make props their real size.
 - An object keeps its id, shape and colour through the whole film. Where it stands at the end of one shot is where it stands at the start of the next, unless the timeline says the story jumped.
-- Every object a shot lists must be seen in that shot, and its main subject must be in the picture in the first, the middle and the last frame.
+- The set (buildings, walls, paths, trees, furniture) stands in the same place in every shot of that place. List all of it in each of those shots, also when the camera sees only a part of it.
+- Everyone and everything that moves in a shot must be seen in that shot, and its main subject must be in the picture in the first, the middle and the last frame.
 - The camera stays above the ground (z above 0.2) and never looks straight up or straight down.
 - People walk at about 1.4 m/s and run at about 4 m/s; keep speeds plausible for the shot's length.
 
@@ -185,25 +187,198 @@ export class WriteFailed extends Error {
   }
 }
 
+/** A passing failure (a busy computer, a dropped line) gets one more try after a pause; anything else is told at once. */
+async function sendPatiently(provider: Provider, messages: readonly Message[], system: string, signal?: AbortSignal): ReturnType<Provider['send']> {
+  try {
+    return await provider.send(messages, [], system, signal);
+  } catch (e) {
+    const detail = (e as { detail?: { kind?: string; retryAfterMs?: number } } | null)?.detail;
+    if (detail?.kind !== 'transient' || signal?.aborted === true) throw e;
+    await wait(Math.min(detail.retryAfterMs ?? 10_000, 60_000), undefined, signal !== undefined ? { signal } : {});
+    return provider.send(messages, [], system, signal);
+  }
+}
+
+/** Ask until the answer passes, giving back what was wrong with it; WRITE_ATTEMPTS times at most. */
+async function asking<T>(
+  provider: Provider,
+  first: Message,
+  system: string,
+  read: (text: string) => { readonly made: T } | { readonly problems: readonly string[] },
+  what: string,
+  signal?: AbortSignal,
+): Promise<{ readonly made: T; readonly attempts: readonly WriteAttempt[] }> {
+  const messages: Message[] = [first];
+  const attempts: WriteAttempt[] = [];
+  for (let k = 1; k <= WRITE_ATTEMPTS; k++) {
+    const t0 = Date.now();
+    const turn = await sendPatiently(provider, messages, system, signal);
+    const got = read(turn.text);
+    const problems = 'made' in got ? [] : got.problems;
+    attempts.push({ ms: Date.now() - t0, ...(turn.model !== undefined ? { model: turn.model } : {}), ...(turn.usage !== undefined ? { usage: turn.usage } : {}), problems });
+    if ('made' in got) return { made: got.made, attempts };
+    messages.push(
+      { role: 'assistant', content: turn.text },
+      { role: 'user', content: `Your ${what} was refused (attempt ${k} of ${WRITE_ATTEMPTS}):\n${problems.map((p) => `- ${p}`).join('\n')}\n\nAnswer again with the complete corrected JSON object and nothing else.` },
+    );
+  }
+  throw new WriteFailed(`no usable ${what} in ${WRITE_ATTEMPTS} attempts; the last one:\n${(attempts.at(-1)?.problems ?? []).join('\n')}`, attempts);
+}
+
 /** `provider` is already pinned to the model that writes (the router's pick; Astra 6.3 by the owner's decision). */
 export async function writeFilm(provider: Provider, timeline: Timeline, signal?: AbortSignal): Promise<Written> {
   const bad = timelineProblems(timeline);
   if (bad.length > 0) throw new WriteFailed(`the timeline cannot be written as a film:\n${bad.join('\n')}`, []);
-  const messages: Message[] = [{ role: 'user', content: timelineBrief(timeline) }];
-  const attempts: WriteAttempt[] = [];
-  for (let k = 1; k <= WRITE_ATTEMPTS; k++) {
-    const t0 = Date.now();
-    const turn = await provider.send(messages, [], WRITE_SYSTEM, signal);
-    const made = filmFromAnswer(turn.text, timeline);
-    const problems = 'film' in made ? [] : made.problems;
-    attempts.push({ ms: Date.now() - t0, ...(turn.model !== undefined ? { model: turn.model } : {}), ...(turn.usage !== undefined ? { usage: turn.usage } : {}), problems });
-    if ('film' in made) return { film: made.film, attempts };
-    messages.push(
-      { role: 'assistant', content: turn.text },
-      { role: 'user', content: `Your description was refused (attempt ${k} of ${WRITE_ATTEMPTS}):\n${problems.map((p) => `- ${p}`).join('\n')}\n\nAnswer again with the complete corrected JSON object and nothing else.` },
-    );
+  const r = await asking(
+    provider,
+    { role: 'user', content: timelineBrief(timeline) },
+    WRITE_SYSTEM,
+    (text) => {
+      const f = filmFromAnswer(text, timeline);
+      return 'film' in f ? { made: f.film } : f;
+    },
+    'film description',
+    signal,
+  );
+  return { film: r.made, attempts: r.attempts };
+}
+
+// ---------------------------------------------------------------- one shot
+
+const SHOT_SYSTEM = `${WRITE_SYSTEM}
+
+THIS TIME ONLY ONE SHOT IS WRITTEN. The film already exists; the user gives its objects and the shots beside the one to write. This replaces the answer format above -- answer with exactly these two fields:
+{ "objects": [ only objects the film does NOT have yet, usually none ], "shot": { the one shot, in the shot format above } }
+Use the film's existing objects by their ids, exactly as they are. Start the shot where the shot before it leaves everyone, and end it so that the next shot still follows, unless the timeline says otherwise.`;
+
+/** The film with the answer's shot in it, or what is wrong. Every other shot stays as it was, to the last number. */
+export function filmWithShot(text: string, t: Timeline, film: BlockingFilm, shotId: string | number): { readonly film: BlockingFilm } | { readonly problems: string[] } {
+  let raw: unknown;
+  try {
+    raw = answerObject(text);
+  } catch (e) {
+    return { problems: [`the answer is not one JSON object: ${e instanceof Error ? e.message : String(e)}`] };
   }
-  throw new WriteFailed(`no usable film description in ${WRITE_ATTEMPTS} attempts; the last one:\n${(attempts.at(-1)?.problems ?? []).join('\n')}`, attempts);
+  const shot: unknown = isObj(raw) ? raw['shot'] : undefined;
+  const want = t.shots.find((s) => s.id === shotId);
+  if (!isObj(raw) || !isObj(shot) || want === undefined) return { problems: ['the answer is not a JSON object with "objects" and "shot"'] };
+  const added: unknown[] = Array.isArray(raw['objects']) ? raw['objects'] : [];
+  const known = new Set(film.objects.map((o) => o.id));
+  const problems: string[] = [];
+  for (const o of added) if (isObj(o) && known.has(String(o['id']))) problems.push(`object ${String(o['id'])} is already in the film; use it as it is and leave it out of "objects"`);
+  if (shot['id'] !== want.id) problems.push(`the shot's id must be ${JSON.stringify(want.id)}`);
+  if (shot['seconds'] !== want.seconds) problems.push(`the timeline gives the shot ${want.seconds} s, the answer ${JSON.stringify(shot['seconds'])} s`);
+  const all = [...film.objects, ...added] as BlockingFilm['objects'];
+  const judged = (shots: readonly unknown[]): string[] => {
+    const uses = new Set(shots.flatMap((s) => (isObj(s) && isObj(s['objects']) ? Object.keys(s['objects']) : [])));
+    return filmProblems({ ...film, objects: all.filter((o) => !isObj(o) || uses.has(String(o['id']))), shots });
+  };
+  // The new shot is judged among the others, which show the set it may only touch; what was
+  // already wrong with them is the person's and not this answer's.
+  const others = film.shots.filter((s) => s.id !== shotId);
+  const before = new Set(others.length > 0 ? judged(others) : []);
+  problems.push(...judged([shot, ...others]).filter((x) => !before.has(x)));
+  if (problems.length > 0) return { problems };
+  const order = new Map(t.shots.map((s, k) => [s.id, k]));
+  const shots = [...others, shot as unknown as BlockingFilm['shots'][number]].sort((x, y) => (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));
+  const used = new Set(shots.flatMap((s) => Object.keys(s.objects)));
+  return { film: { ...film, objects: all.filter((o) => used.has(o.id)), shots } };
+}
+
+/** Write one shot of a film that already has the others. */
+export async function writeShot(provider: Provider, timeline: Timeline, film: BlockingFilm, shotId: string | number, signal?: AbortSignal): Promise<Written> {
+  const at = timeline.shots.findIndex((s) => s.id === shotId);
+  const one = timeline.shots[at];
+  // Only this shot needs its words: another one may still be empty on the timeline.
+  const bad = [...(one === undefined ? [`the timeline has no shot ${shotId}`] : timelineProblems({ ...timeline, shots: [one] })), ...filmProblems(film, false)];
+  if (bad.length > 0) throw new WriteFailed(`the shot cannot be written:\n${bad.join('\n')}`, []);
+  const beside = [at - 1, at, at + 1].flatMap((k) => film.shots.filter((s) => s.id === timeline.shots[k]?.id));
+  const content = [
+    timelineBrief(timeline),
+    `THE FILM'S OBJECTS: ${JSON.stringify(film.objects)}`,
+    ...beside.map((s) => `${s.id === shotId ? 'THE SHOT AS IT IS NOW' : 'A SHOT BESIDE IT'}: ${JSON.stringify(s)}`),
+    `WRITE SHOT id ${JSON.stringify(shotId)} as the timeline now says it.`,
+  ].join('\n');
+  const r = await asking(
+    provider,
+    { role: 'user', content },
+    SHOT_SYSTEM,
+    (text) => {
+      const f = filmWithShot(text, timeline, film, shotId);
+      return 'film' in f ? { made: f.film } : f;
+    },
+    'shot',
+    signal,
+  );
+  return { film: r.made, attempts: r.attempts };
+}
+
+// ---------------------------------------------------------------- lengths and camera
+
+export interface PlanShot {
+  readonly id: string | number;
+  readonly seconds: number;
+  readonly text: string;
+  readonly camera: string;
+}
+
+const PLAN_SYSTEM = `You are the director of a short film. The user gives its shots in order -- storyboard frames or lines of text, some with a picture. For each shot decide how long it lasts and what the camera does, so that the film reads clearly and has rhythm.
+
+Answer with one JSON object and nothing else:
+{ "shots": [ { "id": 1, "seconds": 3, "text": "what happens, who is where, what moves", "camera": "one camera move in plain words" } ] }
+
+- One entry per shot, the same ids in the same order.
+- seconds: from 1 to 12, in steps of 0.5. Most shots last 2 to 5 seconds; a busy move needs longer than a still look.
+- camera: ONE simple physical move with its framing, e.g. "wide, slow push in from the front", "medium, tracks beside her from the left", "locked off, low angle". Vary neighbouring shots.
+- text: keep the user's words when there are any; when a shot has only a picture, say what the picture shows.
+- Write in the language of the user's words; English when there are none.`;
+
+/** Lengths and camera words for every shot. `pictures` go with the request, each named by its shot. */
+export async function planTimeline(
+  provider: Provider,
+  about: string,
+  shots: readonly { readonly id: string | number; readonly text: string; readonly camera: string }[],
+  pictures: readonly { readonly shot: string | number; readonly image: Attachment }[],
+  signal?: AbortSignal,
+): Promise<{ readonly shots: readonly PlanShot[]; readonly attempts: readonly WriteAttempt[] }> {
+  const content = [
+    ...(about.trim() !== '' ? [`ABOUT: ${about.trim()}`] : []),
+    ...shots.map((s) => `SHOT id ${JSON.stringify(s.id)}: ${s.text.trim() || '(no words)'}${s.camera.trim() !== '' ? ` -- camera already decided: ${s.camera.trim()}` : ''}`),
+    ...(pictures.length > 0 ? [`The attached pictures, in order, belong to shots ${pictures.map((p) => JSON.stringify(p.shot)).join(', ')}.`] : []),
+  ].join('\n');
+  const r = await asking<readonly PlanShot[]>(
+    provider,
+    { role: 'user', content, ...(pictures.length > 0 ? { images: pictures.map((p) => p.image) } : {}) },
+    PLAN_SYSTEM,
+    (text) => {
+      let raw: unknown;
+      try {
+        raw = answerObject(text);
+      } catch (e) {
+        return { problems: [`the answer is not one JSON object: ${e instanceof Error ? e.message : String(e)}`] };
+      }
+      const got: unknown = isObj(raw) ? raw['shots'] : undefined;
+      if (!Array.isArray(got) || got.length !== shots.length) return { problems: [`"shots" must have exactly ${shots.length} entries`] };
+      const problems: string[] = [];
+      const made = shots.map((want, k): PlanShot => {
+        const s: unknown = got[k];
+        const f = (name: string): unknown => (isObj(s) ? s[name] : undefined);
+        const words = (name: string): string => {
+          const v = f(name);
+          return typeof v === 'string' ? v.trim().slice(0, 2_000) : '';
+        };
+        const seconds = f('seconds');
+        if (f('id') !== want.id) problems.push(`entry ${k}: the id must be ${JSON.stringify(want.id)}`);
+        if (typeof seconds !== 'number' || !(seconds >= 1 && seconds <= 12)) problems.push(`shot ${want.id}: seconds must be from 1 to 12`);
+        if (words('text') === '' || words('camera') === '') problems.push(`shot ${want.id}: needs text and camera`);
+        return { id: want.id, seconds: Math.round(Number(seconds) * 2) / 2, text: words('text'), camera: words('camera') };
+      });
+      return problems.length > 0 ? { problems } : { made };
+    },
+    'plan',
+    signal,
+  );
+  return { shots: r.made, attempts: r.attempts };
 }
 
 async function main(argv: readonly string[]): Promise<number> {
