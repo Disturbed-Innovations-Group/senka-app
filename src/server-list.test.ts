@@ -16,6 +16,17 @@ test('a server started once stays listed, once, until it is deleted', async () =
   assert.deepEqual(await readServerList(dir), ['Senka']);
 });
 
+test('overlapping adds and removes all reach the list in order', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'srv-list-'));
+  await Promise.all([
+    addServer(dir, 'first'),
+    addServer(dir, 'second'),
+    removeServer(dir, 'first'),
+    addServer(dir, 'third'),
+  ]);
+  assert.deepEqual(await readServerList(dir), ['second', 'third']);
+});
+
 test('an unreadable list is said, never taken for an empty one', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'srv-list-'));
   await writeFile(join(dir, SERVER_LIST_FILE), '{broken', 'utf8');

@@ -261,10 +261,19 @@ export function createWake(hooks) {
     let keptLen = 0;
     let lastBlockAt = performance.now();
 
-    const source = ctx.createMediaStreamSource(stream);
-    const node = new AudioWorkletNode(ctx, 'live-mic-capture');
-    source.connect(node);
-    node.connect(ctx.destination); // pulled by the graph; the worklet outputs silence
+    let source;
+    let node;
+    try {
+      source = ctx.createMediaStreamSource(stream);
+      node = new AudioWorkletNode(ctx, 'live-mic-capture');
+      source.connect(node);
+      node.connect(ctx.destination); // pulled by the graph; the worklet outputs silence
+    } catch (e) {
+      stopStream();
+      void ctx.close().catch(() => {});
+      if (seq === armSeq) hooks.status('error', `Could not start the microphone (${e?.message ?? e}).`);
+      return;
+    }
     node.port.onmessage = (ev) => {
       if (!armed || seq !== armSeq) return;
       lastBlockAt = performance.now();

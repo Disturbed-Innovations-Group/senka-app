@@ -387,7 +387,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'plan',
     description:
-      'Write or update the list of steps for this task, so the person watching can see where you are. Send the WHOLE list every time, with each step marked pending, running or done; exactly one step may be running. Use it for work of three or more steps, update it as you go rather than only at the end, and keep a step that turned out to be unnecessary on the list marked done with a note saying why. The call answers with what is still outstanding.',
+      'Write or update the list of steps for this task, so the person watching can see where you are. Send the WHOLE list every time, with each step marked pending, running, done or blocked; at most one step may be running. A blocked step needs a note explaining the obstacle and stays open. Use it for work of three or more steps, update it as you go rather than only at the end, and keep a step that turned out to be unnecessary on the list marked done with a note saying why. The call answers with what is still outstanding.',
     parameters: {
       type: 'object',
       properties: {
@@ -399,7 +399,7 @@ export const TOOLS: readonly ToolDefinition[] = [
             properties: {
               id: { type: 'string', description: 'Optional stable id; keep it the same across updates' },
               text: { type: 'string', description: 'One short line: what this step is' },
-              state: { type: 'string', enum: ['pending', 'running', 'done'] },
+              state: { type: 'string', enum: ['pending', 'running', 'done', 'blocked'] },
               note: { type: 'string', description: 'What was found, or what is in the way' },
             },
             required: ['text'],

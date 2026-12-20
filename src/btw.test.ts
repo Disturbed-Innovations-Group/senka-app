@@ -94,7 +94,7 @@ test('the panel asks aside only while a turn runs, takes /btw, draws the answer,
   const css = await readFile(new URL('../web/app.css', import.meta.url), 'utf8');
   const settings = await readFile(new URL('../web/settings.js', import.meta.url), 'utf8');
   assert.match(app, /\/api\/session\/\$\{id\}\/btw/);
-  assert.match(app, /if \(btw && joining && attached\.length === 0\) return askAside\(btw\[1\]\);/);
+  assert.match(app, /if \(fromComposer && btw && joining && attached\.length === 0\) return askAside\(btw\[1\]\);/);
   assert.match(app, /btwBtn\.hidden = !\(state\.busy && typed\)/);
   assert.match(app, /case 'aside':/);
   assert.match(app, /r\.t === 'aside'/);

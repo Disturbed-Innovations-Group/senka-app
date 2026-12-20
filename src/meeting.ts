@@ -83,9 +83,10 @@ export class Meetings {
   /** `dir` is the session's downloads folder (downloads.ts); made here, on the first real byte's way. */
   async start(dir: string, sessionId: string, source: string, now: Date = new Date()): Promise<{ id: string; base: string }> {
     await mkdir(dir, { recursive: true });
-    const base = `sastanak-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+    const id = randomUUID();
+    const base = `sastanak-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}-${id}`;
     const m: Meeting = {
-      id: randomUUID(),
+      id,
       sessionId,
       dir,
       base,
@@ -97,8 +98,8 @@ export class Meetings {
       segments: new Map(),
       chain: Promise.resolve(),
     };
-    this.open.set(m.id, m);
     await this.writeTranscript(m);
+    this.open.set(m.id, m);
     return { id: m.id, base };
   }
 

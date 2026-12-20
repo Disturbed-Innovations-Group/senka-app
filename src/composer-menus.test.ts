@@ -132,7 +132,7 @@ test('send and stop share one slot: same box; while busy the arrow REPLACES the 
   }
 
   // The square must appear on the click, before the first network round trip.
-  const send = src.match(/async function send\(plan = false\) \{[\s\S]*?\r?\n {2}\}\r?\n/);
+  const send = src.match(/async function send\(plan = false, voiceText\) \{[\s\S]*?\r?\n {2}\}\r?\n/);
   assert.ok(send, 'send() must exist');
   assert.ok(
     send[0].indexOf('working(true)') < send[0].indexOf('await ensureSession()'),

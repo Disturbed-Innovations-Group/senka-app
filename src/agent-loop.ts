@@ -967,13 +967,13 @@ export const LOOP_QUESTION_CHECK = [
  * would vanish from the panel.
  */
 export function inheritedPlanNote(plan: Plan): string {
-  const lines = plan.steps.map((s) => `  [${s.id}] ${s.state === 'done' ? '✓ done' : s.state === 'running' ? '▸ running' : '· pending'} -- ${s.text}${s.note !== undefined ? ` (${s.note})` : ''}`);
+  const lines = plan.steps.map((s) => `  [${s.id}] ${s.state === 'done' ? '✓ done' : s.state === 'running' ? '▸ running' : `· ${s.state}`} -- ${s.text}${s.note !== undefined ? ` (${s.note})` : ''}`);
   return [
     '',
     '',
     'PLAN TAKEN OVER: the worker before you kept this step list for the task and did not finish it. It is yours now, and it is what the owner sees on screen:',
     ...lines,
-    'As each open step is finished -- or found already finished -- mark it done with `plan`, resending the WHOLE list with the same ids. A step that cannot be done stays with a note saying why. Do not call `done` while steps are open.',
+    'As each open step is finished -- or found already finished -- mark it done with `plan`, resending the WHOLE list with the same ids. Mark a step blocked with a note saying why when you cannot do it. Do not call `done` while pending or running steps can still be done.',
   ].join('\n');
 }
 
@@ -987,8 +987,6 @@ export function inheritedPlanNote(plan: Plan): string {
 export function stepBudgetNote(limit: number, used: number, wrote: boolean, approvedExecution = false, unshown = false): string {
   const left = Math.max(0, limit - used);
   const lines = [
-    '',
-    '',
     `STEP BUDGET: Senka allows ${limit} model steps in this turn. ${approvedExecution
       ? 'Use the latest message to continue the approved plan. Answer any question it contains and complete the remaining approved work.'
       : "Do what the owner's LATEST message asks (a question gets an answer, not a fix); do not take up earlier unfinished work it does not ask for."} ` +
@@ -999,7 +997,6 @@ export function stepBudgetNote(limit: number, used: number, wrote: boolean, appr
   if (!wrote && used >= Math.ceil(limit / 2) && left > 2) {
     lines.push(`HALFWAY: ${used} of ${limit} steps used and no file changed yet. If the owner asked for a change, use what you have read to work on the next open item.`);
   }
-  // Keep the warning stable across these steps so Codex can resume its live process.
   if (wrote && left > 2 && left <= 6) {
     lines.push('WRAP-UP: At most 6 steps left. Prioritize any remaining verification and delivery. If commit and merge submission are part of this task, complete them before calling `done`. Do not start a new part of the work now (a new dependency, module or tool): it cannot be finished and proved in these steps, so name it as still open in `done`. Update your plan as each step finishes.');
     // Session 465f101a (2026-12-03): changed web/app.js, heard of the visual proof only as done's refusal on its last step.
@@ -1013,15 +1010,19 @@ export function stepBudgetNote(limit: number, used: number, wrote: boolean, appr
   return lines.join('\n');
 }
 
+function openStepText(step: PlanStep): string {
+  return step.state === 'blocked' ? `${step.text} (${step.note})` : step.text;
+}
+
 /** What the model is told when it stops with plan steps still open. */
 export function continueMessage(plan: Plan): string {
-  const open = plan.steps.filter((s) => s.state !== 'done');
+  const open = plan.steps.filter((s) => s.state === 'pending' || s.state === 'running');
   return [
-    `Your plan still has ${open.length} open step(s):`,
+    `Your plan still has ${open.length} pending or running step(s):`,
     remaining(plan),
     '',
     'The owner\'s standing rule: an approved plan is carried out to the end, without stopping between steps and without asking whether to continue.',
-    'Do the next open step NOW. If a step is actually finished, mark it done with `plan`. If a step truly cannot be done, mark it with a note saying why and move on.',
+    'Do the next open step NOW. If a step is actually finished, mark it done with `plan`. If a step truly cannot be done, mark it blocked with a note saying why and move on.',
     'The only questions allowed are about deleting data or touching production -- use `ask_owner` for those.',
   ].join('\n');
 }
@@ -1551,7 +1552,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   let stoppedForBudget = false;
   /** Set when the run is let go with steps still open; carried on the outcome. */
   let openAtEnd: readonly string[] | undefined;
-  const openNote = (): { openSteps?: readonly string[] } => (openAtEnd !== undefined ? { openSteps: openAtEnd } : {});
+  const openNote = (): { openSteps?: readonly string[] } => {
+    const blocked = currentPlan?.steps.filter((s) => s.state === 'blocked') ?? [];
+    const steps = [...(openAtEnd ?? []),
+      ...blocked.map(openStepText)];
+    return steps.length > 0 ? { openSteps: steps } : {};
+  };
   /** Said once per run when shell edits cannot be measured here. */
   let probeBlindSaid = false;
 
@@ -1760,7 +1766,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   /** The report and open steps of a run that ended without showing its visual work: never a plain "done". */
   const visualEnd = (report: string): { visual?: VisualVerdict; report?: string; openSteps?: readonly string[] } => ({
     ...(visualNow.visual || visualNow.noChange !== undefined ? { visual: visualNow } : {}),
-    ...(visualNow.missing.length === 0 ? {} : { report: `${report}\n\n${visualOpenLine(visualNow.missing, opts.replyLang === 'sr')}`, openSteps: [...(openAtEnd ?? []), ...visualNow.missing] }),
+    ...(visualNow.missing.length === 0 ? {} : { report: `${report}\n\n${visualOpenLine(visualNow.missing, opts.replyLang === 'sr')}`, openSteps: [...(openNote().openSteps ?? []), ...visualNow.missing] }),
   });
   let creativeDone: unknown;
   const runStartedMs = Date.now();
@@ -1903,7 +1909,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   const sendBackToPlan = (said?: string): boolean => {
     // Plan mode: the open steps ARE the proposal; nothing may be carried out.
     if (opts.autoContinue === false || opts.ctx.planOnly === true || currentPlan === null) return false;
-    const open = currentPlan.steps.filter((s) => s.state !== 'done');
+    const open = currentPlan.steps.filter((s) => s.state === 'pending' || s.state === 'running');
     if (open.length === 0) return false;
     // A step-capped turn answers the owner's LATEST message (stepBudgetNote). A list it inherited and
     // did not move is earlier work: said open, not pushed -- three pushes to a blocked step
@@ -1953,12 +1959,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     if (currentPlan === null) return 'Record the approved phases with `plan`, then carry them out.';
     if (awaitsOwner(report)) return 'Use `ask_owner` for a decision that blocks execution.';
     if (input !== undefined && donePlan(input).plan !== undefined) return 'The plan was already approved. Report the execution result after completing it.';
-    return currentPlan.steps.some((s) => s.state !== 'done') ? continueMessage(currentPlan) : null;
+    return currentPlan.steps.some((s) => s.state === 'pending' || s.state === 'running') ? continueMessage(currentPlan) : null;
   };
   const approvedStop = (why: string, steps: number, usage: LoopOutcome['usage']): LoopOutcome => ({
     status: onLastSteps ? 'exhausted' : 'failed',
     report: `The approved work is still open. ${why}`,
-    openSteps: currentPlan?.steps.filter((s) => s.state !== 'done').map((s) => s.text) ?? ['Carry out the approved plan'],
+    openSteps: currentPlan?.steps.filter((s) => s.state !== 'done').map(openStepText) ?? ['Carry out the approved plan'],
     messages: dropUnansweredCalls(messages),
     steps,
     ...(usage !== undefined ? { usage } : {}),
@@ -2139,20 +2145,29 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       opts.workedBefore,
       opts.replyLang,
       opts.fullAnswer !== true,
-    ) + (opts.stepBudget !== undefined
-      ? stepBudgetNote(opts.stepBudget.limit, opts.stepBudget.used, wroteFiles, approvedExecution, unshown())
-      : Number.isFinite(maxSteps)
-        ? stepBudgetNote(maxSteps, step - sameStepRounds, wroteFiles, approvedExecution, unshown()) // delegates and other maxSteps-only runs
-        : '');
+    );
+    const limit = opts.stepBudget?.limit ?? maxSteps;
+    const used = opts.stepBudget?.used ?? step - sameStepRounds;
+    const [budgetIntro, ...budgetWarnings] = Number.isFinite(limit)
+      ? stepBudgetNote(limit, used, wroteFiles, approvedExecution, unshown()).split('\n')
+      : [];
+    const last = messages.at(-1);
+    const warning = budgetWarnings.join('\n');
+    // A live worker uses the system text to recognise its parked process.
+    const sendMessages = warning !== '' && last?.role === 'tool' && typeof last.content === 'string'
+      ? [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n[Senka's step budget]\n${warning}` }]
+      : messages;
+    const sendSystem = budgetIntro === undefined ? system
+      : `${system}\n\n${budgetIntro}${sendMessages === messages && warning !== '' ? `\n${warning}` : ''}`;
     onLastSteps = (opts.stepBudget !== undefined ? opts.stepBudget.limit - opts.stepBudget.used : maxSteps - (step - sameStepRounds)) <= 2;
     stoppedForBudget = false;
     if (opts.contextSink !== undefined) {
       const text = (m: Message): string => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''));
       const conv = messages.filter((m) => m.role !== 'tool').map(text);
-      const res = messages.filter((m) => m.role === 'tool').map(text);
+      const res = sendMessages.filter((m) => m.role === 'tool').map(text);
       const tools = JSON.stringify(allTools);
       opts.contextSink({
-        systemBytes: Buffer.byteLength(system, 'utf8'), systemChars: system.length,
+        systemBytes: Buffer.byteLength(sendSystem, 'utf8'), systemChars: sendSystem.length,
         toolBytes: Buffer.byteLength(tools, 'utf8'), toolCount: allTools.length,
         historyBytes: conv.reduce((n, t) => n + Buffer.byteLength(t, 'utf8'), 0), historyChars: conv.reduce((n, t) => n + t.length, 0), historyMessages: conv.length,
         toolResultBytes: res.reduce((n, t) => n + Buffer.byteLength(t, 'utf8'), 0), toolResultChars: res.reduce((n, t) => n + t.length, 0), toolResults: res.length,
@@ -2173,7 +2188,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             else freeWaitMs += sentAt - lastSendAt;
           }
           lastSendAt = sentAt;
-          return opts.provider.send(messages, allTools, system, signal);
+          return opts.provider.send(sendMessages, allTools, sendSystem, signal);
         },
         opts.shouldStop,
       );
@@ -2296,7 +2311,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         messages.push({ role: 'user', content: `NOT DONE. ${executionBlock}` });
         continue;
       }
-      const openSteps = currentPlan === null ? [] : currentPlan.steps.filter((s) => s.state !== 'done');
+      const openSteps = currentPlan === null ? [] : currentPlan.steps.filter((s) => s.state === 'pending' || s.state === 'running');
       if (openSteps.length > 0 && endsWithQuestion(turn.text) && opts.autoContinue !== false && opts.ctx.planOnly !== true) {
         if (questionPushes < 1) {
           questionPushes++;
@@ -3283,7 +3298,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         return {
           status: 'done',
           asked: true,
-          ...(approvedExecution ? { openSteps: currentPlan?.steps.filter((s) => s.state !== 'done').map((s) => s.text) ?? ['Carry out the approved plan'] } : {}),
+          ...(approvedExecution ? { openSteps: currentPlan?.steps.filter((s) => s.state !== 'done').map(openStepText) ?? ['Carry out the approved plan'] } : {}),
           report: verdict.text,
           ...(echoesSpeech(verdict.text, saidAloud) ? { reportWasStreamed: true } : {}),
           // Other calls from the same step that never ran would be tool_uses
@@ -3594,7 +3609,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         emit({ type: 'result', provider: opts.provider.id, detail: text.slice(0, 300), callId: call.id, ok: r.ok, full: text });
         messages.push({ role: 'tool', content: text, toolCallId: call.id });
         if (currentPlan !== null) {
-          const open = currentPlan.steps.filter((s) => s.state !== 'done');
+          const open = currentPlan.steps.filter((s) => s.state === 'pending' || s.state === 'running');
           if (open.length > 0) openAtEnd = open.map((s) => s.text);
         }
         emit({ type: 'error', provider: opts.provider.id, detail: `stopped on a known blocker from ${call.name}: ${blocked}` });

@@ -67,8 +67,8 @@
       "properties": {
         "senka.url": {
           "type": "string",
-          "default": "http://127.0.0.1:7777",
-          "description": "Where the daemon is listening. Change this to reach a daemon on another machine over Tailscale."
+          "default": "",
+          "description": "Where the daemon is listening. Leave empty for local discovery, or enter the URL of a daemon on another machine."
         },
         "senka.token": {
           "type": "string",

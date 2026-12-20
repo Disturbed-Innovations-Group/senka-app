@@ -63,6 +63,7 @@ export function mount(root, host) {
 
   /** The one open recording, or null. */
   let rec = null;
+  let starting = false;
   /** A finished recording's task waiting for its own session to be open again. */
   let waiting = null;
 
@@ -108,16 +109,22 @@ export function mount(root, host) {
       display = null;
       why = `zvuk računara nije dostupan (${e?.name || e})`;
     }
-    const ctx = new AudioContext();
-    const dest = ctx.createMediaStreamDestination();
-    ctx.createMediaStreamSource(mic).connect(dest);
-    if (display !== null) ctx.createMediaStreamSource(new MediaStream(display.getAudioTracks())).connect(dest);
+    let ctx;
     const stop = () => {
       for (const t of mic.getTracks()) t.stop();
       if (display !== null) for (const t of display.getTracks()) t.stop();
-      void ctx.close();
+      void ctx?.close().catch((e) => console.warn('meeting: could not close audio', e));
     };
-    return { stream: dest.stream, stop, system: display !== null, why };
+    try {
+      ctx = new AudioContext();
+      const dest = ctx.createMediaStreamDestination();
+      ctx.createMediaStreamSource(mic).connect(dest);
+      if (display !== null) ctx.createMediaStreamSource(new MediaStream(display.getAudioTracks())).connect(dest);
+      return { stream: dest.stream, stop, system: display !== null, why };
+    } catch (e) {
+      stop();
+      throw e;
+    }
   }
 
   function recorderOptions() {
@@ -153,8 +160,8 @@ export function mount(root, host) {
         .catch((e) => { if (rec === mine) say(`deo snimka nije poslat: ${e.message}`, true); });
       mine.sends.push(sent);
     };
-    r.start();
     rec.seg = r;
+    r.start();
     rec.segTimer = setTimeout(() => {
       if (rec !== mine || rec.seg !== r) return;
       r.stop();
@@ -163,6 +170,18 @@ export function mount(root, host) {
   }
 
   async function start() {
+    if (starting || rec !== null || waiting !== null) return;
+    starting = true;
+    startBtn.disabled = true;
+    try {
+      await openRecording();
+    } finally {
+      starting = false;
+      startBtn.disabled = false;
+    }
+  }
+
+  async function openRecording() {
     const sid = root.senkaSessionId ?? null;
     if (sid === null) {
       say('');
@@ -191,21 +210,37 @@ export function mount(root, host) {
       seq: 0, seg: null, segTimer: null, sends: [], audio: Promise.resolve(), audioFailed: false,
     };
     const mine = rec;
-    const whole = new MediaRecorder(src.stream, recorderOptions());
-    whole.ondataavailable = (ev) => {
-      if (ev.data.size === 0 || mine.dropped) return;
-      const piece = ev.data;
-      mine.audio = mine.audio.then(() =>
-        withRetry(() => post(`/api/meeting/audio?${new URLSearchParams({ session: mine.sid, id: mine.id })}`, piece, { 'content-type': 'application/octet-stream' }))
-          .catch((e) => {
-            mine.audioFailed = true;
-            if (rec === mine) say(`deo zvuka nije sačuvan: ${e.message}`, true);
-          }),
-      );
-    };
-    whole.start(SLICE_MS);
-    rec.whole = whole;
-    startSegment();
+    try {
+      const whole = new MediaRecorder(src.stream, recorderOptions());
+      mine.whole = whole;
+      whole.ondataavailable = (ev) => {
+        if (ev.data.size === 0 || mine.dropped) return;
+        const piece = ev.data;
+        mine.audio = mine.audio.then(() =>
+          withRetry(() => post(`/api/meeting/audio?${new URLSearchParams({ session: mine.sid, id: mine.id })}`, piece, { 'content-type': 'application/octet-stream' }))
+            .catch((e) => {
+              mine.audioFailed = true;
+              if (rec === mine) say(`deo zvuka nije sačuvan: ${e.message}`, true);
+            }),
+        );
+      };
+      whole.start(SLICE_MS);
+      startSegment();
+    } catch (e) {
+      mine.dropped = true;
+      for (const recorder of [mine.whole, mine.seg]) {
+        if (recorder && recorder.state !== 'inactive') recorder.stop();
+      }
+      close(mine);
+      let problem = `Snimanje nije počelo: ${e?.message ?? e}`;
+      try {
+        await postJson('/api/meeting/finish', { sessionId: mine.sid, id: mine.id });
+      } catch (err) {
+        problem += `\nZapis nije zatvoren: ${err?.message ?? err}`;
+      }
+      alert(problem);
+      return;
+    }
 
     // Said for as long as it lasts: a meeting recorded without the other side is not a silent surprise.
     srcEl.textContent = src.system ? 'Mikrofon + računar' : `Samo mikrofon — ${src.why || 'zvuk računara nije dostupan'}`;

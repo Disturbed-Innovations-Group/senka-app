@@ -27,6 +27,9 @@ test('a run fills the form: required named in words, optional defaulted, a repos
   const repos = ['C:\\r\\senka', 'C:\\r\\stvorio'];
   assert.deepEqual(fillParameters([projekat, period], {}, repos), { ok: false, field: 'projekat', why: 'Polje „Projekat" je obavezno.' });
   assert.equal(fillParameters([projekat, period], { projekat: 'C:\\elsewhere' }, repos).ok, false);
+  const optionalRepo = { ...projekat, requirement: 'optional' as const };
+  assert.equal(validatePlaybookParameters([optionalRepo, period], brief).ok, true);
+  assert.deepEqual(fillParameters([optionalRepo], {}, repos), { ok: true, values: { projekat: '' } });
   const ok = fillParameters([projekat, period], { projekat: 'C:\\r\\stvorio' }, repos);
   assert.deepEqual(ok, { ok: true, values: { projekat: 'C:\\r\\stvorio', period: 'poslednjih 7 dana' } });
   assert.equal(renderBrief(brief, ok.ok ? ok.values : {}), 'Izveštaj za C:\\r\\stvorio za period poslednjih 7 dana.');

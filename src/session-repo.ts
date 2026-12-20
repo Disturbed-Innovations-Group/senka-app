@@ -58,6 +58,7 @@ type Lookup = (dir: string) => Promise<string | null>;
  * hold the poll: a status call that does not answer reads as a dead daemon.
  */
 const WAIT_MS = 1_500;
+const GIT_LOOKUP_LIMIT_MS = 8_000;
 
 export class SessionRepos {
   /**
@@ -69,13 +70,16 @@ export class SessionRepos {
   private readonly known = new Map<string, { repo: string; until: number }>();
   /** Lookups still running, so a slow folder is asked once, not once per poll. */
   private readonly asking = new Map<string, Promise<string>>();
+  // Starting hundreds of git processes at once stalled the event loop for 23 s.
+  private readonly lookupLanes = Array.from({ length: 8 }, () => Promise.resolve());
+  private nextLane = 0;
 
   private readonly base: string;
   private readonly lookup: Lookup;
   private readonly retryMs: number;
   private readonly waitMs: number;
 
-  constructor(base: string, lookup: Lookup = repoRoot, retryMs = 60_000, waitMs = WAIT_MS) {
+  constructor(base: string, lookup: Lookup = (dir) => repoRoot(dir, AbortSignal.timeout(GIT_LOOKUP_LIMIT_MS)), retryMs = 60_000, waitMs = WAIT_MS) {
     this.base = base;
     this.lookup = lookup;
     this.retryMs = retryMs;
@@ -90,7 +94,9 @@ export class SessionRepos {
 
     let pending = this.asking.get(workDir);
     if (pending === undefined) {
-      pending = this.ask(workDir).finally(() => this.asking.delete(workDir));
+      const lane = this.nextLane++ % this.lookupLanes.length;
+      pending = this.lookupLanes[lane]!.then(() => this.ask(workDir)).finally(() => this.asking.delete(workDir));
+      this.lookupLanes[lane] = pending.then(() => undefined, () => undefined);
       this.asking.set(workDir, pending);
     }
     let timer: NodeJS.Timeout | undefined;

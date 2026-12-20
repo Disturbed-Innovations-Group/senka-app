@@ -113,6 +113,7 @@ test('a destructive WORD in a search pattern is not a destructive statement (202
     "node -e \"const re = /\\btruncate\\b/i\"",
     // 2026-10-23: SQL words with no database client in the command are text, even with a target.
     'grep -ln "truncat\\|delete from\\|drop table" src/*.test.ts',
+    "git grep -n -E 'delete from public.example|status' -- cloud/supabase/migrations",
     'echo "--- truncate asks in full"; sed -n 1,5p x.sql',
   ]) {
     assert.equal(decide(sh(cmd), ctx).kind, 'allow', cmd);

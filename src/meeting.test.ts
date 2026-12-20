@@ -24,7 +24,7 @@ test('audio is appended to one webm before anything is transcribed, and segments
     return { text: `rekao ${audio.toString()}` };
   });
   const { id, base } = await m.start(d, 's1', 'samo mikrofon', at);
-  assert.equal(base, 'sastanak-140509');
+  assert.equal(base, `sastanak-140509-${id}`);
   await m.appendAudio(id, 's1', Buffer.from('AA'));
   await m.appendAudio(id, 's1', Buffer.from('BB'));
   assert.equal(calls, 0, 'the whole-meeting slices never go to a model');
@@ -35,6 +35,21 @@ test('audio is appended to one webm before anything is transcribed, and segments
   const t = await readFile(join(d, `${base}-transkript.md`), 'utf8');
   assert.ok(t.indexOf('[00:00] rekao prvi') < t.indexOf('[02:00] rekao drugi'), t);
   assert.deepEqual(await readdir(join(d, base)), [], 'a transcribed segment file is removed');
+});
+
+test('two recordings started together keep separate audio and transcripts', async () => {
+  const d = await dir();
+  const meetings = new Meetings(async (audio) => ({ text: audio.toString() }));
+  const records = await Promise.all(['first', 'second'].map(async (text) => {
+    const { id, base } = await meetings.start(d, 's1', text, at);
+    await meetings.appendAudio(id, 's1', Buffer.from(text));
+    await meetings.addSegment(id, 's1', 0, 0, 'audio/webm', Buffer.from(text));
+    const done = await meetings.finish(id, 's1');
+    assert.equal(await readFile(done.audio, 'utf8'), text);
+    assert.match(await readFile(done.transcript, 'utf8'), new RegExp(text));
+    return base;
+  }));
+  assert.notEqual(records[0], records[1]);
 });
 
 test('a failed transcription keeps the segment audio, marks the gap, and finish retries it once', async () => {
@@ -61,8 +76,8 @@ test('a failed transcription keeps the segment audio, marks the gap, and finish 
     const done = await m.finish(id, 's1');
     assert.equal(done.missing, 0);
     assert.match(await readFile(join(d, `${base}-transkript.md`), 'utf8'), /\[00:00\] sada radi/);
-    assert.match(done.task, /sastanak-140509-transkript\.md/);
-    assert.match(done.task, /sastanak-140509-sazetak\.md/);
+    assert.ok(done.task.includes(`${base}-transkript.md`));
+    assert.ok(done.task.includes(`${base}-sazetak.md`));
     assert.match(done.task, /akcione stavke/);
     assert.match(done.task, /Ne izmišljaj citate/);
     assert.equal(fetched, false, 'finish calls no model of its own: the summary is the worker\'s');

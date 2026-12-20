@@ -86,6 +86,22 @@ describe('the repository of a session folder', () => {
     assert.equal(calls, 2, 'a failure is not cached as truth');
   });
 
+  it('bounds concurrent lookups on a cold rail without dropping results', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'senka-srepo-batch-'));
+    const dirs = Array.from({ length: 24 }, (_, i) => join(root, String(i)));
+    await Promise.all(dirs.map((dir) => mkdir(dir)));
+    let active = 0;
+    let peak = 0;
+    const r = new SessionRepos(root, async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      active--;
+      return root;
+    }, 60_000, 5_000);
+    assert.deepEqual(await Promise.all(dirs.map((dir) => r.repoOf(dir))), dirs.map(() => root));
+    assert.equal(peak, 8);
+  });
+
   it('never holds the poll on a git that hangs, and asks it only once', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'senka-srepo-hang-'));
     let calls = 0;

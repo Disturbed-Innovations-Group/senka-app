@@ -131,8 +131,8 @@ export function fillParameters(
     const raw = g[p.key];
     const v = (typeof raw === 'string' ? raw : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : '').trim().slice(0, PARAM_VALUE_MAX);
     if (v === '') {
-      if (p.requirement === 'required' || p.default === undefined) return { ok: false, field: p.key, why: `Polje „${labelOf(p)}" je obavezno.` };
-      values[p.key] = p.default;
+      if (p.requirement === 'required') return { ok: false, field: p.key, why: `Polje „${labelOf(p)}" je obavezno.` };
+      values[p.key] = p.default ?? '';
       continue;
     }
     const choices = p.optionsFrom === 'repos' ? repos : (p.options ?? []);

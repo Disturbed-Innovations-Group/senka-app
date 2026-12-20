@@ -3,10 +3,8 @@
  *
  * Loaded by index.html beside app.js, the same way push.js is (see that
  * file's own header): app.js stays at zero imports so the editor panel can
- * inline it (client.test.ts enforces this), so anything voice.js needs from
- * the conversation UI arrives either as a DOM query against markup app.js
- * already rendered, or as the one CustomEvent app.js dispatches on a finished
- * turn ('senka:outcome' -- see the case 'outcome' handler in onEvent()).
+ * inline it (client.test.ts enforces this). The panel supplies the session ID
+ * and send handler on the root. Its 'senka:outcome' event carries finished turns.
  *
  * Two features:
  *
@@ -198,9 +196,11 @@ async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
       body: JSON.stringify({ text }),
     });
   } catch (e) {
+    if (isCancelled()) return { stop: () => {} };
     console.warn('voice: /api/speak unreachable, falling back to the browser voice', e);
     return speakInBrowser(text, onEnd);
   }
+  if (isCancelled()) return { stop: () => {} };
   if (!res.ok) {
     console.warn(`voice: /api/speak -> ${res.status}, falling back to the browser voice`);
     return speakInBrowser(text, onEnd);
@@ -217,7 +217,7 @@ async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
   } catch (e) {
     console.warn('voice: could not load the spoken answer', e);
     if (url) URL.revokeObjectURL(url);
-    onEnd?.('the spoken answer did not download');
+    if (!isCancelled()) onEnd?.('the spoken answer did not download');
     return { stop: () => {} };
   }
   let stopMouth = () => {};
@@ -890,43 +890,18 @@ export function mount(root, host) {
     void listen();
   }
 
-  /** How long send() may take to take the text out of the box (a new session is created first). */
-  const SEND_CONFIRM_MS = 8000;
-
-  /**
-   * Hand a task the voice asked for to the worker, through the composer, and
-   * tell the voice the TRUTH about it. app.js's send() empties the box only
-   * once the message is on its way and puts it back when refused; a box that
-   * still holds the task after the wait means it never went (silent-failure-
-   * hunter 2026-10-13: a busy panel with no session, an armed Multi mode and
-   * a refused send all left the voice saying "passed it on").
-   *
-   * A draft the owner was typing is set aside and put back afterwards, never
-   * sent along with the spoken task.
-   */
+  /** Use the panel's normal send and wait for the daemon's decision. */
   async function sendFromVoice(task) {
     const text = task.trim();
     if (text === '') return 'failed: the task was empty, nothing was sent.';
     const busy = stopBtn !== null && !stopBtn.hidden;
-    const draft = input.value;
-    input.value = text;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    if (typeof form.requestSubmit === 'function') form.requestSubmit();
-    else form.dispatchEvent(new Event('submit', { cancelable: true }));
-    const deadline = Date.now() + SEND_CONFIRM_MS;
-    while (input.value.trim() === text && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-    const sent = input.value.trim() !== text;
-    if (!sent) input.value = '';
-    if (draft.trim() !== '') {
-      input.value = input.value.trim() === '' ? draft : `${draft} ${input.value}`;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    const sent = await root.senkaSendVoiceTask?.(text);
     if (!sent) {
       return 'failed: the message was NOT sent to the worker (the panel refused it; the reason is in the conversation). Tell the owner and do not claim it is being done.';
     }
     return busy
       ? 'Added to the work the worker is already doing; it reads it after its current step. Its report will arrive as a [SENKA] message.'
-      : 'Sent to the worker, which is working on it now. Its report will arrive as a [SENKA] message.';
+      : 'Senka accepted the message. The worker’s report will arrive as a [SENKA] message.';
   }
 
   // ---------------------------------------------------------------- chain of command

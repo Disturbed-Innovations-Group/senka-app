@@ -101,7 +101,7 @@ async function work(): Promise<string> {
   return w;
 }
 
-test('one CLI process runs every tool call of the turn, and each result reaches the model', async () => {
+test('one CLI process survives the step warning and returns a batch intact', async () => {
   const w = await work();
   let r: Awaited<ReturnType<Router['run']>> | undefined;
   const seen = await withLive(
@@ -118,12 +118,13 @@ test('one CLI process runs every tool call of the turn, and each result reaches 
     ],
     async () => {
       const router = new Router([createProvider(claude)]);
-      r = await router.run({ task: 'what do the notes say?', ctx: { workDir: w, scope: [] } as never, system: 's', prefer: 'claude' });
+      r = await router.run({ task: 'what do the notes say?', ctx: { workDir: w, scope: [] } as never, system: 's', prefer: 'claude', maxSteps: 3 });
     },
   );
   assert.equal(r?.kind, 'completed');
   if (r?.kind === 'completed') assert.equal(r.outcome.status, 'done', JSON.stringify(r.outcome.report));
   assert.equal(seen.starts, 1, 'ONE process for the whole turn, not one per step');
+  assert.match(seen.results[0]!.result, /Senka's step budget.*LAST STEPS/s);
   assert.match(seen.results[0]!.result, /THE-NOTE-SAYS-SEVEN/, 'the real result, inside the same process');
   assert.match(seen.results[1]!.result, /ALPHA/);
   assert.match(seen.results[2]!.result, /BETA/);

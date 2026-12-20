@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { runInNewContext } from 'node:vm';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildLiveSetup, LIVE_MODEL, LIVE_TOOLS, LiveUnavailable, mintLiveToken, recentContext, systemText, VOICE_MCP_TOOLS } from './live-voice.ts';
@@ -250,6 +251,61 @@ test('resampling 48 kHz to 16 kHz keeps duration and the waveform', () => {
   assert.equal(pcm.resample(tone, 16000, 16000), tone, 'same rate is a no-op');
 });
 
+test('one second of microphone blocks resamples to one second of PCM', () => {
+  for (const rate of [44100, 48000]) {
+    const source = Float32Array.from({ length: rate }, (_, i) => Math.sin(i / 20));
+    const convert = pcm.streamResampler(rate, 16000);
+    const actual: number[] = [];
+    for (let offset = 0; offset < source.length; offset += 128) {
+      actual.push(...convert(source.subarray(offset, offset + 128)));
+    }
+    const expected: Float32Array = pcm.resample(source, rate, 16000);
+    assert.equal(actual.length, 16000);
+    assert.ok(actual.every((v, i) => Math.abs(v - expected[i]!) < 1e-7));
+  }
+});
+
+test('voice waits for the send response and keeps the typed draft on refusal', async () => {
+  const [app, voice] = await Promise.all(['app.js', 'voice.js'].map((f) => readFile(join(WEB, f), 'utf8')));
+  const send = app!.slice(app!.indexOf('  async function send(plan'), app!.indexOf('  /**\n   * Send the message as a Multi mode'));
+  const fromVoice = voice!.slice(voice!.indexOf('  async function sendFromVoice('), voice!.indexOf('  // ---------------------------------------------------------------- chain of command'));
+  let reject!: (e: Error) => void;
+  const trace: string[] = [];
+  const input = { value: 'typed draft' };
+  const context = {
+    input, stopBtn: { hidden: false },
+    state: { busy: true, sessionId: 'current' },
+    modelSel: {}, modelIdSel: {}, effortSel: {},
+    turn: (_role: string, _name: string, text: string) => { trace.push(text); return { remove() {} }; },
+    pinLog() {}, working() {}, refreshStatus() {},
+    host: { api: () => new Promise((_resolve, fail) => { reject = fail; }) },
+  };
+  const sendTask = runInNewContext(
+    send + fromVoice + '\nconst root = { senkaSendVoiceTask: (text) => send(false, text) }; sendFromVoice;',
+    context,
+  ) as (text: string) => Promise<string>;
+  let replied = false;
+  const result = sendTask('spoken task').then((reply) => { replied = true; return reply; });
+  await Promise.resolve();
+  assert.equal(replied, false);
+  reject(Object.assign(new Error('mock refusal'), { status: 503 }));
+  assert.match(await result, /^failed:/);
+  assert.equal(input.value, 'typed draft');
+  assert.ok(trace.some((line) => line.includes('mock refusal')));
+});
+
+test('cancelled speech does not start the browser fallback on an HTTP error', async () => {
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  const source = voice.slice(voice.indexOf('async function speakOnServer('), voice.indexOf('/**\n * Submit text'));
+  let fallback = 0;
+  const speak = runInNewContext(source + '\nspeakOnServer;', {
+    fetch: async () => ({ ok: false, status: 503 }),
+    speakInBrowser: () => { fallback++; },
+  }) as (host: object, words: string, end: () => void, cancelled: () => boolean) => Promise<unknown>;
+  await speak({}, 'test', () => assert.fail('cancelled speech called its callback'), () => true);
+  assert.equal(fallback, 0);
+});
+
 test('the panel wires live voice: STATIC serves both files, voice.js opens live first', async () => {
   const daemonSrc = await readFile(join(dirname(fileURLToPath(import.meta.url)), 'daemon.ts'), 'utf8');
   assert.match(daemonSrc, /'\/voice-live\.js':/);
@@ -259,8 +315,8 @@ test('the panel wires live voice: STATIC serves both files, voice.js opens live 
   const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
   assert.match(voice, /function start\([^)]*\)[\s\S]*?startLive\(\)/, 'voice mode tries live first');
   assert.match(voice, /engine = 'classic';\s*\n\s*void listen\(`Live voice unavailable/, 'and says so when it falls back');
-  // The voice is told the truth about a send: the box still holding the task means it never went.
-  assert.match(voice, /const sent = input\.value\.trim\(\) !== text;/);
+  // Voice confirmation waits for the panel's send result.
+  assert.match(voice, /const sent = await root\.senkaSendVoiceTask\?\.\(text\);/);
   assert.match(voice, /failed: the message was NOT sent/);
   // Every way a live session ends releases it in one place.
   assert.match(live, /if \(msg\.goAway\) \{[\s\S]*?shutdown\(/, 'goAway ends the session, not just the strip');

@@ -276,6 +276,7 @@ function profileSection(host) {
 
   const saveBtn = el('button', 'fo-btn', 'Save');
   saveBtn.type = 'button';
+  nameInput.disabled = roleInput.disabled = saveBtn.disabled = true;
 
   function showPicture(dataUri) {
     preview.textContent = '';
@@ -385,7 +386,7 @@ function profileSection(host) {
   };
 
   saveBtn.onclick = async () => {
-    saveBtn.disabled = true;
+    nameInput.disabled = roleInput.disabled = saveBtn.disabled = true;
     msg.textContent = 'Saving…';
     msg.className = 'fo-set-help';
     try {
@@ -414,7 +415,7 @@ function profileSection(host) {
       msg.textContent = String((e && e.message) || e);
       msg.className = 'fo-set-help fo-err';
     } finally {
-      saveBtn.disabled = false;
+      nameInput.disabled = roleInput.disabled = saveBtn.disabled = false;
     }
   };
 
@@ -429,6 +430,8 @@ function profileSection(host) {
       if (data.problem) {
         msg.textContent = `The profile file could not be read: ${data.problem}`;
         msg.className = 'fo-set-help fo-err';
+      } else {
+        nameInput.disabled = roleInput.disabled = saveBtn.disabled = false;
       }
     } catch (e) {
       showPicture(null);

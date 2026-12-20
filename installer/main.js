@@ -11,6 +11,7 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const path = require('node:path');
+const { StringDecoder } = require('node:string_decoder');
 
 // A text window needs no GPU; with it the window stayed black on a busy PC (measured 2026-12-15).
 app.disableHardwareAcceleration();
@@ -65,17 +66,26 @@ function run() {
     env.PATH = `/opt/homebrew/bin:/usr/local/bin:${env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'}`;
     child = spawn('/bin/bash', [path.join(res, 'Senka-Setup.command'), ...args], { cwd: res, env, stdio: ['ignore', 'pipe', 'pipe'] });
   }
-  let rest = '';
-  const onData = (chunk) => {
-    const parts = (rest + chunk.toString('utf8')).split(/\r?\n/);
-    rest = parts.pop();
-    for (const l of parts) line(l.replace(/\x1b\[[0-9;]*m/g, ''));
+  const emit = (text) => line(text.replace(/\x1b\[[0-9;]*m/g, ''));
+  const capture = (stream) => {
+    const decoder = new StringDecoder('utf8');
+    let rest = '';
+    stream.on('data', (chunk) => {
+      const parts = (rest + decoder.write(chunk)).split(/\r?\n/);
+      rest = parts.pop();
+      for (const text of parts) emit(text);
+    });
+    return () => {
+      const last = rest + decoder.end();
+      if (last !== '') emit(last);
+    };
   };
-  child.stdout.on('data', onData);
-  child.stderr.on('data', onData);
+  const flushOut = capture(child.stdout);
+  const flushErr = capture(child.stderr);
   child.on('error', (e) => { line(`  X could not start the setup: ${e.message}`); end(1); });
   child.on('close', (code) => {
-    if (rest) line(rest);
+    flushOut();
+    flushErr();
     end(code ?? 1);
   });
 }

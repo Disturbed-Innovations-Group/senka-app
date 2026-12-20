@@ -43,10 +43,15 @@ cli() { # cli <image dir> <program> args...
 cmd="$1"; shift
 case "$cmd" in
   container)
+    if [ "$1" = ls ]; then
+      if [ -d "$(c senka-hub)" ]; then echo senka-hub; fi
+      exit 0
+    fi
     shift; fmt=""; [ "$1" = -f ] && { fmt="$2"; shift 2; }
     d="$(c "$1")"; [ -d "$d" ] || exit 1
     case "$fmt" in
       *Config.Image*) cat "$d/image";;
+      *State.Status*) if [ -f "$d/running" ]; then echo running; else echo exited; fi;;
       *senka.claude*) cat "$(img "$(cat "$d/image")")/claude";;
       *senka.codex*) cat "$(img "$(cat "$d/image")")/codex";;
       *) echo '[{}]';;
@@ -70,6 +75,10 @@ case "$cmd" in
     d="$(c "$name")"; [ -d "$d" ] && exit 125
     mkdir -p "$d"; echo "$last" >"$d/image"; echo "$key" >"$d/key"; touch "$d/running";;
   exec)
+    if [ "$1" = -i ]; then
+      [ -f "$(c "$2")/running" ] || exit 1
+      shift 2; "$@"; exit
+    fi
     [ "$1" = -w ] && shift 2
     d="$(c "$1")"; [ -f "$d/running" ] || exit 1
     shift; cli "$(img "$(cat "$d/image")")" "$@";;
@@ -89,7 +98,8 @@ case "$url" in
   */health)
     d="$FAKE/c/senka-hub"; [ -f "$d/running" ] || exit 7
     v="$(cat "$FAKE/i/$(tr ':/' '__' <"$d/image")/claude")"; [ -f "$FAKE/sick-$v" ] && exit 7
-    echo "{\"ok\":true,\"key\":\"$(cat "$d/key")\",\"running\":0}";;
+    if [ -f "$FAKE/health-override" ]; then cat "$FAKE/health-override"; exit; fi
+    echo "{\"ok\":true,\"service\":\"senka-hub\",\"key\":\"$(cat "$d/key")\",\"running\":0}";;
   */latest) p="%{url%/latest}"; cat "$FAKE/reg-%{p##*/}" || exit 22;;
 esac
 `;
@@ -193,6 +203,18 @@ test('no candidate: a registry that cannot be read, or names a tarball elsewhere
     assert.equal(x.image('senka-hub'), OLD);
     assert.ok(x.running('senka-hub'), 'the live hub never stopped');
     assert.equal(x.volumes(), UNTOUCHED);
+  }
+});
+
+test('unknown health keeps the existing hub running', { skip }, () => {
+  for (const health of ['', 'not-json', '{"ok":true,"service":"senka-hub","running":"0"}']) {
+    const h = setup();
+    writeFileSync(join(h.fake, 'health-override'), health);
+    const r = h.run('daily');
+    assert.equal(r.code, 3, r.out);
+    assert.match(r.out, /hub not confirmed idle/);
+    assert.equal(h.image('senka-hub'), OLD);
+    assert.ok(h.running('senka-hub'));
   }
 });
 

@@ -22,7 +22,9 @@
 PORT=7777
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port) PORT="$2"; shift 2 ;;
+    --port)
+      [[ "${2:-}" =~ ^[0-9]+$ ]] || { echo "--port needs a port number" >&2; exit 2; }
+      PORT="$2"; shift 2 ;;
     *) shift ;;
   esac
 done

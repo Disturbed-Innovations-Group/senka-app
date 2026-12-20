@@ -180,6 +180,14 @@ test('cron: every Friday (day-of-week 5)', () => {
   assert.equal(next.getMonth(), 9); // October, zero-indexed
 });
 
+test('cron: leap day works beyond one year and across a non-leap century year', () => {
+  const spec = parseSpec('0 9 29 2 *');
+  assert.equal(nextRun(spec, new Date(2026, 11, 20)).getTime(), new Date(2028, 1, 29, 9).getTime());
+  assert.equal(nextRun(spec, new Date(2096, 1, 29, 9)).getTime(), new Date(2104, 1, 29, 9).getTime());
+  assert.throws(() => nextRun(parseSpec('0 9 30 2 *'), new Date(2026, 11, 20)), /contradictory/);
+  assert.match(intervalError(parseSpec('0,5 9 29 2 *'), new Date(2026, 11, 20)) ?? '', /more often/);
+});
+
 test('cron: month boundary -- last of month rolls into the next month correctly', () => {
   const spec = parseSpec('0 0 1 * *'); // first of every month, midnight
   const next = nextRun(spec, new Date('2026-09-29T12:00:00'));

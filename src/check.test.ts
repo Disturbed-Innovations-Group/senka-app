@@ -154,7 +154,7 @@ test('the call: a list file or names, never an unknown option; the settings on t
 test('the reporter records every file: how long it took, what passed, failed and skipped', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'senka-check-rep-'));
   try {
-    await writeFile(join(dir, 'a.test.mjs'), "import { test } from 'node:test';\ntest('a1', async () => { await new Promise((r) => setTimeout(r, 120)); });\ntest('a2', { skip: 'not here' }, () => {});\n", 'utf8');
+    await writeFile(join(dir, 'a.test.mjs'), "import { test } from 'node:test';\ntest('a1', async () => { await new Promise((r) => setTimeout(r, 120)); });\ntest('a2', { skip: 'not here' }, () => {});\ntest('a3', { todo: true }, () => { throw new Error('expected'); });\n", 'utf8');
     await writeFile(join(dir, 'b.test.mjs'), "import { test } from 'node:test';\ntest('b1', () => { throw new Error('red on purpose'); });\n", 'utf8');
     const record = join(dir, 'record.json');
     const env: NodeJS.ProcessEnv = { ...process.env, SENKA_CHECK_RECORD_FILE: record };

@@ -24,7 +24,7 @@ import { raiseToNormal } from './priority.ts';
 import { randomUUID, X509Certificate } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { writeJournal, shortHead, isInsideReal, type JournalEntry } from './journal.ts';
-import { addTodo, closeTodo, listOpen, archiveTodo } from './todo-file.ts';
+import { addTodo, closeTodo, listOpen, archiveTodo, renumberTodo } from './todo-file.ts';
 import { join, dirname, isAbsolute, relative, resolve, basename, extname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
@@ -179,7 +179,7 @@ import { mediaRoute } from './media-routes.ts';
 import { Registry } from './registry.ts';
 import { gitBin } from './git-bin.ts';
 import { QueueCodeGuard, guardLog, measureBackmerge } from './queue-guard.ts';
-import { HELD_FILE, heldTurns, parseHeld, type HeldMessage, RESTART_DEADLINE_MS, RESTART_NOTICE_MS, RESUME_FILE, RESUME_TEXT, parseResume, heldNotice, holdLines, procHold, restartNoticeFrom, turnState, type HeldProc, type Holds, type ProcSession } from './restart-hold.ts';
+import { HELD_FILE, heldTurns, parseHeld, type HeldMessage, RESTART_DEADLINE_MS, RESTART_NOTICE_MS, RESUME_FILE, isResumeText, parseResume, type RestartSource, heldNotice, holdLines, procHold, restartNoticeFrom, turnState, type HeldProc, type Holds, type ProcSession } from './restart-hold.ts';
 import { fetchProductionQuietly } from './remote-fetch.ts';
 
 /**
@@ -1129,9 +1129,9 @@ export function resumeRoute(text: string, records: readonly {
   }
   // A restart's resume continues the cut-off turn: judged by the owner's request, never below its class.
   // Measured 2026-11-22: judged by RESUME_TEXT alone, a `hard` turn (no step cap) came back `standard` and ended at 60 steps.
-  if (text === RESUME_TEXT) {
+  if (isResumeText(text)) {
     const prior = records.findLast((r) => r.t === 'route');
-    const asked = records.findLast((r) => r.t === 'user' && typeof r.text === 'string' && r.text !== RESUME_TEXT && !r.text.startsWith(APPROVAL_NUDGE));
+    const asked = records.findLast((r) => r.t === 'user' && typeof r.text === 'string' && !isResumeText(r.text) && !r.text.startsWith(APPROVAL_NUDGE));
     return {
       text: asked?.text ?? text,
       continuing: true,
@@ -4263,7 +4263,7 @@ export class Daemon {
     const { mcp, boxSystem, touched, recallSet, webResearchTools } = env;
     return async (task, ctx, wanted, mode, boxCli, tier) => {
           const up = this.router.eligible([]);
-          if (up.length === 0) return { report: '[no provider is available for a sub-task]' };
+          if (up.length === 0) return { ok: false, report: '[no provider is available for a sub-task]' };
 
           // A named agent, when the model asked for one BY NAME.
           //
@@ -4276,6 +4276,7 @@ export class Daemon {
             const found = findAgent(this.agents, wanted);
             if (found === null) {
               return {
+                ok: false,
                 report:
                   `[there is no agent called "${wanted}". Available: ` +
                   `${this.agents.map((a) => a.name).join(', ') || 'none'}]`,
@@ -4290,14 +4291,15 @@ export class Daemon {
           const preferred = agent?.model !== undefined ? up.find((p) => p.id === agent?.model) : undefined;
           const pick = pickProvider(task, up.map((p) => p.id), this.balanceArg());
           const base = preferred ?? up.find((p) => p.id === pick.provider) ?? up[0];
-          if (base === undefined) return { report: '[no provider is available for a sub-task]' };
+          if (base === undefined) return { ok: false, report: '[no provider is available for a sub-task]' };
           // Tuned by the SUB-TASK's own class: a lookup delegated from a hard
           // run is a lookup, and runs on the main model at low depth.
           // The caller may only LOWER the sub-task to standard (tier "standard"), never raise it.
           const subKlass: TaskClass = tier === 'standard' && CLASS_ORDER.indexOf(pick.klass) > CLASS_ORDER.indexOf('standard') ? 'standard' : pick.klass;
           const subRung = this.effortStageNow().stage === 'baseline' ? BASELINE_PLAN[subKlass] : rungFor(subKlass, { planShaped: subKlass === pick.klass && pick.planShaped === true });
-          const subTuning = this.tunerFor(subKlass, subRung)(base.id);
-          const worker = subTuning != null && base.at !== undefined ? base.at(subTuning) : base;
+          const attempt = async (candidate: Provider, retryNote?: string) => {
+          const subTuning = this.tunerFor(subKlass, subRung)(candidate.id);
+          const worker = subTuning != null && candidate.at !== undefined ? candidate.at(subTuning) : candidate;
 
           this.broadcast(sessionId, {
             type: 'delegate-start',
@@ -4307,7 +4309,9 @@ export class Daemon {
             // Said out loud when the preferred model was NOT available, so an
             // answer that reads oddly can be traced to the model that gave it
             // rather than blamed on the agent's instructions.
-            ...(agent?.model !== undefined && preferred === undefined
+            ...(retryNote !== undefined
+              ? { note: retryNote }
+              : agent?.model !== undefined && preferred === undefined
               ? { note: `${agent.model} is not available; ran on ${worker.id}` }
               : {}),
           });
@@ -4430,21 +4434,20 @@ export class Daemon {
                   onEvent: (n, e) => this.broadcast(sessionId, { type: 'delegate-progress', n, provider: worker.id, event: e.type, detail: e.detail.slice(0, 300) }),
                 })
               : await delegate({
-            provider: worker,
-            ctx,
-            system: this.opts.system,
-            task,
-            ...(agent !== undefined ? { agent } : {}),
-            ...(mcp !== null ? { mcp } : {}),
-            ...(recallSet !== undefined ? { recall: recallSet } : {}),
-            ...(webResearchTools !== undefined ? { webResearch: webResearchTools } : {}),
-            ...(env.skills !== undefined ? { skills: env.skills } : {}),
-            shouldStop: () => this.cancelled.has(sessionId),
-            // A sub-task's writes are this turn's work, and reviewed as such.
-            onTouched: (paths) => {
-              for (const p of paths) touched.add(p);
-            },
-          });
+                  provider: worker,
+                  ctx,
+                  system: this.opts.system,
+                  task,
+                  ...(agent !== undefined ? { agent } : {}),
+                  ...(mcp !== null ? { mcp } : {}),
+                  ...(recallSet !== undefined ? { recall: recallSet } : {}),
+                  ...(webResearchTools !== undefined ? { webResearch: webResearchTools } : {}),
+                  ...(env.skills !== undefined ? { skills: env.skills } : {}),
+                  shouldStop: () => this.cancelled.has(sessionId),
+                  onTouched: (paths) => {
+                    for (const p of paths) touched.add(p);
+                  },
+                });
 
           if (r.usage !== undefined && (r.usage.inputTokens > 0 || r.usage.outputTokens > 0)) {
             const priced = priceOf(r.usage.model, r.usage, worker.id);
@@ -4461,7 +4464,27 @@ export class Daemon {
           }
 
           this.broadcast(sessionId, { type: 'delegate-done', provider: worker.id, steps: r.steps });
-          return { report: r.report, ...(r.ok === false ? { ok: false } : {}) };
+          return r;
+          };
+
+          let result = await attempt(base);
+          let retryNotes = '';
+          if (mode !== 'write' && mode !== 'box') {
+            // One walk for both failures, so no provider is tried twice.
+            let tried = base.id;
+            for (const next of up.filter((p) => p.id !== base.id)) {
+              if (this.cancelled.has(sessionId)) break;
+              const authFailed = 'authFailed' in result && result.authFailed === true;
+              const modelRefused = 'startupModelRefused' in result && result.startupModelRefused === true && result.usage === undefined;
+              if (!authFailed && !modelRefused) break;
+              const note = modelRefused ? `${tried} refused its configured model; retrying on ${next.id}` : undefined;
+              if (note !== undefined) retryNotes += `[${note}]\n`;
+              else console.log(`delegate: read-only task authentication failed; trying ${next.id}`);
+              result = await attempt(next, note);
+              tried = next.id;
+            }
+          }
+          return { report: `${retryNotes}${result.report}`, ...(result.ok === false ? { ok: false } : {}) };
     };
   }
 
@@ -8612,14 +8635,18 @@ export class Daemon {
       const related = r.related !== undefined && r.related.length > 0 ? `. Related open entries (alike, or on the same file), for reference: ${r.related.join('; ')}` : '';
       return { ok: true, text: `added to the TODO list as -${r.number}${related}` };
     }
-    if (input['op'] === 'close') {
+    if (input['op'] === 'close' || input['op'] === 'renumber') {
       const n = typeof input['number'] === 'number' ? Math.abs(Math.trunc(input['number'])) : Number.NaN;
-      if (!Number.isFinite(n) || n <= 0) return { ok: false, error: 'close needs the entry number, e.g. 151' };
+      if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, error: `${input['op']} needs the entry number, e.g. 151` };
+      if (input['op'] === 'renumber') {
+        const r = await renumberTodo(file, n, str('title'));
+        return 'error' in r ? { ok: false, error: r.error } : { ok: true, text: `-${n} became -${r.number}` };
+      }
       // `title` narrows a number used twice (the real file has ten of those).
       const r = await closeTodo(file, n, str('resolution'), new Date(), str('title') || undefined);
       return 'error' in r ? { ok: false, error: r.error } : { ok: true, text: `-${n} "${r.title}" closed and moved to Zatvoreno` };
     }
-    return { ok: false, error: 'op must be "list", "add", "close" or "archive"' };
+    return { ok: false, error: 'op must be "list", "add", "close", "renumber" or "archive"' };
   }
 
   /**
@@ -11237,16 +11264,14 @@ export class Daemon {
     const seen = new Set<string>();
     for (const repo of repos) {
       signal?.throwIfAborted();
-      // A directory deleted since its session ran is ordinary, not an error.
-      if (!existsSync(repo)) continue;
-      // One unreadable repository must not hide the others -- and is named,
-      // because "could not look" must never read as "nothing left behind".
       let found: readonly AbandonedWorktree[];
       try {
-        found = await findAbandoned(repo, signal);
+        await stat(repo);
+        found = await findAbandoned(repo, { ...(signal === undefined ? {} : { signal }), onUnreadable: (error) => unreadable.push({ repo, error }) });
       } catch (e) {
         signal?.throwIfAborted();
-        unreadable.push({ repo, error: e instanceof Error ? e.message : String(e) });
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') unreadable.push({ repo, error: e instanceof Error ? e.message : String(e) });
         continue;
       }
       for (const w of found) {
@@ -11255,7 +11280,7 @@ export class Daemon {
         out.push(w);
       }
     }
-    // An abort mid-repo leaves git answers of -1 (read as clean): never report those.
+    // An aborted scan is not a complete status snapshot.
     signal?.throwIfAborted();
     return { found: out, unreadable };
   }
@@ -11397,7 +11422,7 @@ export class Daemon {
       const file = join(this.opts.stateRoot, 'queue-guard.log');
       const boot = await git(['rev-parse', 'HEAD'], this.ownDir);
       if (boot.code === 0) {
-        this.queueGuard = new QueueCodeGuard(this.ownDir, boot.text.trim(), git, { info: guardLog(file), alarm: guardLog(file, true) }, () => void this.planRestart());
+        this.queueGuard = new QueueCodeGuard(this.ownDir, boot.text.trim(), git, { info: guardLog(file), alarm: guardLog(file, true) }, () => void this.planRestart('a merge queue update'));
         guardLog(file)(`started on ${boot.text.trim().slice(0, 8)}`);
       } else guardLog(file, true)(`the live folder's HEAD could not be read (${boot.text.trim().slice(0, 200)}); the queue runs unguarded`);
     }
@@ -11931,7 +11956,7 @@ export class Daemon {
    * to the repository that was merged. Null for another repository -- nothing of
    * this daemon's to move. The line says what happened, including a refusal.
    */
-  private async followLive(where: string, target: string): Promise<string | null> {
+  private async followLive(where: string, target: string, source: RestartSource): Promise<string | null> {
     const [a, b] = await Promise.all([repoIdentity(where), repoIdentity(this.ownDir)]);
     // git failing is not "another repository": say so, or every later merge
     // succeeds while the live folder silently stops following.
@@ -11951,9 +11976,9 @@ export class Daemon {
       if (!i.ok) {
         return `${line}; npm ci in the live folder FAILED, so Senka is NOT restarting onto code it may not load: ${i.output.split('\n').slice(-2).join(' ')} ${RESTART_PENDING}`;
       }
-      return `${line}; dependencies installed; ${this.planRestart()}`;
+      return `${line}; dependencies installed; ${this.planRestart(source)}`;
     }
-    return `${line}; ${this.planRestart()}`;
+    return `${line}; ${this.planRestart(source)}`;
   }
 
   /** The Stvorio Copilot bridge, when configured. Stopped in close(). */
@@ -13248,7 +13273,7 @@ This request comes from the person's Senka session, where they asked for the res
    * is running and no merge is in progress, so nobody's turn is cut off.
    * Returns the sentence for the merge's live line.
    */
-  private planRestart(): string {
+  private planRestart(source: RestartSource): string {
     const supervised = this.opts.restartWhenIdle ?? process.env['SENKA_SUPERVISED'] === 'runner';
     if (!supervised) return `restart Senka to load the new server code (it was not started by run-daemon.ps1, which would bring it back) ${RESTART_PENDING}`;
     if (this.restartTimer === undefined) {
@@ -13258,14 +13283,14 @@ This request comes from the person's Senka session, where they asked for the res
       // Draining: the Copilot takes no new turn either (its heartbeat goes on, so messages wait for the new process).
       this.copilot?.stopClaiming();
       this.blocking?.stopClaiming();
-      console.log(`restart: draining -- no new turns; goes when nothing runs, at the latest ${new Date(this.restartDeadline).toISOString()}`);
-      this.restartTimer = setInterval(() => void this.restartLook(), this.opts.restartCheckMs ?? 15_000);
+      console.log(`restart: requested by ${source}; draining -- no new turns; goes when nothing runs, at the latest ${new Date(this.restartDeadline).toISOString()}`);
+      this.restartTimer = setInterval(() => void this.restartLook(source), this.opts.restartCheckMs ?? 15_000);
     }
     return `Senka restarts itself to load it as soon as nothing is running ${RESTART_PENDING}`;
   }
 
   /** One look at a waiting restart: it goes when nothing holds it; past the threshold the owner is told ONCE who does. */
-  private async restartLook(): Promise<void> {
+  private async restartLook(source: RestartSource): Promise<void> {
     // One look at a time: a slow disk must not stack them, nor exit twice.
     if (this.restartChecking) return;
     this.restartChecking = true;
@@ -13287,13 +13312,15 @@ This request comes from the person's Senka session, where they asked for the res
         // Written BEFORE the exit, atomically: the next start resumes exactly these, once.
         const cut = [...this.busy];
         const file = join(this.opts.stateRoot, RESUME_FILE);
+        let saved = 0;
         try {
-          await writeFile(`${file}.tmp`, JSON.stringify({ at: new Date().toISOString(), sessions: cut }), 'utf8');
+          await writeFile(`${file}.tmp`, JSON.stringify({ at: new Date().toISOString(), sessions: cut, source }), 'utf8');
           await rename(`${file}.tmp`, file);
+          saved = cut.length;
         } catch (e) {
           console.error(`restart: the sessions to resume were not saved (${String(e)}); they are closed as interrupted, not resumed`);
         }
-        console.log(`restart: the ${Math.round((this.opts.restartDeadlineMs ?? RESTART_DEADLINE_MS) / 60_000)}-minute drain is over; restarting anyway, cutting off: ${blockers.join('; ')}; ${cut.length} session(s) resume after it`);
+        console.log(`restart: the ${Math.round((this.opts.restartDeadlineMs ?? RESTART_DEADLINE_MS) / 60_000)}-minute drain for ${source} is over; restarting anyway, cutting off: ${blockers.join('; ')}; ${saved} session(s) resume after it`);
         void this.exitForRestart();
         return;
       }
@@ -13337,15 +13364,15 @@ This request comes from the person's Senka session, where they asked for the res
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`restart resume: ${RESUME_FILE} could not be taken (${String(e)}); nothing is resumed`);
       return;
     }
-    let ids: string[];
+    let resume: ReturnType<typeof parseResume>;
     try {
-      ids = parseResume(await readFile(taken, 'utf8'));
+      resume = parseResume(await readFile(taken, 'utf8'));
     } catch (e) {
       console.error(`restart resume: ${RESUME_FILE} is unreadable (${String(e)}); nothing is resumed`);
       return;
     }
     const cut = new Set(this.interrupted);
-    for (const id of ids) {
+    for (const id of resume.sessions) {
       if (!cut.has(id)) {
         console.log(`restart resume: session ${id.slice(0, 8)} was not left mid-turn; not resumed`);
         continue;
@@ -13354,7 +13381,7 @@ This request comes from the person's Senka session, where they asked for the res
       const snap = await this.store.load(id).catch((e: unknown) => (console.error(`restart resume: session ${id.slice(0, 8)} log not read for its sender -- ${String(e)}`), null));
       const by = snap?.records.findLast((r): r is Extract<Record_, { t: 'user' }> => r.t === 'user' && r.midTurn !== true)?.by;
       console.log(`restart resume: session ${id.slice(0, 8)} goes on`);
-      void this.send(id, RESUME_TEXT, undefined, by).catch((e: unknown) => console.error(`restart resume: session ${id.slice(0, 8)} did not go on -- ${String(e)}`));
+      void this.send(id, resume.message, undefined, by).catch((e: unknown) => console.error(`restart resume: session ${id.slice(0, 8)} did not go on -- ${String(e)}`));
     }
   }
 
@@ -13638,7 +13665,7 @@ This request comes from the person's Senka session, where they asked for the res
         const pushed = await this.pushShipped(job, at(job)).catch((e: unknown) => `push after the merge FAILED: ${String(e)}`);
         // The rail's "in dev" marks are re-asked now, not up to 15 min later.
         this.productionTruth.shipped();
-        const live = await this.followLive(at(job), job.target).catch((e: unknown) => `live folder NOT moved: ${String(e)}`);
+        const live = await this.followLive(at(job), job.target, 'a newly shipped version').catch((e: unknown) => `live folder NOT moved: ${String(e)}`);
         let backmerge: string | null = null;
         const integration = await integrationBranch(at(job)).catch((e: unknown) => {
           backmerge = `backmerge NOT checked: the integration branch could not be read (${String(e)})`;
@@ -13841,7 +13868,7 @@ This request comes from the person's Senka session, where they asked for the res
           const refusal = this.liveGuard(now, integration);
           return refusal !== null ? { error: refusal } : { dir: now ?? where };
         },
-        after: () => this.followLive(where, integration),
+        after: () => this.followLive(where, integration, 'a merge queue update'),
         ...(sessionId !== undefined
           ? {
               enqueue: async (branch: string) => {
@@ -15860,7 +15887,7 @@ This request comes from the person's Senka session, where they asked for the res
 
       let listed: readonly AbandonedWorktree[];
       try {
-        listed = await findAbandoned(snap.workDir);
+        listed = await findAbandoned(snap.workDir, { branch });
       } catch (e) {
         return this.json(res, 200, { ok: false, error: `could not list the worktrees: ${e instanceof Error ? e.message : String(e)}` });
       }
@@ -16141,7 +16168,7 @@ This request comes from the person's Senka session, where they asked for the res
       const blockers = now ? this.restartCutOff() : holdLines(await this.restartHoldsReleased(), isOwner(actor, this.people) ? 'owner' : 'counts');
       if (!now && blockers.length > 0) {
         console.log(`restart requested through the panel; waiting for: ${blockers.join(', ')}`);
-        this.planRestart();
+        this.planRestart('a request from the panel');
         // 200, not the 202 of a restart under way: a script that reads only
         // the status must not take "later" for "now". The body says it too.
         return this.json(res, 200, {
@@ -17124,8 +17151,12 @@ This request comes from the person's Senka session, where they asked for the res
       }));
       if (!r.ok) return this.json(res, 200, { url: r.url, up: false, name: r.name, managed: true, error: r.error });
       // Listed in the Servers card from now on; a list that cannot be written costs the card a row, never the preview.
-      await addServer(this.opts.stateRoot, spec.name).catch((e: unknown) => console.error(`servers: could not list ${spec.name}: ${String(e)}`));
-      return this.json(res, 200, { url: r.url, up: true, name: r.name, managed: true, started: r.started, moved: r.moved, notes: r.notes });
+      const notes = [...r.notes];
+      await addServer(this.opts.stateRoot, spec.name).catch((e: unknown) => {
+        console.error(`servers: could not list ${spec.name}: ${String(e)}`);
+        notes.push('The preview is running but could not be saved to the Servers list.');
+      });
+      return this.json(res, 200, { url: r.url, up: true, name: r.name, managed: true, started: r.started, moved: r.moved, notes });
     }
 
     /**
@@ -17168,8 +17199,14 @@ This request comes from the person's Senka session, where they asked for the res
           return this.json(res, r.ok ? 200 : 409, r);
         }
         const r = await ensurePreview(spec, deps).catch((e: unknown) => ({ ok: false as const, url: spec.url, name: spec.name, error: String(e) }));
-        if (r.ok) await addServer(this.opts.stateRoot, spec.name).catch((e: unknown) => console.error(`servers: could not list ${spec.name}: ${String(e)}`));
-        return this.json(res, r.ok ? 200 : 502, r.ok ? { ok: true, url: r.url } : { ok: false, error: r.error });
+        if (!r.ok) return this.json(res, 502, { ok: false, error: r.error });
+        try {
+          await addServer(this.opts.stateRoot, spec.name);
+        } catch (e) {
+          console.error(`servers: could not list ${spec.name}: ${String(e)}`);
+          return this.json(res, 500, { ok: false, url: r.url, error: 'The server is running but could not be saved to the Servers list.' });
+        }
+        return this.json(res, 200, { ok: true, url: r.url });
       }
     }
 

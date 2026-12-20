@@ -314,6 +314,39 @@ test('an approved continuation cannot finish on a failed proof even if files wer
   assert.ok(out.steps <= 4);
 });
 
+test('an approved run can report a documented blocker but is sent back for a pending step', async () => {
+  const dir = await repoWithProof(0, 'green');
+  for (const state of ['blocked', 'pending'] as const) {
+    const events: LoopEvent[] = [];
+    let calls = 0;
+    const steps = [
+      { id: 'a', text: 'Verify the change', state: 'done' as const },
+      { id: 'b', text: 'Verify it live', state, note: 'Service unavailable' },
+    ];
+    const out = await runAgentLoop({
+      provider: {
+        id: 'stub', capabilities: ['shell'],
+        async send() {
+          if (++calls === 1) return { text: '', toolCalls: [{ id: 'plan', name: 'plan', input: { steps } }], stop: 'tools' };
+          return done('Verification outcome');
+        },
+      },
+      ctx: { workDir: dir, scope: [] },
+      system: 's', task: 'continue approved work', approvedExecution: true,
+      inheritedPlan: { at: 'now', steps },
+      onEvent: (event) => events.push(event),
+    });
+    if (state === 'blocked') {
+      assert.equal(out.status, 'done');
+      assert.deepEqual(out.openSteps, ['Verify it live (Service unavailable)']);
+      assert.ok(events.some((event) => event.type === 'plan' && event.steps?.some((s) => s.state === 'blocked')));
+    } else {
+      assert.equal(out.status, 'failed');
+      assert.ok(events.some((event) => event.type === 'result' && event.detail?.includes('NOT DONE')));
+    }
+  }
+});
+
 test("the proof's output reaches the model, so it can fix the actual error", async () => {
   // A gate that says "it failed" and nothing else sends the worker back blind.
   let sawError = false;

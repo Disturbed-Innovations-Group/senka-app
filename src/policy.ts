@@ -600,6 +600,8 @@ const SQL_TARGET = String.raw`(?:only\s+)?(?:if\s+exists\s+)?["\x60\[]?[a-z_]`;
 const DELETE_ROWS = new RegExp(String.raw`\bdelete\s+from\s+${SQL_TARGET}`, 'i');
 const TRUNCATE_SQL = new RegExp(String.raw`\btruncate\s+(?:table\s+)?${SQL_TARGET}`, 'i');
 /** A shell command reaches a database only through a client; the same words in grep/echo/git show are text. */
+// A single git grep with a literal pattern and plain pathspecs cannot run SQL.
+const GIT_LITERAL_SEARCH = /^git[ \t]+grep(?:[ \t]+-(?:n|E|F))*[ \t]+'[^'\r\n]*'[ \t]+--(?:[ \t]+[\w./-]+)+[ \t]*$/;
 const SQL_CLIENT = /\b(psql|supabase|sqlite3?|mysql|mariadb|sqlcmd|pg_\w+|mongosh|redis-cli|invoke-sqlcmd)\b|\bdb\s+(query|push|reset|execute)\b|\/rest\/v1\/|\bexecute_sql\b/i;
 
 /**
@@ -1088,7 +1090,7 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
     for (const { re, why } of IRREVERSIBLE) {
       if (!re.test(joined)) continue;
       // shortcut: a script FILE that runs SQL is not seen here; upgrade if one shows up.
-      if (via === '' && !SQL_CLIENT.test(joined)) continue;
+      if (via === '' && (GIT_LITERAL_SEARCH.test(joined.trim()) || !SQL_CLIENT.test(joined))) continue;
       const fp = fingerprint(call);
       // An approval already given for THIS exact call lets it through; autoApprove never does.
       if (ctx.approved?.has(fp) === true) return null;

@@ -1574,6 +1574,7 @@ export function mount(root, host) {
   // read-only: one place instead of every assignment to state.sessionId, and
   // nothing outside can move the panel to another session through it.
   Object.defineProperty(root, 'senkaSessionId', { get: () => state.sessionId, configurable: true });
+  root.senkaSendVoiceTask = (text) => send(false, text);
 
   root.innerHTML = `
     <div class="fo-shell" data-rail="closed">
@@ -14510,12 +14511,13 @@ export function mount(root, host) {
 
   /** Sends the composer. True only when the daemon took the message. */
   /** `plan`: Plan from the Multi menu -- the daemon answers THIS message read-only, with a plan (its /send `plan`). */
-  async function send(plan = false) {
-    const text = input.value.trim();
+  async function send(plan = false, voiceText) {
+    const fromComposer = voiceText === undefined;
+    const text = (fromComposer ? input.value : voiceText).trim();
     // An image with no words is a real message: "what is wrong with this?"
     // is often the whole question, and refusing it would be refusing the
     // feature's main use.
-    if (text === '' && attached.length === 0) return false;
+    if (text === '' && (!fromComposer || attached.length === 0)) return false;
     /**
      * A turn is running here: the message JOINS it. The daemon queues it and
      * hands it to the worker at its next step (owner, 2026-10-11: adding a
@@ -14529,7 +14531,7 @@ export function mount(root, host) {
     if (joining && state.sessionId === null) return false;
     //  while the turn runs asks aside; with nothing running it is an ordinary message.
     const btw = /^\/btw\s+([\s\S]+)$/i.exec(text);
-    if (btw && joining && attached.length === 0) return askAside(btw[1]);
+    if (fromComposer && btw && joining && attached.length === 0) return askAside(btw[1]);
 
     // The square replaces the arrow on the click itself, before any network
     // call. Creating a first session is a round trip, and waiting for it left
@@ -14562,11 +14564,12 @@ export function mount(root, host) {
       }
       // A file still uploading belongs to THIS message: wait for it, rather
       // than send the text alone and show its chip under the next one.
-      if (uploading.size > 0) await Promise.allSettled([...uploading]);
+      if (fromComposer && uploading.size > 0) await Promise.allSettled([...uploading]);
+      const chips = fromComposer ? attached : [];
       // Every picture must be in THIS session's folder, where the daemon looks
       // for it. One pasted before a switch is uploaded again here; the daemon
       // refuses the whole message if any id is still foreign.
-      for (const a of attached) {
+      for (const a of chips) {
         if (a.session === id) continue;
         let r;
         try {
@@ -14576,12 +14579,13 @@ export function mount(root, host) {
         }
         Object.assign(a, { id: r.id, mime: r.mime, bytes: r.bytes, session: id });
       }
-      const images = attached.map(({ id: iid, mime, bytes, name }) => ({ id: iid, mime, bytes, name }));
-      kept = { text, chips: [...attached] };
-
-      input.value = '';
-      clearAttachments();
-      grow();
+      const images = chips.map(({ id: iid, mime, bytes, name }) => ({ id: iid, mime, bytes, name }));
+      if (fromComposer) {
+        kept = { text, chips: [...chips] };
+        input.value = '';
+        clearAttachments();
+        grow();
+      }
       // To the tail whatever was on screen: sending is your act, so the view
       // follows it (owner, 2026-10-13; to the tail rather than the top since
       // 2026-10-15, see pinLog). Moved HERE, not in turn(): turn() follows the
@@ -14632,8 +14636,10 @@ export function mount(root, host) {
       // The words and pictures come back, and the bubble goes with them, only
       // into an empty composer of the same session: never over what was typed since.
       const giveBack = kept !== null && (typeof err?.status === 'number' || /nothing was sent/.test(why)) && input.value === '' && state.sessionId === id;
-      if (giveBack) {
+      if (giveBack || (!fromComposer && typeof err?.status === 'number')) {
         for (const el of drawn) el?.remove?.();
+      }
+      if (giveBack) {
         input.value = kept.text;
         attached.push(...kept.chips);
         renderAttachments();

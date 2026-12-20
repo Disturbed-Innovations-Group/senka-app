@@ -512,6 +512,26 @@ export async function archiveTodo(
   return { moved: removed.length, kept: closedCount(await readStrict(file)) };
 }
 
+export async function renumberTodo(file: string, n: number, title: string): Promise<{ number: number } | { error: string }> {
+  const hint = title.trim().toLowerCase();
+  if (hint === '') return { error: 'renumber needs part of the title' };
+  const result = await updateOwnerFile(file, (text) => {
+    const numbered = parseTodo(text).filter((b) => b.number === n);
+    const matches = numbered.filter((b) => !b.closed && !b.anchor && b.heading.toLowerCase().includes(hint));
+    if (matches.length !== 1) return { error: `title must match one open entry -${n}, matched ${matches.length}` };
+    if (numbered.length < 2) return { error: `-${n} is already unique` };
+    const entry = matches[0]!;
+    const number = nextNumber(text);
+    const lines = text.split('\n');
+    lines[entry.start] = `### -${number}. ${entry.heading}`;
+    return { text: lines.join('\n'), value: { number, heading: entry.heading } };
+  }, (text, entry) => {
+    const matches = parseTodo(text).filter((b) => b.number === entry.number);
+    return matches.length === 1 && matches[0]?.heading === entry.heading;
+  });
+  return 'error' in result ? result : { number: result.value.number };
+}
+
 export async function closeTodo(
   file: string,
   n: number,

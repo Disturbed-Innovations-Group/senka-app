@@ -30,15 +30,28 @@ export const RESTART_DEADLINE_MS = 10 * 60_000;
 /** The file a forced restart leaves: the sessions it cut off mid-turn, resumed once by the next start. */
 export const RESUME_FILE = 'restart-resume.json';
 
-/** The message a resumed session gets: its own last turn stays in the history, with the "interrupted" outcome after it. */
-export const RESUME_TEXT =
-  'Senka restarted to load new code and cut your last turn off mid-way (its outcome above says "interrupted"). Check what is already on disk, then go on from where you stopped; do not redo work that is already done.';
+const CONTINUE_TEXT = 'Check what is already on disk, then go on from where you stopped; do not redo work that is already done.';
+const RESUME_PREFIX = 'Senka restarted after its wait expired. The restart was requested by ';
 
-/** The ids in a resume file's text; [] for anything that is not one (said by the caller). */
-export function parseResume(text: string): string[] {
-  const j: unknown = JSON.parse(text);
-  const ids = (j as { sessions?: unknown } | null)?.sessions;
-  return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string' && x !== '') : [];
+/** Older session histories contain this resume message. */
+export const RESUME_TEXT =
+  `Senka restarted to load new code and cut your last turn off mid-way (its outcome above says "interrupted"). ${CONTINUE_TEXT}`;
+
+export type RestartSource = 'a newly shipped version' | 'a merge queue update' | 'a request from the panel';
+
+export function parseResume(text: string): { sessions: string[]; message: string } {
+  const data = JSON.parse(text) as { sessions?: unknown; source?: unknown } | null;
+  const ids = data?.sessions;
+  const source = data?.source;
+  const identified = source === 'a newly shipped version' || source === 'a merge queue update' || source === 'a request from the panel';
+  return {
+    sessions: Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string' && x !== '') : [],
+    message: identified ? `${RESUME_PREFIX}${source}. Your last turn was interrupted. ${CONTINUE_TEXT}` : RESUME_TEXT,
+  };
+}
+
+export function isResumeText(text: string): boolean {
+  return text === RESUME_TEXT || text.startsWith(RESUME_PREFIX);
 }
 
 /**

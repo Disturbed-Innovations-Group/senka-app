@@ -146,7 +146,8 @@ export function readOnlyShell(cmd: string): boolean {
   // a fixer (--fix, --write), a snapshot update (-u, --update), in-place and
   // output-file options.
   const writes = /[>]|\s-(?:delete|exec)\b|\s--(?:fix|write|update|update-snapshots|in-place|output)\b|\s-u\b/;
-  return segments.every((s) => reader.test(s) && !writes.test(s));
+  const statusOnly = /^(?:[a-z_]\w*=\$\?|exit(?:\s+[0-9]+|\s+"?\$(?:\?|[a-z_]\w*)"?)?)$/i;
+  return segments.every((s) => statusOnly.test(s) || (reader.test(s) && !writes.test(s)));
 }
 
 /**

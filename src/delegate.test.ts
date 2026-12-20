@@ -31,6 +31,20 @@ function watcher(seen: { tools: readonly ToolDefinition[] }): Provider {
   };
 }
 
+test('a read delegate distinguishes model rejection before its first answer', async () => {
+  const provider: Provider = {
+    id: 'rejected-model',
+    capabilities: ['shell', 'write'],
+    async send() {
+      throw new ProviderFailure({ kind: 'fatal', message: 'invalid model selection' }, 'invalid model selection');
+    },
+  };
+  const dir = await mkdtemp(join(tmpdir(), 'senka-model-refused-'));
+  const result = await delegate({ provider, ctx: ctx(dir), system: 's', task: 'look at something' });
+  assert.equal(result.ok, false);
+  assert.equal(result.startupModelRefused, true);
+});
+
 test('a delegate is offered only read-only tools', async () => {
   // It answers a question. Writing, merging and shell belong to the caller,
   // who is the one who will claim the work is done.
@@ -214,6 +228,8 @@ test("a delegate's provider failure does not kill the caller's turn", async () =
 
   const r = await delegate({ provider: broken, ctx: ctx(dir), system: 's', task: 'x' });
   assert.match(r.report, /could not run/);
+  assert.equal(r.ok, false);
+  assert.equal(r.startupModelRefused, undefined);
   assert.match(r.report, /rate_limit/);
 });
 

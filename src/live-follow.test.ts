@@ -324,13 +324,13 @@ test('a restart waits for a change held for review and for background work, then
   const inside = d as unknown as {
     proposals: Map<string, unknown>;
     track: <T>(start: () => Promise<T>) => Promise<T>;
-    planRestart: () => string;
+    planRestart: (source: 'a merge queue update') => string;
   };
   const tick = () => new Promise((r) => setTimeout(r, 80));
 
   // One blocker at a time, so each is proven on its own.
   inside.proposals.set('held', { sessionId: 's' });
-  assert.match(inside.planRestart(), /\(restart pending\)/);
+  assert.match(inside.planRestart('a merge queue update'), /\(restart pending\)/);
   await tick();
   assert.equal(exits, 0, 'not while a change waits for review');
 

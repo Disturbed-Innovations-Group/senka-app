@@ -5,6 +5,7 @@ import { git } from './worktree.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StartupClock } from './startup-clock.ts';
+import { Store } from './state.ts';
 import { Daemon } from './daemon.ts';
 import type { Provider } from './providers.ts';
 
@@ -90,6 +91,58 @@ test('a repository the scan cannot read is NAMED in status; a deleted folder or 
   assert.deepEqual(s.startup.abandonedScan.unreadable?.map((u) => u.repo), [dirs[0]], 'the broken repository is named; the plain and the deleted folder are not');
   assert.match(s.startup.abandonedScan.unreadable![0]!.error, /git worktree list failed/);
   assert.ok(s.startupProblems?.some((p) => p.includes(dirs[0]!)), `said as a startup problem: ${JSON.stringify(s.startupProblems)}`);
+});
+
+test('status names a worktree with an unreadable index and still reports its healthy sibling', async (t) => {
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-startup-index-'));
+  t.after(() => rm(stateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const repo = join(stateRoot, 'repo');
+  const broken = join(stateRoot, 'broken');
+  const healthy = join(stateRoot, 'healthy');
+  for (const args of [
+    ['init', '-q', repo],
+    ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'init', '--allow-empty'],
+    ['-C', repo, 'worktree', 'add', '-b', 'fanout/broken', broken],
+    ['-C', repo, 'worktree', 'add', '-b', 'fanout/healthy', healthy],
+  ]) {
+    const r = await git(args, stateRoot);
+    assert.equal(r.code, 0, r.text);
+  }
+  const index = await git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], broken);
+  assert.equal(index.code, 0, index.text);
+  await writeFile(index.text.trim(), 'broken index', 'utf8');
+  await writeFile(join(healthy, 'draft.txt'), 'unsaved work', 'utf8');
+  const session = await new Store(stateRoot).create('test', repo, []);
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [], system: 'test' });
+  const { port, close } = await daemon.start();
+  try {
+    for (const until = Date.now() + 30_000; Date.now() < until;) {
+      const body = await fetch(`http://127.0.0.1:${port}/api/status`).then((r) => r.json()) as {
+        startup: { abandonedScan: { state: string; unreadable?: { error: string }[] } };
+        abandoned: { branch: string; dirtyFiles: number }[];
+      };
+      if (body.startup.abandonedScan.state === 'pending') {
+        await new Promise((r) => setTimeout(r, 50));
+        continue;
+      }
+      assert.equal(body.startup.abandonedScan.state, 'done');
+      assert.match(body.startup.abandonedScan.unreadable?.[0]?.error ?? '', /git status failed.*broken/i);
+      assert.deepEqual(body.abandoned.map((w) => [w.branch, w.dirtyFiles]), [['fanout/healthy', 1]]);
+      const work = async (branch: string) => {
+        const response = await fetch(`http://127.0.0.1:${port}/api/work?session=${session}&branch=${branch}`);
+        return await response.json() as { ok: boolean; error?: string };
+      };
+      const readable = await work('fanout/healthy');
+      assert.equal(readable.ok, true, JSON.stringify(readable));
+      const failed = await work('fanout/broken');
+      assert.equal(failed.ok, false);
+      assert.match(failed.error ?? '', /git status failed/);
+      return;
+    }
+    assert.fail('abandoned worktree scan did not finish');
+  } finally {
+    await close();
+  }
 });
 
 test('the scan is not tracked work (never a restart blocker), is bounded, and close() aborts it', async () => {

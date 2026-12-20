@@ -38,8 +38,8 @@ function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-const MARK: Readonly<Record<Step['state'], string>> = { done: '✓', running: '▸', pending: '○' };
-const WORD: Readonly<Record<Step['state'], string>> = { done: 'done', running: 'in progress', pending: 'waiting' };
+const MARK: Readonly<Record<Step['state'], string>> = { done: '✓', running: '▸', pending: '○', blocked: '○' };
+const WORD: Readonly<Record<Step['state'], string>> = { done: 'done', running: 'in progress', pending: 'waiting', blocked: 'blocked' };
 
 export interface DocMedia {
   readonly url: string;

@@ -156,8 +156,12 @@ test('images are uploaded again into the session the message goes to', async () 
   const send = lift(src, 'send');
   assert.match(send, /if \(a\.session === id\) continue;[\s\S]{0,80}r = await uploadImage\(id, a\.file\);/, 'a foreign chip is uploaded again');
   assert.match(send, /could not move \$\{a\.name\} into this session/, 'and a failed move names the image');
-  assert.match(send, /\/nothing was sent\/\.test[\s\S]{0,240}attached\.push\(\.\.\.kept\.chips\)/, 'a refused message gets its pictures back');
-  assert.ok(send.indexOf('uploadImage(id, a.file)') < send.indexOf('const images = attached.map'), 'before the ids are collected');
+  assert.match(send, /const giveBack = .*\/nothing was sent\/\.test\(why\)/, 'a refusal can restore the draft');
+  assert.match(send, /if \(giveBack\) \{\s*input\.value = kept\.text;\s*attached\.push\(\.\.\.kept\.chips\);/, 'a refused message gets its pictures back');
+  assert.match(send, /const chips = fromComposer \? attached : \[\];/, 'the draft pictures belong only to the composer');
+  const upload = send.indexOf('uploadImage(id, a.file)');
+  const collect = send.indexOf('const images = chips.map');
+  assert.ok(upload >= 0 && upload < collect, 'foreign pictures are uploaded before the IDs are collected');
 });
 
 // ------------------------------------------------------------------- daemon

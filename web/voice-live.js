@@ -61,6 +61,29 @@ export function resample(input, from, to) {
   return out;
 }
 
+/** Linear resampling that carries the input position across microphone blocks. */
+export function streamResampler(from, to) {
+  if (from === to) return (input) => input;
+  let position = 0;
+  let previous = 0;
+  return (input) => {
+    if (input.length === 0) return input;
+    const last = (input.length - 1) * to;
+    const count = Math.max(0, Math.floor((last - position) / from) + 1);
+    const out = new Float32Array(count);
+    for (let i = 0; i < count; i++, position += from) {
+      const index = Math.floor(position / to);
+      const fraction = position / to - index;
+      const left = index < 0 ? previous : input[index];
+      const right = input[Math.min(index + 1, input.length - 1)];
+      out[i] = left * (1 - fraction) + right * fraction;
+    }
+    position -= input.length * to;
+    previous = input[input.length - 1];
+    return out;
+  };
+}
+
 /** Float32 [-1, 1] to little-endian 16-bit PCM bytes. */
 export function floatToPcm16(samples) {
   const bytes = new Uint8Array(samples.length * 2);
@@ -464,9 +487,10 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     let pending = [];
     let pendingLen = 0;
     const flushAt = Math.round((IN_RATE * SEND_MS) / 1000);
+    const resampleMic = streamResampler(inCtx.sampleRate, IN_RATE);
     node.port.onmessage = (ev) => {
       clearTimeout(watchdog);
-      const block = resample(ev.data, inCtx.sampleRate, IN_RATE);
+      const block = resampleMic(ev.data);
       let sum = 0;
       for (let i = 0; i < ev.data.length; i++) sum += ev.data[i] * ev.data[i];
       hooks.level(Math.sqrt(sum / Math.max(1, ev.data.length)));

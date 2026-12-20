@@ -139,8 +139,6 @@ export function isDurationWord(word: string): boolean {
   return DURATION.test(word);
 }
 
-const MAX_CRON_SEARCH_MINUTES = 366 * 24 * 60;
-
 /**
  * The next time (epoch ms, strictly AFTER `from`) this spec fires, in LOCAL
  * time -- the owner types "every morning at 8" meaning their own clock, not
@@ -154,32 +152,20 @@ export function nextRun(spec: Spec, from: Date = new Date()): Date {
   if (spec.kind === 'in') return new Date(from.getTime() + spec.ms);
   if (spec.kind === 'at') return new Date(spec.at);
 
-  // Cron: walk forward minute by minute from the next whole minute after
-  // `from`, checking all five fields against LOCAL calendar values. A linear
-  // scan rather than a closed-form solve -- five independent fields with
-  // steps and ranges have no simple next-value formula, and a year of
-  // minutes (525,600) is well within budget for something that runs once a
-  // tick, not once a millisecond.
-  let t = new Date(from.getTime());
-  t.setSeconds(0, 0);
-  t = new Date(t.getTime() + 60_000);
-
-  for (let i = 0; i < MAX_CRON_SEARCH_MINUTES; i++) {
-    if (
-      fieldMatches(spec.min, t.getMinutes()) &&
-      fieldMatches(spec.hour, t.getHours()) &&
-      fieldMatches(spec.dom, t.getDate()) &&
-      fieldMatches(spec.mon, t.getMonth() + 1) &&
-      fieldMatches(spec.dow, t.getDay())
-    ) {
-      return t;
+  // Calendar dates and weekdays repeat over a Gregorian cycle. Skip whole
+  // non-matching local days, then walk real minutes through clock changes.
+  const t = new Date((Math.floor(from.getTime() / 60_000) + 1) * 60_000);
+  const until = new Date(t);
+  until.setFullYear(until.getFullYear() + 400);
+  while (t < until) {
+    if (!fieldMatches(spec.dom, t.getDate()) || !fieldMatches(spec.mon, t.getMonth() + 1) || !fieldMatches(spec.dow, t.getDay())) {
+      t.setHours(24, 0, 0, 0);
+      continue;
     }
-    t = new Date(t.getTime() + 60_000);
+    if (fieldMatches(spec.min, t.getMinutes()) && fieldMatches(spec.hour, t.getHours())) return t;
+    t.setTime(t.getTime() + 60_000);
   }
-  // Every field validated to have at least one legal value at parse time, so
-  // this is unreachable in practice; thrown rather than returning a wrong
-  // answer if a future change to parseField ever lets it happen.
-  throw new SpecError(`no run time found for "${spec.raw}" within a year -- the spec may be contradictory (e.g. Feb 30)`);
+  throw new SpecError(`no run time found for "${spec.raw}" -- the spec may be contradictory (e.g. Feb 30)`);
 }
 
 // ------------------------------------------------------------ schedule
@@ -405,17 +391,23 @@ export function validateNew(
 
 /**
  * Why this spec runs too often for the owner's 15-minute floor, or null.
- * A cron line is checked over a year of its own minutes (the same scan
- * nextRun does), so "0,5 8 * * *" or a crowd in one month is caught too.
+ * Check a year starting at the first matching minute, so a burst on a
+ * distant day such as February 29 still has to respect the floor.
  */
 export function intervalError(spec: Spec, from: Date = new Date()): string | null {
   const msg = `"${spec.raw}" runs more often than every ${MIN_INTERVAL_MS / 60_000} minutes; widen it`;
   if (spec.kind === 'at' || spec.kind === 'in') return null;
   if (spec.kind === 'every') return spec.ms < MIN_INTERVAL_MS ? msg : null;
-  const t = new Date(from.getTime());
-  t.setSeconds(0, 0);
+  let t: Date;
+  try {
+    t = nextRun(spec, new Date(from.getTime() - 60_000));
+  } catch (e) {
+    if (e instanceof SpecError) return null;
+    throw e;
+  }
+  const until = t.getTime() + 366 * 24 * 60 * 60_000;
   let prev = -Infinity;
-  for (let i = 0; i < MAX_CRON_SEARCH_MINUTES; i++) {
+  while (t.getTime() < until) {
     if (
       fieldMatches(spec.min, t.getMinutes()) &&
       fieldMatches(spec.hour, t.getHours()) &&

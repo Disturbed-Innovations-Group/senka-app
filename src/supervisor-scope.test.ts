@@ -60,6 +60,7 @@ test('a read-only shell command is told apart from one that can write', () => {
   for (const c of [
     'git status --short',
     'git --no-optional-locks status --short',
+    'git grep example -- src\nresult=$?\nprintf "search status %s\\n" "$result"\nexit "$result"',
     'git log -n 5 --oneline && git diff --stat',
     'npm test 2>&1',
     'node --test src/a.test.ts | tail -20',

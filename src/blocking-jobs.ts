@@ -1,8 +1,9 @@
 /**
  * The Director's blocking jobs: Stvorio's page queues one, this worker claims
  * it through the Copilot bridge function, does it on this computer and hands
- * the result back. Three kinds: `plan` (lengths and camera words), `write`
- * (the film description, whole or shot by shot) and `render` (the video, in
+ * the result back. Three kinds: `plan` (the shot list: from the story,
+ * from the talk about it, or only lengths and camera words), `write` (the film
+ * description, whole or shot by shot) and `render` (the video, in
  * parts, uploaded to the job's own folder).
  *
  * Its own queue and loop beside the Copilot's: a render of minutes must not
@@ -16,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PART_SECONDS, type BlockingFilm } from './blocking-film.ts';
 import { renderFilm, type RenderOptions } from './blocking-render.ts';
-import { planTimeline, writeFilm, writeShot, type Timeline } from './blocking-write.ts';
+import { directTimeline, planTimeline, writeFilm, writeShot, type Timeline } from './blocking-write.ts';
 import { readLimitedBody, reviewUrl } from './copilot-bridge.ts';
 import { sniffImageMime } from './images.ts';
 import { isPrivateHost } from './net-private.ts';
@@ -27,7 +28,7 @@ const BACKOFF_MS = 15_000;
 /** A Stvorio that does not have the queue yet is asked again this rarely. */
 const NO_QUEUE_MS = 10 * 60_000;
 const ALIVE_MS = 15_000;
-/** Pictures that go with one plan request. */
+/** Pictures that go with one request. */
 const MAX_PICTURES = 12;
 
 export interface BlockingJob {
@@ -44,7 +45,7 @@ export interface BlockingDeps {
   readonly playerUrl: string;
   /** PUT the file to the presigned address; rejects when it was not taken. */
   put(url: string, file: string, signal: AbortSignal): Promise<void>;
-  /** A shot's picture; rejects when it cannot be had, and the plan goes on without it. */
+  /** A picture; rejects when it cannot be had, and the work goes on without it and says so. */
   picture(url: string): Promise<Attachment>;
   track<T>(work: () => Promise<T>): Promise<T>;
   log(line: string): void;
@@ -69,7 +70,7 @@ export async function putVideo(url: string, file: string, signal: AbortSignal): 
 
 const MAX_PICTURE_BYTES = 5_000_000;
 
-/** A shot's picture from the web; rejects with the reason when it cannot be had. */
+/** A picture from the web; rejects with the reason when it cannot be had. */
 export async function fetchPicture(url: string): Promise<Attachment> {
   const u = new URL(reviewUrl(url));
   if (u.protocol !== 'https:' || isPrivateHost(u.hostname)) throw new Error('not a public https address');
@@ -98,6 +99,11 @@ function numbered(ids: readonly unknown[]): { readonly to: (id: unknown) => numb
 }
 
 const renamed = (film: BlockingFilm, id: (x: string | number) => string | number): BlockingFilm => ({ ...film, shots: film.shots.map((s) => ({ ...s, id: id(s.id) })) });
+
+/** The person's own pictures as they came over the wire, each with what they wrote under it. */
+function notedPictures(v: unknown): { readonly name: string; readonly says: string; readonly url: string }[] {
+  return (Array.isArray(v) ? v.filter(isObj) : []).map((p, k) => ({ name: `picture ${k + 1}`, says: text(p['note']).trim() || 'No words from the person.', url: text(p['url']) }));
+}
 
 /** A film as it came over the wire; its content is checked where it is used (filmProblems). */
 function filmIn(v: unknown): BlockingFilm | null {
@@ -231,24 +237,52 @@ export class BlockingWorker {
     throw new Error(`this Senka does not know the job "${job.kind}"; update Senka`);
   }
 
+  /** The pictures that could be had, and by name the ones that could not: the page tells the person. */
+  private async open<T extends { readonly name: string; readonly url: string }>(wanted: readonly T[]): Promise<{ readonly pictures: (T & { readonly image: Attachment })[]; readonly missed: string[] }> {
+    const pictures: (T & { readonly image: Attachment })[] = [];
+    const missed: string[] = [];
+    for (const w of wanted) {
+      if (w.url === '') continue;
+      try {
+        if (pictures.length >= MAX_PICTURES) throw new Error(`only ${MAX_PICTURES} pictures go with one request`);
+        pictures.push({ ...w, image: await this.deps.picture(w.url) });
+      } catch (e) {
+        missed.push(w.name);
+        this.deps.log(`blocking: ${w.name} was not opened (${why(e)})`);
+      }
+    }
+    return { pictures, missed };
+  }
+
+  /** The story as shots, or the next answer of the Director's Copilot. */
+  private async directJob(task: 'brief' | 'chat', req: Readonly<Record<string, unknown>>, writer: Provider, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const shots = Array.isArray(req['shots']) ? req['shots'].filter(isObj) : [];
+    const ids = numbered(shots.map((s) => s['id']));
+    const chat = (Array.isArray(req['chat']) ? req['chat'].filter(isObj) : []).map((m) => ({ role: m['role'] === 'assistant' ? ('assistant' as const) : ('user' as const), text: text(m['text']) }));
+    const story = text(req['story']);
+    if (task === 'chat' && chat.at(-1)?.role !== 'user') throw new Error('There is no message to answer.');
+    const { pictures, missed } = await this.open(notedPictures(req['pictures']));
+    if (task === 'brief' && story.trim() === '' && pictures.length === 0) throw new Error(missed.length > 0 ? `There is no story, and Senka could not open ${missed.join(', ')}.` : 'Say what happens first.');
+    const made = await directTimeline(
+      writer,
+      { task, story, about: text(req['about']), chat, shots: shots.map((s) => ({ id: ids.to(s['id']), seconds: Number(s['seconds']), text: text(s['text']), camera: text(s['camera']) })) },
+      pictures,
+      signal,
+    );
+    return { ...made, shots: made.shots?.map((s) => ({ ...s, id: s.id === null ? null : ids.back(s.id) })) ?? null, missed };
+  }
+
   private async planJob(req: Readonly<Record<string, unknown>>, writer: Provider, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const task = req['task'];
+    if (task === 'brief' || task === 'chat') return this.directJob(task, req, writer, signal);
     const shots = Array.isArray(req['shots']) ? req['shots'].filter(isObj) : [];
     if (shots.length === 0) throw new Error('The timeline has no shots.');
     const ids = numbered(shots.map((s) => s['id']));
-    const pictures: { shot: number; image: Attachment }[] = [];
-    for (const s of shots) {
-      const url = text(s['imageUrl']);
-      if (url === '' || pictures.length >= MAX_PICTURES) continue;
-      try {
-        pictures.push({ shot: ids.to(s['id']), image: await this.deps.picture(url) });
-      } catch (e) {
-        this.deps.log(`blocking: the picture of shot ${ids.to(s['id'])} was not opened (${why(e)})`);
-      }
-    }
+    const { pictures, missed } = await this.open(shots.map((s) => ({ shot: ids.to(s['id']), name: `the picture of shot ${ids.to(s['id'])}`, url: text(s['imageUrl']) })));
     const blind = shots.findIndex((s) => text(s['text']).trim() === '' && !pictures.some((p) => p.shot === ids.to(s['id'])));
     if (blind >= 0) throw new Error(`Shot ${blind + 1} has no words and no picture Senka could open. Say what happens in it.`);
     const made = await planTimeline(writer, text(req['about']), shots.map((s) => ({ id: ids.to(s['id']), seconds: Number(s['seconds']), text: text(s['text']), camera: text(s['camera']) })), pictures, signal);
-    return { shots: made.shots.map((s) => ({ ...s, id: ids.back(s.id) })), attempts: made.attempts };
+    return { shots: made.shots.map((s) => ({ ...s, id: ids.back(s.id) })), attempts: made.attempts, missed };
   }
 
   private async writeJob(req: Readonly<Record<string, unknown>>, writer: Provider, signal: AbortSignal, say: (progress: string) => void): Promise<Record<string, unknown>> {
@@ -261,20 +295,25 @@ export class BlockingWorker {
     if (asked.length === 0) throw new Error('No shot was asked for.');
     const have = filmIn(req['film']);
     let film = have === null ? null : renamed(have, ids.to);
+    const frames = all.flatMap((s) => {
+      const n = ids.to(s['id']);
+      return asked.includes(n) ? [{ name: `the picture of shot ${n}`, says: `The storyboard frame of shot id ${n}.`, url: text(s['imageUrl']) }] : [];
+    });
+    const { pictures, missed } = await this.open([...notedPictures(req['pictures']), ...frames]);
     const attempts: unknown[] = [];
     if (film === null || asked.length === all.length) {
-      const w = await writeFilm(writer, { ...timeline, shots: timeline.shots.filter((s) => asked.includes(Number(s.id))) }, signal);
+      const w = await writeFilm(writer, { ...timeline, shots: timeline.shots.filter((s) => asked.includes(Number(s.id))) }, signal, pictures);
       film = w.film;
       attempts.push(...w.attempts);
     } else {
       for (const [k, id] of asked.entries()) {
         say(`Writing shot ${id} (${k + 1} of ${asked.length})`);
-        const w = await writeShot(writer, timeline, film, id, signal);
+        const w = await writeShot(writer, timeline, film, id, signal, pictures);
         film = w.film;
         attempts.push(...w.attempts);
       }
     }
-    return { film: renamed(film, ids.back), attempts };
+    return { film: renamed(film, ids.back), attempts, missed };
   }
 
   private async renderJob(job: BlockingJob, signal: AbortSignal, say: (progress: string) => void): Promise<Record<string, unknown>> {

@@ -159,9 +159,9 @@ export async function currentBranch(dir: string, signal?: AbortSignal): Promise<
  * THROWS when git itself failed: "git could not answer" must not read as
  * "this repository has no queue", which would send the owner the wrong way.
  */
-export async function repoRoot(dir: string): Promise<string | null> {
+export async function repoRoot(dir: string, signal?: AbortSignal): Promise<string | null> {
   if (dir === '') return null;
-  const r = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], dir);
+  const r = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], dir, signal);
   if (r.code !== 0) {
     if (/not a git repository/i.test(r.text)) return null;
     throw new Error(`git failed in ${dir} (exit ${r.code}): ${r.text || 'no output'}`);
@@ -496,10 +496,11 @@ export interface AbandonedWorktree {
  *
  * Read-only. It reports; the human decides.
  */
-export async function findAbandoned(repoDir: string, signal?: AbortSignal): Promise<readonly AbandonedWorktree[]> {
+export async function findAbandoned(repoDir: string, options: { signal?: AbortSignal; onUnreadable?: (error: string) => void; branch?: string } = {}): Promise<readonly AbandonedWorktree[]> {
+  const { signal, onUnreadable, branch } = options;
   const listed = await git(['worktree', 'list', '--porcelain'], repoDir, signal);
   // A plain folder (sessions open on any directory) has no fan-out worktrees: nothing, not a failure.
-  if (listed.code !== 0 && /not a git repository/i.test(listed.text)) return [];
+  if (listed.code !== 0 && /not a git repository \(or any of the parent directories\)/i.test(listed.text)) return [];
   // Thrown, never []: "could not look" is not "none left behind" (that folder may be a worker's only copy).
   if (listed.code !== 0) throw new Error(`git worktree list failed in ${repoDir}: ${listed.text.trim().slice(0, 200) || `exit ${listed.code}`}`);
 
@@ -510,17 +511,27 @@ export async function findAbandoned(repoDir: string, signal?: AbortSignal): Prom
   for (const stanza of listed.text.split(/\n\s*\n/)) {
     const dir = /^worktree (.+)$/m.exec(stanza)?.[1]?.trim();
     const ref = /^branch refs\/heads\/(.+)$/m.exec(stanza)?.[1]?.trim();
-    if (dir === undefined || ref === undefined || !ref.startsWith('fanout/')) continue;
+    if (dir === undefined || ref === undefined || !ref.startsWith('fanout/') || (branch !== undefined && ref !== branch)) continue;
 
-    const dirty = await git(['status', '--porcelain'], dir, signal);
-    const ahead = await git(['rev-list', '--count', `HEAD`, '--not', '--exclude=refs/heads/fanout/*', '--branches'], dir, signal);
-
-    out.push({
-      dir,
-      branch: ref,
-      dirtyFiles: dirty.code === 0 && dirty.text !== '' ? dirty.text.split('\n').length : 0,
-      commitsAhead: ahead.code === 0 ? Number(ahead.text.trim()) || 0 : 0,
-    });
+    try {
+      await stat(dir);
+      const dirty = await git(['status', '--porcelain'], dir, signal);
+      if (dirty.code !== 0) throw new Error(`git status failed in ${dir}: ${dirty.text || `exit ${dirty.code}`}`);
+      const ahead = await git(['rev-list', '--count', 'HEAD', '--not', '--exclude=refs/heads/fanout/*', '--branches'], dir, signal);
+      if (ahead.code !== 0) throw new Error(`git rev-list failed in ${dir}: ${ahead.text || `exit ${ahead.code}`}`);
+      out.push({
+        dir,
+        branch: ref,
+        dirtyFiles: dirty.text === '' ? 0 : dirty.text.split('\n').length,
+        commitsAhead: Number(ahead.text.trim()),
+      });
+    } catch (e) {
+      signal?.throwIfAborted();
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
+      if (onUnreadable === undefined) throw e;
+      onUnreadable(e instanceof Error ? e.message : String(e));
+    }
   }
   return out;
 }

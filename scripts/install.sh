@@ -39,8 +39,12 @@ SKIP_OBSIDIAN=0
 NO_LAUNCH=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir) DIR="$2"; shift 2 ;;
-    --port) PORT="$2"; shift 2 ;;
+    --dir)
+      [[ -n "${2:-}" && "$2" != --* ]] || { echo "  X --dir needs a directory" >&2; exit 2; }
+      DIR="$2"; shift 2 ;;
+    --port)
+      [[ "${2:-}" =~ ^[0-9]+$ ]] || { echo "  X --port needs a port number" >&2; exit 2; }
+      PORT="$2"; shift 2 ;;
     --no-auto-start) NO_AUTO_START=1; shift ;;
     --skip-cli) SKIP_CLI=1; shift ;;
     --skip-app) SKIP_APP=1; shift ;;
@@ -376,10 +380,13 @@ fi
 step '7. Start at sign-in'
 
 RUNNER="$DIR/scripts/run-local.sh"
+xml_text() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+runner_xml="$(xml_text "$RUNNER")"
+dir_xml="$(xml_text "$DIR")"
 GUI="gui/$(id -u)"
 if [ "$NO_AUTO_START" = 1 ]; then
   note 'Start at sign-in' 'skipped' '--no-auto-start; the Senka window starts it when opened'
-elif [ -f "$AGENT_PLIST" ] && ! grep -q "$RUNNER" "$AGENT_PLIST"; then
+elif [ -f "$AGENT_PLIST" ] && ! grep -Fq -- "<string>$runner_xml</string>" "$AGENT_PLIST"; then
   # Someone else's job under this name: replacing it would quietly change how
   # Senka starts on this Mac.
   warn "$AGENT_PLIST already exists and starts Senka another way; left as it is."
@@ -397,15 +404,15 @@ else
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>$RUNNER</string>
+    <string>$runner_xml</string>
     <string>--port</string>
     <string>$PORT</string>
   </array>
-  <key>WorkingDirectory</key><string>$DIR</string>
+  <key>WorkingDirectory</key><string>$dir_xml</string>
   <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>$DIR/state/launchd.out.log</string>
-  <key>StandardErrorPath</key><string>$DIR/state/launchd.err.log</string>
+  <key>StandardOutPath</key><string>$dir_xml/state/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>$dir_xml/state/launchd.err.log</string>
 </dict>
 </plist>
 EOF

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { nextNumber, addTodo, closeTodo, missingFields } from './todo-file.ts';
+import { nextNumber, addTodo, closeTodo, missingFields, renumberTodo } from './todo-file.ts';
 
 const LIST = [
   '# TODO',
@@ -126,6 +126,18 @@ test('a number used twice is refused unless part of the title picks one -- the r
   assert.deepEqual(r, { ok: true, title: 'Senka: treće (2026-09-25)' }, 'the reply names what was closed');
   const text = await readFile(f, 'utf8');
   assert.ok(text.includes('### -154. Stvorio: nešto (2026-09-25)\n'), 'the other -154 is still open');
+});
+
+test('renumber picks just one duplicate and leaves both entries closable by number', async () => {
+  const dup = LIST.replace('### -153. Stvorio: drugo', '### -154. Senka: treće');
+  const f = await list(dup);
+  assert.ok('error' in await renumberTodo(f, 154, '2026-09-25'));
+  assert.equal(await readFile(f, 'utf8'), dup);
+  const number = nextNumber(dup);
+  assert.deepEqual(await renumberTodo(f, 154, 'Senka'), { number });
+  assert.equal(await readFile(f, 'utf8'), dup.replace('### -154. Senka:', `### -${number}. Senka:`));
+  assert.ok('ok' in await closeTodo(f, 154, 'rešeno'));
+  assert.ok('ok' in await closeTodo(f, number, 'rešeno'));
 });
 
 test('a heading or separator inside a code fence stays in its entry; a --- after it stays where it is', async () => {

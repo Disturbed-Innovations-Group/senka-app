@@ -31,9 +31,9 @@ export function flyIdleVerdict(lines: string[], opts: { today: string; since: st
   let unreadable = 0;
   for (const l of lines) {
     if (!l.trim()) continue;
-    let u: { day?: unknown; id?: unknown };
+    let u: { day?: unknown; id?: unknown } | null;
     try { u = JSON.parse(l); } catch { unreadable++; continue; }
-    if (typeof u.day !== 'string') { unreadable++; continue; }
+    if (typeof u?.day !== 'string') { unreadable++; continue; }
     const set = ids.get(u.day) ?? new Set<string>();
     set.add(typeof u.id === 'string' && u.id ? u.id : `no-id-${unreadable}-${set.size}`); // a line without id is its own run
     ids.set(u.day, set);

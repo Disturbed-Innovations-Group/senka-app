@@ -95,11 +95,13 @@ export function setupProcs(token) {
           try {
             const r = await call(`/api/bg/${p.id}/stop`, 'POST');
             pre.textContent = r.text;
+            pre.style.display = 'block';
+            void refresh(true);
           } catch (e) {
             pre.textContent = `NOT stopped: ${String(e.message || e)}`;
+            pre.style.display = 'block';
+            stop.disabled = false;
           }
-          pre.style.display = 'block';
-          void refresh(true);
         };
         head.append(stop);
       }

@@ -26,7 +26,7 @@ export default async function* checkRecord(source) {
     }
     if (event.type === 'test:pass' || event.type === 'test:fail') {
       if (event.type === 'test:pass') f.pass++;
-      else f.fail++;
+      else if (d.todo === undefined || d.todo === false) f.fail++;
       if (d.skip !== undefined && d.skip !== false) f.skips.push(String(d.name ?? '?'));
     } else if (event.type === 'test:complete' && d.nesting === 0 && typeof d.name === 'string' && basename(d.name) === basename(d.file)) {
       // The file's own entry: its whole process, start-up included.

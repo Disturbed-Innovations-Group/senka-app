@@ -25,6 +25,7 @@ import { linksOf, type GithubLink } from './github-ref.ts';
 import { isTurnNote } from './session-state.ts';
 import { worstState, type BranchState } from './branch-state.ts';
 import type { OwnershipFacts } from './main-senka.ts';
+import type { Step } from './plan.ts';
 
 /**
  * How one turn was routed: who classified it and what each said, which model
@@ -710,12 +711,7 @@ export type Record_ =
       readonly t: 'plan';
       readonly at: string;
       readonly provider: string;
-      readonly steps: readonly {
-        readonly id: string;
-        readonly text: string;
-        readonly state: 'pending' | 'running' | 'done';
-        readonly note?: string;
-      }[];
+      readonly steps: readonly Step[];
     }
   /**
    * A parallel run began: who was asked, and what each was asked.

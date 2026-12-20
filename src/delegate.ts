@@ -117,6 +117,8 @@ export interface DelegateResult {
   readonly steps: number;
   /** False when the sub-task itself failed (write delegates say so explicitly). */
   readonly ok?: boolean;
+  readonly startupModelRefused?: true;
+  readonly authFailed?: boolean;
   readonly usage?: { inputTokens: number; outputTokens: number; cachedTokens: number; model: string };
 }
 
@@ -360,11 +362,16 @@ export async function delegate(opts: DelegateOptions): Promise<DelegateResult> {
   // A provider shape that offers only the reduced set, whatever it is handed.
   // Filtering at the call site would leave the real list one refactor away from
   // reaching a delegate.
+  let gotAnswer = false;
   const limited: Provider = {
     id: opts.provider.id,
     capabilities: opts.provider.capabilities,
     // Stop's signal passes through, or a delegate's model would think on.
-    send: (messages, _offered, system, signal) => opts.provider.send(messages, tools, system, signal),
+    send: async (messages, _offered, system, signal) => {
+      const answer = await opts.provider.send(messages, tools, system, signal);
+      gotAnswer = true;
+      return answer;
+    },
   };
 
   try {
@@ -408,6 +415,7 @@ export async function delegate(opts: DelegateOptions): Promise<DelegateResult> {
       // caller reads both, as one answer.
       report: `${prefix}${outcome.plan !== undefined ? `${outcome.report}\n\n${outcome.plan}` : outcome.report}`,
       steps: outcome.steps,
+      ...(outcome.status !== 'done' ? { ok: false } : {}),
       ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
     };
   } catch (e) {
@@ -416,6 +424,15 @@ export async function delegate(opts: DelegateOptions): Promise<DelegateResult> {
     const why = e instanceof ProviderFailure ? `${e.detail.kind}: ${e.message}` : (e as Error).message;
     // What it spent before failing still reaches the caller's ledger (TODO -316).
     const spent = takeSpent(e);
-    return { report: `[the sub-task could not run: ${why}]`, steps: 0, ...(spent !== undefined ? { usage: spent } : {}) };
+    const startupModelRefused = !gotAnswer && e instanceof ProviderFailure && e.detail.kind === 'fatal'
+      && /invalid model|unknown model|no such model/i.test(e.message);
+    return {
+      report: `[the sub-task could not run: ${why}]`,
+      steps: 0,
+      ok: false,
+      ...(startupModelRefused ? { startupModelRefused: true } : {}),
+      ...(e instanceof ProviderFailure && e.detail.kind === 'auth' ? { authFailed: true } : {}),
+      ...(spent !== undefined ? { usage: spent } : {}),
+    };
   }
 }

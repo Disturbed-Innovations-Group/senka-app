@@ -16,10 +16,7 @@
  * that the saying is structured and durable rather than buried in a sentence.
  */
 
-/** Exactly three states. A fourth ("blocked", "skipped") always turns out to
- *  mean `pending` with a reason, and a state nobody sets is a state nobody
- *  trusts. The reason goes in the note. */
-export type StepState = 'pending' | 'running' | 'done';
+export type StepState = 'pending' | 'running' | 'done' | 'blocked';
 
 export interface Step {
   readonly id: string;
@@ -114,8 +111,8 @@ export function parse(input: unknown): Plan {
     if (/[\r\n]/.test(text)) throw new PlanError(`step ${i + 1} contains a line break; one step is one line`);
 
     const state = r['state'] === undefined ? 'pending' : r['state'];
-    if (state !== 'pending' && state !== 'running' && state !== 'done') {
-      throw new PlanError(`step ${i + 1} has state "${String(state)}"; expected pending, running or done`);
+    if (state !== 'pending' && state !== 'running' && state !== 'done' && state !== 'blocked') {
+      throw new PlanError(`step ${i + 1} has state "${String(state)}"; expected pending, running, done or blocked`);
     }
 
     // The id is how a step keeps its identity across updates. Given by the
@@ -127,6 +124,7 @@ export function parse(input: unknown): Plan {
     seen.add(id);
 
     const note = typeof r['note'] === 'string' && r['note'].trim() !== '' ? r['note'].trim() : undefined;
+    if (state === 'blocked' && note === undefined) throw new PlanError(`blocked step ${i + 1} needs a note explaining the blocker`);
     steps.push({ id, text, state, ...(note !== undefined ? { note } : {}) });
   }
 
@@ -161,6 +159,6 @@ export function progress(plan: Plan): { done: number; total: number; current: st
 export function remaining(plan: Plan): string {
   const left = plan.steps.filter((s) => s.state !== 'done');
   if (left.length === 0) return 'Every step is done.';
-  const lines = left.map((s) => `  ${s.state === 'running' ? '▸' : '·'} ${s.text}${s.note !== undefined ? ` (${s.note})` : ''}`);
+  const lines = left.map((s) => `  ${s.state === 'running' ? '▸' : '·'} ${s.state === 'blocked' ? '[blocked] ' : ''}${s.text}${s.note !== undefined ? ` (${s.note})` : ''}`);
   return `${left.length} step${left.length === 1 ? '' : 's'} left:\n${lines.join('\n')}`;
 }

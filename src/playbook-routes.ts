@@ -215,13 +215,18 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
         if (b['parent'] === null) parent = null;
         else if (typeof b['parent'] === 'string' && b['parent'].trim() !== '') {
           const np = b['parent'].trim();
-          if (np === pid) {
-            d.json(res, 400, { ok: false, error: 'a Playbook cannot be its own parent' });
-            return true;
-          }
-          if (!d.playbooks.all().some((p) => p.id === np)) {
+          const byId = new Map(d.playbooks.all().map((p) => [p.id, p]));
+          if (!byId.has(np)) {
             d.json(res, 400, { ok: false, error: 'no such parent Playbook' });
             return true;
+          }
+          const seen = new Set([pid]);
+          for (let ancestor: string | null = np; ancestor !== null; ancestor = byId.get(ancestor)?.parent ?? null) {
+            if (seen.has(ancestor)) {
+              d.json(res, 400, { ok: false, error: 'a Playbook cannot be placed in a parent cycle' });
+              return true;
+            }
+            seen.add(ancestor);
           }
           parent = np;
         }

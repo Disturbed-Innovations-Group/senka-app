@@ -42,6 +42,11 @@ test('a form is saved, served, and a run without its required field opens no ses
     assert.equal(snap['playbookBrief'], 'Napiši dugi izveštaj.');
     assert.ok(snap['playbookResult'] !== undefined, 'the format is pinned on the session');
 
+    const category = ((await (await post(`${base}/api/playbooks`, { name: 'Category', parent: id })).json()) as { playbook: Rec }).playbook;
+    const cycle = await post(`${base}/api/playbooks/${id}`, { parent: category['id'] });
+    assert.equal(cycle.status, 400);
+    assert.match(String(((await cycle.json()) as Rec)['error']), /cycle/);
+
     const file = playbooksFile(stateRoot);
     const handEdited = JSON.stringify([
       { ...saved.playbook, parameters: false },

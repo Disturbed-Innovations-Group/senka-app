@@ -132,12 +132,13 @@ export const TODO_TOOL: ToolDefinition = {
     '(MEASURED, not assumed), why (the real reason it is deferred), next (the first concrete step), proof (how ' +
     'you will know it is done). An add that looks like an open entry is refused with its number; pass force: true ' +
     'only when it is a different problem. op "close" needs number (e.g. 151) and resolution (one line: what solved ' +
-    'it). op "archive": move closed entries older than keepDays (default 30) to TODO-arhiva.md -- only when the ' +
+    'it). op "renumber": give one duplicate a fresh number using number and a unique part of title. ' +
+    'op "archive": move closed entries older than keepDays (default 30) to TODO-arhiva.md -- only when the ' +
     'owner asks. Do not add what you are fixing in this session, or guesses you did not measure.',
   parameters: {
     type: 'object',
     properties: {
-      op: { type: 'string', enum: ['list', 'add', 'close', 'archive'] },
+      op: { type: 'string', enum: ['list', 'add', 'close', 'renumber', 'archive'] },
       force: { type: 'boolean' },
       keepDays: { type: 'number' },
       title: { type: 'string' },

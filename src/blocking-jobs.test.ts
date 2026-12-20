@@ -112,6 +112,59 @@ test('a plan gets the pictures, and a shot with neither words nor a picture is n
   assert.match(String(blind.last()['error']), /^Shot 1 has no words and no picture/);
 });
 
+test('a story becomes new shots, the shots before it are only told, and a picture that did not open is named', async () => {
+  const shots = [{ id: 'aaa', seconds: 3, text: 'a door', camera: 'locked off' }];
+  const pictures = [{ url: 'https://x/ok.png', note: 'this is the courier' }, { url: 'https://x/gone.png', note: '' }];
+  const answer = (list: unknown): string => JSON.stringify({ reply: 'Two shots.', story: 'S', about: 'A courier in red.', shots: list });
+  const a = app({ kind: 'plan', request: { task: 'brief', story: 'A courier brings a parcel.', about: '', shots, pictures } }, {
+    picture: async (url) => (url.includes('gone') ? Promise.reject(new Error('HTTP 404')) : { mime: 'image/png', base64: 'AA==' }),
+  }, [answer([]), answer([{ id: 1, seconds: 2.4, text: 'he walks', camera: 'tracks' }, { id: null, seconds: 3, text: 'he leaves', camera: 'wide' }])]);
+  await a.worker.round();
+  const first = a.asked[0]?.[0];
+  assert.match(first?.content ?? '', /ALREADY STARTS WITH THESE SHOTS[\s\S]*a door[\s\S]*1\. this is the courier/);
+  assert.equal(first?.images?.length, 1);
+  assert.match(a.asked[1]?.at(-1)?.content ?? '', /must be a list of 1 to 60 shots/);
+  const r = a.last()['result'] as Record<string, unknown>;
+  assert.deepEqual(r['shots'], [{ id: null, seconds: 2.5, text: 'he walks', camera: 'tracks' }, { id: null, seconds: 3, text: 'he leaves', camera: 'wide' }]);
+  assert.deepEqual([r['about'], r['missed']], ['A courier in red.', ['picture 2']]);
+});
+
+test('the Copilot keeps the shots it was given by their own ids, and may change nothing', async () => {
+  const shots = [{ id: 'aaa', seconds: 20, text: 'a door', camera: '' }, { id: 'bbb', seconds: 3, text: 'she runs', camera: 'tracks' }];
+  const request = { task: 'chat', story: 'S', about: 'A', shots, chat: [{ role: 'user', text: 'add a close-up' }] };
+  const close = { id: null, seconds: 2, text: 'her eyes', camera: 'close' };
+  const same = { id: 1, seconds: 20, text: 'a door', camera: '' };
+  const a = app({ kind: 'plan', request }, {}, [
+    JSON.stringify({ reply: 'Added.', story: '', about: '', shots: [same, { ...close, id: 7 }] }), // a shot that does not exist: refused
+    JSON.stringify({ reply: 'Added.', story: '', about: '', shots: [{ ...same, text: '' }, close] }), // no words: it keeps its own
+  ]);
+  await a.worker.round();
+  assert.match(a.asked[0]?.[0]?.content ?? '', /PERSON: add a close-up/);
+  assert.match(a.asked[1]?.at(-1)?.content ?? '', /the id 7 is used twice or is not on the list/);
+  const r = a.last()['result'] as Record<string, unknown>;
+  assert.deepEqual(r['shots'], [{ ...same, id: 'aaa' }, close]);
+  assert.deepEqual([r['reply'], r['story'], r['about']], ['Added.', 'S', 'A']);
+  const talk = app({ kind: 'plan', request }, {}, [JSON.stringify({ reply: 'It is 23 s long.', shots: null })]);
+  await talk.worker.round();
+  assert.equal((talk.last()['result'] as Record<string, unknown>)['shots'], null);
+});
+
+test('the blocking is written with the person\'s pictures and the frames of the shots being written', async () => {
+  const timeline = { ...TIMELINE, shots: TIMELINE.shots.map((s) => ({ ...s, imageUrl: `https://x/${s.id}.png` })) };
+  const opened: string[] = [];
+  const a = app({ kind: 'write', request: { timeline, film: FILM, shotIds: ['bbb'], pictures: [{ url: 'https://x/me.png', note: 'the hero' }] } }, {
+    picture: async (url) => {
+      opened.push(url);
+      return { mime: 'image/png', base64: 'AA==' };
+    },
+  }, [JSON.stringify({ objects: [], shot: PROBE_FILM.shots[1] })]);
+  await a.worker.round();
+  assert.deepEqual(opened, ['https://x/me.png', 'https://x/bbb.png']);
+  assert.match(a.asked[0]?.[0]?.content ?? '', /1\. the hero\n2\. The storyboard frame of shot id 2\./);
+  assert.equal(a.asked[0]?.[0]?.images?.length, 2);
+  assert.equal(a.last()['action'], 'blocking_complete');
+});
+
 test('a render uploads every part to the job and returns them in order', async () => {
   const put: string[] = [];
   let seconds = 0;

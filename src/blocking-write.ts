@@ -225,13 +225,27 @@ async function asking<T>(
   throw new WriteFailed(`no usable ${what} in ${WRITE_ATTEMPTS} attempts; the last one:\n${(attempts.at(-1)?.problems ?? []).join('\n')}`, attempts);
 }
 
+/** A picture that goes with a request, and what the person says it shows. */
+export interface NotedPicture {
+  readonly says: string;
+  readonly image: Attachment;
+}
+
+/** The words and the pictures of one request. `use` says what the pictures are for. */
+function asked(lines: readonly string[], pictures: readonly NotedPicture[], use: string): Message {
+  const about = pictures.length === 0 ? [] : ['ATTACHED PICTURES, in order:', ...pictures.map((p, k) => `${k + 1}. ${p.says}`), use];
+  return { role: 'user', content: [...lines, ...about].join('\n'), ...(pictures.length > 0 ? { images: pictures.map((p) => p.image) } : {}) };
+}
+
+const BLOCK_FROM_PICTURES = 'Take from them who and what is there, how the place is laid out, real proportions, main colours and framing. The film is still made of plain shapes.';
+
 /** `provider` is already pinned to the model that writes (the router's pick; Astra 6.3 by the owner's decision). */
-export async function writeFilm(provider: Provider, timeline: Timeline, signal?: AbortSignal): Promise<Written> {
+export async function writeFilm(provider: Provider, timeline: Timeline, signal?: AbortSignal, pictures: readonly NotedPicture[] = []): Promise<Written> {
   const bad = timelineProblems(timeline);
   if (bad.length > 0) throw new WriteFailed(`the timeline cannot be written as a film:\n${bad.join('\n')}`, []);
   const r = await asking(
     provider,
-    { role: 'user', content: timelineBrief(timeline) },
+    asked([timelineBrief(timeline)], pictures, BLOCK_FROM_PICTURES),
     WRITE_SYSTEM,
     (text) => {
       const f = filmFromAnswer(text, timeline);
@@ -286,22 +300,22 @@ export function filmWithShot(text: string, t: Timeline, film: BlockingFilm, shot
 }
 
 /** Write one shot of a film that already has the others. */
-export async function writeShot(provider: Provider, timeline: Timeline, film: BlockingFilm, shotId: string | number, signal?: AbortSignal): Promise<Written> {
+export async function writeShot(provider: Provider, timeline: Timeline, film: BlockingFilm, shotId: string | number, signal?: AbortSignal, pictures: readonly NotedPicture[] = []): Promise<Written> {
   const at = timeline.shots.findIndex((s) => s.id === shotId);
   const one = timeline.shots[at];
   // Only this shot needs its words: another one may still be empty on the timeline.
   const bad = [...(one === undefined ? [`the timeline has no shot ${shotId}`] : timelineProblems({ ...timeline, shots: [one] })), ...filmProblems(film, false)];
   if (bad.length > 0) throw new WriteFailed(`the shot cannot be written:\n${bad.join('\n')}`, []);
   const beside = [at - 1, at, at + 1].flatMap((k) => film.shots.filter((s) => s.id === timeline.shots[k]?.id));
-  const content = [
+  const lines = [
     timelineBrief(timeline),
     `THE FILM'S OBJECTS: ${JSON.stringify(film.objects)}`,
     ...beside.map((s) => `${s.id === shotId ? 'THE SHOT AS IT IS NOW' : 'A SHOT BESIDE IT'}: ${JSON.stringify(s)}`),
     `WRITE SHOT id ${JSON.stringify(shotId)} as the timeline now says it.`,
-  ].join('\n');
+  ];
   const r = await asking(
     provider,
-    { role: 'user', content },
+    asked(lines, pictures, BLOCK_FROM_PICTURES),
     SHOT_SYSTEM,
     (text) => {
       const f = filmWithShot(text, timeline, film, shotId);
@@ -379,6 +393,104 @@ export async function planTimeline(
     signal,
   );
   return { shots: r.made, attempts: r.attempts };
+}
+
+// ---------------------------------------------------------------- the story and the talk about it
+
+export interface DirectorAsk {
+  /** `brief`: make new shots from the story. `chat`: answer the person, changing the shot list when asked. */
+  readonly task: 'brief' | 'chat';
+  readonly about: string;
+  readonly story: string;
+  /** The shots on the timeline; with `brief` they stay in front of the new ones and only tell what came before. */
+  readonly shots: readonly PlanShot[];
+  readonly chat: readonly { readonly role: 'user' | 'assistant'; readonly text: string }[];
+}
+
+export interface Directed {
+  readonly reply: string;
+  readonly about: string;
+  readonly story: string;
+  /** The whole list after this answer, a new shot with id null; null when the list stays as it is. */
+  readonly shots: readonly (Omit<PlanShot, 'id'> & { readonly id: string | number | null })[] | null;
+}
+
+const MAX_DIRECTED_SHOTS = 60;
+
+const DIRECT_SYSTEM = `You are the director of a short film and work out its shot list with the person. The list is then drawn as a "blocking" video, in which plain shapes stand in for the cast and the props, so every shot must say who is where, what moves and what the camera does. You cannot make pictures or videos here.
+
+Answer with one JSON object and nothing else:
+{ "reply": "...", "story": "...", "about": "...", "shots": [ { "id": 1, "seconds": 3, "text": "what happens, who is where, what moves", "camera": "one camera move in plain words" } ] }
+
+- reply: one to three plain sentences to the person: what you propose, or the answer to the question.
+- story: what happens in the film, told in a few sentences. Keep the person's words, with any length or number of shots they gave, unless the story itself changes.
+- about: the cast, the props and the place, each with what tells it apart (clothes, colour, size). Keep what is already there and add what is missing.
+- shots: the WHOLE list in order, as it should be after this answer. A shot that already exists keeps its id, and its words and length unless they are to change; a new shot has id null; a shot left out is removed. null when the list stays as it is.
+- seconds: a new shot lasts 1 to 12, in steps of 0.5; most last 2 to 5.
+- camera: ONE simple physical move with its framing, e.g. "wide, slow push in from the front", "medium, tracks beside her from the left", "locked off, low angle". Vary neighbouring shots.
+- When the person says how long the film is or how many shots it has, keep to it.
+- Write in the language of the person's words; English when there are none.`;
+
+/** What an answer proposes, or what is wrong with it. */
+function directedFrom(text: string, ask: DirectorAsk): { readonly made: Directed } | { readonly problems: string[] } {
+  let raw: unknown;
+  try {
+    raw = answerObject(text);
+  } catch (e) {
+    return { problems: [`the answer is not one JSON object: ${e instanceof Error ? e.message : String(e)}`] };
+  }
+  if (!isObj(raw)) return { problems: ['the answer is not a JSON object'] };
+  const words = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const reply = words(raw['reply'], 4_000);
+  const list = raw['shots'] ?? null;
+  const problems: string[] = [];
+  if (ask.task === 'chat' && reply === '') problems.push('"reply" must say something to the person');
+  if (list === null ? ask.task === 'brief' : !Array.isArray(list) || list.length === 0 || list.length > MAX_DIRECTED_SHOTS) {
+    return { problems: [...problems, `"shots" must be a list of 1 to ${MAX_DIRECTED_SHOTS} shots${ask.task === 'chat' ? ', or null' : ''}`] };
+  }
+  const known = new Set<unknown>(ask.task === 'chat' ? ask.shots.map((s) => s.id) : []);
+  const shots = (list as unknown[] | null)?.map((s, k) => {
+    const f = (name: string): unknown => (isObj(s) ? s[name] : undefined);
+    const id = ask.task === 'brief' ? null : (f('id') ?? null);
+    const isNew = id === null;
+    const seconds = f('seconds');
+    const long = typeof seconds === 'number' ? seconds : NaN;
+    if (!isNew && !known.delete(id)) problems.push(`entry ${k}: the id ${JSON.stringify(id)} is used twice or is not on the list; a new shot has id null`);
+    if (!(isNew ? long >= 1 && long <= 12 : long >= 0.5 && long <= 60)) problems.push(`entry ${k}: seconds must be from ${isNew ? '1 to 12' : '0.5 to 60'}`);
+    // A shot that stays and came back without words keeps its own: an empty field is never a request to erase them.
+    const old = isNew ? undefined : ask.shots.find((x) => x.id === id);
+    const what = words(f('text'), 2_000) || (old?.text ?? '');
+    const camera = words(f('camera'), 2_000) || (old?.camera ?? '');
+    if (isNew && (what === '' || camera === '')) problems.push(`entry ${k}: a new shot needs text and camera`);
+    return { id: id as string | number | null, seconds: isNew ? Math.round(long * 2) / 2 : long, text: what, camera };
+  });
+  if (problems.length > 0) return { problems };
+  return { made: { reply, about: words(raw['about'], 4_000) || ask.about, story: words(raw['story'], 8_000) || ask.story, shots: shots ?? null } };
+}
+
+/** The story as shots, or the next answer in the talk about them. */
+export async function directTimeline(provider: Provider, ask: DirectorAsk, pictures: readonly NotedPicture[], signal?: AbortSignal): Promise<Directed & { readonly attempts: readonly WriteAttempt[] }> {
+  const r = await asking<Directed>(
+    provider,
+    asked(
+      [
+        `STORY: ${ask.story.trim() || '(not written yet)'}`,
+        `ABOUT: ${ask.about.trim() || '(not written yet)'}`,
+        ...(ask.task === 'brief' && ask.shots.length > 0 ? ['THE FILM ALREADY STARTS WITH THESE SHOTS. They stay; yours come after them, so do not repeat them:'] : []),
+        ...(ask.task === 'chat' && ask.shots.length === 0 ? ['THE LIST HAS NO SHOTS YET.'] : []),
+        ...ask.shots.map((s) => `SHOT id ${JSON.stringify(s.id)}, ${Number(s.seconds.toFixed(2))} s: ${s.text.trim() || '(no words)'}${s.camera.trim() !== '' ? ` -- camera: ${s.camera.trim()}` : ''}`),
+        ...ask.chat.map((m) => `${m.role === 'user' ? 'PERSON' : 'YOU'}: ${m.text}`),
+        ask.task === 'brief' ? 'Turn the STORY into shots, every one with id null.' : "Answer the person's last message.",
+      ],
+      pictures,
+      'They show what the film is about; use what you see in them.',
+    ),
+    DIRECT_SYSTEM,
+    (text) => directedFrom(text, ask),
+    'shot list',
+    signal,
+  );
+  return { ...r.made, attempts: r.attempts };
 }
 
 async function main(argv: readonly string[]): Promise<number> {

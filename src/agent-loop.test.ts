@@ -198,9 +198,9 @@ test('a step-capped turn is told its budget, and warned in time to answer instea
   const heeds: Provider = {
     id: 'heeds',
     capabilities: ['shell', 'write'],
-    async send(_m, _t, system): Promise<Turn> {
+    async send(messages, _t, system): Promise<Turn> {
       systems.push(system);
-      return /LAST STEPS/.test(system)
+      return /LAST STEPS: 2 step/.test(String(messages.at(-1)?.content))
         ? call('done', { report: 'answered before the budget ran out' })
         : call('list', { path: `.${'/.'.repeat(systems.length)}` });
     },
@@ -210,7 +210,7 @@ test('a step-capped turn is told its budget, and warned in time to answer instea
   assert.equal(out.status, 'done');
   assert.match(systems[0] ?? '', /STEP BUDGET: .*5 model steps/);
   assert.doesNotMatch(systems[0] ?? '', /LAST STEPS/);
-  assert.match(systems[3] ?? '', /LAST STEPS: 2 step/);
+  assert.equal(systems[3], systems[0]);
   assert.equal(systems.length, 4);
 });
 
@@ -254,16 +254,16 @@ test('a maxSteps-only run (a delegate) is told its budget and warned before the 
   const heeds: Provider = {
     id: 'heeds',
     capabilities: ['shell', 'write'],
-    async send(_m, _t, system): Promise<Turn> {
+    async send(messages, _t, system): Promise<Turn> {
       systems.push(system);
-      return /LAST STEPS/.test(system) ? call('done', { report: 'answered in time' }) : call('list', { path: `.${'/.'.repeat(systems.length)}` });
+      return /LAST STEPS: 2 step/.test(String(messages.at(-1)?.content)) ? call('done', { report: 'answered in time' }) : call('list', { path: `.${'/.'.repeat(systems.length)}` });
     },
   };
   const out = await runAgentLoop({ ...base, ctx, provider: heeds, maxSteps: 5 });
 
   assert.equal(out.status, 'done');
   assert.match(systems[0] ?? '', /STEP BUDGET: .*5 model steps/);
-  assert.match(systems[3] ?? '', /LAST STEPS: 2 step/);
+  assert.equal(systems[3], systems[0]);
 });
 
 test('a maxSteps-only run (a delegate, Research) is not charged for the further calls of one model step (session 0a72ef8a)', async () => {

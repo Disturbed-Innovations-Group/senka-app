@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Daemon } from './daemon.ts';
 import { Store } from './state.ts';
-import { RESTART_DEADLINE_MS, RESUME_FILE, RESUME_TEXT, parseResume } from './restart-hold.ts';
+import { RESTART_DEADLINE_MS, RESUME_FILE, parseResume } from './restart-hold.ts';
 import type { Provider } from './providers.ts';
 
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -105,7 +105,9 @@ test('past the deadline it goes anyway, saving the session it cut off first', as
   assert.equal(d.exits.length, 1, 'forced at the deadline');
   const waited = d.exits[0]! - asked;
   assert.ok(waited >= 300 && waited < 450, `exited after ${waited} ms`);
-  assert.deepEqual(parseResume(await readFile(join(root, RESUME_FILE), 'utf8')), [hung], 'saved before the exit');
+  const resume = parseResume(await readFile(join(root, RESUME_FILE), 'utf8'));
+  assert.deepEqual(resume.sessions, [hung], 'saved before the exit');
+  assert.match(resume.message, /wait expired.*request from the panel/);
 });
 
 test('a cut-off session resumes after the restart exactly once, its history kept', async (t) => {
@@ -118,7 +120,7 @@ test('a cut-off session resumes after the restart exactly once, its history kept
   await s.append(idle, { t: 'user', at: '1', text: 'x' });
   await s.append(idle, { t: 'outcome', at: '2', provider: 'stub', status: 'done', report: 'y' });
   const { writeFile } = await import('node:fs/promises');
-  await writeFile(join(root, RESUME_FILE), JSON.stringify({ at: 'x', sessions: [id, idle] }));
+  await writeFile(join(root, RESUME_FILE), JSON.stringify({ at: 'x', sessions: [id, idle], source: 'a newly shipped version' }));
 
   const c = counting();
   const d = await boot(root, c.provider, 60_000);
@@ -128,7 +130,9 @@ test('a cut-off session resumes after the restart exactly once, its history kept
 
   const recs = (await s.load(id))!.records;
   const texts = recs.filter((r) => r.t === 'user').map((r) => (r.t === 'user' ? r.text : ''));
-  assert.deepEqual(texts, ['the original task', RESUME_TEXT], 'the old task stays, the resume follows once');
+  assert.equal(texts.length, 2, 'the old task stays, the resume follows once');
+  assert.equal(texts[0], 'the original task');
+  assert.match(texts[1]!, /wait expired.*newly shipped version.*last turn was interrupted/);
   assert.ok(recs.some((r) => r.t === 'outcome' && r.status === 'interrupted'), 'the cut is said in the history');
   assert.equal((await s.load(idle))!.records.filter((r) => r.t === 'user').length, 1, 'a finished session is not resumed');
   assert.equal(await exists(join(root, RESUME_FILE)), false, 'the file was taken');
