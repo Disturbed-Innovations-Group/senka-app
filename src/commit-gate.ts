@@ -25,7 +25,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { workerEnv } from './proc.ts';
 
 export const DEFAULT_COMMIT_GATE = join(homedir(), '.claude', 'hooks', 'deny-unproven-commit.ps1');
@@ -69,10 +69,50 @@ const CONTINUE_COMMIT = /\bgit\b(?:\s+-\S+(?:\s+\S+)?)*?\s+(?:cherry-pick|revert
 /**
  * What the hook is asked about: a continue-form is put to it as the plain
  * `git commit` it ends in, so the ONE canonical matcher stays the authority.
+ * The rest of the command stays in front of it: its `cd` or `-C` names the tree.
  */
 export function asCommit(command: string): string {
   if (/\bgit\b[\s\S]*\bcommit\b/.test(command) || !CONTINUE_COMMIT.test(command)) return command;
-  return 'git commit -m "continue"';
+  const plain = command.replace(/\b(?:cherry-pick|revert|merge|rebase|am)\b[^|;&\n]*--continue\b/g, 'commit -m "continue"');
+  return `${plain}\ngit commit -m "continue"`;
+}
+
+// A literal assignment standing alone (1 name, 2 value), or a `cd` / `git -C` (3) with its folder (4).
+const FOLDER_STEP =
+  /(?<=(?:^|[;&|\n])[ \t]*)(?:export[ \t]+)?([A-Za-z_]\w*)=("[^"$`]*"|'[^']*'|[^\s"'`$;&|()]+)(?=[ \t]*(?:[;&|\n]|$))|((?:(?<=(?:^|[;&|\n])[ \t]*)cd|\bgit(?:[ \t]+-c[ \t]+\S+|[ \t]+--[\w-]+(?:=\S+)?)*[ \t]+-C)[ \t]+)("[^"]*"|'[^']*'|[^\s"';&|()]+)/g;
+
+/**
+ * The command with the folder of every `cd` and `git -C` written out.
+ *
+ * The hook measures the folder the text names, but drops a variable or a
+ * relative path and falls back to the session folder. Measured 2026-12-18:
+ * `W="<worktree>"; cd "$W" && git commit` was refused on the session folder's
+ * proof -- and an unproven tree passed on it. Only what the text itself settles
+ * is written out: a literal assignment, a path relative to a known folder.
+ * shortcut: `cd "$(...)"` and inherited variables still fall back, expand them here if one is refused.
+ */
+export function withLiteralPaths(command: string, cwd: string): string {
+  const vars = new Map<string, string>();
+  let here: string | null = cwd;
+  return command.replace(FOLDER_STEP, (whole: string, name?: string, value?: string, verb?: string, arg?: string) => {
+    if (name !== undefined) {
+      vars.set(name, (value ?? '').replace(/^["']|["']$/g, ''));
+      return whole;
+    }
+    const raw = arg ?? '';
+    const path = raw.startsWith("'")
+      ? raw.slice(1, -1)
+      : raw.replace(/^"|"$/g, '').replace(/\$(?:\{(\w+)\}|(\w+))/g, (v: string, a?: string, b?: string) => vars.get(a ?? b ?? '') ?? v);
+    const isCd = verb?.startsWith('cd') === true;
+    const known = path !== '-' && !/[$`]|^~/.test(path) && (isAbsolute(path) || here !== null);
+    if (!known) {
+      if (isCd) here = null;
+      return whole;
+    }
+    const full = isAbsolute(path) ? path : resolve(here ?? cwd, path).replace(/\\/g, '/');
+    if (isCd) here = full.replace(/^\/([A-Za-z])\//, '$1:/');
+    return `${verb}"${full}"`;
+  });
 }
 
 // A hang, not a slow start: on a busy computer the hook alone outlasted 30 s
@@ -96,7 +136,7 @@ export async function commitRefusal(
   const failOpen_ = (msg: string): Promise<null> => failOpen(msg, logFile);
   if (!existsSync(script)) return failOpen_(`${script} not found`);
 
-  const out = await runHook(asCommit(command), cwd, script);
+  const out = await runHook(withLiteralPaths(asCommit(command), cwd), cwd, script);
 
   if (out.error !== undefined) return failOpen_(`hook did not run (${out.error})`);
 
