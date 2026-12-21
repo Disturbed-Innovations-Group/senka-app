@@ -263,6 +263,11 @@ const COPILOT_ACTION_LIST: readonly Omit<CopilotActionSpec, 'approval'>[] = [
   },
   { type: 'remove_scene', applies: 'vocabulary', shown: 'remove_scene {scene_index} (storyboard: one existing scene; later indices shift down)' },
   { type: 'reorder_scenes', applies: 'vocabulary', shown: 'reorder_scenes {order: [indices]} (storyboard: every existing index exactly once)' },
+  // Canvas: cards and wires on the board; the page applies them as one Undo step and nothing is generated
+  { type: 'build_canvas', applies: 'vocabulary', shown: 'build_canvas {name?, cards: [{ref, kind, ...}], wires?} (canvas: every new card and wire of the turn in ONE action; nothing is generated)' },
+  { type: 'update_card', applies: 'vocabulary', shown: 'update_card {id, ...fields} (canvas: a draft card by its id from the state; omitted fields keep their value)' },
+  { type: 'connect_cards', applies: 'vocabulary', shown: 'connect_cards {from, to, role?} (canvas: wire one card into another by their ids)' },
+  { type: 'disconnect_cards', applies: 'vocabulary', shown: 'disconnect_cards {from, to} (canvas: remove one wire)' },
 ];
 
 /** A Copilot action only prepares a setup unless it offers a render or moves content outside the generator. */
@@ -391,7 +396,7 @@ export interface CopilotTurn {
  * because a claimed turn carries that generator's own action list
  * (`turn.vocabulary`), which copilotMessage puts in the brief.
  */
-export const COPILOT_GENERATORS: readonly string[] = ['image', 'video', 'audio', 'model', 'storyboard'];
+export const COPILOT_GENERATORS: readonly string[] = ['image', 'video', 'audio', 'model', 'storyboard', 'canvas'];
 
 /** The app caps `turn.vocabulary` at this (MAX_VOCABULARY_CHARS on its side); cut here too, said. */
 export const MAX_VOCABULARY_CHARS = 24_000;
@@ -486,7 +491,7 @@ export function copilotSessionKey(turn: CopilotTurn): string {
 }
 
 /** How a generator is named to the person. */
-export const COPILOT_GENERATOR_NAMES: Readonly<Record<string, string>> = { image: 'Image', video: 'Video', model: '3D', storyboard: 'Storyboard', audio: 'Audio' };
+export const COPILOT_GENERATOR_NAMES: Readonly<Record<string, string>> = { image: 'Image', video: 'Video', model: '3D', storyboard: 'Storyboard', audio: 'Audio', canvas: 'Canvas' };
 
 /**
  * The session's name: the generator and what the first message is about ("Video ·
@@ -585,6 +590,11 @@ export function copilotActiveModel(turn: CopilotTurn): string | undefined {
 export function copilotKnowledgeModels(turn: CopilotTurn): string[] {
   const active = copilotActiveModel(turn);
   if (turn.generator === 'image' || turn.generator === 'video') return active === undefined ? [] : [active];
+  if (turn.generator === 'canvas') {
+    // The board offers its image and video models in `models`, not `availableModels`.
+    const models = referenceRecord(referenceRecord(turn.request.currentState)['models']);
+    return [...new Set([...referenceList(models['image']), ...referenceList(models['video'])])].filter((v): v is string => typeof v === 'string' && v !== '');
+  }
   return referenceList(referenceRecord(turn.request.currentState)['availableModels'])
     .filter((v): v is string => typeof v === 'string' && v !== '');
 }

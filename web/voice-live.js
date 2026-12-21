@@ -247,7 +247,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     clearTimeout(idleTimer);
     if (ended) return;
     idleTimer = setTimeout(() => {
-      if (hooks.keepAlive?.() === true) {
+      if (hushed || hooks.keepAlive?.() === true) {
         touch(); // the worker is still on it: waiting is not idling
         return;
       }
@@ -280,6 +280,9 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   const playing = new Set();
   /** Set by a TAP interrupt only: the rest of the turn being cut off is not played. */
   let muted = false;
+  /** The owner's mute (the button on her icon): she does not hear and is not heard. */
+  let hushed = false;
+  let out = null;
   let turnDone = false;
   /** Listens beside the speakers, never between them: the voice does not depend on it. */
   let analyser = null;
@@ -300,7 +303,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     buf.copyToChannel(pcm, 0);
     const src = outCtx.createBufferSource();
     src.buffer = buf;
-    src.connect(outCtx.destination);
+    src.connect(out);
     src.connect(analyser);
     playHead = Math.max(playHead, outCtx.currentTime + 0.02);
     src.start(playHead);
@@ -338,6 +341,8 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
 
   try {
     outCtx = new AudioContext();
+    out = outCtx.createGain();
+    out.connect(outCtx.destination);
     analyser = outCtx.createAnalyser();
     analyser.fftSize = 1024;
     meter = soundMeter(analyser, (rms) => hooks.sound?.(rms));
@@ -540,6 +545,12 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       flushPlayback();
       muted = true;
       hooks.state('listening');
+    },
+    mute(on) {
+      hushed = on;
+      for (const t of stream.getTracks()) t.enabled = !on; // a disabled track sends silence
+      out.gain.value = on ? 0 : 1;
+      touch();
     },
     close() {
       shutdown(null);

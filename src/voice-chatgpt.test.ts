@@ -263,7 +263,7 @@ test('no talk without the ChatGPT sign-in: an API key sign-in and a missing Code
 
 interface Stage {
   fetched: { url: string; body: any }[];
-  track: { stopped: boolean };
+  track: { stopped: boolean; enabled: boolean };
   mic: { level: number };
   voice: { level: number };
   pc: { closed: boolean; remote: any; ontrack: ((ev: unknown) => void) | null };
@@ -278,7 +278,7 @@ function stage(answer: { status: number; body: object }): Stage {
   const saved = Object.fromEntries(['navigator', 'AudioContext', 'RTCPeerConnection', 'Audio', 'WebSocket', 'fetch', 'location'].map((k) => [k, Object.getOwnPropertyDescriptor(g, k)]));
   const s = { fetched: [], track: { stopped: false }, pc: { closed: false, remote: null, ontrack: null }, speaker: { muted: false }, ws: { sent: [], onmessage: null, onclose: null } } as unknown as Stage;
   const analyser = (): { level: number; fftSize: number; getFloatTimeDomainData(b: Float32Array): void } => ({ level: 0, fftSize: 0, getFloatTimeDomainData(b) { b.fill(this.level); } });
-  const track = { stop: () => void (s.track.stopped = true), onended: null };
+  const track = Object.assign(s.track, { enabled: true, stop: () => void (s.track.stopped = true), onended: null });
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   const define = (k: string, value: unknown): void => void Object.defineProperty(g, k, { value, configurable: true, writable: true });
   define('navigator', { mediaDevices: { getUserMedia: async () => stream } });
@@ -497,4 +497,28 @@ test('voice.js: the strip shows the subscription instead of Google\'s bill, a fi
   const branch = routes.indexOf('    if (chatgpt) {');
   assert.ok(branch !== -1 && branch < routes.indexOf('const money = googleBudget().state();') && branch < routes.indexOf('mintLiveToken('));
   assert.match(routes.slice(branch, branch + 900), /return true;\n    \}\n    try \{/, 'the branch returns: nothing below it runs for the ChatGPT voice');
+});
+
+test('the mute button: she neither hears nor is heard, a tap does not undo it, and the talk outlives its silence clock', async () => {
+  const s = stage({ status: 200, body: { engine: 'chatgpt', sdp: 'ANSWER', token: 'tk', url: '/api/voice/live/socket', hands: 'h' } });
+  try {
+    const { openLive } = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
+    const { hooks, seen } = hooksFor(() => 'ok');
+    const session = await openLive({ token: 'auth', sessionId: 'abc', hooks, idleMs: 40 });
+    session.mute(true);
+    assert.equal(s.track.enabled, false);
+    assert.equal(s.speaker.muted, true);
+    session.interrupt();
+    // The owner's transcript ends a tap's cut; her mute stays.
+    s.ws.onmessage!({ data: JSON.stringify({ transcript: { role: 'user', delta: 'hej' } }) });
+    assert.equal(s.speaker.muted, true);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(seen.closed, []);
+    session.mute(false);
+    assert.equal(s.track.enabled, true);
+    assert.equal(s.speaker.muted, false);
+    await until('silence ends it again', () => seen.closed.length === 1);
+  } finally {
+    s.restore();
+  }
 });

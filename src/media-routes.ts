@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { ChatgptVoiceUnavailable, chatgptUsage, liveVoiceProvider, openChatgptTalk } from './voice-chatgpt.ts';
 import { voiceScreen } from './voice-screen.ts';
 import { vaultRead, vaultSearch } from './voice-vault.ts';
+import type { SearchIndex } from './search-index.ts';
 import type { CurrentSession } from './live-voice.ts';
 import { MeetingError, type Meetings } from './meeting.ts';
 import type { RateLimiter } from './rate-limit.ts';
@@ -35,6 +36,8 @@ export interface MediaRouteDeps {
   readonly isOwner: boolean;
   /** The owner's Obsidian vault, which the live voice reads (voice-vault.ts); null when there is none. */
   readonly vaultDir: string | null;
+  /** The one search index (search-index.ts); absent, the vault is read whole. */
+  readonly searchIndex?: () => SearchIndex | undefined;
   /** The live voice's one search over the vault, the sessions and the saved files (voice-find.ts finder). */
   readonly find: (query: string) => Promise<string>;
   /** The name of the language the caller chose in Settings, which the live voice speaks. */
@@ -279,7 +282,7 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
         return true;
       }
       if (d.vaultDir === null) throw new Error('no Obsidian vault is set up on this computer');
-      const content = body['tool'] === 'vault_read' ? await vaultRead(d.vaultDir, text(input['note']), text(input['about'])) : await vaultSearch(d.vaultDir, text(input['query']));
+      const content = body['tool'] === 'vault_read' ? await vaultRead(d.vaultDir, text(input['note']), text(input['about'])) : await vaultSearch(d.vaultDir, text(input['query']), undefined, d.searchIndex?.());
       d.json(res, 200, { ok: true, content });
     } catch (e) {
       // Said to the voice as a failure: an unreadable vault must never sound like "nothing was written about it".

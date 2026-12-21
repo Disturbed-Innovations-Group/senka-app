@@ -203,7 +203,8 @@ test('the route searches the rail\'s rows: a removed session is in neither', asy
     assert.equal(body.scanned, 202);
     assert.equal(body.sessions.length, 200);
     assert.equal(body.truncated, true);
-    assert.ok(!body.sessions.some((s) => s.id === kept));
+    // Best fit first, through the index (search-index.ts): the shorter message is all about the word.
+    assert.equal(body.sessions[0]?.id, kept);
 
     const repo = ` ${root.toUpperCase().replaceAll('/', '\\')}\\ `;
     const scoped = await (await search('flamingu', { repo })).json() as Results;
@@ -214,7 +215,10 @@ test('the route searches the rail\'s rows: a removed session is in neither', asy
     const excluded = await (await search('flamingu', { repo, exclude: '1' })).json() as Results;
     assert.equal(excluded.scanned, 201);
     assert.equal(excluded.truncated, true);
-    assert.deepEqual(excluded.sessions, body.sessions);
+    assert.equal(excluded.sessions.length, 200);
+    const outsideIds = new Set(excluded.sessions.map((s) => s.id));
+    assert.ok(!outsideIds.has(kept));
+    assert.ok(body.sessions.slice(1).every((s) => outsideIds.has(s.id)), 'the same other sessions, without the one in scope');
     const status = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json() as { sessions: { id: string }[] };
     const listed = new Set(status.sessions.map((s) => s.id));
     assert.ok(body.sessions.every((s) => listed.has(s.id)), 'search returns a subset of the rail');

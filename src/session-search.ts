@@ -134,6 +134,23 @@ function snippet(text: string, start: number, end: number, terms: readonly Term[
   return { snippet: clean, mark };
 }
 
+/**
+ * A snippet around the first word that begins with one of the stems (the index's way
+ * of matching, search-index.ts), every such whole word marked.
+ */
+export function stemHit(it: Folded, stems: readonly string[]): Hit | null {
+  if (stems.length === 0) return null;
+  const word = new RegExp(`(?<![\\p{L}\\p{N}])(?:${stems.map((s) => s.replace(/[^\p{L}\p{N}]/gu, '')).join('|')})[\\p{L}\\p{N}]*`, 'gu');
+  const first = word.exec(it.folded);
+  if (first === null) return null;
+  word.lastIndex = 0; // matchAll below starts where this exec stopped otherwise
+  const a = Math.max(0, first.index - SIDE);
+  const b = Math.min(it.text.length, first.index + first[0].length + SIDE);
+  const clean = (a > 0 ? '…' : '') + it.text.slice(a, b) + (b < it.text.length ? '…' : '');
+  const mark: [number, number][] = [...fold(clean).matchAll(word)].map((m) => [m.index, m.index + m[0].length]);
+  return mark.length === 0 ? null : { at: it.at, kind: it.kind, snippet: clean, mark };
+}
+
 /** Every record of one session where ALL terms occur, newest first, at most `perSession` snippets. */
 export function searchRecords(id: string, records: readonly Record_[], terms: readonly Term[], perSession = 3): SessionHits | null {
   let hits = 0;

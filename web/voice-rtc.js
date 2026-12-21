@@ -49,6 +49,8 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
   let loudAt = 0;
   /** A tap cut her off: her sound stays off until what was cut is over. */
   let muted = false;
+  /** The owner's mute (the button on her icon): she does not hear and is not heard, and the talk stays open. */
+  let hushed = false;
   /** The mind behind the voice has a turn open (the daemon's `brain` events). */
   let thinking = false;
   /** The owner's utterance being heard, and its number (voice.js tells an order from the words before it by that). */
@@ -63,7 +65,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     clearTimeout(idleTimer);
     if (ended) return;
     idleTimer = setTimeout(() => {
-      if (hooks.keepAlive?.() === true) {
+      if (hushed || hooks.keepAlive?.() === true) {
         touch(); // the worker is still on it: waiting is not idling
         return;
       }
@@ -105,7 +107,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
 
   function unmute() {
     muted = false;
-    if (speaker !== null) speaker.muted = false;
+    if (speaker !== null) speaker.muted = hushed;
   }
 
   // The microphone first: no talk is opened on the subscription for an owner who cannot be heard.
@@ -136,6 +138,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
       if (ended) return;
       // Played by an element: a remote track wired only into an AudioContext stays silent in Chromium.
       speaker.srcObject = ev.streams[0];
+      speaker.muted = muted || hushed;
       speaker.play().catch((e) => shutdown(`the browser would not play her voice (${e?.name ?? e})`));
       // Beside the speakers, never between them: her voice does not depend on the meter.
       ctx.createMediaStreamSource(ev.streams[0]).connect(voiceMeter);
@@ -305,6 +308,12 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
         hooks.sound?.(null);
       }
       hooks.state('listening');
+    },
+    mute(on) {
+      hushed = on;
+      for (const t of stream.getAudioTracks()) t.enabled = !on; // a disabled track sends silence
+      if (speaker !== null) speaker.muted = on || muted;
+      touch();
     },
     close() {
       shutdown(null);

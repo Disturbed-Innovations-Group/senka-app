@@ -888,6 +888,7 @@ const APP_ALLOWLIST = [
   'set_duration', 'set_audio', 'set_environment', 'set_quality', 'set_motion',
   // plan item 2.2: audio, 3D and storyboard
   'set_marker_prompt', 'set_phase_engine', 'set_phase_params', 'propose_pipeline_steps', 'emit_scenes', 'set_scene', 'remove_scene', 'reorder_scenes',
+  'build_canvas', 'update_card', 'connect_cards', 'disconnect_cards',
 ];
 
 /**
@@ -902,6 +903,7 @@ const APP_ALLOWLIST = [
 const LIST_ONLY = [
   'set_count', 'set_seed', 'set_reference_video', 'save_to_folder', 'open_tool',
   'set_marker_prompt', 'set_phase_engine', 'set_phase_params', 'propose_pipeline_steps', 'emit_scenes', 'set_scene', 'remove_scene', 'reorder_scenes',
+  'build_canvas', 'update_card', 'connect_cards', 'disconnect_cards',
 ];
 
 /** Every action type the "Allowed actions" section of a brief names. */
@@ -909,7 +911,7 @@ function actionsNamed(brief: string): Set<string> {
   const from = brief.indexOf('Allowed actions');
   const to = brief.indexOf('End your final answer');
   assert.ok(from > 0 && to > from, 'the brief has its actions section');
-  return new Set([...brief.slice(from, to).matchAll(/\b(?:set|add|remove|propose|suggest|save|open|emit|reorder)_[a-z_]+\b|\bexplain\b/g)].map((x) => x[0]));
+  return new Set([...brief.slice(from, to).matchAll(/\b(?:set|add|remove|propose|suggest|save|open|emit|reorder|build|update|connect|disconnect)_[a-z_]+\b|\bexplain\b/g)].map((x) => x[0]));
 }
 
 test('the brief\'s actions ARE the app\'s allowlist -- nothing the app drops, nothing it accepts left unnamed (plan 0.4)', () => {
@@ -1099,11 +1101,20 @@ test('the brief scopes reads, uses ids from the state and puts the action before
   assert.deepEqual([...actionsNamed(none)].sort(), [...actionsNamed(m)].sort());
 });
 
+test('a canvas turn: the brief carries the board actions and no generator page fields', () => {
+  const vocabulary = ['Actions for the canvas generator.', '', '## build_canvas', 'fields: {}', '', '## update_card', 'fields: {}', '', '## connect_cards', 'fields: {}', '', '## disconnect_cards', 'fields: {}'].join('\n');
+  const m = copilotMessage({ ...TURN, generator: 'canvas', vocabulary }, false, { product: 'Stvorio', mcpServer: 'stvorio' });
+  const named = actionsNamed(m);
+  for (const t of ['build_canvas', 'update_card', 'connect_cards', 'disconnect_cards']) assert.ok(named.has(t), t);
+  assert.doesNotMatch(m, /image only|video only|image generator:|video generator:|page fields:/);
+  for (const t of ['set_model', 'add_element', 'set_background', 'set_duration']) assert.ok(!actionsNamed(m.replace(vocabulary, '')).has(t), t);
+});
+
 test('the heartbeat names every generator the bridge answers (plan 2.2)', async () => {
   const f = fake(() => ({ ok: true }), async () => JSON_ANSWER);
   await new CopilotBridge(f.deps, 'Senka').beat();
   // `room`: this Senka runs Copilot turns in the isolated Stvorio room, so Stvorio may hand it a colleague's turn.
-  assert.deepEqual(f.posts, [{ action: 'heartbeat', label: 'Senka', generators: ['image', 'video', 'audio', 'model', 'storyboard'], room: 'room-v1' }]);
+  assert.deepEqual(f.posts, [{ action: 'heartbeat', label: 'Senka', generators: ['image', 'video', 'audio', 'model', 'storyboard', 'canvas'], room: 'room-v1' }]);
 });
 
 test('a turn WITH vocabulary: the brief carries it as "Actions for this generator" and no longer claims image/video actions are all there is (plan 2.2)', () => {
@@ -1537,6 +1548,8 @@ test('the model gate: a model with no profile and test is taken out of what the 
   assert.deepEqual(copilotKnowledgeModels(offered), ['kept'], 'a video turn loads only the active family');
   assert.deepEqual(copilotKnowledgeModels({ ...offered, generator: 'model' }), ['kept', 'untested', 'unprofiled'], 'a 3D workflow loads every offered family it may use');
   assert.deepEqual(copilotKnowledgeModels({ ...offered, generator: 'storyboard' }), ['kept', 'untested', 'unprofiled'], 'a storyboard prompt may be rendered by every offered family');
+  const board = { ...TURN, generator: 'canvas', request: { currentState: { models: { image: ['img-a', 'img-b'], video: ['vid-a', 'img-a'] } } } };
+  assert.deepEqual(copilotKnowledgeModels(board), ['img-a', 'img-b', 'vid-a'], 'a canvas loads the families of the image and video models it offers, each once');
   const closed = copilotClosedModels(offered, room, cards);
   assert.deepEqual(closed, ['untested', 'unprofiled']);
 

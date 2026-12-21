@@ -7,6 +7,7 @@
  * the 'senka-figure' BroadcastChannel -- same origin, same Electron session,
  * so no preload and no IPC is needed:
  *   { speaking: true|false }   speech started / ended
+ *   { mute: 'toggle' }           the one message that goes the other way: the mute button was pressed
  *   { mouth: 0|1|2 }           how open the mouth is right now, from the sound
  *   { state, text, who }       idle|listening|thinking|speaking|working|waiting|error,
  *                              the line beside the icon, and whose words it is:
@@ -81,15 +82,27 @@ window.senkaLook(asked.get('look'));
 const DOING = { idle: 'spava', listening: 'sluša', thinking: 'razmišlja', speaking: 'govori', working: 'radi', waiting: 'čeka te', error: 'ne radi' };
 const nap = document.getElementById('nap');
 
-function show(state, text, who = '') {
+const muteBtn = document.getElementById('mute');
+// Its own press: the icon under it must not start, end or drag anything.
+muteBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+muteBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  channel.postMessage({ mute: 'toggle' });
+});
+
+function show(state, text, who = '', muted = false) {
   corner.dataset.state = state;
-  nap.textContent = DOING[state] ?? state;
+  corner.dataset.muted = String(muted);
+  muteBtn.setAttribute('aria-pressed', String(muted));
+  muteBtn.setAttribute('aria-label', muted ? 'Uključi zvuk Senki' : 'Utišaj Senku');
+  const doing = DOING[state] ?? state;
+  nap.textContent = !muted ? doing : state === 'listening' ? 'utišana' : `${doing} · utišana`;
   last = { text, who };
   if (noteTimer === null) line(text, who);
   // Asleep keeps its eyes shut; waking opens them at once, not at the next blink.
   fig.dataset.eyes = state === 'idle' ? 'closed' : 'open';
 }
-if (asked.has('state')) show(asked.get('state'), asked.get('text') ?? '', asked.get('who') ?? '');
+if (asked.has('state')) show(asked.get('state'), asked.get('text') ?? '', asked.get('who') ?? '', asked.has('muted'));
 
 // Clicks and dragging belong to the window: the page only says where the mouse is.
 const shell = window.senkaCorner;
@@ -113,7 +126,7 @@ if (shell) {
 channel.onmessage = (e) => {
   const msg = e.data ?? {};
   if (typeof msg.note === 'string') window.senkaNote(msg.note, msg.tone);
-  if (typeof msg.state === 'string') show(msg.state, typeof msg.text === 'string' ? msg.text : '', msg.who);
+  if (typeof msg.state === 'string') show(msg.state, typeof msg.text === 'string' ? msg.text : '', msg.who, msg.muted === true);
   if (typeof msg.speaking === 'boolean' && msg.speaking !== speaking) {
     speaking = msg.speaking;
     if (speaking) startChatter();

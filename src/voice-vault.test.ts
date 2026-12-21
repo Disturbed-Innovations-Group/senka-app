@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { vaultRead, vaultSearch } from './voice-vault.ts';
@@ -63,6 +63,19 @@ test('the note whose own line says it comes before a big index that holds every 
     assert.match(lines[2] ?? '', /> - Kuća u Blenderu: objavljeno 26 parova slika pre i posle\./);
     assert.match(found, /- MEMORY\.md/);
     assert.match(await vaultSearch(vault, 'kućama'), /^2 note\(s\) match/, 'any case of the word finds the others');
+  } finally {
+    await rm(vault, { recursive: true, force: true });
+  }
+});
+
+test('a place that cannot be looked at is said; a link whose target is gone is not', async () => {
+  const vault = await mkdtemp(join(tmpdir(), 'senka-vault-'));
+  try {
+    await writeFile(join(vault, 'zoo.md'), 'flamingo');
+    await symlink(join(vault, 'nema'), join(vault, 'gone'), 'junction');
+    assert.doesNotMatch(await vaultSearch(vault, 'flamingo'), /could not be read/);
+    await symlink(join(vault, 'loop'), join(vault, 'loop'), 'junction');
+    assert.match(await vaultSearch(vault, 'flamingo'), /1 note\(s\) or folder\(s\) could not be read/);
   } finally {
     await rm(vault, { recursive: true, force: true });
   }

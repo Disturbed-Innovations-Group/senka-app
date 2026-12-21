@@ -5,9 +5,10 @@
  */
 
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 import { fold } from './session-search.ts';
 import { plain } from './voice-screen.ts';
+import { useful, type SearchIndex } from './search-index.ts';
 
 /** The voice's window is small (live-voice.ts contextWindowCompression): answers stay short. */
 const SHOWN = 6;
@@ -27,20 +28,27 @@ async function notes(vault: string, unread: string[] = []): Promise<Note[]> {
   await readdir(vault); // a vault that cannot be read is an error, never "nothing found"
   const out: Note[] = [];
   const seen = new Set<string>();
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    const real = await realpath(dir).catch(() => null); // null: a link whose target is gone
+  // Gone (a link whose target was deleted) holds nothing; any other failure is a place not looked at, and is said with the answer.
+  const orSaid = (path: string) => (e: unknown): null => {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') unread.push(path);
+    return null;
+  };
+  const walk = async (dir: string, under: string, depth: number): Promise<void> => {
+    const real = await realpath(dir).catch(orSaid(dir));
     if (real === null || seen.has(real) || depth > 8) return;
     seen.add(real);
-    for (const e of await readdir(dir, { withFileTypes: true }).catch(() => (unread.push(dir), []))) {
-      if (e.name.startsWith('.') || e.name === 'Templates') continue;
+    const entries = (await readdir(dir, { withFileTypes: true }).catch(() => (unread.push(dir), []))).filter((e) => !e.name.startsWith('.') && e.name !== 'Templates');
+    // A folder's entries are looked at together (one by one this walk was 1.7-3.7 s of every search, measured 2026-12-20); folders are still entered in order, so a note reached twice keeps the same path.
+    const stats = await Promise.all(entries.map((e) => stat(join(dir, e.name)).catch(orSaid(join(dir, e.name)))));
+    for (const [k, e] of entries.entries()) {
+      const s = stats[k];
+      if (s === null || s === undefined) continue;
       const p = join(dir, e.name);
-      const s = await stat(p).catch(() => null);
-      if (s === null) continue;
-      if (s.isDirectory()) await walk(p, depth + 1);
-      else if (e.name.toLowerCase().endsWith('.md') && s.size <= 2_000_000) out.push({ rel: relative(vault, p).split(sep).join('/'), path: p, mtimeMs: s.mtimeMs });
+      if (s.isDirectory()) await walk(p, `${under}${e.name}/`, depth + 1);
+      else if (e.name.toLowerCase().endsWith('.md') && s.size <= 2_000_000) out.push({ rel: `${under}${e.name}`, path: p, mtimeMs: s.mtimeMs });
     }
   };
-  await walk(vault, 0);
+  await walk(vault, '', 0);
   return out;
 }
 
@@ -80,7 +88,12 @@ export const heldIn = (terms: readonly Term[], folded: string): Term[] => terms.
  * in few places says what the owner means. `holders` is what each place holds.
  */
 export function weigh(terms: readonly Term[], total: number, holders: readonly (readonly Term[])[]): (held: readonly Term[]) => number {
-  const w = new Map(terms.map((t) => [t, Math.log(1 + total / (1 + holders.filter((h) => h.includes(t)).length))]));
+  return weighBy(terms, total, (t) => holders.filter((h) => h.includes(t)).length);
+}
+
+/** The same weight, from how many places hold each term (the index counts them without reading every note). */
+export function weighBy(terms: readonly Term[], total: number, holders: (t: Term) => number): (held: readonly Term[]) => number {
+  const w = new Map(terms.map((t) => [t, Math.log(1 + total / (1 + holders(t)))]));
   return (held) => held.reduce((sum, t) => sum + (w.get(t) ?? 0), 0);
 }
 
@@ -99,28 +112,76 @@ async function foldedOf(note: Note): Promise<string | null> {
   return folded;
 }
 
+interface Holding { note: Note; folded: string; held: Term[]; inName: Term[] }
+
+/** How many notes the index hands on to be scored line by line. Measured 2026-12-20: 33 of 36 asked-for notes were in its first 400. */
+const CANDIDATES = 400;
+
+/**
+ * Bring the index's notes up to date (only a note whose time changed is read again,
+ * a removed one is dropped) and name the notes that hold the words, best fit first.
+ */
+async function candidates(index: SearchIndex, all: readonly Note[], terms: readonly Term[], unread: string[]): Promise<{ notes: { note: Note; folded: string }[]; holders: (t: Term) => number }> {
+  const same = index.sameFile();
+  const had = index.stamps('note');
+  for (const note of all) {
+    const stamp = String(note.mtimeMs);
+    if (had.get(note.path) === stamp) continue;
+    const folded = await foldedOf(note);
+    if (folded === null) {
+      unread.push(note.path);
+      continue;
+    }
+    index.put('note', note.path, stamp, [{ part: 0, at: day(note.mtimeMs), title: fold(note.rel), body: folded }]);
+  }
+  same();
+  index.keepOnly('note', new Set(all.map((n) => n.path)));
+  const byPath = new Map(all.map((n) => [n.path, n]));
+  const notes = index.matchNotes(useful(terms), CANDIDATES).flatMap((m) => {
+    const note = byPath.get(m.key);
+    return note === undefined || m.body === undefined ? [] : [{ note, folded: m.body }];
+  });
+  const counts = new Map(terms.map((t) => [t, index.holders('note', t)]));
+  return { notes, holders: (t) => counts.get(t) ?? 0 };
+}
+
 /**
  * The notes whose best LINE holds the weightiest words of the query, with those
  * lines. By line, not by note: counted over the whole note, the big index notes
  * held every word and always came first (measured 2026-12-19).
  */
-export async function vaultSearch(vault: string, query: string, shown = SHOWN): Promise<string> {
+export async function vaultSearch(vault: string, query: string, shown = SHOWN, index?: SearchIndex): Promise<string> {
   const terms = termsOf(query);
   if (terms.length === 0) return 'Give a few key words to look for.';
   // What could not be read is said with the answer: a locked note must not pass for "nothing written".
   const unread: string[] = [];
   const missed = (): string => (unread.length === 0 ? '' : ` ${unread.length} note(s) or folder(s) could not be read just now, so this may be incomplete.`);
   const all = await notes(vault, unread);
-  const holding: { note: Note; folded: string; held: Term[]; inName: Term[] }[] = [];
-  await Promise.all(all.map(async (note) => {
-    const folded = await foldedOf(note);
-    if (folded === null) return void unread.push(note.path);
+  const holding: Holding[] = [];
+  const hold = (note: Note, folded: string): void => {
     const inName = heldIn(terms, fold(note.rel));
     const held = [...new Set([...inName, ...heldIn(terms, folded)])];
     if (held.length > 0) holding.push({ note, folded, held, inName });
-  }));
+  };
+  // The index names the few hundred notes worth scoring; without it (or when it fails) every note is read and scored, as before.
+  // Its own list of unread notes, kept only when it succeeds: the fallback below reads them again and counts them itself.
+  const unreadByIndex: string[] = [];
+  const viaIndex = index === undefined ? null : await candidates(index, all, terms, unreadByIndex).catch((e: unknown) => {
+    console.error(`vault search: the index failed, every note is searched instead -- ${String(e)}`);
+    return null;
+  });
+  if (viaIndex !== null) {
+    unread.push(...unreadByIndex);
+    for (const c of viaIndex.notes) hold(c.note, c.folded);
+  } else {
+    await Promise.all(all.map(async (note) => {
+      const folded = await foldedOf(note);
+      if (folded === null) return void unread.push(note.path);
+      hold(note, folded);
+    }));
+  }
   if (holding.length === 0) return `Nothing in the vault holds any of: ${terms.map((t) => t.stem).join(', ')}.${missed()} Say so; do not answer from memory.`;
-  const weight = weigh(terms, all.length, holding.map((h) => h.held));
+  const weight = viaIndex !== null ? weighBy(terms, all.length, viaIndex.holders) : weigh(terms, all.length, holding.map((h) => h.held));
   const found = holding.map((h) => {
     const best = h.folded.split('\n')
       .map((l, i) => ({ i, n: h.held.some((t) => l.includes(t.stem)) ? weight(heldIn(h.held, l)) : 0 }))

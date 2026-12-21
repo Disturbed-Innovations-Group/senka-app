@@ -87,6 +87,7 @@ const GENERATOR_TOPIC: Readonly<Record<string, string>> = {
   audio: 'audio',
   model: '3d',
   storyboard: 'storyboard',
+  canvas: 'canvas',
 };
 
 /** The skill every room turn loads. */

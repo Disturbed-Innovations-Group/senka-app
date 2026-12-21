@@ -9,9 +9,10 @@
  */
 
 import { readdir } from 'node:fs/promises';
-import { extname, join, relative } from 'node:path';
+import { extname, join } from 'node:path';
 import { DL_TYPES } from './downloads.ts';
 import { redact } from './providers.ts';
+import { sessionsMatched, syncSessions, useful, type SearchIndex } from './search-index.ts';
 import { fold, foldedOf, type Folded } from './session-search.ts';
 import type { Record_ } from './state.ts';
 import { heldIn, termsOf, vaultSearch, weigh, type Term } from './voice-vault.ts';
@@ -23,6 +24,9 @@ export interface FindSources {
   /** `<senka>/downloads`: what sessions saved for the owner (downloads.ts). */
   readonly downloads: string;
   readonly vault: string | null;
+  /** The one index (search-index.ts) and each log's stamp; without them every session and note is read, as before. */
+  readonly index?: () => SearchIndex | undefined;
+  readonly stamp?: (id: string) => Promise<string | null>;
 }
 
 const SHOWN = 5;
@@ -33,7 +37,15 @@ const stems = (terms: readonly Term[]): string => terms.map((t) => t.stem).join(
  * whether the title holds them -- not by date: measured 2026-12-19, the house's own
  * session (49 messages with the word) stood sixth behind newer ones that said it once.
  */
-export async function sessionsFound(src: Pick<FindSources, 'sessions' | 'conversation'>, terms: readonly Term[]): Promise<string> {
+export async function sessionsFound(src: Pick<FindSources, 'sessions' | 'conversation' | 'index' | 'stamp'>, terms: readonly Term[]): Promise<string> {
+  const index = src.index?.();
+  if (index !== undefined && src.stamp !== undefined) {
+    try {
+      return await sessionsIndexed(index, src.stamp, src, terms);
+    } catch (e) {
+      console.error(`voice find: the index failed, every session is read instead -- ${String(e)}`);
+    }
+  }
   const rows = await src.sessions();
   const holding: { id: string; title: string; items: readonly Folded[]; counts: number[]; inTitle: Term[]; held: Term[] }[] = [];
   let unread = 0;
@@ -76,6 +88,33 @@ export async function sessionsFound(src: Pick<FindSources, 'sessions' | 'convers
   return `SESSIONS: ${holding.length} of ${rows.length} hold the words; the ${lines.length} that fit best:${missed}\n${lines.join('\n')}\nsenka_status with an id reads that session's last report.`;
 }
 
+/** The same answer from the index: only changed sessions are read, and only the shown ones are opened for their lines. */
+async function sessionsIndexed(index: SearchIndex, stamp: (id: string) => Promise<string | null>, src: Pick<FindSources, 'sessions' | 'conversation'>, terms: readonly Term[]): Promise<string> {
+  const rows = await src.sessions();
+  const unread = await syncSessions(index, rows, stamp, src.conversation);
+  const missed = unread === 0 ? '' : ` ${unread} session(s) could not be read just now, so this may be incomplete.`;
+  const found = sessionsMatched(index, rows, terms);
+  if (found.length === 0) return `SESSIONS: nothing said in any of the ${rows.length} sessions holds: ${stems(terms)}.${missed}`;
+  const asked = useful(terms);
+  const lines = await Promise.all(found.slice(0, SHOWN).map(async (h) => {
+    const best = h.parts[0];
+    let said = '';
+    if (best !== undefined) {
+      const it = foldedOf((await src.conversation(h.row.id).catch(() => null)) ?? [])[best.part];
+      const rare = it === undefined ? undefined : heldIn(asked, it.folded)[0];
+      if (it !== undefined && rare !== undefined) {
+        const at = Math.max(0, it.folded.search(rare.re));
+        const from = Math.max(0, at - 90);
+        const to = Math.min(it.text.length, at + 130);
+        said = `: ${from > 0 ? '…' : ''}${it.text.slice(from, to)}${to < it.text.length ? '…' : ''}`;
+      }
+    }
+    const last = h.parts.reduce((a, p) => (p.at > a ? p.at : a), '');
+    return `- "${h.row.title}" (id ${h.row.id}${last === '' ? '' : `, last said ${last.slice(0, 10)}`}; in ${h.parts.length} message(s)${h.inTitle.length > 0 ? ', and in its title' : ''})${said}`;
+  }));
+  return `SESSIONS: ${found.length} of ${rows.length} hold the words; the ${lines.length} that fit best:${missed}\n${lines.join('\n')}\nsenka_status with an id reads that session's last report.`;
+}
+
 const kindOf = (file: string): 'picture' | 'video' | 'other' => {
   const type = DL_TYPES[extname(file).toLowerCase()] ?? '';
   return type.startsWith('image/') ? 'picture' : type.startsWith('video/') ? 'video' : 'other';
@@ -108,7 +147,7 @@ export async function filesFound(root: string, terms: readonly Term[]): Promise<
       looked.add(key);
       for (const e of await list(readdir(dir, { recursive: true, withFileTypes: true }))) {
         if (!e.isFile()) continue;
-        const held = inName.length === terms.length ? inName : [...inName, ...heldIn(terms, fold(relative(dir, join(e.parentPath, e.name))))];
+        const held = inName.length === terms.length ? inName : [...inName, ...heldIn(terms, fold(`${e.parentPath.slice(dir.length)}/${e.name}`))];
         if (held.length === 0) continue;
         const g = groups.get(key) ?? { name, days: [], held: new Set<Term>(), inName, picture: 0, video: 0, other: 0, dir };
         groups.set(key, g);
@@ -143,7 +182,7 @@ export async function findAll(src: FindSources, query: string): Promise<string> 
   const [sessions, files, vault] = await Promise.all([
     part('SESSIONS', sessionsFound(src, terms)),
     part('FILES', filesFound(src.downloads, terms)),
-    part('VAULT', src.vault === null ? Promise.resolve('there is no Obsidian vault on this computer.') : vaultSearch(src.vault, query, 4)).then((v) => (v.startsWith('VAULT') ? v : `VAULT (the written record): ${v}`)),
+    part('VAULT', src.vault === null ? Promise.resolve('there is no Obsidian vault on this computer.') : vaultSearch(src.vault, query, 4, src.index?.())).then((v) => (v.startsWith('VAULT') ? v : `VAULT (the written record): ${v}`)),
   ]);
   return [
     `Looked for the words ${stems(terms)}, with any ending, in three places.`,

@@ -1160,6 +1160,12 @@ export class Store {
    * snapshot `load` derives from it: the conversation search reads every
    * session per query, and measured 2026-12-05 this is half of `load`'s cost.
    */
+  /** The log's size and time: they change with every write, so a copy kept elsewhere (search-index.ts) knows it is behind. */
+  async stamp(id: string): Promise<string | null> {
+    const st = await stat(this.path(id)).catch(() => null);
+    return st === null ? null : `${st.size}:${st.mtimeMs}`;
+  }
+
   async conversation(id: string): Promise<readonly Record_[] | null> {
     const read = await this.readRecords(id);
     return read === null ? null : applyRewinds(read.records);

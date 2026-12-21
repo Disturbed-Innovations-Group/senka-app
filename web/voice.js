@@ -369,6 +369,8 @@ export function mount(root, host) {
    */
   let handsKey = null;
   let screenJob = null;
+  /** The mute button on her icon (figure.js): no ear and no voice, while the talk and the work go on. */
+  let hushed = false;
   let handsBusy = false;
   let receiptTimer = null;
   /** [CHECK]s told since the owner last spoke: two at most, so a voice that never checks cannot loop. */
@@ -558,12 +560,32 @@ export function mount(root, host) {
     // Whose words the line is: the strip writes them as "You: ..." and "Senka: ...".
     const who = waiting ? '' : detail.startsWith('You: ') ? 'owner' : detail.startsWith('Senka: ') ? 'senka' : '';
     const text = who === '' ? detail : detail.slice(detail.indexOf(': ') + 2);
-    const line = `${now}|${who}|${text}`;
+    const muted = active && hushed;
+    const line = `${now}|${muted}|${who}|${text}`;
     if (line === told) return;
     told = line;
-    figure.postMessage({ state: now, text, who });
+    figure.postMessage({ state: now, text, who, muted });
   }
   if (figure !== null) setInterval(tellFigure, 1000);
+
+  function setHushed(on) {
+    hushed = on;
+    live?.mute(on);
+    // The slower loop has no session to hold: its microphone and its speech are stopped, and it listens again after.
+    if (engine === 'classic') {
+      if (on) {
+        cancelSpeech?.();
+        stopRecording({ cancel: true });
+        setState('listening');
+      } else void listen();
+    }
+    tellFigure();
+  }
+  if (figure !== null) {
+    figure.onmessage = (e) => {
+      if (e.data?.mute === 'toggle' && active) setHushed(!hushed);
+    };
+  }
 
   // A click on the icon, or the hotkey (app/main.js): start talking, or stop.
   addEventListener('senka-talk', () => {
@@ -595,6 +617,11 @@ export function mount(root, host) {
       stopPlayback();
     };
     cancelSpeech = cancel;
+    if (hushed) {
+      // Said nowhere: the turn still ends as if it had been.
+      setTimeout(() => !finished && onDone(), 0);
+      return;
+    }
     const onEnd = (problem) => {
       if (finished) return; // cancelled: whoever cancelled already moved on
       finished = true;
@@ -659,7 +686,7 @@ export function mount(root, host) {
    * the "when do we stop" decision is shared through vad.js.
    */
   async function listen(note = '') {
-    if (!active) return;
+    if (!active || hushed) return;
     stopRecording({ cancel: true });
     const seq = listenSeq;
     const current = () => active && seq === listenSeq;
@@ -1331,6 +1358,7 @@ export function mount(root, host) {
       }
       live = session;
       engine = 'live';
+      if (hushed) session.mute(true); // pressed while it was connecting
       // The ChatGPT voice comes with what it used of the subscription; only Google's has a bill to read.
       if (session.plan !== undefined) showPlan(session.plan);
       else void showGoogleSpend(seq);
@@ -1365,6 +1393,7 @@ export function mount(root, host) {
     wake?.disarm();
     fromWake = byName;
     active = true;
+    hushed = false;
     failures = 0;
     engine = 'classic';
     clearPending();
@@ -1375,6 +1404,7 @@ export function mount(root, host) {
 
   function end() {
     active = false;
+    hushed = false;
     liveSeq++;
     live?.close();
     live = null;

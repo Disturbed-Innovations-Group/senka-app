@@ -30,7 +30,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
 import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
 import { githubRepoFromRemote, matchesGithubRef, parseGithubRef, sessionsForRef } from './github-ref.ts';
-import { parseQuery, searchRecords, type SessionHits } from './session-search.ts';
+import { foldedOf, parseQuery, searchRecords, stemHit, type SessionHits } from './session-search.ts';
+import { SearchIndex, sessionsMatched, syncSessions, useful } from './search-index.ts';
+import { termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
 import { Store, ownershipFacts, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
@@ -3107,7 +3109,26 @@ export class Daemon {
     conversation: (id) => this.store.conversation(id),
     downloads: downloadsRoot(this.opts.stateRoot),
     vault: this.journalPaths().vault,
+    index: () => this.searchIndex(),
+    stamp: (id) => this.store.stamp(id),
   }));
+
+  /**
+   * The one search index (search-index.ts), opened at its first use. One that could not be
+   * opened is tried again at the next search (each failure logged; that search reads every
+   * session and note); null once the daemon closed, so nothing opens it after.
+   */
+  private index: SearchIndex | null | undefined;
+  private searchIndex(): SearchIndex | undefined {
+    if (this.index === undefined) {
+      try {
+        this.index = new SearchIndex(join(this.opts.stateRoot, 'search-index.db'));
+      } catch (e) {
+        console.error(`search index: could not be opened, this search reads every session and note -- ${String(e)}`);
+      }
+    }
+    return this.index ?? undefined;
+  }
 
   /** The sessions the rail shows anyone; the conversation search reads exactly these, so it can never show more. */
   private railVisible<T extends { readonly id: string }>(rows: readonly T[]): T[] {
@@ -11845,6 +11866,13 @@ export class Daemon {
         // Background processes are this daemon's children: killed as trees, not leaked.
         const killed = await this.bg.shutdown().catch((e: unknown) => [`bg shutdown failed: ${String(e)}`]);
         if (killed.length > 0) console.log(`bg: at shutdown: ${killed.join('; ')}`);
+        // The index file stays: it is only a copy, and the next start reads only what changed.
+        try {
+          this.index?.close();
+        } catch (e) {
+          console.error(`search index: close failed -- ${String(e)}`);
+        }
+        this.index = null;
         return await new Promise<void>((resolve) => {
           for (const l of this.listeners) l.res.end();
           this.listeners.clear();
@@ -16499,6 +16527,32 @@ This request comes from the person's Senka session, where they asked for the res
       this.statusSnapshot ??= this.createStatusSnapshot();
       const visible = this.railVisible((await this.statusSnapshot.read()).sessions);
       const rows = repo === '' ? visible : visible.filter((row) => (repoKey(row.repo ?? row.workDir) === repo) !== exclude);
+      const cap = 200;
+      // Through the index (search-index.ts): any of the words, best fit first.
+      // Measured 2026-12-20: asked in plain words, the every-word-in-one-message search found nothing for 52 of 60 questions.
+      const index = this.searchIndex();
+      const stems = termsOf(url.searchParams.get('q') ?? '');
+      if (index !== undefined && stems.length > 0) {
+        try {
+          const named = rows.map((row) => ({ id: row.id, title: row.title }));
+          const unread = await syncSessions(index, named, (id) => this.store.stamp(id), (id) => this.store.conversation(id));
+          if (unread > 0) console.error(`search: ${unread} session(s) unreadable, their hits are left out`);
+          const found = sessionsMatched(index, named, stems).filter((f) => f.parts.length > 0);
+          const asked = useful(stems).map((t) => t.stem);
+          const sessions = await mapLimited(found.slice(0, cap), 8, async (f): Promise<SessionHits> => {
+            const items = foldedOf((await this.store.conversation(f.row.id).catch(() => null)) ?? []);
+            const top = f.parts.slice(0, 3).flatMap((p) => {
+              const it = items[p.part];
+              const hit = it === undefined ? null : stemHit(it, asked);
+              return hit === null ? [] : [hit];
+            });
+            return { id: f.row.id, hits: f.parts.length, newest: f.parts.reduce((a, p) => (p.at > a ? p.at : a), ''), top };
+          });
+          return this.json(res, 200, { word: url.searchParams.get('q'), sessions, scanned: rows.length, ms: Date.now() - started, truncated: found.length > cap });
+        } catch (e) {
+          console.error(`search: the index failed, every session is read instead -- ${String(e)}`);
+        }
+      }
       // One unreadable log costs its own hits, never the search: it is logged and skipped.
       const each = await mapLimited(rows, 8, async (row) => {
         const records = await this.store.conversation(row.id).catch((e: unknown) => {
@@ -16509,7 +16563,6 @@ This request comes from the person's Senka session, where they asked for the res
       });
       const found = each.filter((hit): hit is SessionHits => hit !== null);
       found.sort((a, b) => b.newest.localeCompare(a.newest));
-      const cap = 200;
       return this.json(res, 200, { word: url.searchParams.get('q'), sessions: found.slice(0, cap), scanned: rows.length, ms: Date.now() - started, truncated: found.length > cap });
     }
 
@@ -16878,6 +16931,7 @@ This request comes from the person's Senka session, where they asked for the res
         isOwner: isOwner(actor, this.people),
         vaultDir: this.journalPaths().vault,
         find: this.voiceFinder.find,
+        searchIndex: () => this.searchIndex(),
         replyLanguage: async () => {
           await this.profiles.load();
           // Only a language the person chose: the default is nobody's choice, and the voice would hold a Serbian speaker to it.

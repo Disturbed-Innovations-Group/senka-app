@@ -63,6 +63,15 @@
   #corner:not([data-state="idle"]) #nap::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--on); box-shadow: 0 0 6px var(--on); }
   #corner[data-state="waiting"] #nap, #corner[data-state="error"] #nap { --on: var(--c); }
 
+  /* Mute, only while she is on: she goes on working, hears nothing and says nothing. */
+  #mute { position: absolute; left: 4px; bottom: 20px; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: 1px solid #574c40; background: rgb(24 21 19 / .94); color: #f3e6cf; cursor: pointer; display: grid; place-items: center; }
+  #mute svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  #mute .slash { display: none; }
+  #mute[aria-pressed="true"] { background: #ff6464; border-color: #ff6464; color: #2a0d0d; }
+  #mute[aria-pressed="true"] .slash { display: inline; }
+  #corner[data-state="idle"] #mute { display: none; }
+  #corner:not([data-state="idle"])[data-muted="true"] #nap { --on: #ff6464; }
+
   @media (prefers-reduced-motion: reduce) {
     #corner:not([data-state="idle"]) #fig { animation: none; filter: drop-shadow(0 0 2px var(--c)) drop-shadow(0 0 5px var(--c)); }
     #zzz span { animation: none; opacity: 1; }
@@ -99,6 +108,9 @@
   <div id="zzz" aria-hidden="true"><span>z</span><span>z</span><span>Z</span></div>
   <div id="nap" aria-hidden="true">spava</div>
   <div id="badge">!</div>
+  <button id="mute" type="button" aria-pressed="false" aria-label="Utišaj Senku" title="Utišaj: ne sluša i ne čuje se, posao teče">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>
+  </button>
 </div>
 <script type="module" src="/figure.js"></script>
 </body>

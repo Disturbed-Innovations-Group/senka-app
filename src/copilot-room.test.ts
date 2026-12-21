@@ -184,6 +184,7 @@ test('the room is the bridge product\'s: its name prefixes the skills; pins per 
   for (const n of ['stvorio-', 'stvorio', 'seedance-prompt', 'stvorio-dev:edge', 'Stvorio-core', 'x-stvorio-core', 'copilot-core']) assert.ok(!isRoomSkillName(room, n), n);
   assert.deepEqual(roomSkillsFor(room, 'video'), ['stvorio-core', 'stvorio-video']);
   assert.deepEqual(roomSkillsFor(room, 'model'), ['stvorio-core', 'stvorio-3d']);
+  assert.deepEqual(roomSkillsFor(room, 'canvas'), ['stvorio-core', 'stvorio-canvas']);
   assert.deepEqual(roomSkillsFor(room, undefined), ['stvorio-core']);
   assert.deepEqual(roomSkillsFor(room, 'nonsense'), ['stvorio-core']);
   assert.deepEqual(roomSkillsFor(room, 'model', ['stvorio-3d-meshy', 'stvorio-3d-tripo', 'stvorio-3d-meshy']), ['stvorio-core', 'stvorio-3d', 'stvorio-3d-meshy', 'stvorio-3d-tripo'], 'multi-model workflows pin every family once');
@@ -193,7 +194,7 @@ test('the room is the bridge product\'s: its name prefixes the skills; pins per 
   assert.deepEqual(roomSkillDirs('/nowhere', 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', '/kit'), ['/kit']);
   assert.deepEqual(roomSkillDirs('/nowhere', null, '/kit'), ['/kit']);
   // The kit shipped in this repository is the Stvorio room's base: core plus one skill per generator.
-  for (const n of ['stvorio-core', 'stvorio-image', 'stvorio-video', 'stvorio-audio', 'stvorio-3d', 'stvorio-storyboard']) {
+  for (const n of ['stvorio-core', 'stvorio-image', 'stvorio-video', 'stvorio-audio', 'stvorio-3d', 'stvorio-storyboard', 'stvorio-canvas']) {
     assert.ok(existsSync(join(ROOM_KIT_DIR, n, 'SKILL.md')), `${n} missing from the kit at ${ROOM_KIT_DIR}`);
   }
 });
