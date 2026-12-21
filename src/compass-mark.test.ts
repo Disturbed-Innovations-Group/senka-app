@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import vm from 'node:vm';
 
 // LF, whatever the checkout: the slices below end at '\n  }\n', and a Windows
 // checkout (core.autocrlf) has CRLF -- the body then ran to the end of the file
@@ -72,4 +73,33 @@ test('the compass hold is outside the scrolling log, anchored to the bottom bar'
   assert.ok(bar !== -1 && hold > bar && hold < composer, 'the hold is inside the branch bar, above the composer');
   const style = await css();
   assert.match(style, /\.fo-route-hold \{\s*position: absolute; left: 0; right: 0; bottom: 100%;/, 'absolute over the bar, so the log scrolls under it');
+});
+
+// Measured 2026-12-20, session e151bb41: an open draws only the tail, the cut
+// fell between the answer and its auto-commit, and the whole session read
+// "Could not open this session: Cannot read properties of null".
+test('a commit whose answer is above the cut draws its compass in the log', async () => {
+  const src = await app();
+  const fn = (name: string): string => {
+    const start = src.indexOf(`  function ${name}(`);
+    assert.notEqual(start, -1, `${name} exists`);
+    return src.slice(start, src.indexOf('\n  }\n', start) + 4);
+  };
+  const run = (answers: string, e = `{ status: 'done', report: 'committed', work: {} }`): { taken: boolean; log: string[]; answer: string[] } => vm.runInNewContext(`
+    const el = () => ({ dataset: {}, kids: [], append(...k) { this.kids.push(...k); } });
+    const document = { createElement: el };
+    const ASK_MARK = '[question]', replaying = true, branchSeq = 0;
+    const log = el(), answer = el();
+    const tr = (en) => en, turnCompass = el, foldSystemOutcome = () => {}, questionAnswers = () => ${answers};
+    ${fn('commitOutcome')}
+    ${fn('answerCompass')}
+    const taken = commitOutcome(${e});
+    ({ taken, log: log.kids.map((k) => k.className), answer: answer.kids.map((k) => k.className) })`);
+  assert.equal(run('[]').log.join(), 'fo-flow', 'no answer in view: the log takes it, nothing throws');
+  assert.equal(run('[answer]').answer.join(), 'fo-flow', 'an answer in view keeps it');
+  assert.equal(run('[answer]').log.length, 0);
+  // "auto-commit did not finish (merge-landed) -- the work is not committed. Ship it succeeded": false in 73 sessions.
+  const landed = run('[answer]', `{ provider: 'merge', status: 'merge-landed', report: 'Ship it succeeded' }`);
+  assert.equal(landed.taken, false, 'a landed merge is drawn as itself');
+  assert.equal(landed.answer.length, 0, 'and never as a commit that failed');
 });

@@ -12,6 +12,7 @@ import vm from 'node:vm';
 
 import { askBrief, briefPrompt, briefText, fallbackBrief, firstItem, itemCount, readBrief, BRIEF_LINE_MAX, type RejectInput } from './reject-brief.ts';
 import type { Provider, Turn } from './providers.ts';
+import { attemptsText } from './render-attempts.ts';
 
 const input: RejectInput = {
   task: 'Kad recenzent odbije rad, hoću kratak izveštaj od četiri-pet rečenica.',
@@ -132,6 +133,8 @@ test('the page draws the brief as five points above the details and the three bu
   assert.ok(goesOnLine !== undefined);
   const raw = `The supervisor still does not accept this after 2 fix rounds. What it wants:\n${input.items}`;
   const brief = { ...fallbackBrief(input, 'sr'), problem: 'Rezime nestaje kad se sesija ponovo otvori.' };
+  const target = { name: 'soba', kind: 'image' as const, must: [], removes: false, ownModel: false, round: 1, attempts: [{ n: 1, at: '2026-12-20', round: 1, status: 'made' as const, change: 'x', estimate: 21, wrong: [] }] };
+  const standing = { sr: attemptsText([target], true), en: attemptsText([target], false) };
   const out = vm.runInNewContext(
     `const ASK_MARK = '[question]';
     const state = { autoMerge: false, lang: 'sr' };
@@ -148,6 +151,8 @@ test('the page draws the brief as five points above the details and the three bu
       broken: failureView('supervisor · rejected', raw, 'rejected', { done: 'x' }),
       failed: failureView('gpt · failed', 'boom', 'failed', brief),
     };
+    r.made = failureView('gpt · failed', made.sr, 'failed', undefined);
+    r.madeEn = failureView('gpt · failed', made.en, 'failed', undefined);
     state.autoMerge = true;
     r.goesOn = failureView('supervisor · rejected', raw, 'rejected', brief);
     state.lang = 'en';
@@ -155,7 +160,7 @@ test('the page draws the brief as five points above the details and the three bu
     state.autoMerge = false;
     r.failedEn = failureView('gpt · failed', 'boom', 'failed', brief);
     r`,
-    { raw, brief },
+    { raw, brief, made: { sr: `boom\n\n${standing.sr}`, en: `boom\n\n${standing.en}` } },
   ) as Record<string, { label: string; report: string; detail: string }>;
   const w = out['withBrief']!;
   assert.equal(w.label, '✕ Nije uspelo · supervisor');
@@ -168,6 +173,12 @@ test('the page draws the brief as five points above the details and the three bu
   assert.equal(out['old']!.report, 'Recenzent je odbio rad. Ispod su tri načina da nastavite.', 'an older record draws as before');
   assert.equal(out['broken']!.report, 'Recenzent je odbio rad. Ispod su tri načina da nastavite.', 'a brief missing a line is not drawn half');
   assert.equal(out['failed']!.report, 'Model nije uspeo da završi zadatak. Fix ispod šalje isti zadatak iznova.', 'only a rejection takes a brief');
+
+  // To-do 664: what was made before the stop is read at once; only the technical words stay folded.
+  assert.equal(out['made']!.report, `Model nije uspeo da završi zadatak. Fix ispod šalje isti zadatak iznova.\n\n${standing.sr}`);
+  assert.equal(out['made']!.detail, 'boom');
+  assert.ok(out['madeEn']!.report.endsWith(standing.en), 'in English too');
+  assert.equal(out['madeEn']!.detail, 'boom');
 
   // Owner 2026-10-23: with auto-merge on, a rejection is one sentence, the review folded, no decision asked.
   const g = out['goesOn']!;

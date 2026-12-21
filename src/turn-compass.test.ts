@@ -175,7 +175,7 @@ test('a replayed outcome with tokens but no work still gets its compass', async 
   assert.match(src, /else if \(e\.work === undefined\) \{[\s\S]*?no changes recorded/);
   // An auto-commit with no answer box to hang it under still draws one.
   const commit = src.slice(src.indexOf('function commitOutcome('), src.indexOf('function answerCompass('));
-  assert.match(commit, /if \(answer === null \|\| e\.work !== undefined\) answerCompass\(answer, e\);/, 'the commit stop still gets its compass (behind the bar mark)');
+  assert.match(commit, /if \(answer === null \|\| e\.work !== undefined\) answerCompass\(answer \?\? log, e\);/, 'the commit stop still gets its compass');
   const daemon = await readFile(join(process.cwd(), 'src', 'daemon.ts'), 'utf8');
   assert.match(daemon, /provider: '-',\r?\n\s+tokens: spentNone,/, 'the no-worker record carries tokens');
   // A ledger with nothing for the session is "not measured", never a 0.

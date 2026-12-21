@@ -262,6 +262,9 @@ export function promptImages(messages: readonly Message[]): Attachment[] {
   return messages.flatMap((m) => [...(m.images ?? [])]);
 }
 
+/** Base64 characters of images one Claude request may carry (the hub's body limit is 24 MB). */
+export const CLAUDE_IMAGE_BUDGET = 16 * 1024 * 1024;
+
 /**
  * The Claude CLI's stdin: one stream-json user message, images first, then the
  * prompt. Measured 2026-09-25 against the real CLI run exactly as step() runs
@@ -270,7 +273,19 @@ export function promptImages(messages: readonly Message[]): Attachment[] {
  * answered "NO IMAGE". As plain text on stdin it could never see one.
  */
 export function claudeStdin(prompt: string, images: readonly Attachment[]): string {
-  const content: unknown[] = images.map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.base64 } }));
+  // The hub refuses a request over 24 MB (413, to-do 665): keep the NEWEST images
+  // within the budget and name each dropped one, so the numbers still match.
+  let room = CLAUDE_IMAGE_BUDGET;
+  const keep = images.map(() => false);
+  for (let i = images.length - 1; i >= 0; i--) {
+    const n = images[i]!.base64.length;
+    if (n > room) continue;
+    room -= n;
+    keep[i] = true;
+  }
+  const content: unknown[] = images.map((img, i) =>
+    keep[i] ? { type: 'image', source: { type: 'base64', media_type: img.mime, data: img.base64 } } : { type: 'text', text: `[image ${i + 1} left out: the request was too large to carry it]` },
+  );
   content.push({ type: 'text', text: prompt });
   return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
 }

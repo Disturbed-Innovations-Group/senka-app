@@ -4253,7 +4253,7 @@ export function mount(root, host) {
     // Guarded: one-work-card.test.ts runs turn() alone, without the rest of the page.
     if ((kind === 'outcome' || kind === 'assistant') && typeof actionButtons === 'function') {
       const r = actionButtons(text);
-      text = r.text;
+      text = r.text.trimEnd();
       acts = r.buttons;
     }
     // An older offer is stale the moment the owner speaks (also on replay).
@@ -12685,7 +12685,8 @@ export function mount(root, host) {
    */
   function commitOutcome(e) {
     const report = String(e.report ?? '');
-    if (report.startsWith(ASK_MARK)) return false;
+    // A merge or a ship that ends after the commit turn is its own news, not a commit that failed.
+    if (report.startsWith(ASK_MARK) || e.provider === 'merge' || e.provider === 'auto-merge') return false;
     const answer = questionAnswers().pop() ?? null;
     foldSystemOutcome(e, e.status);
     if (e.status !== 'done') {
@@ -12697,7 +12698,8 @@ export function mount(root, host) {
     }
     // The commit is a stop, and where it landed is the thing to see: the
     // compass behind the bar's mark is redrawn from what it measured.
-    if (answer === null || e.work !== undefined) answerCompass(answer, e);
+    // An open draws only the tail (tailStart): the answer may lie above the cut.
+    if (answer === null || e.work !== undefined) answerCompass(answer ?? log, e);
     return true;
   }
 
@@ -13574,12 +13576,16 @@ export function mount(root, host) {
     const raw = typeof report === 'string' ? report : '';
     if (words === undefined || raw.startsWith(ASK_MARK)) return { label, report, detail: '' };
     const who = label.split(' · ')[0];
+    // What was made before the stop (render-attempts.ts attemptsText) is for the person, not a technical record.
+    const cut = raw.search(/(?:^|\n\n)\*\*(?:Dokle smo stigli sa slikama i videom|Where the pictures and videos stand):\*\*/);
+    const standing = cut === -1 ? '' : `\n\n${raw.slice(cut).trim()}`;
+    const detail = (cut === -1 ? raw : raw.slice(0, cut)).trim();
     // Owner 2026-10-23: with auto-merge on a rejection is news, not a decision -- one line, the review folded below.
     if (status === 'rejected' && rejectionGoesOn()) {
-      return { label: `${tr('Supervisor did not accept', 'Supervizor nije prihvatio')} · ${who}`, report: REJECTED_GOES_ON[lang()], detail: raw.trim() };
+      return { label: `${tr('Supervisor did not accept', 'Supervizor nije prihvatio')} · ${who}`, report: REJECTED_GOES_ON[lang()] + standing, detail };
     }
     const told = status === 'rejected' ? rejectBriefText(brief) : '';
-    return { label: `✕ ${tr('Failed', 'Nije uspelo')} · ${who}`, report: told !== '' ? told : `${words[0]} ${words[1]}`, detail: raw.trim() };
+    return { label: `✕ ${tr('Failed', 'Nije uspelo')} · ${who}`, report: (told !== '' ? told : `${words[0]} ${words[1]}`) + standing, detail };
   }
 
   /**
