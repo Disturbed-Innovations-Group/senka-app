@@ -1,0 +1,1691 @@
+{
+  "_": "Every part of Senka and who it is for: TIM (the people who use Senka) or KREATOR (whoever maintains Senka). src/systems.test.ts fails when a file, state name, cloud table, /api/ prefix or Settings tab has no system or two; and when a KREATOR file goes into the public copy without being listed in izuzeci.",
+  "systems": [
+    {
+      "id": "jezgro",
+      "ime": "Sesije i razgovor (jezgro)",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "agent-loop",
+        "state",
+        "daemon",
+        "session-contract",
+        "session-folder",
+        "session-state",
+        "session-title",
+        "session-slim",
+        "session-search",
+        "session-repo",
+        "turn-summary",
+        "turn-timing",
+        "compact",
+        "plan",
+        "plan-doc",
+        "stop-card",
+        "stop-promise",
+        "interruption",
+        "repeat-answer",
+        "read-only-claim",
+        "reject-brief",
+        "known-blocker",
+        "stall-guard",
+        "stall-probe",
+        "deadline",
+        "auto-name",
+        "checkpoints",
+        "history-tool",
+        "strip-meta",
+        "latin",
+        "chat-config",
+        "chat-reply",
+        "subsessions",
+        "session-links",
+        "report-mode",
+        "subtask-held",
+        "work-probe",
+        "no-prompt",
+        "short-memo",
+        "status-snapshot",
+        "startup-clock",
+        "open-requests",
+        "unhandled",
+        "priority",
+        "worker-priority",
+        "proc",
+        "child-scope",
+        "path-key",
+        "repo-path",
+        "rate-limit",
+        "http2-compat",
+        "search-index",
+        "recent-repos",
+        "tools",
+        "toolset",
+        "shell",
+        "shell-noise",
+        "remove",
+        "images",
+        "worker-rpc",
+        "tls",
+        "background",
+        "report-mode",
+        "session-links"
+      ],
+      "paths": [
+        "config/chat.json"
+      ],
+      "belezi": [
+        "sessions/",
+        "images/",
+        "bg/",
+        "checkpoints/",
+        "search-index.db",
+        "typed-repos.json",
+        "unhandled.jsonl",
+        "unhandled-pushed.txt",
+        "effort-baseline.json",
+        "tls/",
+        "daemon*.log",
+        "run-local*",
+        "reinstall-hidden*",
+        "https-renew.log",
+        "search-index.db-*",
+        "cards/"
+      ],
+      "rute": [
+        "status",
+        "session",
+        "sessions",
+        "repos",
+        "image",
+        "bg",
+        "work",
+        "restart",
+        "proposals",
+        "proposal"
+      ],
+      "tabovi": [
+        "work",
+        "daemon"
+      ]
+    },
+    {
+      "id": "modeli",
+      "ime": "Modeli, provajderi i potrosnja",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "providers",
+        "registry",
+        "models",
+        "router",
+        "classify",
+        "cli-command",
+        "cli-live",
+        "cli-paths",
+        "cli-provider",
+        "claude-live-mcp",
+        "codex-live",
+        "kimi-live",
+        "kimi-gate",
+        "dsh-live",
+        "agy",
+        "agy-capture-mcp",
+        "agy-gate",
+        "agy-gate-lib",
+        "agy-live",
+        "judges",
+        "cost",
+        "plan-usage",
+        "balance",
+        "spend-budget",
+        "availability-service",
+        "availability-worker",
+        "login-watch",
+        "cache-boundary"
+      ],
+      "belezi": [
+        "providers.json",
+        "balance.json",
+        "plan-usage.json"
+      ],
+      "rute": [
+        "providers",
+        "balance",
+        "plan-usage"
+      ],
+      "tabovi": [
+        "spend"
+      ]
+    },
+    {
+      "id": "kljucevi",
+      "ime": "Kljucevi i prijave na ovom racunaru",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "zakljucan": "vrednosti kljuceva nikad ne napustaju racunar",
+      "src": [
+        "keys",
+        "credential-routes",
+        "transfer",
+        "transfer-routes",
+        "secret-learn",
+        "secret-learn-child",
+        "accounts"
+      ],
+      "rute": [
+        "keys",
+        "accounts",
+        "transfer"
+      ],
+      "tabovi": [
+        "accounts"
+      ],
+      "belezi": [
+        "*.enc.json"
+      ]
+    },
+    {
+      "id": "ograda",
+      "ime": "Ograda: dozvole, ko je vlasnik, tajne",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "policy",
+        "auth",
+        "people",
+        "local-authority",
+        "peer-process",
+        "net-private",
+        "outside-paths",
+        "scope-guard",
+        "hooks",
+        "commit-gate",
+        "desktop-guard",
+        "browser-policy",
+        "chrome-attach-policy",
+        "cloud-browser-policy"
+      ],
+      "belezi": [
+        "people.json",
+        "hooks.json"
+      ],
+      "rute": [
+        "whoami",
+        "owner-grants"
+      ]
+    },
+    {
+      "id": "pravila",
+      "ime": "Pravila i kontekst koji radnik cita",
+      "namena": "TIM",
+      "kanal": "javna kopija (mehanizam); sadrzaj po stavci",
+      "src": [
+        "knowledge",
+        "context-engine",
+        "context-service",
+        "context-worker",
+        "folder-rules",
+        "turn-context",
+        "ponytail",
+        "reply-lang",
+        "repo-map",
+        "project-knowledge",
+        "project-knowledge-routes"
+      ],
+      "belezi": [
+        "project-knowledge.store"
+      ],
+      "rute": [
+        "project-knowledge"
+      ]
+    },
+    {
+      "id": "vestine",
+      "ime": "Vestine (skills)",
+      "namena": "TIM",
+      "kanal": "javna kopija (mehanizam); svaka vestina po stavci",
+      "src": [
+        "skills"
+      ],
+      "paths": [
+        ".claude/skills/prompt-editor/"
+      ],
+      "rute": [
+        "skills"
+      ],
+      "tabovi": [
+        "skills"
+      ]
+    },
+    {
+      "id": "timske-vestine",
+      "ime": "Timske vestine (objava i sinhronizacija)",
+      "namena": "TIM",
+      "kanal": "Senka Cloud",
+      "src": [
+        "team-skills",
+        "team-routes",
+        "team-knowledge"
+      ],
+      "belezi": [
+        "team-skills/"
+      ],
+      "tabele": [
+        "team_skills",
+        "team_skill_versions",
+        "team_skill_proposals",
+        "team_knowledge",
+        "team_knowledge_versions"
+      ]
+    },
+    {
+      "id": "memorija",
+      "ime": "Memorija (izmereni nalazi)",
+      "namena": "TIM",
+      "kanal": "javna kopija (mehanizam); svaki nalaz po stavci",
+      "src": [
+        "memory-index",
+        "memory-store",
+        "memory-routes"
+      ],
+      "rute": [
+        "memories"
+      ],
+      "tabovi": [
+        "memory"
+      ]
+    },
+    {
+      "id": "dnevnik-todo",
+      "ime": "Dnevnik u Obsidianu i TODO lista",
+      "namena": "TIM",
+      "kanal": "javna kopija (mehanizam); sadrzaj ostaje kod coveka",
+      "src": [
+        "journal",
+        "todo-file",
+        "owner-file",
+        "owner-tools"
+      ]
+    },
+    {
+      "id": "isporuka",
+      "ime": "Isporuka: worktree, dokaz, red za spajanje, ship it",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "worktree",
+        "write-delegate",
+        "proof",
+        "proof-reuse",
+        "proof-wait",
+        "verify",
+        "review-gate",
+        "supervisor",
+        "supervisor-settings",
+        "merge-jobs",
+        "merge-progress",
+        "merge-resolve",
+        "merge-resolver",
+        "merge-routes",
+        "merge-waiting",
+        "jobq",
+        "session-merge",
+        "session-ship",
+        "session-transfer",
+        "ship-heal",
+        "ship-only",
+        "ship-origin",
+        "ship-told",
+        "single-ship-state",
+        "branch-facts",
+        "branch-state",
+        "branch-watch",
+        "landed-note",
+        "delivery-evidence",
+        "queue-guard",
+        "restart-hold",
+        "git-bin",
+        "git-no-hooks",
+        "line-ending-rewrite",
+        "github-ref",
+        "repo-profile",
+        "repo-request",
+        "backend-prod",
+        "supabase-prod",
+        "netlify-build",
+        "diagnostics",
+        "fix-it",
+        "workspace-rot",
+        "visual-proof"
+      ],
+      "belezi": [
+        "merges/",
+        "merge-verdicts.json",
+        "single-ships/",
+        "ship-told.json",
+        "repo-profiles.json",
+        "queue-guard.log",
+        "restart-resume.json",
+        "restart-held.json",
+        "supervisor.json",
+        "restart-*.taken"
+      ],
+      "rute": [
+        "merge-jobs",
+        "merge",
+        "merge-lock",
+        "supervisor"
+      ]
+    },
+    {
+      "id": "multi",
+      "ime": "Vise modela zajedno (Consensus, Research, delegati)",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "fanout",
+        "delegate",
+        "agents",
+        "handoff",
+        "compare",
+        "research",
+        "research-mode",
+        "light-modes",
+        "split-plan",
+        "remote-fetch"
+      ]
+    },
+    {
+      "id": "kutija",
+      "ime": "Kutija (izolovani kontejner za delegate)",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "box-door",
+        "box-runner"
+      ],
+      "paths": [
+        "runners/box/"
+      ],
+      "belezi": [
+        "boxes/",
+        "box-*"
+      ]
+    },
+    {
+      "id": "mcp",
+      "ime": "MCP serveri i Senkin MCP",
+      "namena": "TIM",
+      "kanal": "javna kopija (mehanizam); svaki server po stavci, podrazumevano kreatorov",
+      "src": [
+        "mcp",
+        "mcp-roster",
+        "mcp-server"
+      ],
+      "paths": [
+        "config/mcp.json",
+        "scripts/senka-mcp-stdio.mjs"
+      ],
+      "belezi": [
+        "mcp-stopped.json"
+      ],
+      "rute": [
+        "mcp"
+      ]
+    },
+    {
+      "id": "mcp-za-tim",
+      "ime": "Vlasnikovi MCP serveri ponudjeni timu",
+      "namena": "TIM",
+      "kanal": "hub (relej)",
+      "src": [
+        "hub-mcp"
+      ],
+      "belezi": [
+        "team-mcp.json"
+      ],
+      "rute": [
+        "team"
+      ]
+    },
+    {
+      "id": "konektori",
+      "ime": "Povezane aplikacije (Gmail, Drive, Calendar, Notion)",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "zakljucan": "nalog i tokeni ostaju kod onoga ko je povezao",
+      "src": [
+        "connectors"
+      ],
+      "paths": [
+        "config/connectors.json",
+        "scripts/connector-vault.ps1"
+      ],
+      "belezi": [
+        "connectors.json"
+      ],
+      "rute": [
+        "connectors"
+      ],
+      "tabovi": [
+        "apps"
+      ]
+    },
+    {
+      "id": "cloud-klijent",
+      "ime": "Tim i Senka Cloud (nalog, uloge, potrosnja tima)",
+      "namena": "TIM",
+      "kanal": "Senka Cloud",
+      "src": [
+        "cloud",
+        "cloud-usage-import",
+        "sign-in-apps"
+      ],
+      "paths": [
+        "config/sign-in.json"
+      ],
+      "belezi": [
+        "cloud.json",
+        "cloud-outbox.json"
+      ],
+      "tabele": [
+        "teams",
+        "team_members",
+        "team_invites",
+        "team_email_invites",
+        "usage_events",
+        "app_accounts",
+        "senka_passkeys",
+        "senka_passkey_challenges",
+        "server_gate"
+      ],
+      "rute": [
+        "cloud"
+      ],
+      "tabovi": [
+        "team"
+      ]
+    },
+    {
+      "id": "hub",
+      "ime": "Modeli tima na serveru (hub)",
+      "namena": "TIM",
+      "kanal": "hub",
+      "src": [
+        "hub",
+        "hub-auth",
+        "hub-budget",
+        "hub-access",
+        "hub-client",
+        "hub-protocol",
+        "hub-routes"
+      ],
+      "tabele": [
+        "hub_policies",
+        "hub_seats"
+      ]
+    },
+    {
+      "id": "hub-uprava",
+      "ime": "Uprava huba: postavljanje, prijave pretplata",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "hub-logins",
+        "hub-signin"
+      ],
+      "paths": [
+        "Dockerfile.hub",
+        "scripts/hub-deploy.sh",
+        "scripts/hub-signin.sh",
+        "scripts/hub-update.service",
+        "scripts/hub-update.sh",
+        "scripts/hub-update.timer"
+      ]
+    },
+    {
+      "id": "cloud-server",
+      "ime": "Serverska strana Cloud-a (baza, funkcije, kontejner)",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "paths": [
+        "cloud/",
+        "Dockerfile",
+        "fly.toml",
+        ".dockerignore",
+        "scripts/fly-secrets.ps1",
+        "scripts/gateway-secrets.ps1",
+        "scripts/slack-gateway-secrets.ps1",
+        "scripts/github-app-setup.ps1"
+      ]
+    },
+    {
+      "id": "cloud-radnik",
+      "ime": "Cloud radnik, red poslova i rasporedi u oblaku",
+      "namena": "TIM",
+      "kanal": "Senka Cloud",
+      "src": [
+        "cloud-worker",
+        "cloud-setup",
+        "cloud-results",
+        "cloud-schedules",
+        "cloud-ask",
+        "cloud-review",
+        "job-board"
+      ],
+      "belezi": [
+        "cloud-results.json",
+        "cloud-results/",
+        "cloud-worker.json"
+      ],
+      "tabele": [
+        "jobs",
+        "job_attempts",
+        "job_events",
+        "workers",
+        "worker_enrolments",
+        "cloud_schedules",
+        "gateway_comments",
+        "slack_threads",
+        "slack_replies"
+      ],
+      "rute": [
+        "jobs"
+      ],
+      "tabovi": [
+        "cloud"
+      ]
+    },
+    {
+      "id": "raspored",
+      "ime": "Rasporedi i rutine",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "schedule",
+        "schedule-routes",
+        "schedule-watch"
+      ],
+      "paths": [
+        "web/schedule-ui.js"
+      ],
+      "belezi": [
+        "schedules.json"
+      ],
+      "rute": [
+        "schedules"
+      ]
+    },
+    {
+      "id": "plejbuci",
+      "ime": "Playbooks i katalog sablona",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "playbooks",
+        "playbook-store",
+        "playbook-routes",
+        "playbook-result",
+        "store-catalog"
+      ],
+      "belezi": [
+        "playbooks.json",
+        "playbooks.*.json"
+      ],
+      "rute": [
+        "playbooks"
+      ]
+    },
+    {
+      "id": "strane",
+      "ime": "Strane, javni link i deljenje sesije",
+      "namena": "TIM",
+      "kanal": "Senka Cloud (deljenje, online strane)",
+      "src": [
+        "pages",
+        "pages-online",
+        "pages-select",
+        "page-gallery",
+        "page-lightbox",
+        "page-model",
+        "page-model-quota",
+        "page-model-route",
+        "prompt-page",
+        "public-link",
+        "chat-share-page",
+        "share-redact"
+      ],
+      "paths": [
+        "web/pages-ui.js",
+        "scripts/pages-publish.mjs",
+        "docs/page-design.md"
+      ],
+      "belezi": [
+        "pages/",
+        "shared-work/"
+      ],
+      "tabele": [
+        "session_shares",
+        "online_pages",
+        "online_page_versions",
+        "online_site"
+      ],
+      "rute": [
+        "pages"
+      ]
+    },
+    {
+      "id": "copilot-soba",
+      "ime": "Stvorio Copilot soba i kreativni rad",
+      "namena": "TIM",
+      "kanal": "Copilot soba + Senka Cloud",
+      "src": [
+        "copilot-bridge",
+        "copilot-dispatch",
+        "copilot-report",
+        "copilot-room",
+        "copilot-scope",
+        "copilot-sessions",
+        "copilot-tools",
+        "copilot-work",
+        "app-mirror",
+        "room-observer",
+        "render-attempts",
+        "keep-original",
+        "frame-compose",
+        "creative",
+        "blocking-film",
+        "blocking-jobs",
+        "blocking-render",
+        "blocking-write",
+        "generation-defaults"
+      ],
+      "paths": [
+        "kit/room/",
+        "config/copilot-bridge.json"
+      ],
+      "belezi": [
+        "copilot-bridge-inflight.json",
+        "copilot-bridge-places.json",
+        "copilot-bridge-sessions.json",
+        "copilot-dispatch-bindings.json",
+        "room-skills/",
+        "room-observations.json",
+        "room-proposals.json",
+        "room-rejected.json",
+        "render-attempts/",
+        "copilot-work/"
+      ],
+      "tabele": [
+        "room_observations"
+      ],
+      "rute": [
+        "copilot",
+        "room",
+        "generation-defaults"
+      ]
+    },
+    {
+      "id": "soba-pregled",
+      "ime": "Nedeljni pregled sobe i odobravanje izmena vestina",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "room-digest",
+        "hands-count"
+      ],
+      "belezi": [
+        "room-digest.json"
+      ],
+      "tabele": [
+        "room_digests"
+      ]
+    },
+    {
+      "id": "glas",
+      "ime": "Glas, diktiranje, lik u uglu, snimanje sastanka",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "voice",
+        "voice-chatgpt",
+        "voice-find",
+        "voice-screen",
+        "voice-vault",
+        "live-voice",
+        "live-relay",
+        "tts",
+        "meeting",
+        "google-budget",
+        "screen-retention"
+      ],
+      "paths": [
+        "web/voice*",
+        "web/wake*",
+        "web/vad.js",
+        "web/figure*",
+        "web/live-mic-worklet.js",
+        "web/meeting.js",
+        "web/mic.svg",
+        "config/voice.json",
+        "app/corner-preload.js"
+      ],
+      "belezi": [
+        "google-budget.json",
+        "tts/"
+      ],
+      "rute": [
+        "voice",
+        "transcribe",
+        "speak",
+        "meeting"
+      ]
+    },
+    {
+      "id": "ruke",
+      "ime": "Ruke na racunaru (desktop, browser)",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "desktop",
+        "desktop-jobs",
+        "browser",
+        "chrome-attach"
+      ],
+      "belezi": [
+        "browser/"
+      ],
+      "rute": [
+        "desktop"
+      ]
+    },
+    {
+      "id": "prozor",
+      "ime": "Prozor, panel i VS Code dodatak",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "discovery"
+      ],
+      "paths": [
+        "web/",
+        "app/",
+        "extension/"
+      ],
+      "tabovi": [
+        "look"
+      ]
+    },
+    {
+      "id": "obavestenja",
+      "ime": "Obavestenja na telefon",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "push",
+        "push-routes",
+        "push-words"
+      ],
+      "paths": [
+        "web/push.js"
+      ],
+      "rute": [
+        "push"
+      ],
+      "belezi": [
+        "push/"
+      ]
+    },
+    {
+      "id": "profili",
+      "ime": "Profil, licne oznake i Main Senka",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "profiles",
+        "profile-routes",
+        "personal",
+        "main-senka"
+      ],
+      "belezi": [
+        "profiles.json",
+        "avatars/",
+        "personal/"
+      ],
+      "rute": [
+        "me",
+        "profile",
+        "main-senka"
+      ],
+      "tabovi": [
+        "profile"
+      ]
+    },
+    {
+      "id": "sacuvano",
+      "ime": "Sacuvani fajlovi i mediji",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "downloads",
+        "media",
+        "media-links",
+        "media-routes"
+      ],
+      "rute": [
+        "media-rail"
+      ]
+    },
+    {
+      "id": "racunari",
+      "ime": "Provere i racunari na kojima se vrte",
+      "namena": "TIM",
+      "kanal": "javna kopija",
+      "src": [
+        "computers"
+      ],
+      "paths": [
+        "config/check-budget.json",
+        "scripts/check.mjs",
+        "scripts/check-budget.ps1",
+        "scripts/check-run.ps1",
+        "scripts/check-worker.mjs",
+        "scripts/check-av-exclusions.ps1",
+        "scripts/install-check-budget.ps1",
+        "scripts/install-linux-box.ps1",
+        "scripts/install-wsl-keepalive.ps1",
+        "cloud/verify/worker.mjs"
+      ],
+      "rute": [
+        "computers"
+      ],
+      "tabovi": [
+        "computers"
+      ]
+    },
+    {
+      "id": "instalacija",
+      "ime": "Instalacija, pokretanje, azuriranje i pocetni komplet",
+      "namena": "TIM",
+      "kanal": "javna kopija + seme pri instalaciji",
+      "src": [
+        "self-update"
+      ],
+      "paths": [
+        "Senka-Setup.cmd",
+        "Senka-Setup.command",
+        "installer/",
+        "kit/claude/",
+        "kit/vault/",
+        "README.md",
+        "LICENSE",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        ".gitignore",
+        ".gitattributes",
+        "scripts/install.ps1",
+        "scripts/install.sh",
+        "scripts/install-service.ps1",
+        "scripts/run-daemon.ps1",
+        "scripts/run-hidden.vbs",
+        "scripts/run-local.ps1",
+        "scripts/run-local.sh",
+        "scripts/start.ps1",
+        "scripts/app.ps1",
+        "scripts/desktop.ps1",
+        "scripts/enable-https.ps1",
+        "scripts/enable-remote.ps1",
+        "scripts/check-keystore.ts",
+        "scripts/build-phone-page.mts",
+        "scripts/seed-knowledge.mjs",
+        "scripts/seed-knowledge.ps1",
+        "docs/INSTALL.md",
+        "docs/INSTALL-MAC.md",
+        "docs/SETUP-WINDOWS.md",
+        "docs/TIM.md",
+        "docs/TELEFON.md",
+        "docs/APLIKACIJA.md",
+        "docs/SETTINGS.md"
+      ],
+      "rute": [
+        "version",
+        "update"
+      ]
+    },
+    {
+      "id": "objava-senke",
+      "ime": "Objava same Senke: javna kopija, instaleri, ziva Senka",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "public-copy",
+        "installer-proof",
+        "live-follow"
+      ],
+      "paths": [
+        "config/public-copy.json",
+        ".github/"
+      ]
+    },
+    {
+      "id": "preview",
+      "ime": "Preview dugme (development kao druga Senka, vlasnikovi projekti)",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "preview-serve",
+        "server-list"
+      ],
+      "paths": [
+        "config/previews.json"
+      ],
+      "belezi": [
+        "previews/",
+        "servers.json"
+      ],
+      "rute": [
+        "preview",
+        "servers"
+      ]
+    },
+    {
+      "id": "merenje-popravka",
+      "ime": "Senka meri i popravlja samu sebe",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "permanent-fix",
+        "self-audit",
+        "scorecard",
+        "laya-report",
+        "laya-shadow",
+        "fly-idle"
+      ],
+      "paths": [
+        "scripts/laya_serve_senka.py",
+        "scripts/laya-decide.ps1",
+        "scripts/laya-start.ps1",
+        "scripts/laya-status.ps1",
+        "scripts/laya-stop.ps1",
+        "scripts/install-laya-task.ps1",
+        "scripts/fly-idle-check.ts"
+      ],
+      "belezi": [
+        "scorecard.jsonl",
+        "laya-shadow.jsonl",
+        "permanent-fixes.json"
+      ],
+      "rute": [
+        "scorecard"
+      ]
+    },
+    {
+      "id": "jutarnji",
+      "ime": "Jutarnji pregled",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "morning-brief"
+      ],
+      "belezi": [
+        "morning-brief.json"
+      ],
+      "rute": [
+        "morning"
+      ]
+    },
+    {
+      "id": "safe-mode",
+      "ime": "Safe mode (vrata kad Senka ne radi)",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "paths": [
+        "scripts/safe-mode.ps1"
+      ]
+    },
+    {
+      "id": "razvoj-senke",
+      "ime": "Razvoj Senke: pravila repoa, testovi, planovi, interne beleske",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "worker-rpc-fixture",
+        "worker-rpc-fixture-hang"
+      ],
+      "paths": [
+        "CLAUDE.md",
+        "config/senka-rules.md",
+        "senka.json",
+        "docs/",
+        "scripts/proof.ps1",
+        "scripts/run-tests.mjs",
+        "scripts/affected-tests.mjs",
+        "scripts/check-reporter.mjs",
+        "scripts/failed-files-reporter.mjs",
+        "scripts/skipped-reporter.mjs",
+        "scripts/pc-only-tests.txt",
+        "scripts/remote-skips.txt",
+        "scripts/solo-tests.txt",
+        "scripts/windows-only-tests.txt",
+        "scripts/windows-skips.txt",
+        "scripts/test-windows.ps1",
+        "scripts/bench-claude-live.mjs",
+        "scripts/box-codex-door-e2e.mjs",
+        "scripts/box-codex-e2e.mjs",
+        "scripts/box-door-e2e.mjs",
+        "scripts/box-down-check.mjs",
+        "scripts/box-e2e.mjs",
+        "scripts/box-nm-check.mjs",
+        "scripts/live-failover.mjs",
+        "scripts/probe-*",
+        "scripts/title-tally.mjs",
+        "scripts/context-cache-probe.ts"
+      ],
+      "belezi": [
+        "backups/"
+      ]
+    },
+    {
+      "id": "radni-materijal",
+      "ime": "Radni materijal u repou (skice, kadrovi, vlasnikova vestina)",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "paths": [
+        "cheese-blocking/",
+        "storyboard/",
+        "tmp-frames/",
+        ".scratch/",
+        ".senka-tmp/",
+        ".impeccable/",
+        "scenariji_v2.md",
+        "storm_prompt.txt",
+        "trigger_scatter.ps1",
+        ".claude/skills/hypergram-animation/"
+      ]
+    },
+    {
+      "id": "tim-kreator",
+      "ime": "Strana Tim / Kreator i registar sistema",
+      "namena": "KREATOR",
+      "kanal": "nema",
+      "src": [
+        "systems",
+        "creator-routes"
+      ],
+      "paths": [
+        "config/systems.json",
+        "web/creator-ui.js"
+      ],
+      "belezi": [
+        "creator-moves.jsonl",
+        "creator-seen.json"
+      ],
+      "rute": [
+        "creator"
+      ],
+      "tabovi": [
+        "creator"
+      ]
+    }
+  ],
+  "izuzeci": [
+    {
+      "file": ".github/workflows/senka-setup.yml",
+      "system": "objava-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "CLAUDE.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/BOUNDARIES.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/CAP-background-procs.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/CAP-browser.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/CAP-connectors.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/CAP-mcp-roster.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/CAP-mcp-server.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/CAP-write-delegates.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PARALLEL.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-cloud.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-copilot-faza-a-poverenje.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-copilot-faza-b-proizvodni-krug.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-copilot-faza-c-skaliranje.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-copilot-sessions-rail.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-desktop-control.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-effort.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-flux3.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-github-pr-i-issue.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-grananje-razgovora.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-kontekst-i-primenjena-pravila.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-kontekst-usteda.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-light-turn-guard.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-mapa-projekta.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-notifikacije.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-odgovor-iz-reda.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-odlozeno-i-postojece.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-playbook-obrazac-i-format.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-playbooks.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-pravila-po-folderu-i-lsp.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-prompt-editor.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-senka-stvorio.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-selektivno-vracanje.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-senka-stvorio.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-team-access.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-topaz-upscale.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN-usputno-pitanje.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PLAN.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PREIMENOVANJE.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/PROVERE.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/SCATTER-mu9fjk8v.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/SLACK-GATEWAY.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/STVORIO-MODEL-KNOWLEDGE.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/laya.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/model-probe-2026-10-28.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "docs/orchestration.md",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/affected-tests.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/bench-claude-live.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/box-codex-door-e2e.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/box-codex-e2e.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/box-door-e2e.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/box-down-check.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/box-e2e.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/box-nm-check.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/check-reporter.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/context-cache-probe.ts",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/failed-files-reporter.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/fly-idle-check.ts",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/hub-signin.sh",
+      "system": "hub-uprava",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/hub-update.service",
+      "system": "hub-uprava",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/hub-update.timer",
+      "system": "hub-uprava",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/install-laya-task.ps1",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/laya-decide.ps1",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/laya-start.ps1",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/laya-status.ps1",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/laya-stop.ps1",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/laya_serve_senka.py",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/live-failover.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/pc-only-tests.txt",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-all-models.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-box-own-cli.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-codex-door.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-dsh-live.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-kimi-live.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-kimi-media-senka.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-kimi-media.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-repo-map.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/probe-stvorio-mcp.dev.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/proof.ps1",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/remote-skips.txt",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/run-tests.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/safe-mode.ps1",
+      "system": "safe-mode",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/skipped-reporter.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/solo-tests.txt",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/test-windows.ps1",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/title-tally.mjs",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/windows-only-tests.txt",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "scripts/windows-skips.txt",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "senka.json",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji · označeno odlukom vlasnika 2026-12-22"
+    },
+    {
+      "file": "src/fly-idle.ts",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/hands-count.ts",
+      "system": "soba-pregled",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/hub-logins.ts",
+      "system": "hub-uprava",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/hub-signin.ts",
+      "system": "hub-uprava",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/installer-proof.ts",
+      "system": "objava-senke",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/laya-report.ts",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/laya-shadow.ts",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/live-follow.ts",
+      "system": "objava-senke",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/morning-brief.ts",
+      "system": "jutarnji",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/permanent-fix.ts",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/preview-serve.ts",
+      "system": "preview",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/public-copy.ts",
+      "system": "objava-senke",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/room-digest.ts",
+      "system": "soba-pregled",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/scorecard.ts",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/self-audit.ts",
+      "system": "merenje-popravka",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/server-list.ts",
+      "system": "preview",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/worker-rpc-fixture-hang.ts",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "src/worker-rpc-fixture.ts",
+      "system": "razvoj-senke",
+      "oznaka": "KREATOR · kod ostaje u javnoj kopiji jer bez njega kopija ne radi · kod tima ga gasi samo vlasnik, sistem po sistem, važi od ship it"
+    },
+    {
+      "file": "config/systems.json",
+      "system": "tim-kreator",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji jer provera registra (src/systems.test.ts) mora da radi u svakoj kopiji · odluka vlasnika 2026-12-22"
+    },
+    {
+      "file": "src/systems.ts",
+      "system": "tim-kreator",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji jer provera registra (src/systems.test.ts) mora da radi u svakoj kopiji · odluka vlasnika 2026-12-22"
+    },
+    {
+      "file": "src/creator-routes.ts",
+      "system": "tim-kreator",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji jer provera registra (src/systems.test.ts) mora da radi u svakoj kopiji · odluka vlasnika 2026-12-22"
+    },
+    {
+      "file": "web/creator-ui.js",
+      "system": "tim-kreator",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji jer provera registra (src/systems.test.ts) mora da radi u svakoj kopiji · odluka vlasnika 2026-12-22"
+    }
+  ]
+}

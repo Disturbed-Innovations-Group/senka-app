@@ -12,6 +12,7 @@
 
 import { SCHEMA, load, save, applyAppearance } from './settings.js';
 import { cloudSchedulesSection, schedulesSection } from './schedule-ui.js';
+import { creatorSection } from './creator-ui.js';
 
 /** Words for each scope, shown once per group rather than on every control. */
 const SCOPE_NOTE = {
@@ -4178,6 +4179,8 @@ const TABS = [
   // The computers checks run on, and how much of each (owner, 2026-11-20).
   { id: 'computers', label: 'Computers', groups: [], extras: ['computers'] },
   { id: 'daemon', label: 'Daemon', groups: [], extras: ['reach', 'schedules', 'facts', 'boundaries'] },
+  // The creator's own page (owner, 2026-12-22): what is the team's and what is his.
+  { id: 'creator', label: 'Tim/Kreator', groups: [], extras: ['creator'] },
 ];
 
 /**
@@ -4623,6 +4626,8 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
     if (name === 'cloud') return cloudSection(host);
     if (name === 'computers') return computersSection(host);
     if (name === 'apps') return appsSection(host);
+    // Only the creator's Senka, only the strict owner (src/creator-routes.ts); absent, the tab is dropped.
+    if (name === 'creator') return status?.creatorPage === true ? creatorSection(host) : null;
     // The guided first entry (web/onboarding.js). Only the browser page loads
     // that module; in the editor panel the hook is absent, and so is this row.
     if (name === 'intro') {

@@ -28,6 +28,12 @@ test('a changed test runs itself; a change nothing reaches runs no test', () => 
   assert.equal(pickTests(repo(), ['docs/x.md']).kind, 'NONE');
 });
 
+test('the registry check (TIM or KREATOR) runs for every change, even one nothing else reaches', () => {
+  const files = repo().set('src/systems.test.ts', "import { audit } from './systems.ts';");
+  assert.deepEqual(pickTests(files, ['docs/x.md']), { kind: 'FILES', tests: ['src/systems.test.ts'] });
+  assert.deepEqual(pickTests(files, ['src/a.ts']), { kind: 'FILES', tests: ['src/a.test.ts', 'src/systems.test.ts'] });
+});
+
 test('the manifest or the runner means the full suite', () => {
   assert.equal(pickTests(repo(), ['package.json']).kind, 'FULL');
   assert.equal(pickTests(repo(), ['scripts/run-tests.mjs']).kind, 'FULL');

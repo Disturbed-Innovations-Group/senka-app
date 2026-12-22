@@ -137,7 +137,7 @@ import { chromeSettings } from './chrome-attach-policy.ts';
 import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, railPatch, sessionIds } from './personal.ts';
 import { CardStore, OWNER as CARD_OWNER, cardChangeOf, changeCard, linkHostTools, linkRefusal, resolvePending, restoreCard } from './session-links.ts';
 import { Profiles } from './profiles.ts';
-import { publicCopyUrl, pushVerdict } from './public-copy.ts';
+import { isExcluded, publicCopyUrl, pushVerdict } from './public-copy.ts';
 import { checkInstallers, setupReleaseBase, SETUP_WAITING, type SetupReceipt } from './installer-proof.ts';
 import { panelLang, replyLangFor, replyLangKey, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
@@ -213,7 +213,8 @@ import { liveKey } from './live-voice.ts';
 import { codexCommand, liveVoiceProvider } from './voice-chatgpt.ts';
 import { Meetings } from './meeting.ts';
 import { RateLimiter } from './rate-limit.ts';
-import { load as loadKnowledge, countMemories, UNNAMED, type KnowledgeSet, type KnowledgePaths } from './knowledge.ts';
+import { load as loadKnowledge, countMemories, loadVaultProject, UNNAMED, type KnowledgeSet, type KnowledgePaths } from './knowledge.ts';
+import { isKnowledgeKind, readNotes, refusedForTeam, splitRules, type LocalRecord } from './team-knowledge.ts';
 import { ContextService } from './context-service.ts';
 import { measureScope } from './scope-guard.ts';
 import { grantRepo, inspectRepo, ungrantRepo, type RepoInspection } from './repo-request.ts';
@@ -222,6 +223,7 @@ import { cachedSkillIndex, writeSkill, validateSkillName, skillSha, type SkillIn
 import { memorySnapshot, indexNewMemories, changedSince, memoryType, memoryTaskFor, MEMORY_TYPES } from './memory-index.ts';
 import { MemoryError, MemoryStore } from './memory-store.ts';
 import { MemoryRoutes, isMemoryRoute } from './memory-routes.ts';
+import { creatorRoute, isCreatorRoute, isCreatorSenka, watchCreator, watchSection, type CreatorDeps, type RecordRow } from './creator-routes.ts';
 import { ChildQueue, MAX_DEPTH, MAX_RUNNING_CHILDREN, MAX_RUNNING_IN_TREE, MAX_SPLIT_ITEMS, assignProviders, deleteSet, depthOf, descendants, rootOf, treeTotals } from './subsessions.ts';
 import { connectAll, readServerConfigs, sealReferencedVars, withFolder, withParent, withServerOf, withSession, type McpRegistry, type McpResult } from './mcp.ts';
 import { appMap, throughCopilot } from './copilot-dispatch.ts';
@@ -1543,6 +1545,7 @@ export class Daemon {
   private publicLinkTimer: ReturnType<typeof setInterval> | undefined;
   private tlsTimer: ReturnType<typeof setInterval> | undefined;
   private loginProbeTimer: ReturnType<typeof setInterval> | undefined;
+  private creatorWatchTimer: ReturnType<typeof setTimeout> | undefined;
   private stopLoginWatch: (() => void) | undefined;
   /** When the last login probe started (ms): a failed step asks for one, at most once a minute. */
   private loginProbedAt = 0;
@@ -1831,6 +1834,7 @@ export class Daemon {
       },
       nameRoster: () => this.nameRoster(),
       replyLang: () => this.replyLangOf('owner'),
+      ...(isCreatorSenka(join(HERE, '..')) ? { creator: async () => watchSection(await watchCreator(this.creatorDeps())) } : {}),
     });
     this.onlinePages = new OnlinePages(this.cloud);
     this.playbooks = new Playbooks(opts.stateRoot);
@@ -3774,6 +3778,136 @@ export class Daemon {
   }
 
   /** Settings -> Team's list: this computer's global servers, each with its tick; a ticked server that is gone stays listed so it can be unticked. */
+  private teamRouteDeps(): Parameters<typeof teamKnowledgeRoute>[0] {
+    return {
+      cloud: this.cloud,
+      store: this.store,
+      teamSkills: this.teamSkills,
+      localSkills: (repo) =>
+        this.opts.skills === undefined
+          ? Promise.resolve({ entries: [], skipped: [] })
+          : cachedSkillIndex({ ...this.opts.skills, ...(repo !== undefined ? { repoRoot: repo } : {}) }),
+      shareWorkDir: join(this.opts.stateRoot, 'shared-work'),
+    };
+  }
+
+  /** The Tim / Kreator page (creator-routes.ts): the same actions the Team and Skills tabs use. */
+  private creatorDeps(): CreatorDeps {
+    const root = join(HERE, '..');
+    // The owner's rules, this repository's measured findings, and its project's decisions and incidents in the vault.
+    const localKnowledge = async (why: string[]): Promise<LocalRecord[]> => {
+      const out: LocalRecord[] = splitRules(this.knowledge?.rules ?? '');
+      const add = async (what: string, f: () => Promise<LocalRecord[]>): Promise<void> => {
+        try {
+          out.push(...(await f()));
+        } catch (e) {
+          why.push(`${what}: ${(e as Error).message}`);
+        }
+      };
+      await add('findings', async () => {
+        const dir = await this.memoryDirFor({ workDir: root });
+        return dir === undefined ? [] : (await readNotes(dir, 'finding')).filter((r) => r.title !== 'MEMORY');
+      });
+      const vault = this.opts.vaultDir === null ? null : this.opts.vaultDir ?? join(homedir(), 'Documents', 'Obsidian', 'Vault');
+      if (vault !== null) {
+        await add('decisions and incidents', async () => {
+          const p = (await loadVaultProject(vault, root)).notes;
+          if (p === null) return [];
+          const dir = join(vault, 'Projects', p.name);
+          return [...(await readNotes(join(dir, 'Decisions'), 'decision')), ...(await readNotes(join(dir, 'Incidents'), 'incident'))];
+        });
+      }
+      // Two notes whose titles fold to the same name: the first is offered, the rest said.
+      const seen = new Set<string>();
+      return out.filter((r) => {
+        const k = `${r.kind}:${r.name}`;
+        if (!seen.has(k)) return seen.add(k), true;
+        why.push(`${r.kind} "${r.title}" has the same name as another and is not offered`);
+        return false;
+      });
+    };
+    const skillCall = async (path: string, name: string): Promise<void> => {
+      const r = await teamKnowledgeRoute(this.teamRouteDeps(), 'POST', path, async () => ({ name }));
+      if (r === null || r.status !== 200) throw new Error(String(r?.body['error'] ?? `${path} did not answer`));
+    };
+    return {
+      root,
+      stateRoot: this.opts.stateRoot,
+      files: () => new Promise((ok, no) => execFile(gitBin(), ['-C', root, 'ls-files'], { windowsHide: true, maxBuffer: 1 << 26 }, (err, out) => (err ? no(err) : ok(out.split('\n').filter(Boolean))))),
+      inPublicCopy: (p) => !isExcluded(p),
+      records: async () => {
+        const rows: RecordRow[] = [];
+        const why: string[] = [];
+        let team: { name: string; published_by: string | null; updated_at: string | null }[] = [];
+        try {
+          team = await this.cloud.listTeamSkills();
+        } catch (e) {
+          why.push(`team skills: ${(e as Error).message}`);
+        }
+        const onTeam = new Map(team.map((t) => [t.name, t]));
+        const local = this.opts.skills === undefined ? [] : (await cachedSkillIndex(this.opts.skills)).entries.filter((e) => e.source === 'user' || e.source === 'repo');
+        for (const name of new Set([...local.map((e) => e.name), ...onTeam.keys()])) {
+          const t = onTeam.get(name);
+          rows.push({ kind: 'skill', name, namena: t === undefined ? 'KREATOR' : 'TIM', ...(t === undefined ? {} : { by: t.published_by, at: t.updated_at }) });
+        }
+        // Names only, from what is already known: mcpOwn() would start every server (the startup watch runs this).
+        const shared = this.teamMcp.shared();
+        const mcpNames = new Set(shared);
+        if (this.opts.mcpRoster !== undefined) for (const r of (await this.opts.mcpRoster.roster()).rows) mcpNames.add(r.name);
+        else for (const n of [...(this.mcp?.connected ?? []), ...(this.mcp?.failed ?? []).map((f) => f.name)]) mcpNames.add(n);
+        for (const name of [...mcpNames].sort()) rows.push({ kind: 'mcp', name, namena: shared.has(name) ? 'TIM' : 'KREATOR' });
+        let given: { kind: string; name: string; title: string; published_by: string | null; updated_at: string }[] = [];
+        try {
+          given = await this.cloud.listTeamKnowledge();
+        } catch (e) {
+          why.push(`team rules and knowledge: ${(e as Error).message}`);
+        }
+        const onTeamK = new Map(given.map((g) => [`${g.kind}:${g.name}`, g]));
+        const mine = await localKnowledge(why);
+        for (const r of mine) {
+          const g = onTeamK.get(`${r.kind}:${r.name}`);
+          onTeamK.delete(`${r.kind}:${r.name}`);
+          rows.push({ kind: r.kind, name: r.name, title: r.title, namena: g === undefined ? 'KREATOR' : 'TIM', ...(g === undefined ? {} : { by: g.published_by, at: g.updated_at }) });
+        }
+        // Given to the team but no longer on this computer: still the team's, and can be taken back.
+        for (const g of onTeamK.values()) if (isKnowledgeKind(g.kind)) rows.push({ kind: g.kind, name: g.name, title: g.title, namena: 'TIM', by: g.published_by, at: g.updated_at });
+        return { rows, why };
+      },
+      moveRecord: async (kind, name, toTeam) => {
+        if (kind === 'skill') return skillCall(toTeam ? '/api/cloud/skills/publish' : '/api/cloud/skills/unpublish', name);
+        if (isKnowledgeKind(kind)) {
+          if (!toTeam) {
+            if (!(await this.cloud.withdrawKnowledge(kind, name))) throw new Error(`"${name}" was not on the team`);
+            return;
+          }
+          const unread: string[] = [];
+          const r = (await localKnowledge(unread)).find((x) => x.kind === kind && x.name === name);
+          if (r === undefined) throw new Error(`no ${kind} "${name}" on this computer${unread.length > 0 ? ` (unread: ${unread.join('; ')})` : ''}`);
+          const refused = refusedForTeam(r);
+          if (refused !== null) throw new Error(refused);
+          await this.cloud.publishKnowledge(kind, name, r.title, r.body);
+          return;
+        }
+        await this.teamMcp.set(name, toTeam);
+        if (this.teamMcpOffer !== null) await withDeadline(this.teamMcpOffer.poke(), 10_000);
+      },
+      moveSystem: async (id, to, brief, who) => {
+        const main = await repoRoot(HERE);
+        if (main === null) throw new Error('this Senka does not run from a repository');
+        const integration = await integrationBranch(main);
+        if (integration === null) throw new Error('no integration branch to move the system on');
+        const wt = await makeWorktree({ repoDir: main, parentDir: `${main}-wt`, base: integration, runId: 'tim-kreator', branchPrefix: 'feat' }, `${id}-${to.toLowerCase()}-${Date.now().toString(36)}`);
+        const title = `Tim / Kreator: ${id} -> ${to}`;
+        const sessionId = await this.store.create(title, wt.dir, [], false, true, true);
+        void this.send(sessionId, brief, undefined, who).catch((e: unknown) => {
+          console.error(`${title}: first turn failed -- ${String(e)}`);
+          this.broadcast(sessionId, { type: 'error', detail: `first turn failed: ${String(e)}` });
+        });
+        return sessionId;
+      },
+    };
+  }
+
   private async teamMcpView(): Promise<{
     readonly servers: readonly { readonly name: string; readonly tools: number; readonly connected: boolean; readonly shared: boolean }[];
     readonly hub: string | null;
@@ -11390,6 +11524,20 @@ export class Daemon {
     if (process.env['SENKA_ROOM_DIGEST'] !== '0') this.roomDigest.start();
     // Every 5 minutes: is today's morning brief due (from 08:00, owner/admin only)? morning-brief.ts.
     if (process.env['SENKA_MORNING_BRIEF'] !== '0') this.morningBrief.start();
+    // Tim / Kreator watch at start (the morning brief repeats it daily): what has no place is said, never silent.
+    // A minute after start: it reads every src file synchronously, which must not stall the daemon's first moments.
+    if (isCreatorSenka(join(HERE, '..'))) {
+      this.creatorWatchTimer = setTimeout(() => {
+        this.creatorWatchTimer = undefined;
+        void watchCreator(this.creatorDeps()).then(
+          (w) => {
+            for (const x of w.why) console.error(`Tim / Kreator watch: not read -- ${x}`);
+            if (w.waiting.length + w.newRecords.length > 0) console.error(`Tim / Kreator: ${w.waiting.length + w.newRecords.length} waiting for a place (${[...w.waiting, ...w.newRecords.map((r) => `new ${r.kind} ${r.name}`)].slice(0, 5).join(', ')})`); },
+          (e: unknown) => console.error(`Tim / Kreator watch failed: ${String(e)}`),
+        );
+      }, 60_000);
+      this.creatorWatchTimer.unref?.();
+    }
     // Now and every minute; never awaited, never fatal (job-board.ts).
     this.presence.start();
     this.desktopJobs.start();
@@ -11960,6 +12108,8 @@ export class Daemon {
           this.branchWatchTimer = undefined;
           clearInterval(this.loginProbeTimer);
           this.loginProbeTimer = undefined;
+          clearTimeout(this.creatorWatchTimer);
+          this.creatorWatchTimer = undefined;
           clearInterval(this.tlsTimer);
           clearInterval(this.publicLinkTimer);
           this.publicLinkTimer = undefined;
@@ -15671,16 +15821,7 @@ This request comes from the person's Senka session, where they asked for the res
       // mean "not possible here" come back as 200 {available:false}; the rest
       // are thrown into the catch below and mapped like every other route.
       const tk = await teamKnowledgeRoute(
-        {
-          cloud: c,
-          store: this.store,
-          teamSkills: this.teamSkills,
-          localSkills: (repo) =>
-            this.opts.skills === undefined
-              ? Promise.resolve({ entries: [], skipped: [] })
-              : cachedSkillIndex({ ...this.opts.skills, ...(repo !== undefined ? { repoRoot: repo } : {}) }),
-          shareWorkDir: join(this.opts.stateRoot, 'shared-work'),
-        },
+        this.teamRouteDeps(),
         req.method ?? '',
         path,
         () => this.body(req),
@@ -15767,6 +15908,21 @@ This request comes from the person's Senka session, where they asked for the res
         },
       });
       return this.json(res, result.status, result.body);
+    }
+    if (isCreatorRoute(path)) {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const result = await creatorRoute(this.creatorDeps(), {
+          method: req.method ?? 'GET', path, auth, headers: req.headers,
+          isLocal: async () => isLoopback(remote) || isThisMachine(remote, await this.statusReachable()),
+          body: () => this.body(req),
+        });
+        return this.json(res, result.status, result.body);
+      } catch (e) {
+        if (e instanceof BadRequestBody) return this.json(res, 400, { ok: false, error: e.message });
+        console.error(`tim / kreator: ${req.method} ${path} failed: ${String(e)}`);
+        return this.json(res, 502, { ok: false, error: (e as Error).message });
+      }
     }
     const action = isApi ? ownerAction(req.method ?? 'GET', url, asksWho) : null;
     const granted = action === null ? undefined : this.ownerGrants.who(headers, action, auth);
@@ -16930,6 +17086,8 @@ This request comes from the person's Senka session, where they asked for the res
         ...(this.opts.copilotBridge !== undefined ? { copilotProduct: this.opts.copilotBridge.names.product }
           : this.opts.copilotSetup !== undefined ? { copilotProduct: this.opts.copilotSetup.product } : {}),
         ...(this.opts.copilotSetup === undefined ? {} : { copilotSetup: this.copilotSetupStatus(this.opts.copilotSetup) }),
+        // The Tim / Kreator tab: only the creator's Senka, only the strict owner credential (creator-routes.ts says why).
+        ...(isCreatorSenka(join(HERE, '..')) && explicitOwner(auth, headers).ok ? { creatorPage: true } : {}),
         ...(this.opts.copilotBridge?.pages === undefined ? {} : { copilotPages: this.opts.copilotBridge.pages }),
         // Whether the bridge reaches the app right now (Reporting window -> System).
         ...(this.copilot === null ? {} : { copilotLink: this.copilot.link() }),
@@ -19212,6 +19370,7 @@ This request comes from the person's Senka session, where they asked for the res
       '/wake.js': { file: 'wake.js', type: 'text/javascript; charset=utf-8' },
       '/wake-worker.js': { file: 'wake-worker.js', type: 'text/javascript; charset=utf-8' },
       '/schedule-ui.js': { file: 'schedule-ui.js', type: 'text/javascript; charset=utf-8' },
+      '/creator-ui.js': { file: 'creator-ui.js', type: 'text/javascript; charset=utf-8' },
       // Senka's figure in the corner of the screen (app/main.js createFigure):
       // four characters, each one base picture and full-frame layers of the same size for the mouth and the blink.
       '/figure.html': { file: 'figure.html', type: 'text/html; charset=utf-8' },
@@ -19475,6 +19634,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     // repository it works in (`claudeProjectsDir`), never one fixed project.
     knowledge: {
       rulesFile: join(claudeDir, 'CLAUDE.md'),
+      shortRulesFile: join(HERE, '..', 'config', 'senka-rules.md'),
       skillsDir: join(claudeDir, 'skills'),
     },
     // The `skill`/`create_skill` index. Same user skills folder as `knowledge`

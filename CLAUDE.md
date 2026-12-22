@@ -66,6 +66,20 @@ file of it for secrets, and with `--push <address>` puts it on top of the public
   (`cloud/supabase/migrations/20261129120000_team_only.sql` -- run on the hosted
   project on the owner's word only, see `docs/TIM.md`).
 
+## TIM or KREATOR -- every part has a place (owner, 2026-12-22)
+
+Every part of Senka is either TIM (made for the people who use Senka) or
+KREATOR (made for whoever maintains it): `config/systems.json`, checked by
+`src/systems.test.ts` on every change and in the merge queue.
+
+- A new file, state name, cloud table, `/api/` prefix or Settings tab gets its
+  system in the SAME change. When the task does not say TIM or KREATOR, ask
+  the owner; never pick one to make the check green.
+- A KREATOR file that goes into the public copy is listed in `izuzeci` only on
+  the owner's word; otherwise it goes in `PUBLIC_EXCLUDE`.
+- Only the owner moves a system or a record between TIM and KREATOR. Moving a
+  whole system takes effect at the next `ship it`.
+
 ## Senka Setup downloads stay current (owner's rule, 2026-12-15)
 
 Senka is downloaded from stvorio.com (`/senka`, the menu item "Senka", and the

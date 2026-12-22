@@ -10,7 +10,7 @@ merenjima pre plana: Senka stranica „Kontekst i tokeni" (2026-12-22).
 |---|---|
 | 0 — merenje | **urađeno 2026-12-22** za Claude: polazno stanje po pozivu na pravom Claude CLI (`scripts/context-cache-probe.ts`) i stabilnost početka prompta iz 605 parova uzastopnih poruka. Tokeni za Kimi, Gemini i većinu GPT poteza se i dalje ne beleže: TODO -688 (i -417). |
 | 1 — keš između poruka | **urađeno 2026-12-22** (ovaj commit), izmereno pre i posle, niže. |
-| 2 — skraćena kopija pravila | nije rađeno; odluka doneta (niže). |
+| 2 — skraćena kopija pravila | **urađeno 2026-12-22**: `config/senka-rules.md` (14.932 bajta prema 52.387; 173 reda tela prepisana doslovno iz vlasnikovog fajla, ništa prepravljeno; izvan javne kopije). Senka je čita kad je čitljiva i nije prazna; kad je vlasnikov fajl noviji javlja „RULES COPY OLDER"; kad kopije nema, čita ceo vlasnikov fajl. Cilj od oko 15 KB dostignut izbacivanjem celih redova (loop, silent-failure-hunter, SESSION.md, detalji mq.ps1 i priče o incidentima). |
 | 3 — znanje po potrebi | nije rađeno. |
 | 4 — alati po grupama | nije rađeno; sada i jedini preostali veliki uzrok promašaja keša između poruka (niže). |
 | 5 — kraći izlazi alata | nije rađeno. |

@@ -75,6 +75,8 @@ export const PUBLIC_EXCLUDE: readonly string[] = [
   'config/public-copy.json',
   // The owner's own repositories and their folders; without the file a copy simply has no preview (preview-serve.ts, ENOENT).
   'config/previews.json',
+  // A shortened copy of the owner's own general rules (personal; only his Senka reads it, knowledge.ts shortRulesFile).
+  'config/senka-rules.md',
 ];
 
 export const PUBLIC_COPY_CONFIG = 'config/public-copy.json';

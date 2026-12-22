@@ -33,6 +33,8 @@ const EVERYTHING = /^(package(-lock)?\.json|tsconfig[^/]*\.json|scripts\/(run-te
  * the second computer. The merge queue still proves the whole suite.
  */
 const MAX_SHARE = 0.6;
+/** Tests that run for every change, whatever it reaches. */
+const ALWAYS = ['src/systems.test.ts'];
 const NAME = /[\w-]+(?:\.[\w-]+)*\.(?:ts|mts|mjs|cjs|js|ps1|sh|json|html|css|md|txt|ya?ml)\b/g;
 const SCAN = ['src', 'scripts', 'web', 'app', 'extension/src'];
 const IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g;
@@ -108,6 +110,8 @@ export function pickTests(files, changed) {
     }
     return false;
   });
+  // Every change can add a file with no place (TIM or KREATOR, owner 2026-12-22): the registry check runs for all of them.
+  for (const t of ALWAYS) if (tests.includes(t) && !picked.includes(t)) picked.push(t);
   if (picked.length === 0) return { kind: 'NONE', why: `no test reaches the ${changed.length} changed file(s)` };
   if (picked.length > tests.length * MAX_SHARE) return { kind: 'FILES', tests: picked, broad: `${picked.length} of ${tests.length} tests reach the change, above ${MAX_SHARE * 100}%` };
   return { kind: 'FILES', tests: picked };

@@ -261,6 +261,8 @@ export function composeBrief(input: {
   readonly room: { readonly count: number; readonly rows: readonly RoomObservationRow[] };
   readonly news: NewsResult | NewsFailure;
   readonly summary: string;
+  /** The Tim / Kreator watch (creator-routes.ts watchSection); absent or null: nothing to say. */
+  readonly creator?: string | null;
 }): string {
   const waitingList =
     input.waiting.length === 0
@@ -300,6 +302,7 @@ export function composeBrief(input: {
     '### Vesti o proizvodu',
     newsSection,
     '',
+    ...(input.creator == null ? [] : ['### Tim / Kreator', input.creator, '']),
     `_Objavljeno ${input.day}._`,
   ].join('\n');
 }
@@ -315,6 +318,8 @@ export interface MorningBriefDeps {
   readonly report: (body: ReportBody) => Promise<boolean>;
   readonly nameRoster: () => { readonly picks: readonly SupervisorPick[]; readonly skipped: readonly JudgeVote[] };
   readonly replyLang: () => Promise<ReplyLang>;
+  /** The creator's Senka only: what waits for a place on the Tim / Kreator page. */
+  readonly creator?: () => Promise<string | null>;
   readonly now?: () => Date;
   readonly log?: (line: string) => void;
   readonly newsUrl?: string;
@@ -475,6 +480,7 @@ export class MorningBrief {
       this.once(`summary:${summary.tried}`, `morning brief: model summary fell back (${summary.tried})`);
     }
 
+    const creator = this.opts.creator === undefined ? null : await this.opts.creator().catch((e: unknown) => `Nije pročitano (${String((e as Error)?.message ?? e)}).`);
     const body = composeBrief({
       day,
       audit: auditText,
@@ -482,6 +488,7 @@ export class MorningBrief {
       room: { count: roomGot.rows.length + (roomGot.more ? 1 : 0), rows: roomGot.rows },
       news,
       summary: summary.text,
+      creator,
     });
 
     const title = `Jutarnji pregled — ${day}`;

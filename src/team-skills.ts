@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { CloudError, type TeamSkillRow } from './cloud.ts';
 import { TEAM_SKILLS_MARKER, validateSkillName } from './skills.ts';
 import { isRoomSkillName, type Room } from './copilot-room.ts';
+import { asSkillRow, type TeamKnowledgeRow } from './team-knowledge.ts';
 
 /** Same cap as the table's check. A larger body from the wire is skipped, not written. */
 const BODY_MAX = 65_536;
@@ -213,6 +214,8 @@ export async function syncTeamSkillsDir(root: string, teamId: string | null, row
 export interface TeamSkillsCloud {
   status(): Record<string, unknown>;
   listTeamSkills(): Promise<TeamSkillRow[]>;
+  /** Rules and knowledge the team owner gave (team-knowledge.ts); absent where nothing gives them. */
+  listTeamKnowledge?(): Promise<TeamKnowledgeRow[]>;
 }
 
 export type SyncOutcome =
@@ -300,6 +303,31 @@ export class TeamSkills {
     this.log(line);
   }
 
+  /**
+   * The team's rules and knowledge as skill rows; a team skill of the same name wins.
+   * A database without the table (migration not run) gives none -- nothing was ever
+   * mirrored from it. Any other failure keeps the records already on disk as they are --
+   * the mirror never deletes on a bad read -- and the skills still sync.
+   */
+  private async knowledgeRows(teamId: string, skillNames: ReadonlySet<string>): Promise<TeamSkillRow[]> {
+    if (this.cloud.listTeamKnowledge === undefined) return [];
+    try {
+      return (await this.cloud.listTeamKnowledge()).map(asSkillRow).filter((r) => !skillNames.has(r.name));
+    } catch (e) {
+      if (e instanceof CloudError && e.isUnavailable()) {
+        this.once('knowledge-schema', `team knowledge unavailable (schema): ${e.message}`);
+        return [];
+      }
+      this.log(`team knowledge not read, keeping what this Senka has: ${(e as Error).message}`);
+      const dir = join(this.root, teamId);
+      const kept: TeamSkillRow[] = [];
+      for (const name of (await dirs(dir)).filter((n) => n.startsWith('tim-') && !skillNames.has(n))) {
+        kept.push({ name, body: await readFile(join(dir, name, 'SKILL.md'), 'utf8'), published_by: null, updated_at: '' });
+      }
+      return kept;
+    }
+  }
+
   private async run(): Promise<SyncOutcome> {
     const st = this.cloud.status();
     // Not signed in: nothing is known about the team, so nothing is touched.
@@ -328,7 +356,8 @@ export class TeamSkills {
       const rows = await this.cloud.listTeamSkills();
       const room = this.room;
       const isRoom = (r: TeamSkillRow): boolean => room !== undefined && isRoomSkillName(room, String(r.name));
-      const report = await syncTeamSkillsDir(this.root, teamId, rows.filter((r) => !isRoom(r)));
+      const coding = [...rows.filter((r) => !isRoom(r)), ...(await this.knowledgeRows(teamId, new Set(rows.map((r) => String(r.name)))))];
+      const report = await syncTeamSkillsDir(this.root, teamId, coding);
       const roomReport = this.roomRoot === undefined ? undefined : await syncTeamSkillsDir(this.roomRoot, teamId, rows.filter(isRoom));
       const skipped = [...report.skipped, ...(roomReport?.skipped ?? [])];
       const failed = [...report.failed, ...(roomReport?.failed ?? [])];

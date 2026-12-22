@@ -29,6 +29,7 @@ import { join } from 'node:path';
 
 import type { Priced } from './cost.ts';
 import type { HubTarget } from './hub-protocol.ts';
+import type { TeamKnowledgeRow } from './team-knowledge.ts';
 
 /** The subset of KeyStore this module uses, so a test can hand in a plain map. */
 export interface SecretBox {
@@ -158,6 +159,8 @@ function errorCode(body: unknown): string | undefined {
   const c = (body as Record<string, unknown>)['code'];
   return typeof c === 'string' && c !== '' ? c : undefined;
 }
+
+export type { TeamKnowledgeRow } from './team-knowledge.ts';
 
 /** A team skill as the table holds it. */
 export interface TeamSkillRow {
@@ -1466,6 +1469,25 @@ export class Cloud {
     return this.select<TeamSkillRow[]>(
       'team_skills',
       `team=eq.${encodeURIComponent(this.requireTeam())}&select=name,body,published_by,updated_at&order=name`,
+    );
+  }
+
+  // ---- Rules and knowledge for the team (20261222120000_team_rules_knowledge.sql) ----
+
+  /** Team owner only (the database checks): give one record to the team; answers its version number. */
+  publishKnowledge(kind: string, name: string, title: string, body: string): Promise<number> {
+    return this.rpc<number>('publish_team_knowledge', { p_team: this.requireTeam(), p_kind: kind, p_name: name, p_title: title, p_body: body });
+  }
+
+  /** Team owner only: take one record back from the team. */
+  withdrawKnowledge(kind: string, name: string): Promise<boolean> {
+    return this.rpc<boolean>('withdraw_team_knowledge', { p_team: this.requireTeam(), p_kind: kind, p_name: name });
+  }
+
+  listTeamKnowledge(): Promise<TeamKnowledgeRow[]> {
+    return this.select<TeamKnowledgeRow[]>(
+      'team_knowledge',
+      `team=eq.${encodeURIComponent(this.requireTeam())}&select=kind,name,title,body,published_by,updated_at&order=kind,name`,
     );
   }
 

@@ -314,6 +314,8 @@ async function loadDir(
 
 export interface KnowledgePaths {
   readonly rulesFile: string;
+  /** Senka's shortened copy of the rules (config/senka-rules.md). Absent or unreadable: `rulesFile` is read whole. */
+  readonly shortRulesFile?: string;
   /** Absent: no memories -- the daemon picks one per session's repository. */
   readonly memoryDir?: string;
   readonly skillsDir: string;
@@ -331,6 +333,24 @@ export async function load(paths: KnowledgePaths): Promise<KnowledgeSet> {
     skipped.push({ path: paths.rulesFile, why: `RULES NOT LOADED: ${(e as Error).message}` });
   }
 
+  let rulesPath = paths.rulesFile;
+  if (paths.shortRulesFile !== undefined) {
+    try {
+      const short = await readFile(paths.shortRulesFile, 'utf8');
+      if (short.trim() === '') throw new Error('the shortened rules file is empty');
+      rules = short;
+      rulesPath = paths.shortRulesFile;
+      // Shown, not hidden: the owner changed his rules after the copy was made.
+      const [ownerStat, copyStat] = await Promise.all([stat(paths.rulesFile).catch(() => null), stat(paths.shortRulesFile)]);
+      if (ownerStat !== null && ownerStat.mtimeMs > copyStat.mtimeMs) {
+        skipped.push({ path: paths.shortRulesFile, why: "RULES COPY OLDER: the owner's rules file changed after the shortened copy Senka reads; the copy may miss a new rule" });
+      }
+    } catch (e) {
+      // Falls back to the owner's whole file (read above), and says so.
+      if (rules !== '') skipped.push({ path: paths.shortRulesFile, why: `SHORT RULES NOT LOADED, reading the whole rules file: ${(e as Error).message}` });
+    }
+  }
+
   const memories = paths.memoryDir === undefined
     ? []
     : await loadDir(
@@ -340,7 +360,7 @@ export async function load(paths: KnowledgePaths): Promise<KnowledgeSet> {
       );
   const skills = await loadSkills(paths.skillsDir, skipped);
 
-  return { rules, memories, skills, skipped, rulesPath: paths.rulesFile };
+  return { rules, memories, skills, skipped, rulesPath };
 }
 
 type Skipped = { path: string; why: string; kind?: 'content' }[];
@@ -440,7 +460,7 @@ export async function knowledgeSignature(paths: KnowledgePaths): Promise<string>
       return [];
     }
   };
-  const files = [paths.rulesFile];
+  const files = [paths.rulesFile, ...(paths.shortRulesFile !== undefined ? [paths.shortRulesFile] : [])];
   if (paths.memoryDir !== undefined) {
     for (const entry of await entries(paths.memoryDir)) {
       if (memoryEntry(entry) !== null) files.push(join(paths.memoryDir, entry));

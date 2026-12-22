@@ -256,6 +256,20 @@ describe('TeamSkills', () => {
     assert.deepEqual(b.rows.map((r) => r.name), ['old', 'new'], 'the fresh run sees it');
   });
 
+  it('a record the owner gave the team lands beside the skills; a database without the table keeps the skills', async () => {
+    const root = join(await temp(), 'team-skills');
+    const given = { kind: 'rule' as const, name: 'prvo-zakljucak', title: 'Prvo zaključak', body: 'Prvo zaključak.', published_by: null, updated_at: '2026-12-22T00:00:00Z' };
+    const ts = new TeamSkills({ root, cloud: { status: () => signedIn, listTeamSkills: async () => [row('tone', md('tone', 'd'))], listTeamKnowledge: async () => [given] } });
+    await ts.sync();
+    assert.deepEqual((await readdir(join(root, TEAM))).sort(), ['tim-rule-prvo-zakljucak', 'tone']);
+    const down = new TeamSkills({ root, cloud: { status: () => signedIn, listTeamSkills: async () => [row('tone', md('tone', 'd'))], listTeamKnowledge: () => Promise.reject(new CloudError('db down', 500)) }, log: () => undefined });
+    await down.sync();
+    assert.deepEqual((await readdir(join(root, TEAM))).sort(), ['tim-rule-prvo-zakljucak', 'tone'], 'a failed read keeps the records already here');
+    const old = new TeamSkills({ root: join(await temp(), 'team-skills'), cloud: { status: () => signedIn, listTeamSkills: async () => [row('tone', md('tone', 'd'))], listTeamKnowledge: () => Promise.reject(new CloudError('no table', 404, 'PGRST205')) } });
+    const r = await old.sync();
+    assert.ok(r.available && r.report.written.includes('tone'), 'the skills still sync');
+  });
+
   it('not signed in: touches nothing', async () => {
     const root = join(await temp(), 'team-skills');
     const ts = new TeamSkills({ root, cloud: { status: () => ({ signedIn: false }), listTeamSkills: () => Promise.reject(new Error('must not be called')) } });

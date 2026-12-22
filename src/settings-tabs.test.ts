@@ -94,7 +94,7 @@ test('the daemon-built sections are all placed too', async () => {
   // These are not in SCHEMA -- the UI builds them from the daemon's status --
   // so nothing above would notice if one stopped being rendered.
   const extras = (await tabs()).flatMap((t) => t.extras).sort();
-  assert.deepEqual(extras, ['apps', 'balance', 'boundaries', 'cloud', 'computers', 'facts', 'intro', 'memory', 'reach', 'schedules', 'skills', 'team'], 'every UI-built section is on a tab');
+  assert.deepEqual(extras, ['apps', 'balance', 'boundaries', 'cloud', 'computers', 'creator', 'facts', 'intro', 'memory', 'reach', 'schedules', 'skills', 'team'], 'every UI-built section is on a tab');
 
   // And each one is a branch the builder actually answers to. A name with no
   // branch returns null and the section silently disappears.

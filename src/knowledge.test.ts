@@ -281,3 +281,34 @@ test('Playbook knowledge files: read within one budget, secrets refused, missing
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('the shortened rules copy is read when it is there; the owner\'s whole file when it is not or is empty', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-short-rules-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  await mkdir(join(root, 'skills'));
+  const owner = join(root, 'owner.md');
+  const copy = join(root, 'copy.md');
+  await writeFile(owner, 'WHOLE RULES');
+  const read = () => load({ rulesFile: owner, shortRulesFile: copy, skillsDir: join(root, 'skills') });
+
+  const missing = await read();
+  assert.equal(missing.rules, 'WHOLE RULES');
+  assert.equal(missing.rulesPath, owner);
+  assert.ok(missing.skipped.some((s) => s.path === copy && /reading the whole rules file/.test(s.why)));
+
+  await writeFile(copy, '   ');
+  assert.equal((await read()).rules, 'WHOLE RULES', 'an empty copy is not rules');
+
+  await writeFile(copy, 'SHORT RULES');
+  await utimes(owner, new Date(2026, 0, 1), new Date(2026, 0, 1));
+  await utimes(copy, new Date(2026, 0, 2), new Date(2026, 0, 2));
+  const fresh = await read();
+  assert.equal(fresh.rules, 'SHORT RULES');
+  assert.equal(fresh.rulesPath, copy);
+  assert.ok(!fresh.skipped.some((s) => /COPY OLDER/.test(s.why)));
+
+  await utimes(owner, new Date(2026, 0, 3), new Date(2026, 0, 3));
+  const stale = await read();
+  assert.equal(stale.rules, 'SHORT RULES', 'a stale copy is still read, and said so');
+  assert.ok(stale.skipped.some((s) => /COPY OLDER/.test(s.why)));
+});

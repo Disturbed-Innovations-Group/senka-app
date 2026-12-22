@@ -107,6 +107,13 @@ svaki potez ima svoj id, pa se ponovljeno slanje ne broji dvaput.
    `kind` postali bi obične stranice vidljive celom timu) — pusti ga samo
    izričito. Zatim `supabase secrets unset PAGES_CRON_KEY` i
    `delete from vault.secrets where name in ('pages_cron_key', 'pages_gateway_url');`.
+   **`20261222120000_team_rules_knowledge.sql` (pravila i znanje za tim,
+   zapis po zapis)**: strana Tim / Kreator tek posle nje daje timu jedno
+   pravilo, nalaz, odluku ili incident; daje i vraća samo owner tima, admini
+   zadržavaju objavu veština. Dok nije puštena, strana to kaže, a veštine rade
+   kao pre. Ista `supabase db push` komanda kao gore; dokaz:
+   `psql "<adresa baze>" -v ON_ERROR_STOP=1 -f cloud/supabase/tests/team_rules_knowledge.test.sql`.
+   Kolege zapise dobijaju tek kad njihova Senka ima verziju sa ovim delom (ship it).
    **Gemini prijava na serveru, jednom** (posle deploya nove slike servera):
    `ssh -t ovh-heavy sudo docker exec -it -e HOME=/home/node/agy-home senka-hub agy`
    pa prijava Google AI Pro nalogom. Član tada koristi Gemini bez ikakve
