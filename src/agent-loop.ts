@@ -64,6 +64,8 @@ import { copilotToolAllowed, type HostTools } from './copilot-tools.ts';
 import { roomRenderTools } from './spend-budget.ts';
 import type { Agent } from './agents.ts';
 import { MAX_MCP_TOOL_BYTES, selectTools } from './toolset.ts';
+import { beforeBoundary } from './cache-boundary.ts';
+import { withoutBranchBlock } from './branch-facts.ts';
 import { compact, sizeOf } from './compact.ts';
 import type { McpApp, McpRegistry } from './mcp.ts';
 import { runBrowserTool, type BrowserHandle } from './browser.ts';
@@ -182,6 +184,20 @@ function pendingFor(
  */
 function stoppedReport(p: PendingApproval): string {
   return `Stopped for approval: ${p.card.why}`;
+}
+
+/**
+ * The words the `skill` tool's catalogue is picked by: the session's FIRST
+ * message, not this one. The tool list leads the cache prefix, and a catalogue
+ * that changed with every message's words made a new message read nothing from
+ * cache (measured 2026-12-22, scripts/context-cache-probe.ts). The skills this
+ * message's words match are loaded whole in the instructions anyway.
+ */
+export function skillCatalogueWords(history: readonly Message[] | undefined, task: string): string {
+  // The first message's task carries the branch block; its stored copy, read from the second on, does not.
+  // A history with no `human` marks (a caller that builds its own) still keeps to its first user message.
+  const asked = (history ?? []).filter((m) => m.role === 'user');
+  return (asked.find((m) => m.human === true) ?? asked[0])?.content ?? withoutBranchBlock(task);
 }
 
 /** The worker's instructions with the supervisor's direction, worded once for every caller. */
@@ -1890,7 +1906,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     ...(opts.roomReview !== undefined ? [ROOM_REVIEW_TOOL] : []),
     ...(opts.webResearch !== undefined ? [WEB_SEARCH_TOOL, RESEARCH_TOOL] : []),
     ...(opts.pages !== undefined ? PAGE_TOOLS : []),
-    ...(opts.skills !== undefined ? [skillTool(opts.skills, opts.task)] : []),
+    ...(opts.skills !== undefined ? [skillTool(opts.skills, skillCatalogueWords(opts.history, opts.task))] : []),
     ...(opts.createSkill !== undefined ? [CREATE_SKILL_TOOL] : []),
     ...(opts.schedule !== undefined ? [SCHEDULE_TOOL] : []),
     ...(opts.background !== undefined ? BG_TOOL_DEFS : []),
@@ -2139,17 +2155,22 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     if (here.error !== undefined) emit({ type: 'error', provider: opts.provider.id, detail: here.error });
     // Read once per step: the direction lands between steps, never inside one.
     stepKnew = direction !== undefined;
-    const directed = typeof direction === 'string' ? withSupervisorDirection(opts.system, direction) : opts.system;
-    const system = withIdentity(
+    // Folder, identity and answer shape are the same for the whole session: in
+    // front of the cache boundary, cached with the rules (cache-boundary.ts).
+    // Measured 2026-12-22: behind it, a new message's process wrote them fresh.
+    // The supervisor's direction lands mid-turn, so it stays behind it.
+    const session = withIdentity(
       here.error === undefined
-        ? withWorkFolder(directed, here.dir, opts.ctx.taskRepos?.() ?? [], await opts.ctx.downloads?.dir().catch(() => undefined))
-        : `${directed}\n\nThis session's folder could not be determined (${here.error}). Changes are refused until it is; do not assume any folder.`,
+        ? withWorkFolder('', here.dir, opts.ctx.taskRepos?.() ?? [], await opts.ctx.downloads?.dir().catch(() => undefined))
+        : `This session's folder could not be determined (${here.error}). Changes are refused until it is; do not assume any folder.`,
       opts.provider.id,
       opts.workerLabel,
       opts.workedBefore,
       opts.replyLang,
       opts.fullAnswer !== true,
-    );
+    ).trim();
+    const placed = beforeBoundary(opts.system, session);
+    const system = typeof direction === 'string' ? withSupervisorDirection(placed, direction) : placed;
     const limit = opts.stepBudget?.limit ?? maxSteps;
     const used = opts.stepBudget?.used ?? step - sameStepRounds;
     const [budgetIntro, ...budgetWarnings] = Number.isFinite(limit)

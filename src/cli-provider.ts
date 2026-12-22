@@ -1301,14 +1301,16 @@ async function liveStep(
   ran: Ran = { id: 'claude', place: LOCAL, probe: false },
 ): Promise<Parsed> {
   const offered = tools.map((t) => t.name);
-  // Spares (cli-live.ts) wanted: the process is started with the part of the
-  // instructions that is the same on every turn, and the part chosen from THIS
-  // request -- memories and skills scored on its words (knowledge.ts
-  // buildContext), anything appended per turn -- goes in with the prompt.
-  // Otherwise every message would ask for different instructions and no spare
-  // could ever be used.
+  // The process is started with the part of the instructions that is the same
+  // on every message of the session, and the part chosen from THIS request --
+  // memories and skills scored on its words (knowledge.ts buildContext), the
+  // Obsidian map, anything appended per turn -- goes in with the prompt.
+  // Otherwise every message asks for different instructions: no spare
+  // (cli-live.ts) could ever be used, and, measured 2026-12-22 on the real CLI,
+  // each new message wrote the whole system to the cache again (49,902 tokens
+  // written, 7,417 read) instead of reading it.
   const wantSpare = sparesWanted();
-  const split = wantSpare ? splitSystem(rawSystem) : { stable: system, volatile: '' };
+  const split = splitSystem(rawSystem);
   // Ponytail goes in the stable part, so a spare started with it is still reused (ponytail.ts).
   const procSystem = withPonytail(split.stable);
   const turnPrompt = split.volatile === '' ? prompt : `${volatileContext(split.volatile)}\n\n${prompt}`;

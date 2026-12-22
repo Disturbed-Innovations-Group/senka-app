@@ -5736,6 +5736,53 @@ button.fo-resume.fo-state:focus-visible {
 .fo-meet-bar[hidden] { display: none; }
 .fo-meet-bar { margin-bottom: 4px; flex: 1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--fo-line-strong); border-radius: 10px; background: var(--fo-raised); font-size: 12px; color: var(--fo-dim); }
 .fo-meet-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fo-bad); flex: none; }
+
+/* Linked sessions (src/session-links.ts). A drop on the middle of a main task's row links under it. */
+.fo-row.fo-row-drop-onto { outline: 2px solid var(--fo-accent); outline-offset: -2px; background: color-mix(in srgb, var(--fo-accent) 16%, transparent); }
+.fo-drag-card[data-over="link"] { background: var(--fo-accent); color: var(--fo-on-accent); rotate: 0deg; }
+.fo-drag-card[data-over="unlink"] { border-style: dashed; rotate: 0deg; }
+/* What a main and a linked session say about themselves, beside the name. */
+.fo-row-link {
+  flex: none; margin-right: 6px; padding: 1px 5px; border: 1px solid var(--fo-line-strong); border-radius: 99px;
+  color: var(--fo-dim); font: 600 10px/1.3 var(--fo-mono); white-space: nowrap;
+}
+:is(.fo-row-link, .fo-context-linkbtn)[data-kind="stale"], :is(.fo-row-link, .fo-context-linkbtn)[data-kind="waits"] { color: var(--fo-warn); border-color: color-mix(in srgb, var(--fo-warn) 45%, transparent); }
+/* The mark takes the date's room, never the name's: the rail is narrow. */
+.fo-row-line1:has(> .fo-row-link) .fo-row-meta { display: none; }
+/* The row's link button takes the next place to the left of the folder button. */
+.fo-row:has(> .fo-row-linkbtn) { --fo-acts: 136px; }
+.fo-row .fo-row-linkbtn { right: 108px; }
+.fo-row:has(> .fo-row-folder):has(> .fo-row-linkbtn) { --fo-acts: 162px; }
+.fo-row:has(> .fo-row-folder) > .fo-row-linkbtn { right: 134px; }
+/* The open session's place in its group, in the header. */
+.fo-context-link { display: inline-flex; gap: 4px; flex: none; }
+.fo-context-link[hidden] { display: none; }
+/* The chips take their room from the task line, not from the session's name. */
+.fo-context:has(> .fo-context-link:not([hidden])) > .fo-context-title { min-width: 12ch; }
+.fo-context-linkbtn {
+  max-width: 16ch; padding: 1px 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+  border: 1px solid var(--fo-line); border-radius: 99px; background: none; color: var(--fo-dim); font: 600 11px/1.3 var(--fo-mono);
+}
+.fo-context-linkbtn:hover, .fo-context-linkbtn:focus-visible { border-color: var(--fo-accent); color: var(--fo-ink); }
+/* The state card's window: the folder window's frame, wider, its lines in a list. */
+.fo-card-dialog { width: min(46rem, 94vw); max-height: 86dvh; overflow: auto; }
+.fo-card-dialog h3 { margin: 0 0 4px; font: 600 16px/1.3 var(--fo-sans); }
+.fo-card-dialog h4 { margin: 14px 0 4px; font: 600 12px/1.3 var(--fo-mono); color: var(--fo-dim); text-transform: uppercase; letter-spacing: .04em; }
+.fo-card-line { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--fo-line); }
+.fo-card-line > span, .fo-card-line > input { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.fo-card-line > small { flex: none; color: var(--fo-dim); font: 11px/1.3 var(--fo-mono); }
+.fo-card-line > .fo-btn { flex: none; padding: 0 8px; min-height: 24px; }
+.fo-card-pending { border-left: 3px solid var(--fo-warn); padding-left: 8px; }
+.fo-card-dialog form.fo-card-add { display: grid; grid-template-columns: minmax(8rem, 1fr) 3fr auto; gap: 8px; margin-top: 14px; }
+.fo-card-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.fo-shell .fo-card-dialog :is(input, select) { height: 32px; font-size: 13px; }
+.fo-shell .fo-card-foot select { width: auto; max-width: 16rem; }
+@media (max-width: 640px) {
+  .fo-card-dialog form.fo-card-add { grid-template-columns: 1fr; }
+  .fo-card-line { flex-wrap: wrap; }
+  .fo-context-linkbtn { max-width: 12ch; }
+}
+
 .fo-meet-time { color: var(--fo-ink); font-variant-numeric: tabular-nums; }
 .fo-meet-line { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fo-meet-src.fo-err, .fo-meet-line.fo-err { color: var(--fo-warn); }

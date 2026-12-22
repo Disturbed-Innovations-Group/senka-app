@@ -1625,6 +1625,7 @@ export function mount(root, host) {
             <span class="fo-context-title" data-context-title></span>
             <span class="fo-context-task" data-context-task></span>
             <span class="fo-context-branch" data-context-branch hidden></span>
+            <span class="fo-context-link" data-context-link hidden></span>
           </div>
         </div>
         <!--
@@ -3460,6 +3461,7 @@ export function mount(root, host) {
     contextBranch.dataset['tone'] = branchStatus?.tone ?? '';
     contextBranch.dataset['state'] = branchStatus?.state ?? '';
     context.title = [state.sessionTitle, task, branchStatus?.text].filter(Boolean).join(' — ');
+    renderLinkBar();
   }
 
   const form = $('[data-composer]');
@@ -6435,7 +6437,8 @@ export function mount(root, host) {
     const seen = new Set();
     let id = row.id;
     seen.add(id);
-    for (let parent = row.parent; parent && !seen.has(parent); parent = byId.get(id)?.parent) {
+    // A linked session (session-links.ts) follows its main one, like a sub-session its task.
+    for (let parent = row.parent ?? row.linkedTo; parent && !seen.has(parent); parent = byId.get(id)?.parent ?? byId.get(id)?.linkedTo) {
       seen.add(parent);
       id = parent;
     }
@@ -6538,6 +6541,267 @@ export function mount(root, host) {
     dialog.onclose = () => dialog.remove();
     dialog.showModal();
     field.focus();
+  }
+
+  /** Link a session under a main one, or undo it with ''; the rail redraws from the daemon's answer (src/session-links.ts). */
+  async function linkSession(s, main) {
+    const status = $('[data-folder-status]');
+    status.textContent = '';
+    try {
+      await host.api(`/api/session/${s.id}/link`, { method: 'POST', body: JSON.stringify({ main }) });
+      await refreshStatus();
+      return true;
+    } catch (e) {
+      status.textContent = tr('Linking failed', 'Vezivanje nije uspelo') + ' — ' + String(e);
+      return false;
+    }
+  }
+
+  /** Which main session a session is linked to, as a choice: what the drag does, for the keyboard and a phone. */
+  function linkDialog(s) {
+    const title = tr('Main session of', 'Glavna sesija za') + ` „${s.title || s.id.slice(0, 8)}“`;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'fo-folder-dialog';
+    dialog.setAttribute('aria-label', title);
+    const form = document.createElement('form');
+    const label = document.createElement('label');
+    label.textContent = title;
+    const field = document.createElement('select');
+    field.add(new Option(tr('Not linked', 'Nije vezana'), ''));
+    // One level: only a session that is neither linked nor a sub-session can be a main one.
+    for (const m of state.sessions) {
+      if (m.id !== s.id && !m.parent && !m.linkedTo && m.copilot !== true && (m.done !== true || m.id === s.linkedTo)) field.add(new Option(m.title || m.id.slice(0, 8), m.id));
+    }
+    field.value = s.linkedTo ?? '';
+    label.append(field);
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    submit.className = 'fo-btn fo-primary';
+    submit.textContent = tr('Save', 'Sačuvaj');
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'fo-btn';
+    cancel.textContent = tr('Cancel', 'Otkaži');
+    cancel.onclick = () => dialog.close();
+    const error = document.createElement('div');
+    error.setAttribute('role', 'alert');
+    form.append(label, submit, cancel, error);
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (field.value === (s.linkedTo ?? '')) return dialog.close();
+      submit.disabled = true;
+      if (await linkSession(s, field.value)) dialog.close();
+      else {
+        error.textContent = $('[data-folder-status]').textContent;
+        submit.disabled = false;
+      }
+    };
+    dialog.append(form);
+    $('.fo-shell').append(dialog);
+    dialog.onclose = () => dialog.remove();
+    dialog.showModal();
+    field.focus();
+  }
+
+  /** What the two buttons send, as the person's own message; the worker answers with `main_card` (src/session-links.ts). */
+  function cardCommands() {
+    return {
+      pull: {
+        label: tr('Update this session from the main one', 'Ažuriraj ovu iz glavne'),
+        prompt: tr('Update this session from the main one: read its state card with main_card (op read). Say what changed and what it means for this session.', 'Ažuriraj ovu sesiju iz glavne: pročitaj karton stanja glavne sesije alatom main_card (op read), pa reci šta se promenilo i šta to menja za posao u ovoj sesiji.'),
+      },
+      push: {
+        label: tr('Update the main session from this one', 'Ažuriraj glavnu iz ove'),
+        prompt: tr('Update the main session from this one: use main_card to read the state card, then update it with the current facts this session established. Say what was applied and what awaits my decision.', 'Ažuriraj glavnu iz ove sesije: pročitaj karton stanja alatom main_card (op read), pa upiši (op update) ono što je ova sesija utvrdila kao trenutno stanje. Reci šta je ušlo, a šta čeka moju odluku.'),
+      },
+      write: {
+        label: tr('Write the card from this conversation', 'Napiši karton iz ovog razgovora'),
+        prompt: tr('Write or update the state card from this conversation using main_card (op read, then op update). Keep current facts by section, one fact per line. Replace or remove facts that are no longer true.', 'Napiši ili dopuni karton stanja ove sesije iz ovog razgovora alatom main_card (op read, pa op update): samo trenutno stanje, jedna činjenica po redu, po odeljcima; ono što više ne važi zameni ili ukloni.'),
+      },
+    };
+  }
+
+  /**
+   * The state card of the open session's group (src/session-links.ts): read it,
+   * fix a line by hand, answer the changes that wait, go back a version, and
+   * the commands that make a worker read or write it.
+   */
+  async function cardDialog() {
+    const id = state.sessionId;
+    if (id === null) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'fo-folder-dialog fo-card-dialog';
+    const el = (tag, cls, text) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      return n;
+    };
+    const btn = (text, run, cls = 'fo-btn') => {
+      const b = el('button', cls, text);
+      b.type = 'button';
+      b.onclick = run;
+      return b;
+    };
+    const error = el('div');
+    error.setAttribute('role', 'alert');
+    const body = el('div', 'fo-card-body');
+    const draw = (r) => {
+      const who = (from) => (from === 'owner' ? tr('you', 'ti') : r.names[from] ?? from.slice(0, 8));
+      const { card } = r;
+      const head = el('h3', '', `${tr('State card', 'Karton stanja')} — ${r.names[r.main] ?? ''}`);
+      dialog.setAttribute('aria-label', head.textContent);
+      const meta = el('p', 'fo-hint', card.version === 0
+        ? tr('Empty. It holds what is true NOW, one fact per line; linked sessions read it instead of the whole conversation.', 'Prazan. U njemu piše šta je SADA tačno, jedna činjenica po redu; vezane sesije čitaju njega umesto celog razgovora.')
+        : `${tr('version', 'verzija')} ${card.version} · ${card.lines.length} ${tr('lines', 'redova')} · ${tr('linked sessions', 'vezane sesije')}: ${r.linked.length}`);
+      const save = async (change) => {
+        error.textContent = '';
+        try {
+          draw(await host.api(`/api/session/${id}/card`, { method: 'POST', body: JSON.stringify({ ...change, expectedMain: r.main, expectedVersion: card.version }) }));
+          void refreshStatus();
+        } catch (e) {
+          error.textContent = String(e);
+          error.scrollIntoView({ block: 'nearest' });
+        }
+      };
+      const parts = [head, meta];
+      if (card.pending.length > 0) {
+        parts.push(el('h4', '', tr('Waiting for your decision', 'Čeka tvoju odluku')));
+        for (const p of card.pending) {
+          const old = card.lines.find((l) => l.id === p.line);
+          const item = el('div', 'fo-card-line fo-card-pending');
+          item.append(
+            el('span', '', `${who(p.from)}: „${old?.text ?? '—'}“ → ${p.text === null ? tr('remove', 'ukloniti') : `„${p.text}“`}`),
+            btn(tr('Accept', 'Prihvati'), () => void save({ op: 'resolve', pending: p.id, accept: true }), 'fo-btn fo-primary'),
+            btn(tr('Reject', 'Odbij'), () => void save({ op: 'resolve', pending: p.id, accept: false })),
+          );
+          parts.push(item);
+        }
+      }
+      for (const section of [...new Set(card.lines.map((l) => l.section))]) {
+        parts.push(el('h4', '', section));
+        for (const l of card.lines.filter((x) => x.section === section)) {
+          const item = el('div', 'fo-card-line');
+          const text = el('span', '', l.text);
+          const from = el('small', '', `${l.at.slice(0, 10)} · ${who(l.from)}`);
+          const edit = btn('✎', () => {
+            const field = el('input');
+            field.value = l.text;
+            field.maxLength = 400;
+            field.setAttribute('aria-label', tr('Line text', 'Tekst reda'));
+            field.onkeydown = (ev) => {
+              if (ev.key === 'Enter') {
+                ev.preventDefault();
+                if (field.value.trim() !== '' && field.value !== l.text) void save({ op: 'change', set: [{ id: l.id, text: field.value }] });
+                else field.replaceWith(text);
+              } else if (ev.key === 'Escape') {
+                ev.preventDefault();
+                field.replaceWith(text);
+              }
+            };
+            text.replaceWith(field);
+            field.focus();
+          });
+          edit.title = tr('Edit this line', 'Ispravi ovaj red');
+          edit.setAttribute('aria-label', `${edit.title}: ${l.text}`);
+          const drop = btn('✕', () => void save({ op: 'change', remove: [l.id] }));
+          drop.title = tr('Remove this line', 'Ukloni ovaj red');
+          drop.setAttribute('aria-label', `${drop.title}: ${l.text}`);
+          item.append(text, from, edit, drop);
+          parts.push(item);
+        }
+      }
+      // A new line by hand.
+      const add = el('form', 'fo-card-add');
+      const sec = el('input');
+      sec.placeholder = tr('Section (Blender, Unreal, Measures…)', 'Odeljak (Blender, Unreal, Mere…)');
+      sec.maxLength = 60;
+      sec.setAttribute('aria-label', tr('Section', 'Odeljak'));
+      const txt = el('input');
+      txt.placeholder = tr('One fact that is true now', 'Jedna činjenica koja sada važi');
+      txt.maxLength = 400;
+      txt.setAttribute('aria-label', tr('New line', 'Novi red'));
+      const go = el('button', 'fo-btn', tr('Add', 'Dodaj'));
+      go.type = 'submit';
+      add.append(sec, txt, go);
+      add.onsubmit = (ev) => {
+        ev.preventDefault();
+        if (sec.value.trim() !== '' && txt.value.trim() !== '') void save({ op: 'change', set: [{ section: sec.value, text: txt.value }] });
+      };
+      parts.push(add);
+      // The commands: sent as the person's message to the open session, which then works with the card.
+      const commands = cardCommands();
+      const run = (key) => btn(commands[key].label, () => {
+        dialog.close();
+        void send(false, commands[key].prompt);
+      }, 'fo-btn fo-primary');
+      const foot = el('div', 'fo-card-foot');
+      foot.append(...(r.isMain ? [run('write')] : [run('pull'), run('push')]));
+      if (card.versions.length > 1) {
+        const back = el('select');
+        back.setAttribute('aria-label', tr('Go back to a version', 'Vrati na verziju'));
+        back.add(new Option(tr('Go back to a version…', 'Vrati na verziju…'), ''));
+        for (const v of [...card.versions].reverse().slice(1)) back.add(new Option(`${v.version} · ${v.at.slice(0, 16).replace('T', ' ')} · ${who(v.from)}`, String(v.version)));
+        back.onchange = () => { if (back.value !== '') void save({ op: 'restore', version: Number(back.value) }); };
+        foot.append(back);
+      }
+      foot.append(btn(tr('Close', 'Zatvori'), () => dialog.close()));
+      parts.push(foot);
+      body.replaceChildren(...parts);
+    };
+    dialog.append(body, error);
+    $('.fo-shell').append(dialog);
+    dialog.onclose = () => dialog.remove();
+    dialog.showModal();
+    try {
+      draw(await host.api(`/api/session/${id}/card`));
+    } catch (e) {
+      error.textContent = tr('The card could not be read', 'Karton nije pročitan') + ' — ' + String(e);
+      body.replaceChildren(btn(tr('Close', 'Zatvori'), () => dialog.close()));
+    }
+  }
+
+  /**
+   * The open session's place in its group, in the header: a linked one names
+   * its main session and has the two commands; a main one opens its card.
+   */
+  function renderLinkBar() {
+    const bar = $('[data-context-link]');
+    if (!bar) return;
+    const s = state.sessions.find((x) => x.id === state.sessionId);
+    const main = s?.linkedTo ? state.sessions.find((x) => x.id === s.linkedTo) : undefined;
+    const signature = JSON.stringify([s?.id, s?.linkedTo, main?.title, s?.cardStale, s?.linked, s?.cardPending, s?.cardVersion, lang()]);
+    if (bar.dataset.signature === signature) return;
+    bar.dataset.signature = signature;
+    bar.replaceChildren();
+    bar.hidden = !(s?.linkedTo || s?.linked);
+    if (bar.hidden) return;
+    const button = (text, title, run) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fo-context-linkbtn';
+      b.textContent = text;
+      b.title = title;
+      b.onclick = run;
+      bar.append(b);
+      return b;
+    };
+    if (s.linkedTo) {
+      const name = main?.title || s.linkedTo.slice(0, 8);
+      button(`↳ ${name}`, tr('Linked to this main session — open its state card', 'Vezana uz ovu glavnu sesiju — otvori njen karton stanja'), () => void cardDialog());
+      // "Stale" sits on the button that cures it, so a long main name never cuts the word off.
+      const commands = cardCommands();
+      for (const [mark, key] of [[s.cardStale ? `↓ ${tr('stale', 'zastarela')}` : '↓', 'pull'], ['↑', 'push']]) {
+        const { label, prompt } = commands[key];
+        const b = button(mark, label, () => void send(false, prompt));
+        b.setAttribute('aria-label', label);
+        if (key === 'pull' && s.cardStale) b.dataset['kind'] = 'stale';
+      }
+    } else {
+      const open = button(`${tr('Card', 'Karton')} · ${tr('linked', 'vezane')}: ${s.linked}${s.cardPending ? ` · ${tr('to decide', 'za odluku')}: ${s.cardPending}` : ''}`,
+        tr('Main session — open its state card', 'Glavna sesija — otvori karton stanja'), () => void cardDialog());
+      if (s.cardPending) open.dataset['kind'] = 'waits';
+    }
   }
 
   /** The folder picked above the list; its chip takes the focus. */
@@ -7363,7 +7627,8 @@ export function mount(root, host) {
   }
 
   /**
-   * Sub-sessions under their main task (src/subsessions.ts): each row follows
+   * Sub-sessions under their main task (src/subsessions.ts), and linked
+   * sessions under their main session (src/session-links.ts): each row follows
    * its parent, in the order they were opened, with `depth` for the indent.
    * Filtered ancestors keep their visible descendants together. Pure.
    */
@@ -7373,16 +7638,18 @@ export function mount(root, host) {
     const tree = new Map();
     for (const row of rows) {
       if (!tree.has(row.id)) tree.set(row.id, row);
-      for (let r = byId.get(row.parent); r && !visible.has(r.id) && !tree.has(r.id); r = byId.get(r.parent)) {
+      for (let r = byId.get(row.parent ?? row.linkedTo); r && !visible.has(r.id) && !tree.has(r.id); r = byId.get(r.parent ?? r.linkedTo)) {
         tree.set(r.id, r);
       }
     }
     const kids = new Map();
     const roots = [];
     for (const r of tree.values()) {
-      if (r.parent !== r.id && tree.has(r.parent)) {
-        if (!kids.has(r.parent)) kids.set(r.parent, []);
-        kids.get(r.parent).push(r);
+      // A session linked to a main one (session-links.ts) sits under it like a sub-session.
+      const up = r.parent ?? r.linkedTo;
+      if (up !== r.id && tree.has(up)) {
+        if (!kids.has(up)) kids.set(up, []);
+        kids.get(up).push(r);
       } else roots.push(r);
     }
     const out = [];
@@ -7456,11 +7723,14 @@ export function mount(root, host) {
     return {
       move(event, target) {
         const folder = target?.folder;
-        card.dataset.over = folder ? (folder.dataset.folderTarget === home ? 'home' : 'folder') : target ? 'order' : '';
+        card.dataset.over = folder ? (folder.dataset.folderTarget === home ? 'home' : 'folder') : target?.onto ? 'link' : target?.unlink ? 'unlink' : target ? 'order' : '';
         hint.textContent = card.dataset.over === 'folder' ? `→ ${tr('Move to', 'Premesti u')}: ${folder.textContent}`
           : card.dataset.over === 'home' ? tr('Already here', 'Već je ovde')
-            : card.dataset.over === 'order' ? tr('Change the order', 'Promeni redosled')
-              : tr('Drag onto a folder or between tasks', 'Prevuci na folder ili između sesija');
+            : card.dataset.over === 'link' ? `→ ${tr('Link under', 'Veži uz')}: ${target.task._s.title || target.task._s.id.slice(0, 8)}`
+              : card.dataset.over === 'unlink' ? tr('Unlink from its main session', 'Odveži od glavne sesije')
+                : card.dataset.over === 'order' ? tr('Change the order', 'Promeni redosled')
+                  : s.linkedTo ? tr('Drag out to unlink, or onto another session', 'Izvuci napolje da odvežeš, ili prevuci na drugu sesiju')
+                    : tr('Drag onto a folder, onto a session, or between tasks', 'Prevuci na folder, na sesiju ili između sesija');
         // Above a finger, which would cover it; beside and below a mouse pointer.
         const y = event.pointerType === 'touch' ? event.clientY - card.offsetHeight - 28 : event.clientY + 22;
         const x = Math.min(event.clientX + 14, window.innerWidth - card.offsetWidth - 8);
@@ -7484,6 +7754,8 @@ export function mount(root, host) {
   }
 
   function renderSessions() {
+    // The header's link bar reads the same rows. Guarded: the rail unit tests lift renderSessions alone.
+    if (typeof renderLinkBar === 'function') renderLinkBar();
     // A redraw would swap the held row and drop the drag; it runs when the row is let go.
     if (state.dragRow?.isConnected) {
       state.dragMissed = true;
@@ -7845,7 +8117,7 @@ export function mount(root, host) {
       // The grip, far left on a main task: the ONLY place a drag starts, so a
       // click on the row still opens it. Arrow keys on it move the task too.
       const lead = [];
-      if (tree !== null && depth === 0) {
+      if (tree !== null && (depth === 0 || s.linkedTo)) {
         const place = (id, target, after) => {
           const order = sortSessions(state.sessions, state.sortBy, state.order).map((session) => session.id);
           state.order = moveSession(state.railRoots, order, id, target, after);
@@ -7863,7 +8135,7 @@ export function mount(root, host) {
         grip.type = 'button';
         grip.className = 'fo-row-grip';
         grip.textContent = '⋮⋮';
-        grip.title = typeof tr === 'function' ? tr('Drag onto a folder or between tasks', 'Prevuci na folder ili između sesija') : 'Drag to move this task up or down';
+        grip.title = typeof tr === 'function' ? tr('Drag onto a folder, onto a session, or between tasks', 'Prevuci na folder, na sesiju ili između sesija') : 'Drag to move this task up or down';
         grip.setAttribute('aria-label', `Move ${s.title || s.id.slice(0, 8)}`);
         grip.onkeydown = (event) => {
           if (event.key === 'Escape' && pointer !== null) {
@@ -7871,7 +8143,8 @@ export function mount(root, host) {
             letGo();
             return;
           }
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+          // A linked session keeps its place under its main one.
+          if (s.linkedTo || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
           event.preventDefault();
           const roots = state.railRoots;
           const after = event.key === 'ArrowDown';
@@ -7885,19 +8158,27 @@ export function mount(root, host) {
         let pointer = null;
         let marker = null;
         const clearMarker = () => {
-          marker?.classList.remove('fo-row-drop-before', 'fo-row-drop-after', 'fo-folder-drop');
+          marker?.classList.remove('fo-row-drop-before', 'fo-row-drop-after', 'fo-row-drop-onto', 'fo-folder-drop');
           marker = null;
         };
         const targetAt = (event) => {
           const over = document.elementFromPoint(event.clientX, event.clientY);
           const folder = over?.closest('[data-folder-target]');
-          if (folder && folder.parentElement === $('[data-rail-folders]')) return { folder };
+          // A linked session is filed with its main one, never on its own.
+          if (folder && folder.parentElement === $('[data-rail-folders]')) return s.linkedTo ? null : { folder };
           const hit = over?.closest('.fo-row');
-          if (hit?.parentElement !== live) return null;
+          // The empty part of the list is "out" too: a list that holds only the group has no other row.
+          if (hit?.parentElement !== live) return s.linkedTo && !hit && live.parentElement.contains(over) ? { unlink: true } : null;
           let task = hit;
           while (task?.classList.contains('fo-row-sub')) task = task.previousElementSibling;
           if (task === row || !state.railRoots.includes(task?._s?.id)) return null;
           const rect = task.getBoundingClientRect();
+          // The middle of a main task's own row links under it (session-links.ts). One level:
+          // never a session that has linked ones itself, never a sub-session on either side.
+          const y = (event.clientY - rect.top) / rect.height;
+          if (hit === task && !s.linked && !s.parent && !task._s.parent && s.copilot !== true && task._s.id !== s.linkedTo && y > 0.25 && y < 0.75) return { task, onto: true };
+          // Anywhere else in the list but its own group, a linked session comes loose.
+          if (s.linkedTo) return task._s.id === s.linkedTo ? null : { task, unlink: true };
           return { task, after: hit !== task || event.clientY > rect.top + rect.height / 2 };
         };
         let from = null;
@@ -7928,9 +8209,9 @@ export function mount(root, host) {
           clearMarker();
           const target = targetAt(event);
           cue.move(event, target);
-          if (!target) return;
+          if (!target || target.unlink) return;
           marker = target.folder ?? target.task;
-          marker.classList.add(target.folder ? 'fo-folder-drop' : target.after ? 'fo-row-drop-after' : 'fo-row-drop-before');
+          marker.classList.add(target.folder ? 'fo-folder-drop' : target.onto ? 'fo-row-drop-onto' : target.after ? 'fo-row-drop-after' : 'fo-row-drop-before');
         };
         const endDrag = (event) => {
           if (pointer === event.pointerId) letGo();
@@ -7943,6 +8224,8 @@ export function mount(root, host) {
           if (target?.folder) {
             const folder = target.folder.dataset.folderTarget;
             if (folder !== folderFor(s)) void saveFolder({ action: 'move', session: s.id, folder }).then((ok) => { if (ok) flashFolder(folder); });
+          } else if (target?.onto || target?.unlink) {
+            void linkSession(s, target.onto ? target.task._s.id : '');
           } else if (target) {
             place(s.id, target.task._s.id, target.after);
             restoreControlFocus('.fo-row-grip');
@@ -8144,6 +8427,21 @@ export function mount(root, host) {
       if (s.titleDerived) label.className = 'fo-derived';
       label.textContent = s.title || s.id.slice(0, 8);
       line1.append(label);
+      // Linked sessions (session-links.ts): a main one says how many hang under it and what waits
+      // for the owner; a linked one says when the main's card moved on since it last read it.
+      if (s.linked || (s.linkedTo && s.cardStale)) {
+        const link = document.createElement('small');
+        link.className = 'fo-row-link';
+        link.dataset['kind'] = s.linked ? (s.cardPending ? 'waits' : 'main') : 'stale';
+        // Short: the rail is narrow and the name must keep its room; the title says it in full.
+        link.textContent = s.linked ? `⇄${s.linked}${s.cardPending ? `·${s.cardPending}?` : ''}` : '↻';
+        link.title = s.linked
+          ? tr(`Main session: ${s.linked} linked session(s), state card version ${s.cardVersion ?? 0}`, `Glavna sesija, vezane sesije: ${s.linked}, karton stanja verzija ${s.cardVersion ?? 0}`) +
+            (s.cardPending ? ' — ' + tr(`${s.cardPending} change(s) wait for your decision`, `izmene koje čekaju tvoju odluku: ${s.cardPending}`) : '')
+          : tr('Stale: the state card of the main session changed since this session last read it', 'Zastarela: karton stanja glavne sesije se promenio otkad ga je ova sesija poslednji put pročitala');
+        link.setAttribute('aria-label', link.title);
+        line1.append(link);
+      }
       if (s.github?.length > 0) {
         const badge = document.createElement('small');
         badge.textContent = `#${s.github[0].number}`;
@@ -8556,6 +8854,17 @@ export function mount(root, host) {
         move.setAttribute('aria-label', move.title + ' · ' + (s.title || s.id));
         move.onclick = (ev) => { ev.stopPropagation(); folderDialog('move', s); };
         row.append(move);
+      }
+      // Linking without a drag (keyboard, touch): the same choice in a small window.
+      if (s.copilot !== true && !s.parent && !s.linked && typeof linkDialog === 'function') {
+        const chain = document.createElement('button');
+        chain.type = 'button';
+        chain.className = 'fo-row-tagbtn fo-row-linkbtn';
+        chain.textContent = '⇄';
+        chain.title = tr('Link to a main session', 'Veži uz glavnu sesiju');
+        chain.setAttribute('aria-label', chain.title + ' · ' + (s.title || s.id));
+        chain.onclick = (ev) => { ev.stopPropagation(); linkDialog(s); };
+        row.append(chain);
       }
       if (typeof appendOpenInApp === 'function') appendOpenInApp(row, s.id);
       box.append(row);

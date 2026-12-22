@@ -904,10 +904,6 @@ export function buildContext(
     add('project-rules', `Project rules (${r.path})`, r.path, `# Project rules (${r.path})\n\nBinding for this repository.\n\n${r.text}`);
   }
 
-  // Whole and small (capped), like the project rules: what the project has
-  // already decided and what has already broken.
-  if (knowledge.vaultProject !== undefined) add('vault-project', `Obsidian project notes (${knowledge.vaultProject.name})`, knowledge.vaultProject.mapPath, vaultSection(knowledge.vaultProject));
-
   // Names only, so a skill whose trigger words were not in the first message
   // can still be found and read mid-task with `recall`. Descriptions would cost
   // what the tool-list filtering measured (~24k tokens) for 30-odd skills.
@@ -924,6 +920,13 @@ export function buildContext(
   // fresh read on every turn. See CACHE_BOUNDARY.
   parts.push(CACHE_BOUNDARY);
   pastBoundary = true;
+
+  // Whole and small (capped), like the project rules: what the project has
+  // already decided and what has already broken. Below the boundary because
+  // every session's journal entry rewrites the map: measured 2026-12-22, it
+  // differed between consecutive messages in 275 of 605 pairs, each time
+  // turning the whole stable prefix into a fresh cache write.
+  if (knowledge.vaultProject !== undefined) add('vault-project', `Obsidian project notes (${knowledge.vaultProject.name})`, knowledge.vaultProject.mapPath, vaultSection(knowledge.vaultProject));
 
   const pinnedMemories = (pins?.memories ?? [])
     .map((name) => knowledge.memories.find((m) => m.name === name))

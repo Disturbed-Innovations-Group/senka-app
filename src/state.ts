@@ -650,6 +650,8 @@ export type Record_ =
   | { readonly t: 'done'; readonly at: string; readonly done: boolean; readonly by?: string }
   /** The colour label the person gave the session in the rail (a palette name; '' clears it). Last record wins. */
   | { readonly t: 'color'; readonly at: string; readonly color: string; readonly by?: string }
+  /** Linked under a main session (session-links.ts); `main` empty undoes it. Last record wins. */
+  | { readonly t: 'link'; readonly at: string; readonly main: string; readonly by?: string }
   /**
    * The conversation was taken back to before the user turn at `toAt`.
    *
@@ -893,6 +895,8 @@ export interface SessionSnapshot {
   readonly playbookResult?: ResultSchema;
   /** The session that opened this one as its sub-session. */
   readonly parent?: string;
+  /** The main session this one is linked to (session-links.ts). */
+  readonly linkedTo?: string;
   readonly records: readonly Record_[];
   /**
    * Each record's number in the log file (`Store.allRecords` index), parallel
@@ -1314,6 +1318,8 @@ export class Store {
       }
     }
 
+    const linkedTo = records.findLast((r) => r.t === 'link')?.main ?? '';
+
     let movedTo: { dir: string; branch: string } | null = null;
     for (let i = records.length - 1; i >= 0; i--) {
       const r = records[i];
@@ -1397,6 +1403,7 @@ export class Store {
             ...(head.playbookResult === undefined ? {} : { playbookResult: head.playbookResult }),
           }),
       ...(typeof head.parent === 'string' && head.parent !== '' ? { parent: head.parent } : {}),
+      ...(linkedTo !== '' ? { linkedTo } : {}),
       ...(typeof head.localOwner === 'boolean' && head.origin === undefined ? { localOwner: head.localOwner } : {}),
       records,
       // Each record's number in the log as read, so a rewind never renumbers
@@ -1503,6 +1510,7 @@ export class Store {
         // every device without a per-browser localStorage copy.
         ...(snap.done ? { done: true } : {}),
         ...(snap.color !== undefined ? { color: snap.color } : {}),
+        ...(snap.linkedTo !== undefined ? { linkedTo: snap.linkedTo } : {}),
         // The repository this session belongs to. Carried here so the panel can
         // group and filter by it WITHOUT a request per row: this loop already
         // loaded the whole snapshot above, so the field costs payload bytes and
@@ -1628,6 +1636,8 @@ export interface SessionListing {
   readonly github?: readonly GithubLink[];
   /** The session this one is a sub-session of. */
   readonly parent?: string;
+  /** The main session this one is linked to (session-links.ts). */
+  readonly linkedTo?: string;
 }
 
 /**

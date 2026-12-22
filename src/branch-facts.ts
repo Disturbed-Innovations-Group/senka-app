@@ -124,6 +124,16 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 const header = (at: Date): string => `BRANCH STATE FROM SENKA (measured ${at.toTimeString().slice(0, 8)}):`;
 
 /**
+ * The person's own words of a task the daemon put this block in front of
+ * (`${block}\n\n${text}`, daemon.ts): the block's lines carry no blank line.
+ */
+export function withoutBranchBlock(task: string): string {
+  if (!task.startsWith('BRANCH STATE FROM SENKA (')) return task;
+  const at = task.indexOf('\n\n');
+  return at < 0 ? task : task.slice(at + 2);
+}
+
+/**
  * The block prepended to the task, or null for a folder that is not a
  * repository (there is no branch to be wrong about, and a conversation in a
  * plain folder should not carry a paragraph about git).

@@ -7,8 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildContext, type Doc, type KnowledgeSet } from './knowledge.ts';
-import { CACHE_BOUNDARY, flatSystem, splitSystem } from './cache-boundary.ts';
-import { anthropicSystem, toOpenAI, withMessageBreakpoint } from './providers.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CACHE_BOUNDARY, beforeBoundary, flatSystem, splitSystem } from './cache-boundary.ts';
+import { anthropicSystem, toOpenAI, withMessageBreakpoint, type Provider, type Turn } from './providers.ts';
+import { runAgentLoop, skillCatalogueWords } from './agent-loop.ts';
+import { replyLanguageInstruction } from './reply-lang.ts';
 
 const doc = (name: string, description: string, body = ''): Doc => ({ name, description, body, path: `${name}.md`, bytes: body.length });
 
@@ -87,4 +92,61 @@ test('no breakpoint where the API would refuse one', () => {
   const empty = [{ role: 'user', content: '' }];
   assert.equal(withMessageBreakpoint(empty), empty, 'an empty message has no block to mark');
   assert.deepEqual(withMessageBreakpoint([]), []);
+});
+
+test('beforeBoundary puts session-wide text in the stable half, and appends where there is no marker', () => {
+  const s = beforeBoundary(`RULES\n\n${CACHE_BOUNDARY}\n\nPICKED`, 'IDENTITY');
+  assert.deepEqual(splitSystem(s), { stable: 'RULES\n\nIDENTITY', volatile: 'PICKED' });
+  assert.equal(beforeBoundary('RULES', 'IDENTITY'), 'RULES\n\nIDENTITY');
+  assert.equal(beforeBoundary('RULES', ''), 'RULES');
+});
+
+test('a rewritten Obsidian map leaves the stable half byte for byte the same', () => {
+  const vault = (state: string) => ({ ...K, vaultProject: { name: 'Senka', mapPath: 'Senka.md', map: `Trenutno stanje: ${state}`, decisions: [], incidents: [] } });
+  const a = splitSystem(buildContext(vault('jutro'), 'merge', 'BASE').system);
+  const b = splitSystem(buildContext(vault('posle podne'), 'merge', 'BASE').system);
+  assert.equal(a.stable, b.stable, 'the map is rewritten by every journal entry');
+  assert.match(b.volatile, /posle podne/);
+});
+
+test('the loop sends identity, folder and answer shape in the stable half, a direction behind it', async () => {
+  let seen = '';
+  const provider: Provider = {
+    id: 'fake',
+    capabilities: [],
+    async send(_m, _t, system): Promise<Turn> {
+      seen = system;
+      return { text: 'gotovo', toolCalls: [], stop: 'end' };
+    },
+  };
+  const dir = await mkdtemp(join(tmpdir(), 'senka-boundary-loop-'));
+  try {
+    await runAgentLoop({ provider, ctx: { workDir: dir, scope: [] }, system: `RULES\n\n${CACHE_BOUNDARY}\n\nPICKED-MEMORY`, task: 'hi', replyLang: 'sr', gate: { direction: Promise.resolve('DO IT THIS WAY') } });
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+  const { stable, volatile } = splitSystem(seen);
+  assert.match(stable, /^RULES/);
+  assert.match(stable, /You are fake/);
+  assert.match(stable, /This session's folder:/);
+  assert.ok(stable.endsWith(replyLanguageInstruction('sr')), 'the language line closes the stable half');
+  assert.match(volatile, /^PICKED-MEMORY/);
+  assert.doesNotMatch(stable, /PICKED-MEMORY|DO IT THIS WAY/);
+});
+
+test('the skill catalogue is picked by the session\'s first message, so the tool list does not change with each message', () => {
+  const history = [{ role: 'user' as const, content: 'prva poruka', human: true as const }, { role: 'assistant' as const, content: 'ok' }];
+  assert.equal(skillCatalogueWords(history, 'druga poruka'), 'prva poruka');
+  assert.equal(skillCatalogueWords([], 'prva poruka'), 'prva poruka');
+  assert.equal(skillCatalogueWords(undefined, 'x'), 'x');
+  const first = 'BRANCH STATE FROM SENKA (measured 11:12:20): folder C:/w on wip/x.\nThis branch holds no commit development does not have.\n\nprva poruka';
+  assert.equal(skillCatalogueWords([], first), 'prva poruka', 'the first message counts by its stored words, without the branch block');
+  const unmarked = [
+    { role: 'user' as const, content: 'prva poruka' },
+    { role: 'assistant' as const, content: 'ok' },
+    { role: 'user' as const, content: 'druga poruka' },
+  ];
+  assert.equal(skillCatalogueWords(unmarked, 'druga poruka'), 'prva poruka', 'a history without human marks keeps to its first user message');
+  const noted = [{ role: 'user' as const, content: 'beleška demona' }, { role: 'user' as const, content: 'prva poruka', human: true as const }];
+  assert.equal(skillCatalogueWords(noted, 'druga poruka'), 'prva poruka', 'a person\'s message wins over a daemon note before it');
 });

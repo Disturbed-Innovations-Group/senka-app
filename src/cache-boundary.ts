@@ -10,9 +10,11 @@
  * every tool loop.
  *
  * `buildContext` (knowledge.ts) puts this marker between what is the same for
- * the whole session -- base prompt, playbook, rules, project rules, vault, the
- * skill index -- and what is picked from this request. Each wire then either
- * turns it into a cache breakpoint or removes it. It is never sent as text.
+ * the whole session -- base prompt, playbook, rules, project rules, the skill
+ * index -- and what is picked from this request or rewritten by other sessions
+ * (the Obsidian map). The agent loop puts the worker's identity and folder in
+ * front of it (`beforeBoundary`). Each wire then either turns it into a cache
+ * breakpoint or removes it. It is never sent as text.
  */
 
 export const CACHE_BOUNDARY = '<!-- senka:cache-boundary -->';
@@ -43,6 +45,20 @@ export function splitSystem(system: string): { readonly stable: string; readonly
 export function appendVolatile(system: string, text: string): string {
   if (text === '') return system;
   return system.includes(CACHE_BOUNDARY) ? `${system}\n\n${text}` : `${system}\n\n${CACHE_BOUNDARY}\n\n${text}`;
+}
+
+/**
+ * Add text that is the same for the whole session (the worker's identity, its
+ * folder, the answer's shape) to the STABLE half: right in front of the
+ * marker, so it is cached with the rules instead of being sent fresh with
+ * every new message. A prompt with no marker has no stable half to speak of:
+ * the text is appended, exactly as before.
+ */
+export function beforeBoundary(system: string, text: string): string {
+  if (text === '') return system;
+  const at = system.indexOf(CACHE_BOUNDARY);
+  if (at < 0) return `${system}\n\n${text}`;
+  return `${system.slice(0, at).trimEnd()}\n\n${text}\n\n${system.slice(at)}`;
 }
 
 /** The same prompt for a wire that has no breakpoints: marker removed, order kept. */

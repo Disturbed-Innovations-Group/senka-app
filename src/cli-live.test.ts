@@ -367,14 +367,16 @@ test('memories and skills chosen per message do not stop the spare: they go in w
   assert.doesNotMatch(fedTwo.stdin + fedTwo.system, /senka:cache-boundary/, 'the marker is never sent as text');
 });
 
-test('outside a spare scope the whole system stays the system, as before', async () => {
+test('outside a spare scope too, only the stable rules are the system: the picked part goes with the prompt (cache)', async () => {
   const provider = createProvider(claude);
   const tools = TOOLS.filter((t) => t.name === 'read');
   const seen = await withLive([{ messages: [], text: 'plain' }], async () => {
     await provider.send([{ role: 'user', content: 'one' }], tools, `STABLE RULES\n\n${CACHE_BOUNDARY}\n\nPICKED-PART`);
   });
-  assert.match(seen.fed[0]!.system, /STABLE RULES\s+PICKED-PART/);
-  assert.doesNotMatch(seen.fed[0]!.stdin, /PICKED-PART/);
+  assert.match(seen.fed[0]!.system, /STABLE RULES/);
+  assert.doesNotMatch(seen.fed[0]!.system, /PICKED-PART/, 'nothing chosen per message in the process instructions');
+  assert.match(seen.fed[0]!.stdin, /PICKED-PART/, "the message's own part reached the model, with the prompt");
+  assert.doesNotMatch(seen.fed[0]!.stdin + seen.fed[0]!.system, /senka:cache-boundary/, 'the marker is never sent as text');
 });
 
 test('a step with different instructions never takes a spare started for others', async () => {

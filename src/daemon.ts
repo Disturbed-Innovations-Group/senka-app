@@ -135,6 +135,7 @@ import { typedRepos, rememberRepo } from './recent-repos.ts';
 import { ChromeAttach, CHROME_TOOLS } from './chrome-attach.ts';
 import { chromeSettings } from './chrome-attach-policy.ts';
 import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, railPatch, sessionIds } from './personal.ts';
+import { CardStore, OWNER as CARD_OWNER, cardChangeOf, changeCard, linkHostTools, linkRefusal, resolvePending, restoreCard } from './session-links.ts';
 import { Profiles } from './profiles.ts';
 import { publicCopyUrl, pushVerdict } from './public-copy.ts';
 import { checkInstallers, setupReleaseBase, SETUP_WAITING, type SetupReceipt } from './installer-proof.ts';
@@ -823,7 +824,7 @@ export const PANEL_WARNING = /RULES NOT LOADED|VAULT MAP NOT LOADED|ROOM SKILLS?
 /** A row's repository lookup inside a status build; longer and the row goes without `repo` this time. */
 const STATUS_REPO_WAIT_MS = 1_500;
 
-export const RAIL_RECORDS: ReadonlySet<string> = new Set(['session', 'rename', 'done', 'color', 'outcome', 'moved', 'home', 'user', 'delete']);
+export const RAIL_RECORDS: ReadonlySet<string> = new Set(['session', 'rename', 'done', 'color', 'link', 'outcome', 'moved', 'home', 'user', 'delete']);
 
 /**
  * Why a turn has no vault notes when the daemon has no vault path at all.
@@ -1226,6 +1227,8 @@ export class Daemon {
   private readonly checkpoints: Checkpoints;
   /** Each person's own tags and bookmarks (personal.ts); never in the shared session rows. */
   private readonly personal: PersonalStore;
+  /** The state card of each main session (session-links.ts). */
+  private readonly cards: CardStore;
   /** The one thing here that holds key VALUES. See src/keys.ts. */
   private readonly keys: KeyStore;
   /** Team sign-in and usage reporting. See src/cloud.ts. */
@@ -1320,6 +1323,16 @@ export class Daemon {
   private readonly busy = new Set<string>();
   /** child -> parent, for sub-sessions (subsessions.ts): set on creation, refilled from every rail read. */
   private readonly parentOf = new Map<string, string>();
+  /** Linked session -> main session: hydrated at startup and maintained by link and delete. */
+  private readonly linkOf = new Map<string, string>();
+  private linkTail: Promise<void> = Promise.resolve();
+  /** The main session whose state card `id` works with: its main, itself when sessions are linked to it, else none. */
+  private cardMainOf(id: string): string | undefined {
+    const main = this.linkOf.get(id);
+    if (main !== undefined && !this.removedSessions.has(main)) return main;
+    for (const m of this.linkOf.values()) if (m === id) return id;
+    return undefined;
+  }
   /** Sub-session turns waiting for one of their parent's 8 slots. */
   private readonly childQueue = new ChildQueue(
     (parent) => {
@@ -1699,6 +1712,7 @@ export class Daemon {
     });
     this.checkpoints = new Checkpoints(join(opts.stateRoot, 'checkpoints'));
     this.personal = new PersonalStore(opts.stateRoot);
+    this.cards = new CardStore(opts.stateRoot);
     this.keys = new KeyStore(opts.stateRoot);
     this.balance = new BalanceStore(join(opts.stateRoot, 'balance.json'));
     planUsage.load(join(opts.stateRoot, 'plan-usage.json'));
@@ -3158,7 +3172,7 @@ export class Daemon {
   }
 
   private async statusSessionRows(rows: Awaited<ReturnType<Store['list']>>) {
-    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, firstMessage, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom }) => {
+    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, firstMessage, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
       // One row's repository lookup failing -- or hanging -- costs that row
       // its `repo` for this build, never the whole rail: the rows are what the
       // panel must not lose, the repository filter can catch up next refresh.
@@ -3170,7 +3184,7 @@ export class Daemon {
           return undefined;
         },
       );
-      const where = { ...(repo === undefined ? {} : { repo }), ...(copiedFrom === undefined ? {} : { copiedFrom }) };
+      const where = { ...(repo === undefined ? {} : { repo }), ...(copiedFrom === undefined ? {} : { copiedFrom }), ...(linkedTo === undefined ? {} : { linkedTo }) };
       try {
         const t = resolveTitleFrom(title, firstMessage);
         return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...where, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
@@ -6395,6 +6409,8 @@ export class Daemon {
       // A plan carried out (approved, or asked for in the owner's words) runs to the end: no step cap.
       const stepCap = kind === undefined && fixRound === undefined && finalKlass !== undefined && execution === null && !runsPlan(text) ? stepCapFor(finalKlass) : undefined;
       const deepSeekStandardSteps = stepCap !== undefined && klassNow === 'light' && snap.planOnly !== true ? stepCapFor('standard') : undefined;
+      const cardMain = this.cardMainOf(sessionId);
+      const cardMainTitle = cardMain === undefined || cardMain === sessionId ? snap.title : (await this.store.load(cardMain).catch(() => null))?.title || cardMain.slice(0, 8);
       const result = await spareScope.run(kind === 'copilot', async () => this.router.run({
         providerPlace: (id) => {
           const cfg = this.registry.effective().providers.find((p) => p.id === id);
@@ -6708,7 +6724,19 @@ export class Daemon {
         // the loop, so the MCP narrowing ("offering N tools") never drops them.
         ...(kind === 'copilot' && actor?.actorUserId === undefined && isOwner(by ?? 'owner', this.people)
           ? { hostTools: this.copilotHostTools() }
-          : {}),
+          // A linked session, or a main one: `main_card` (session-links.ts). Not in plan mode, which changes nothing.
+          : cardMain !== undefined && kind === undefined && snap.planOnly !== true
+            ? {
+                hostTools: linkHostTools({
+                  self: sessionId,
+                  main: cardMain,
+                  mainTitle: cardMainTitle,
+                  cards: this.cards,
+                  titleOf: async (sid) => (await this.store.load(sid).catch(() => null))?.title || sid.slice(0, 8),
+                  mainRecords: async () => (await this.store.load(cardMain).catch(() => null))?.records ?? null,
+                }),
+              }
+            : {}),
         // `skill`: the index built above. On a Copilot turn only the narrow
         // set of plan item 2.6 (turnSkills) -- a chat answer has no business
         // browsing the owner's procedure library -- and no tool at all when
@@ -11140,6 +11168,10 @@ export class Daemon {
     }
     const removed = await this.store.remove(id);
     this.parentOf.delete(id);
+    // Linked sessions stay (session-links.ts); only the link and this session's own card go.
+    this.linkOf.delete(id);
+    for (const [linked, main] of [...this.linkOf]) if (main === id) this.linkOf.delete(linked);
+    const cardCleanup = removed ? this.cards.remove(id).then(() => null, (error: unknown) => ({ error })) : null;
     // A deleted subtask no longer holds up its task's summary.
     const splitParent = this.splitOf.get(id);
     this.splitOf.delete(id);
@@ -11153,6 +11185,8 @@ export class Daemon {
     // they would sit in a folder nothing points at -- undeletable through
     // the interface and invisible in every listing.
     if (removed) await removeImagesFor(this.opts.stateRoot, id);
+    const failed = await cardCleanup;
+    if (failed !== null) throw new Error(`The session was deleted, but its state card could not be removed: ${String(failed.error)}`);
     return removed;
   }
 
@@ -11425,7 +11459,12 @@ export class Daemon {
     // child -> parent from the logs, before any route answers: Stop and the
     // 8-slot line must see a tree that existed before the restart (subsessions.ts).
     try {
-      for (const r of await this.store.list()) if (r.parent !== undefined) this.parentOf.set(r.id, r.parent);
+      const rows = await this.store.list();
+      const ids = new Set(rows.map((r) => r.id));
+      for (const r of rows) {
+        if (r.parent !== undefined) this.parentOf.set(r.id, r.parent);
+        if (r.linkedTo !== undefined && ids.has(r.linkedTo)) this.linkOf.set(r.id, r.linkedTo);
+      }
     } catch (e) {
       this.startupProblems.push(`could not read which sessions are sub-sessions: ${(e as Error).message}`);
     }
@@ -16689,6 +16728,15 @@ This request comes from the person's Senka session, where they asked for the res
       const liveRows = this.railVisible(slow.sessions);
       // The rail read is what refills the child -> parent map after a restart.
       for (const r of liveRows) if (r.parent !== undefined) this.parentOf.set(r.id, r.parent);
+      // Use the current links: a cached status read can predate a link change.
+      const cardOf = new Map<string, { version: number; pending: number; seen: Readonly<Record<string, number>> }>();
+      const linkedCount = new Map<string, number>();
+      for (const main of this.linkOf.values()) linkedCount.set(main, (linkedCount.get(main) ?? 0) + 1);
+      for (const main of linkedCount.keys()) {
+        // One unreadable card costs that group its marks, never the rail.
+        const card = await this.cards.read(main).catch((e: unknown) => (console.error(`card of ${main}: not read -- ${String(e)}`), null));
+        if (card !== null) cardOf.set(main, { version: card.version, pending: card.pending.length, seen: card.seen });
+      }
       const hasCopies = new Set(liveRows.flatMap((r) => r.copiedFrom === undefined ? [] : [r.copiedFrom]));
       const trees = treeTotals(liveRows.map((r) => {
         const sp = this.ledger.forSession(r.id);
@@ -16892,7 +16940,9 @@ This request comes from the person's Senka session, where they asked for the res
         // send someone to restart a daemon that is working perfectly.
         sessions: liveRows.map((row) => {
           const { st, mrow, truth, prompt } = statusFor(row);
-          const { lastOutcome, pendingApproval: _approval, github, ...publicRow } = row;
+          const { lastOutcome, pendingApproval: _approval, github, linkedTo: _link, ...publicRow } = row;
+          const main = this.linkOf.get(row.id);
+          const card = cardOf.get(main ?? row.id);
           // The rail's mark: that job, else the session's newest landing.
           const lrow = mrow ?? landedRows.get(row.id);
           const mj = lrow === undefined ? undefined : sessionMergeView(lrow, truth, this.productionTruth.get(lrow, landedTip(lrow, truth)));
@@ -16909,6 +16959,12 @@ This request comes from the person's Senka session, where they asked for the res
             ...(row.delivery === undefined ? {} : { delivery: deliveryChecked(row.delivery, this.branchChecked.get(row.id), Date.now()) }),
             ...(owner && github !== undefined ? { github } : {}),
             ...(tree === undefined ? {} : { treeTokens: tree.tokens, children: tree.children }),
+            // A linked session: its main, and whether the main's card moved on since it last read it.
+            ...(main === undefined ? {} : { linkedTo: main, ...(card !== undefined && card.version > (card.seen[row.id] ?? 0) ? { cardStale: true } : {}) }),
+            // A main session: how many are linked to it, its card's version and the changes waiting for the owner.
+            ...(main === undefined && linkedCount.has(row.id)
+              ? { linked: linkedCount.get(row.id), ...(card === undefined ? {} : { cardVersion: card.version, ...(card.pending > 0 ? { cardPending: card.pending } : {}) }) }
+              : {}),
             ...(deletes?.copies ? { deletes: { below: deletes.below.length, copies: deletes.copies } } : {}),
             ...(st.why === undefined ? {} : { why: st.why }),
             ...(stop === undefined ? {} : { stop }),
@@ -17349,7 +17405,9 @@ This request comes from the person's Senka session, where they asked for the res
           if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))
             return this.json(res, 400, { ok: false, error: 'Invalid session id' });
           if (await this.store.load(id) === null) return this.json(res, 404, { ok: false, error: 'Session no longer exists' });
-          value = rootOf(this.parentOf, id);
+          const root = rootOf(this.parentOf, id);
+          // A linked session is filed with its main one (session-links.ts).
+          value = this.linkOf.get(root) ?? root;
         } else if (action !== 'remove') {
           if (typeof b['name'] !== 'string') return this.json(res, 400, { ok: false, error: 'Enter a folder name' });
           value = b['name'];
@@ -18752,6 +18810,72 @@ This request comes from the person's Senka session, where they asked for the res
           ...(actor !== 'owner' ? { by: actor } : {}),
         });
         return this.json(res, 200, { ok: true, color });
+      }
+
+      /**
+       * Link this session under a main one, or undo it with an empty `main`
+       * (session-links.ts). In the log like `color`: it decides what the
+       * model reads, so it is a fact about the session, not about one person.
+       */
+      if (action === 'link' && req.method === 'POST') {
+        const b = await this.body(req);
+        const main = b['main'];
+        if (typeof main !== 'string' || (main !== '' && !/^[0-9a-f-]{36}$/i.test(main))) return this.json(res, 400, { ok: false, error: 'main must be a session id, or empty to unlink' });
+        // Validate and persist one link at a time so two requests cannot form a cycle.
+        const run = this.linkTail.then(async () => {
+          const snap = await this.store.load(id).catch(() => null);
+          if (snap === null || this.removedSessions.has(id)) return this.json(res, 404, { ok: false, error: 'no such session' });
+          if (main !== '') {
+            const msnap = this.removedSessions.has(main) ? null : await this.store.load(main).catch(() => null);
+            if (msnap === null || this.removedSessions.has(main) || this.removedSessions.has(id)) return this.json(res, 404, { ok: false, error: 'the main session no longer exists' });
+            const facts = (s: SessionSnapshot) => ({ id: s.id, ...(s.parent !== undefined ? { parent: s.parent } : {}), ...(this.linkOf.has(s.id) ? { linkedTo: this.linkOf.get(s.id) as string } : {}) });
+            const why = linkRefusal([...[...this.linkOf].map(([lid, linkedTo]) => ({ id: lid, linkedTo })), facts(snap), facts(msnap)], id, main);
+            if (why !== null) return this.json(res, 400, { ok: false, error: why });
+          }
+          await this.store.append(id, { t: 'link', at: new Date().toISOString(), main, ...(actor !== 'owner' ? { by: actor } : {}) });
+          if (main === '') this.linkOf.delete(id);
+          else this.linkOf.set(id, main);
+          this.statusSnapshot?.dirty(true);
+          return this.json(res, 200, { ok: true, main });
+        });
+        this.linkTail = run.then(() => undefined, () => undefined);
+        return run;
+      }
+
+      /** The state card this session works with: its main's, or its own when it is a main (session-links.ts). */
+      if (action === 'card' && (req.method === 'GET' || req.method === 'POST')) {
+        if ((await this.store.load(id).catch(() => null)) === null || this.removedSessions.has(id)) return this.json(res, 404, { ok: false, error: 'no such session' });
+        const main = this.cardMainOf(id) ?? id;
+        if (req.method === 'POST') {
+          // By hand, on the card's page: the person's word, so it goes in whoever wrote the line.
+          const b = await this.body(req);
+          const at = new Date().toISOString();
+          const error = await this.cards.change(main, (card) => {
+            if (b['expectedMain'] !== main || (this.cardMainOf(id) ?? id) !== main || b['expectedVersion'] !== card.version) {
+              return { card, out: 'The card changed. Reopen it and review the current version before saving.' };
+            }
+            const next =
+              b['op'] === 'resolve' ? resolvePending(card, String(b['pending']), b['accept'] === true, at)
+              : b['op'] === 'restore' ? restoreCard(card, Number(b['version']), CARD_OWNER, at)
+              : b['op'] === 'change' ? ((r) => ('error' in r ? r : r.card))(changeCard(card, CARD_OWNER, cardChangeOf(b), true, at))
+              : { error: 'op must be change, resolve or restore' };
+            return 'error' in next ? { card, out: next.error } : { card: next, out: null };
+          });
+          if (error !== null) return this.json(res, 400, { ok: false, error });
+          this.statusSnapshot?.dirty(true);
+        }
+        const card = await this.cards.read(main);
+        const title = async (sid: string): Promise<string> => (sid === CARD_OWNER ? '' : (await this.store.load(sid).catch(() => null))?.title || sid.slice(0, 8));
+        const names: Record<string, string> = {};
+        for (const sid of new Set([main, ...card.lines.map((l) => l.from), ...card.pending.map((p) => p.from)])) names[sid] = await title(sid);
+        return this.json(res, 200, {
+          ok: true,
+          main,
+          isMain: main === id,
+          linked: [...this.linkOf].filter(([, m]) => m === main).map(([lid]) => lid),
+          names,
+          card: { version: card.version, lines: card.lines, pending: card.pending, seen: card.seen, versions: card.history.map(({ version, at, from }) => ({ version, at, from })) },
+        });
       }
 
       /**
