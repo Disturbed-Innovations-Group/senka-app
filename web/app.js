@@ -10419,6 +10419,7 @@ export function mount(root, host) {
         appendApps(box, r.apps);
         appendMedia(box, r.media);
         appendSessionPages(box, r);
+        if (r.provider === 'merge') markProdLine(box, r);
         if (r.status === 'done') drawCheck(box, r);
         if (r.reviewDue === true) holdForReview(box);
         const waiting = pendingOf.get(r);
@@ -13565,6 +13566,13 @@ export function mount(root, host) {
     return null;
   }
 
+  /** One production line per session, the newest (state.ts lastProductionLine, owner 2026-12-22): live and on replay. */
+  function markProdLine(el, e) {
+    if (e.provider !== 'merge' || !(e.status === 'production-unmeasured' || e.status === 'production-unconfirmed' || (e.status === 'merge-landed' && String(e.report ?? '').startsWith('Ship it succeeded')))) return;
+    for (const old of log.querySelectorAll('[data-prod-line]')) if (old !== el) old.remove();
+    el?.setAttribute('data-prod-line', '');
+  }
+
   function renderOutcome(e) {
     // "done" and "done, and it builds" are different claims. Saying only the
     // first when the second is what was checked is the flattening this whole
@@ -13606,11 +13614,7 @@ export function mount(root, host) {
     const fv = failureView(`${e.provider} · ${e.status}${proofLabel}${openStepsLabel(e.openSteps)}`, withPlan(e.report, e.plan), e.status, e.brief);
     const el = takeEarly(fv.report, e.status) ?? drawAnswer(fv.label, fv.report, e.status, lastProse, e.reportWasStreamed);
     lastProse = null;
-    // One production line per session, the newest (state.ts lastProductionLine, owner 2026-12-22).
-    if (e.provider === 'merge' && (e.status === 'production-unmeasured' || e.status === 'production-unconfirmed' || (e.status === 'merge-landed' && String(e.report ?? '').startsWith('Ship it succeeded')))) {
-      for (const old of log.querySelectorAll('[data-prod-line]')) if (old !== el) old.remove();
-      el?.setAttribute('data-prod-line', '');
-    }
+    if (e.provider === 'merge') markProdLine(el, e);
     paintChip(el, e);
     if (e.status === 'done') drawCheck(el, e);
     appendFailureDetail(el, fv.detail);
