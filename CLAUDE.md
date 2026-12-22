@@ -204,6 +204,7 @@ project uses a different Blender add-on.
 
 - Every Stvorio image job uses Nano Banana 3 at 1K unless the owner asks for another model or resolution in that message. 4K/2K and other models are never chosen on the worker's own judgement.
 - Measured 2026-12-21: a 4K attempt cost 21 credits, so two of them nearly emptied a 50-credit budget; 1K keeps more attempts inside the limit.
+- That is the built-in fallback. Settings > Work > Default models (owner, 2026-12-22) sets the default model per kind (pictures, video) and a default quality per model; `src/generation-defaults.ts` is the one resolver, applied to every paid render in `render-attempts.ts`: named in the request > Settings > built-in. A model or quality nobody named is refused before anything starts; the lists are the app's own `list_models`.
 
 ## Video generation (owner rule, 2026-11-05)
 

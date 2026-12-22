@@ -168,6 +168,7 @@ import { MovedToCloudError, Schedules, ScheduleLimitError, validateNew, listText
 import { profileRoute } from './profile-routes.ts';
 import { pushRoute } from './push-routes.ts';
 import { pinFirst, readSupervisor, supervisorModels, supervisorRoute } from './supervisor-settings.ts';
+import { builtIn, genDefaultsRoute, parseCatalog, readGenDefaults, sizesOf } from './generation-defaults.ts';
 import { computersRoute, workerTroubleNow } from './computers.ts';
 import { scheduleRoute } from './schedule-routes.ts';
 import { playbookRoute } from './playbook-routes.ts';
@@ -3519,7 +3520,7 @@ export class Daemon {
         if (render.look !== undefined) await reconcile(this.renderBooks, sessionId, projectId ?? previous?.projectId, render.look);
         await this.renderBooks.edit(sessionId, (b) => openTargets(b, { names, kind: generator, must: texts(input['must']), change, removes: input['removes'] === true, ...(source !== undefined ? { source } : {}), ...(render.owner !== undefined ? { owner: render.owner } : {}) }));
         const imageModel = this.opts.copilotBridge?.names.imageModel;
-        guard = { kind: generator, names, change, ...(imageModel !== undefined ? { imageModel } : {}), edit: (work) => this.renderBooks.edit(sessionId, work) };
+        guard = { kind: generator, names, change, ...(imageModel !== undefined ? { imageModel } : {}), defaults: readGenDefaults(this.opts.stateRoot), edit: (work) => this.renderBooks.edit(sessionId, work) };
       }
     }
     attachments = waiting === undefined ? await this.cleanForCopilot(sessionId, attachments, input['local_files']) : [];
@@ -16019,6 +16020,26 @@ This request comes from the person's Senka session, where they asked for the res
           const st = await this.routineState({ skill: s.skill, repo: s.repo, ...(s.playbookId !== undefined ? { playbookId: s.playbookId } : {}) });
           return st.ok ? { ok: true, pin: st.pin } : st;
         },
+      })
+    ) {
+      return;
+    }
+
+    // The owner's default models and qualities for renders (generation-defaults.ts), checked against the app's own list.
+    if (
+      await genDefaultsRoute(path, req, res, actor, {
+        stateRoot: this.opts.stateRoot,
+        people: this.people,
+        builtin: builtIn(this.opts.copilotBridge?.names.imageModel),
+        catalog: async () => {
+          const server = this.opts.copilotBridge?.names.mcpServer ?? '';
+          const reg = server === '' ? null : await this.mcpOwn(undefined, 3000).catch(() => null);
+          if (reg === null) return parseCatalog('', []);
+          const list = await reg.call(`mcp__${server}__list_models`, {}).then((r) => r.text, () => '');
+          return parseCatalog(list, sizesOf(reg.tools.find((t) => t.server === server && t.bareName === 'generate_image')));
+        },
+        body: (r) => this.body(r),
+        json: (r, s, v) => this.json(r, s, v),
       })
     ) {
       return;

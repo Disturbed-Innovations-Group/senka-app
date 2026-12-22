@@ -42,7 +42,8 @@ async function session() {
   const guard = (o: OpenAsk): RoomGuard => ({ kind: o.kind, names: o.names, change: o.change, imageModel: NB3, edit: (w) => books.edit('s', w) });
   /** One request through the door: opened, then rendered by the room. */
   const go = async (reg: McpRegistry, o: OpenAsk, tool = 'generate_image', args: Record<string, unknown> = { resolution: '2K', prompt: 'p' }) => {
-    await books.edit('s', (b) => openTargets(b, o));
+    // In these tests the size in the call is the one the person asked for (generation-defaults.ts refuses any other).
+    await books.edit('s', (b) => { for (const t of openTargets(b, o)) t.ownQuality = typeof args['resolution'] === 'string'; });
     return withAttempts(reg, 'app', guard(o)).call(`mcp__app__${tool}`, args);
   };
   const judge = (wrong: string[], extra: Record<string, unknown> = {}) => books.edit('s', (b) => judgeAttempt(b, { target: 'stepenice', wrong, ...extra }));
@@ -172,4 +173,36 @@ test('the measured slip is this folder; another real folder is not', () => {
   assert.equal(slipOf('6a6f3f15-4a9a-9d32-0ed4a5253ee0', FOLDER), true);
   assert.equal(slipOf('7d0c3b1e-2a4f-4c6b-9e8d-1f2a3b4c5d6e', FOLDER), false);
   assert.equal(slipOf(FOLDER, FOLDER), false);
+});
+
+test('a render runs with the default from Settings unless the person names a model or a quality in his request', async () => {
+  const { books } = await session();
+  const { reg, renders } = app(() => 6);
+  const PRO = 'google/gemini-3-pro-image-preview';
+  const defaults = { image: { model: PRO, quality: { [PRO]: '2K' } }, video: { model: '', quality: {} } };
+  const door = async (o: OpenAsk, args: Record<string, unknown>) => {
+    await books.edit('s', (b) => openTargets(b, o));
+    return withAttempts(reg, 'app', { kind: o.kind, names: o.names, change: o.change, imageModel: NB3, defaults, edit: (w) => books.edit('s', w) }).call('mcp__app__generate_image', args);
+  };
+  await door(ask({ names: ['prva'] }), { prompt: 'p' });
+  assert.deepEqual(renders[0]?.args, { prompt: 'p', model: PRO, resolution: '2K' }, 'nothing named: the preset');
+  await assert.rejects(door(ask({ names: ['druga'] }), { prompt: 'p', resolution: '4K' }), /made at 2K, not 4K, unless he names another quality/);
+  assert.equal(renders.length, 1, 'a quality nobody asked for starts nothing');
+  await door(ask({ names: ['treca'], owner: { at: '2026-12-22', text: 'generiši mi sliku sa nano bananom u 4K' } }), { prompt: 'p', model: NB3, resolution: '4K' });
+  assert.deepEqual(renders[1]?.args, { prompt: 'p', model: NB3, resolution: '4K' }, 'what he named wins over Settings');
+  await door(ask({ names: ['cetvrta'], owner: { at: '2026-12-22', text: 'napravi sa nano bananom' } }), { prompt: 'p', model: NB3 });
+  assert.deepEqual(renders[2]?.args, { prompt: 'p', model: NB3, resolution: '1K' }, 'a model named alone: its own default quality (none set, so the built-in 1K)');
+});
+
+test('a picture made as the first frame of a video takes the picture defaults, not what was named for the video', async () => {
+  const { books } = await session();
+  const { reg, renders } = app(() => 6);
+  const o = ask({ kind: 'video', names: ['klip'], owner: { at: '2026-12-22', text: 'napravi video sa kling u 1080p' } });
+  await books.edit('s', (b) => openTargets(b, o));
+  const room = withAttempts(reg, 'app', { kind: 'video', names: o.names, change: o.change, imageModel: NB3, edit: (w) => books.edit('s', w) });
+  await room.call('mcp__app__generate_image', { prompt: 'p' });
+  assert.deepEqual(renders[0]?.args, { prompt: 'p', model: NB3, resolution: '1K' });
+  await assert.rejects(room.call('mcp__app__generate_video', { prompt: 'p' }), /named a model in his request: pass it as `model`/);
+  await room.call('mcp__app__generate_video', { prompt: 'p', model: 'kling-4.0', resolution: '1080p' });
+  assert.deepEqual(renders[1]?.args, { prompt: 'p', model: 'kling-4.0', resolution: '1080p' });
 });

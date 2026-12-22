@@ -284,6 +284,17 @@ export const SCHEMA = [
   },
 
   {
+    // Daemon-owned: what a render uses when the request names nothing (src/generation-defaults.ts).
+    id: 'gendefaults',
+    title: 'Default models',
+    note:
+      'The model and quality a picture or a video is made with when you name none. What you say in a request ' +
+      '("with GPT in 4K") always wins; a model named alone takes its own default quality. Applies to the next render.',
+    scope: 'daemon',
+    items: [{ key: 'gendefaults', type: 'gendefaults' }],
+  },
+
+  {
     id: 'profile',
     title: 'Your profile',
     note: 'Held by the daemon, not this browser. Applies straight away.',
@@ -491,7 +502,7 @@ export const SCHEMA = [
  * that promise true, and a convention is what makes it true until someone
  * forgets.
  */
-const DAEMON_OWNED = new Set(['secret', 'providers', 'profile', 'accounts', 'dictation', 'supervisor', 'appkey']);
+const DAEMON_OWNED = new Set(['secret', 'providers', 'profile', 'accounts', 'dictation', 'supervisor', 'gendefaults', 'appkey']);
 
 /** Whether a control's value belongs to the daemon rather than to this browser. */
 export function isDaemonOwned(item) {

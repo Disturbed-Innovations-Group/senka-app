@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CACHE_BOUNDARY, beforeBoundary, flatSystem, splitSystem } from './cache-boundary.ts';
 import { anthropicSystem, toOpenAI, withMessageBreakpoint, type Provider, type Turn } from './providers.ts';
-import { runAgentLoop, skillCatalogueWords } from './agent-loop.ts';
+import { runAgentLoop, skillCatalogueWords, withSupervisorDirection } from './agent-loop.ts';
 import { replyLanguageInstruction } from './reply-lang.ts';
 
 const doc = (name: string, description: string, body = ''): Doc => ({ name, description, body, path: `${name}.md`, bytes: body.length });
@@ -132,6 +132,13 @@ test('the loop sends identity, folder and answer shape in the stable half, a dir
   assert.ok(stable.endsWith(replyLanguageInstruction('sr')), 'the language line closes the stable half');
   assert.match(volatile, /^PICKED-MEMORY/);
   assert.doesNotMatch(stable, /PICKED-MEMORY|DO IT THIS WAY/);
+});
+
+test('a direction stays behind the boundary even when the prompt had no marker', () => {
+  const { stable, volatile } = splitSystem(withSupervisorDirection('RULES', 'DO IT THIS WAY'));
+  assert.equal(stable, 'RULES');
+  assert.match(volatile, /^SUPERVISOR DIRECTION[\s\S]*DO IT THIS WAY$/);
+  assert.equal(splitSystem(withSupervisorDirection(`RULES\n\n${CACHE_BOUNDARY}\n\nM`, 'D')).volatile, 'M\n\nSUPERVISOR DIRECTION (from a stronger model that will review your work when you call done):\nD');
 });
 
 test('the skill catalogue is picked by the session\'s first message, so the tool list does not change with each message', () => {

@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path';
 import { jobIdOf, resultFile } from './app-mirror.ts';
 import { FREE_APP_TOOLS } from './spend-budget.ts';
 import { asksToMake, isConfused } from './repeat-answer.ts';
+import { builtIn, NO_DEFAULTS, parseCatalog, resolveRender, sizesOf, type GenDefaults } from './generation-defaults.ts';
 import type { McpRegistry, McpResult, McpTool } from './mcp.ts';
 
 export type RenderKind = 'image' | 'video';
@@ -57,6 +58,8 @@ export interface RenderTarget {
   removes: boolean;
   /** The person named a model himself, so the house model is not forced. */
   ownModel: boolean;
+  /** The person named a quality himself (4K, 1080p), so the default one is not forced. */
+  ownQuality?: boolean;
   source?: string;
   round: number;
   attempts: RenderAttempt[];
@@ -85,7 +88,8 @@ export function findTarget(book: RenderBook, name: string, kind?: RenderKind): R
   return book.targets.find((t) => key(t.name) === key(name) && (kind === undefined || t.kind === kind));
 }
 
-const MODEL_NAMED = /\b(?:gpt|flux|seedream|muse|midjourney|imagen|gemini|nano\s*banana|nb)\b/i;
+const MODEL_NAMED = /\b(?:gpt|flux|seedream|dream|muse|midjourney|imagen|gemini|nano|banana|nb|seedance|kling|veo|runway|luma|ltx|happy\s?(?:horse|wan)|magi|omni)\b/i;
+const QUALITY_NAMED = /\b(?:[1248]\s?k|(?:480|540|720|1080|1440|2160)\s?p|full\s?hd|uhd)\b/i;
 
 /** Why no attempt may start on this target, or null. `cost` is what the next one is expected to take. */
 export function attemptRefusal(t: RenderTarget, cost: number): string | null {
@@ -136,6 +140,7 @@ export function openTargets(book: RenderBook, a: OpenAsk): RenderTarget[] {
     if (a.removes) t.removes = true;
     if (a.source !== undefined && t.source === undefined) t.source = a.source;
     if (a.owner !== undefined && MODEL_NAMED.test(a.owner.text)) t.ownModel = true;
+    if (a.owner !== undefined && QUALITY_NAMED.test(a.owner.text)) t.ownQuality = true;
     if (findTarget(book, t.name, t.kind) === undefined) book.targets.push(t);
     return t;
   });
@@ -248,7 +253,10 @@ export interface RoomGuard {
   readonly kind: RenderKind;
   readonly names: readonly string[];
   readonly change: string;
+  /** The built-in picture model, used when Settings name none. */
   readonly imageModel?: string;
+  /** The owner's default models and qualities (generation-defaults.ts). */
+  readonly defaults?: GenDefaults;
   /** Read, change and write the session's book, one at a time. */
   readonly edit: <T>(work: (book: RenderBook) => T) => Promise<T>;
 }
@@ -284,12 +292,27 @@ export function withAttempts(view: McpRegistry, server: string, g: RoomGuard): M
     const kind: RenderKind = /video/.test(tool.bareName) ? 'video' : /image/.test(tool.bareName) ? 'image' : g.kind;
     // A picture made for a video (its first frame) is a picture: its own count and credits.
     const label = kind === g.kind ? wanted : `${wanted} (${kind})`;
-    const free = await g.edit((b) => findTarget(b, wanted, g.kind)?.ownModel === true);
-    if (kind === 'image' && !extra && g.imageModel !== undefined && !free) {
-      if (args['model'] === undefined && tool.bareName === 'generate_image') args['model'] = g.imageModel;
-      const asked = args['model'];
-      if (typeof asked === 'string' && asked !== g.imageModel) {
-        throw new Error(`The person's pictures are made with ${g.imageModel}, not ${asked}, unless he names another model. Use generate_image with that model and the picture as a reference. Nothing was started.`);
+    const own = await g.edit((b) => { const t = findTarget(b, wanted, g.kind); return { model: t?.ownModel === true, quality: t?.ownQuality === true }; });
+    const free = own.model;
+    // The model and quality of every render come from one resolver (generation-defaults.ts).
+    const gen = tool.bareName === `generate_${kind}`;
+    let note: string | undefined;
+    if (!extra && (gen || (kind === 'image' && typeof args['model'] === 'string'))) {
+      prices ??= view.call(`mcp__${server}__list_models`, {}).then((r) => r.text, () => '');
+      const catalog = parseCatalog(await prices, sizesOf(view.tools.find((t) => t.server === server && t.bareName === 'generate_image')));
+      const use = resolveRender({
+        kind,
+        ...(typeof args['model'] === 'string' ? { model: args['model'] } : {}),
+        ...(gen && typeof args['resolution'] === 'string' ? { quality: args['resolution'] } : {}),
+        // A picture made for a video (its first frame): what he named for the video is not asked of it.
+        namedModel: own.model && (kind === g.kind || typeof args['model'] === 'string'),
+        namedQuality: gen && own.quality && kind === g.kind,
+      }, g.defaults ?? NO_DEFAULTS, builtIn(g.imageModel), catalog);
+      if (gen) {
+        if (use.model !== undefined) args['model'] = use.model;
+        if (use.quality !== undefined) args['resolution'] = use.quality;
+        // Never skipped in silence: with no list, a quality the model lacks is not caught here.
+        note = use.note ?? (catalog[kind].length === 0 ? `The app's list of ${kind} models could not be read, so the quality was not checked against the model.` : undefined);
       }
     }
     if (!extra && taken.has(label)) throw new Error(`"${label}" was already rendered in this request. Report it as it is; the session compares it with its list before another attempt. Nothing was started.`);
@@ -302,7 +325,7 @@ export function withAttempts(view: McpRegistry, server: string, g: RoomGuard): M
     const n = await g.edit((b) => {
       let t = findTarget(b, label, kind);
       if (t === undefined) {
-        t = { name: label, kind, must: [], removes: false, ownModel: free, round: 1, attempts: [] };
+        t = { name: label, kind, must: [], removes: false, ownModel: free, ...(own.quality ? { ownQuality: true } : {}), round: 1, attempts: [] };
         b.targets.push(t);
       }
       const why = extra ? (spentOn(t) + estimate > RENDER_LIMITS[kind].credits ? `"${label}": this would pass ${RENDER_LIMITS[kind].credits} credits. Nothing was started.` : null) : attemptRefusal(t, estimate);
@@ -339,7 +362,7 @@ export function withAttempts(view: McpRegistry, server: string, g: RoomGuard): M
           if (a.status === 'failed') taken.delete(label);
         }
       });
-      return r;
+      return note === undefined ? r : { ...r, text: `${r.text}\nNOTE: ${note}` };
     } catch (e) {
       // Paid and made: the result is handed over even when it could not be written down (it stays "running", so it counts).
       console.error(`render attempt ${n} of "${label}" was not written down -- ${String(e)}`);

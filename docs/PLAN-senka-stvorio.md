@@ -1,0 +1,84 @@
+# Senka je mozak, Stvorio su ruke i noge
+
+Plan od 2026-12-22. Cilj: svaki korisnik Stvorija radi kroz Senku, Senka je
+vidljiva i dostupna, a isti razgovor vodi i kreativni rad i pravljenje programa.
+
+Cilj vlasnikovim rečima: Senka je aktivna veza između čoveka i svega što može da
+stvara -- Stvorija sa svim modelima, desktop kreativnih programa (Blender, Unreal),
+kodiranja novih sistema i objave na internet.
+
+## Zaključane odluke (vlasnik, 2026-12-22)
+
+Ovo se ne otvara ponovo bez vlasnikove reči.
+
+1. **Senka je uvek lokalna, a mozak donosi korisnik.** Član tima dobija model sa
+   timskog servera; svako van tima radi na svojim pretplatama. Timski server ostaje
+   samo za tim.
+2. **Jedan mod vođen namerom.** Svaka sesija ima jedan dom (repozitorijum, Stvorio
+   folder klijenta ili folder sa scenom). Dom određuje gde rezultat pada i čime se
+   dokazuje. Coding i Creative su samo dva pogleda na spisak sesija.
+3. **Slika ili video tražen usred programiranja** ide u Stvorio folder sa imenom
+   repozitorijuma i kao fajl u repozitorijum, uz zapis porekla (prompt, model, folder).
+4. **Default modeli i kvalitet se biraju u Settings** (urađeno za slike i video).
+5. **Pomoćnik se u celom Stvoriju zove Senka.** Instalacija na računar se nudi u
+   uvodnom koraku i preporučena je. Nije uslov: korisnik koji je preskoči radi dalje.
+6. **Kad je korisnikov računar ugašen, odgovara Senka u cloudu.** Ugrađeni pomoćnik
+   dobija Senkino ime i znanje, a plaća se kreditima korisnika, nikad pretplatama
+   tima. Ovo menja plan od 2026-10-11 (ugrađeni i Senkin put se ne spajaju).
+7. **Programiranje se pokreće samo iz Senke.** Stvorio ne dobija dugme „Napravi sa
+   Senkom“ niti bilo kakav ulaz za programiranje.
+8. **Redosled faza:** merenje, povezivanje, vidljivost, uvek budna, dom sesije i
+   kreativni krug, VibeCode most, pune ruke. Sledeća faza se ne otvara dok prethodna
+   nema dokaz.
+
+## Faze
+
+| Faza | Šta se radi | Merilo uspeha |
+|---|---|---|
+| 0 Merenje | Polazne brojke za 30 dana i beleženje razloga zbog kog potez ne stigne do Senke | Jedna strana pokazuje sve brojke i slažu se sa ručnim brojanjem jednog dana |
+| 1 Jedno povezivanje | „Poveži Stvorio“ u Senki: sajt se otvori, čovek potvrdi, ključ stigne sam, svakom na njegov nalog | Od instalacije do prvog odgovora manje od 5 minuta, nula ručno nalepljenih ključeva |
+| 2 Vidljivost | Ime Senka svuda, njeno stanje na svakoj strani, preporučena instalacija u uvodnom koraku | Udeo aktivnih korisnika sa povezanom Senkom |
+| 3 Uvek budna | Više poteza odjednom, red čekanja, Senka u cloudu na kredite korisnika | Najmanje 95% poteza odgovara Senkin mozak |
+| 4 Dom sesije i kreativni krug | Senka sama odredi dom; rad pada u folder klijenta; ocena rezultata | Svaki render ima poreklo i pravi folder |
+| 5 VibeCode most | Slika i video u repozitorijum sa zapisom porekla; folder po repozitorijumu | Fajl, zapis porekla i Stvorio folder postoje posle jednog poteza |
+| 6 Pune ruke | Sve što sajt ume, ume i Senka, ili je zapisano zašto ne | Nula neobjašnjenih razlika |
+
+## Faza 0: šta se meri i odakle
+
+Sve se čita iz žive Stvorio baze, samo čitanjem (transakcija `read only`), bez imena
+ljudi. Izmerene brojke su na strani sesije i u Obsidian belešci projekta, ne ovde.
+
+| Broj | Izvor |
+|---|---|
+| Svi odgovori pomoćnika | `generator_chat_messages` (role `assistant`), po vlasniku niti iz `generator_chat_threads` |
+| Odgovori Senke | `copilot_agent_turns` (status `done`); `request.source = senka_dispatch` je rad poslat iz Senke, bez toga je pitanje otkucano na sajtu |
+| Vreme do odgovora | `finished_at - created_at`, čekanje na preuzimanje `claimed_at - created_at` |
+| Ko ima povezanu Senku | `copilot_agent_hosts` (`last_seen_at`, `serves_team_id`) |
+| Ko sme timsku Senku | `team_members.copilot_agent` za prihvaćene članove |
+| Niti vezane za Senkinu sesiju | `generator_chat_threads.senka_session_id` |
+
+### Šta danas ne može da se izmeri
+
+- **Razlog zbog kog potez ode ugrađenom pomoćniku.** `copilot-agent-turn` vraća
+  `{ fallback, reason }` pregledaču, a pregledač ga samo ispiše u konzolu
+  (`agentTransport.ts`). Nigde se ne čuva. Dok se ne čuva, merilo Faze 3 (prelazak
+  zbog „ugašena“ ili „zauzeta“ ispod 5%) nema polaznu tačku.
+- **Pretplate na timskom serveru** i koliko ih tim troši: podaci su na serveru.
+- **Cena jednog odgovora Senke u cloudu** u tokenima; bez nje se ne određuje cena u
+  kreditima za odluku 6.
+
+## Popis pre izmena (Stvorio, grana development)
+
+- **Ime pomoćnika:** reč „Copilot“ je u 95 fajlova u `src` (bez testova); najviše u
+  `GeneratorChatPanel.tsx`, `useGeneratorChat.ts`, stranama generatora i Directoru.
+  Senka se pominje u panelu (prekidač), na marketinškim stranama i u Directoru.
+- **Uvodni korak:** `src/components/onboarding/wizard` (Welcome, UseType, About,
+  Profile, Team, InvitedWelcome) i obilazak u `onboarding/tour`. Senka se tu ne
+  pominje nijednom.
+- **Krediti:** ni ugrađeni pomoćnik (`generator-controller`) ni Senkin put
+  (`copilot-agent-turn`, `copilot-agent-bridge`) danas ne skidaju kredite; razgovor
+  je besplatan, troše samo renderi. Odluka 6 zato uvodi NOVU naplatu: mora imati
+  jedno mesto skidanja, zaštitu od dvostruke naplate i dokaz na saldu, ne na zapisu.
+- **Ulaz za programiranje u Stvoriju:** ne postoji (pretraga bez pogodaka) i ne uvodi se.
+- **Prekidač u panelu:** Senka je podrazumevano uključena samo nalogu za koji je
+  pregledač video da ima svoju Senku (`senkaSwitch.ts`).

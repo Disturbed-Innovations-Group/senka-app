@@ -64,7 +64,7 @@ import { copilotToolAllowed, type HostTools } from './copilot-tools.ts';
 import { roomRenderTools } from './spend-budget.ts';
 import type { Agent } from './agents.ts';
 import { MAX_MCP_TOOL_BYTES, selectTools } from './toolset.ts';
-import { beforeBoundary } from './cache-boundary.ts';
+import { appendVolatile, beforeBoundary } from './cache-boundary.ts';
 import { withoutBranchBlock } from './branch-facts.ts';
 import { compact, sizeOf } from './compact.ts';
 import type { McpApp, McpRegistry } from './mcp.ts';
@@ -202,7 +202,8 @@ export function skillCatalogueWords(history: readonly Message[] | undefined, tas
 
 /** The worker's instructions with the supervisor's direction, worded once for every caller. */
 export function withSupervisorDirection(system: string, direction: string): string {
-  return `${system}\n\nSUPERVISOR DIRECTION (from a stronger model that will review your work when you call done):\n${direction}`;
+  // Per-turn text: behind the cache boundary, which it places when the prompt has none yet.
+  return appendVolatile(system, `SUPERVISOR DIRECTION (from a stronger model that will review your work when you call done):\n${direction}`);
 }
 
 /**

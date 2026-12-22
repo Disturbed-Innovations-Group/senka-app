@@ -4144,8 +4144,8 @@ const TABS = [
   {
     id: 'work',
     label: 'Work',
-    groups: ['behaviour', 'models', 'supervisor', 'parallel'],
-    folds: { behaviour: 'Work', parallel: 'Work', models: 'Models', supervisor: 'Supervisor' },
+    groups: ['behaviour', 'models', 'supervisor', 'gendefaults', 'parallel'],
+    folds: { behaviour: 'Work', parallel: 'Work', models: 'Models', supervisor: 'Supervisor', gendefaults: 'Default models' },
     extras: [],
   },
   // Signed-in tools come FIRST on this tab, ahead of keys. They answer the
@@ -4557,13 +4557,14 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
         item.type === 'accounts' ||
         item.type === 'dictation' ||
         item.type === 'supervisor' ||
+        item.type === 'gendefaults' ||
         item.type === 'appkey'
       ) {
         const row = el('div', 'fo-set-row');
         if (item.label !== undefined) row.append(el('label', 'fo-set-label', item.label));
         if (item.help !== undefined) row.append(el('p', 'fo-set-help', item.help));
         // 'secret' and 'providers' both draw the API-key section.
-        const own = { profile: profileSection, accounts: accountsSection, dictation: dictationSection, supervisor: supervisorSection, appkey: appKeySection }[item.type];
+        const own = { profile: profileSection, accounts: accountsSection, dictation: dictationSection, supervisor: supervisorSection, gendefaults: genDefaultsSection, appkey: appKeySection }[item.type];
         row.append(own ? own(host, status) : keysSection(host, status, recovery?.account === 'key' ? recovery : undefined));
         g.append(row);
         continue;
@@ -4887,6 +4888,123 @@ function supervisorSection(host) {
 
   host.api('/api/supervisor').then(paint).catch((e) => {
     msg.textContent = `The supervisor setting could not be read: ${String((e && e.message) || e)}`;
+    msg.className = 'fo-set-help fo-err';
+  });
+  return box;
+}
+
+/**
+ * Default models and qualities for renders (src/generation-defaults.ts). Per kind: the default
+ * model, and for any model its default quality. The lists are the app's own; every change is
+ * sent at once and the daemon's answer is drawn back, so what shows is what is stored.
+ */
+function genDefaultsSection(host) {
+  const box = el('div', 'fo-set-sub');
+  const msg = el('p', 'fo-set-help');
+  const rows = el('div');
+  box.append(rows, msg);
+  // Which model's quality each kind shows; the default model until another is picked.
+  const shown = {};
+
+  const paint = (data) => {
+    const settings = data?.settings ?? {};
+    const catalog = data?.catalog ?? {};
+    const builtin = data?.builtin ?? {};
+    rows.replaceChildren();
+    for (const [kind, words] of [['image', 'Pictures'], ['video', 'Video']]) {
+      const models = Array.isArray(catalog[kind]) ? catalog[kind] : [];
+      const mine = settings[kind] ?? { model: '', quality: {} };
+      const base = builtin[kind] ?? { model: '', quality: '' };
+      const row = el('div', 'fo-dict-row');
+      const name = el('label', 'fo-set-label', words);
+      name.style.minWidth = '64px';
+      row.append(name);
+      const model = el('select', 'fo-set-select fo-dict-provider');
+      model.setAttribute('aria-label', `${words}: default model`);
+      const auto = el('option', undefined, base.model === '' ? "Built-in (the app's own choice)" : `Built-in (${base.model})`);
+      auto.value = '';
+      model.append(auto);
+      for (const m of models) {
+        const o = el('option', undefined, m.id);
+        o.value = m.id;
+        model.append(o);
+      }
+      // A stored model the app no longer lists is still what renders use: shown, never as "Built-in".
+      if (mine.model !== '' && !models.some((m) => m.id === mine.model)) {
+        const gone = el('option', undefined, `${mine.model} (not offered now)`);
+        gone.value = mine.model;
+        model.append(gone);
+      }
+      model.value = mine.model;
+      const of = el('select', 'fo-set-select fo-dict-provider');
+      of.setAttribute('aria-label', `${words}: quality of which model`);
+      for (const m of models) {
+        const o = el('option', undefined, `Quality for ${m.id}`);
+        o.value = m.id;
+        of.append(o);
+      }
+      const current = models.some((m) => m.id === shown[kind]) ? shown[kind] : mine.model || base.model || models[0]?.id || '';
+      of.value = current;
+      const quality = el('select', 'fo-set-select fo-dict-provider');
+      quality.setAttribute('aria-label', `${words}: default quality`);
+      const plain = el('option', undefined, base.quality === '' ? "Built-in (the app's own choice)" : `Built-in (${base.quality})`);
+      plain.value = '';
+      quality.append(plain);
+      for (const q of models.find((m) => m.id === current)?.qualities ?? []) {
+        const o = el('option', undefined, q);
+        o.value = q;
+        quality.append(o);
+      }
+      const kept = mine.quality?.[current] ?? '';
+      if (kept !== '' && ![...quality.options].some((o) => o.value === kept)) {
+        const gone = el('option', undefined, `${kept} (not offered now)`);
+        gone.value = kept;
+        quality.append(gone);
+      }
+      quality.value = kept;
+      // Model ids are long: as wide as their text, never cut.
+      model.style.width = of.style.width = quality.style.width = 'auto';
+      model.disabled = of.disabled = quality.disabled = models.length === 0;
+      const next = (change) => send({ ...settings, [kind]: { model: mine.model, quality: { ...mine.quality }, ...change } });
+      model.onchange = () => {
+        shown[kind] = model.value;
+        next({ model: model.value });
+      };
+      of.onchange = () => {
+        shown[kind] = of.value;
+        paint(data);
+      };
+      quality.onchange = () => {
+        const all = { ...mine.quality };
+        if (quality.value === '') delete all[current];
+        else all[current] = quality.value;
+        next({ quality: all });
+      };
+      row.append(model, of, quality);
+      rows.append(row);
+    }
+    if (!['image', 'video'].some((k) => Array.isArray(catalog[k]) && catalog[k].length > 0)) {
+      msg.textContent = "The app's list of models could not be read, so nothing can be chosen now. Connect the app and open this again.";
+      msg.className = 'fo-set-help fo-err';
+    }
+  };
+
+  const send = async (body) => {
+    msg.textContent = 'Saving…';
+    msg.className = 'fo-set-help';
+    try {
+      const data = await host.api('/api/generation-defaults', { method: 'POST', body: JSON.stringify(body) });
+      if (data?.ok !== true) throw new Error(data?.error ?? 'the daemon did not save it');
+      msg.textContent = 'Saved.';
+      paint(data);
+    } catch (e) {
+      msg.textContent = `Not saved: ${String((e && e.message) || e)}`;
+      msg.className = 'fo-set-help fo-err';
+    }
+  };
+
+  host.api('/api/generation-defaults').then(paint).catch((e) => {
+    msg.textContent = `The default models could not be read: ${String((e && e.message) || e)}`;
     msg.className = 'fo-set-help fo-err';
   });
   return box;
