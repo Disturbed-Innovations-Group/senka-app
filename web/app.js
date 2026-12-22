@@ -2512,6 +2512,8 @@ export function mount(root, host) {
           <div class="fo-side-head fo-sys-head" role="tablist">
             <button type="button" class="fo-side-tab" role="tab" data-plan-tab="plan" aria-selected="true">Planning</button>
             <button type="button" class="fo-side-tab" role="tab" data-plan-tab="pages" aria-selected="false">Pages<span class="fo-pages-count" data-pages-count hidden></span></button>
+            <!-- Media (owner, 2026-12-22): not a tab of this card -- it slides a rail in from the right with every made file of every session. Hidden while there is none. -->
+            <button type="button" class="fo-side-tab" data-media-rail-btn aria-expanded="false" hidden>Media<span class="fo-pages-count" data-media-count></span></button>
           </div>
           <p class="fo-side-empty">No plan in this session yet.</p>
           <div class="fo-pages" data-pages-panel>
@@ -2813,6 +2815,100 @@ export function mount(root, host) {
     for (const t of planSec.querySelectorAll('[data-plan-tab]')) t.setAttribute('aria-selected', String(t.dataset['planTab'] === name));
   };
   for (const t of planSec.querySelectorAll('[data-plan-tab]')) t.onclick = () => setPlanTab(t.dataset['planTab']);
+  /**
+   * The Media rail (owner, 2026-12-22): every picture, clip, sound and 3D model the
+   * sessions' answers showed (/api/media-rail), newest first, grouped by session, in
+   * a rail that slides in from the right like Stvorio's. Drawn RAIL_STEP at a time so
+   * hundreds of files cost nothing until asked for.
+   */
+  const mediaRailBtn = $('[data-media-rail-btn]');
+  const mediaRailCount = $('[data-media-count]');
+  const RAIL_STEP = 60;
+  let mediaRail = null;
+  let mediaRailItems = [];
+  let mediaRailShown = RAIL_STEP;
+  const mediaRailOpen = () => mediaRail !== null && mediaRail.classList.contains('open');
+  async function refreshMediaRail() {
+    try {
+      const r = await host.api('/api/media-rail');
+      mediaRailItems = mediaList(r.items);
+    } catch (e) {
+      console.warn('media rail lookup failed: ' + String(e?.message ?? e));
+      return;
+    }
+    mediaRailBtn.hidden = mediaRailItems.length === 0;
+    mediaRailCount.textContent = String(mediaRailItems.length);
+    if (mediaRailItems.length === 0) closeMediaRail();
+    else if (mediaRailOpen()) paintMediaRail();
+  }
+  function paintMediaRail() {
+    const body = mediaRail.querySelector('[data-mrail-body]');
+    mediaRail.querySelector('[data-mrail-count]').textContent = String(mediaRailItems.length);
+    const groups = new Map();
+    for (const m of mediaRailItems.slice(0, mediaRailShown)) {
+      if (!groups.has(m.session)) groups.set(m.session, []);
+      groups.get(m.session).push(m);
+    }
+    const parts = [];
+    for (const [id, list] of groups) {
+      const sec = document.createElement('section');
+      sec.className = 'fo-mrail-group';
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'fo-mrail-session';
+      head.textContent = state.sessions.find((x) => x.id === id)?.title || id.slice(0, 8);
+      head.title = tr('Open this session', 'Otvori ovu sesiju');
+      head.onclick = () => void openSession(id);
+      sec.append(head);
+      const pics = list.filter((m) => m.kind === 'image' || m.kind === 'video');
+      const rest = list.filter((m) => m.kind !== 'image' && m.kind !== 'video');
+      if (pics.length > 0) sec.append(mediaGrid(pics));
+      if (rest.length > 0) {
+        const row = document.createElement('div');
+        row.className = 'fo-media-cards';
+        row.setAttribute('role', 'list');
+        for (const m of rest) row.append(mediaCard(m));
+        sec.append(row);
+      }
+      parts.push(sec);
+    }
+    if (mediaRailItems.length > mediaRailShown) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'fo-mrail-more';
+      more.textContent = tr(`Show more (${mediaRailItems.length - mediaRailShown})`, `Prikaži još (${mediaRailItems.length - mediaRailShown})`);
+      more.onclick = () => {
+        mediaRailShown += RAIL_STEP;
+        paintMediaRail();
+      };
+      parts.push(more);
+    }
+    body.replaceChildren(...parts);
+  }
+  function openMediaRail() {
+    if (mediaRail === null) {
+      mediaRail = document.createElement('aside');
+      mediaRail.className = 'fo-mrail';
+      mediaRail.setAttribute('aria-label', 'Media');
+      mediaRail.innerHTML = '<div class="fo-mrail-head"><strong>Media</strong><span class="fo-pages-count" data-mrail-count></span><button type="button" class="fo-mrail-close" aria-label="Close" title="Close">×</button></div><div class="fo-mrail-body" data-mrail-body></div>';
+      mediaRail.querySelector('.fo-mrail-close').onclick = closeMediaRail;
+      mediaRail.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMediaRail(); });
+      // Inside the shell: its colours and type are variables set on .fo-shell.
+      (root.querySelector('.fo-shell') ?? root).append(mediaRail);
+    }
+    mediaRailShown = RAIL_STEP;
+    paintMediaRail();
+    mediaRailBtn.setAttribute('aria-expanded', 'true');
+    // A close that came in between (the list turned out empty) wins over the slide-in.
+    requestAnimationFrame(() => { if (mediaRailBtn.getAttribute('aria-expanded') === 'true') mediaRail.classList.add('open'); });
+    void refreshMediaRail();
+  }
+  function closeMediaRail() {
+    mediaRail?.classList.remove('open');
+    mediaRailBtn.setAttribute('aria-expanded', 'false');
+  }
+  mediaRailBtn.onclick = () => (mediaRailOpen() ? closeMediaRail() : openMediaRail());
+  void refreshMediaRail();
   /** 03.12.2026 · 17:31, in the person's own time zone. */
   const pageStamp = (iso) => {
     const d = new Date(iso);
@@ -11374,6 +11470,7 @@ export function mount(root, host) {
         // The daemon writes the turn's report onto the session page now; look
         // the page up again so the link at the top of the panel opens it.
         if (e.status === 'done') schedulePlanDoc();
+        if (Array.isArray(e.media) && e.media.length > 0) void refreshMediaRail();
         // The ONLY hook voice.js gets into a finished turn. A CustomEvent
         // rather than an import -- app.js stays at zero imports (see the
         // registration comment on the toggle buttons above) -- carrying
@@ -13200,6 +13297,11 @@ export function mount(root, host) {
     const fv = failureView(`${e.provider} · ${e.status}${proofLabel}${openStepsLabel(e.openSteps)}`, withPlan(e.report, e.plan), e.status, e.brief);
     const el = takeEarly(fv.report, e.status) ?? drawAnswer(fv.label, fv.report, e.status, lastProse, e.reportWasStreamed);
     lastProse = null;
+    // One production line per session, the newest (state.ts lastProductionLine, owner 2026-12-22).
+    if (e.provider === 'merge' && (e.status === 'production-unmeasured' || e.status === 'production-unconfirmed' || (e.status === 'merge-landed' && String(e.report ?? '').startsWith('Ship it succeeded')))) {
+      for (const old of log.querySelectorAll('[data-prod-line]')) if (old !== el) old.remove();
+      el?.setAttribute('data-prod-line', '');
+    }
     paintChip(el, e);
     if (e.status === 'done') drawCheck(el, e);
     appendFailureDetail(el, fv.detail);

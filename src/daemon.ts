@@ -238,7 +238,7 @@ import { COPILOT_WORK_ROOT, copilotMemorySlug, isCopilotWorkDir } from './copilo
 import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs } from './downloads.ts';
 import { CopilotSessionList, appCopilotSessions, type AppCopilotSession } from './copilot-sessions.ts';
 import { ROOM_MEDIA_PREFIX, planAppMirror, turnMedia, type TurnMedia } from './app-mirror.ts';
-import { answerMedia, mediaKind, moveLinks, openedMedia, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
+import { answerMedia, mediaKind, moveLinks, openedMedia, railMedia, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
 import { ROOM_DIGEST_FOLDER, ROOM_HUB_FOLDER, isRoomDigestDir, isRoomSkillName, roomDigestDir, roomModelCards, roomOf, roomSkillDirs, type Room } from './copilot-room.ts';
 import { RoomObserver } from './room-observer.ts';
 import { HISTORY_LIMIT, MAX_WEEKLY_PROPOSALS, RoomDigest, historyText, notOpenIds } from './room-digest.ts';
@@ -16081,6 +16081,14 @@ This request comes from the person's Senka session, where they asked for the res
      */
     // Which Senka is running, and whether GitHub has a newer one. Anyone who may
     // talk to this daemon may ask; only its owner may install.
+    // The Media rail (owner, 2026-12-22): every made file of the sessions the rail shows.
+    // shortcut: owner only -- a team member's own sessions are not told apart here yet.
+    if (path === '/api/media-rail' && req.method === 'GET') {
+      if (!isOwner(actor, this.people)) return this.json(res, 200, { items: [] });
+      this.statusSnapshot ??= this.createStatusSnapshot();
+      const ids = new Set(this.railVisible((await this.statusSnapshot.read()).sessions).map((r) => r.id));
+      return this.json(res, 200, { items: await railMedia(join(this.opts.stateRoot, 'sessions'), (id) => ids.has(id)) });
+    }
     if (path === '/api/version' && req.method === 'GET') {
       if (url.searchParams.get('check') === '1' && this.updatesOn() && isOwner(actor, this.people)) await this.refreshUpdate();
       // `dir`: install.ps1 restarts this daemon onto new code only when it runs

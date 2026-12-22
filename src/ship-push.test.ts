@@ -219,7 +219,14 @@ test('ship it with no jobq: ticked work merges into main, and main and developme
     assert.equal(out(g('diff', '--stat', 'development', 'main')), '', 'and the same files');
     assert.equal(out(git(origin)('rev-parse', 'main')), out(g('rev-parse', 'main')), 'origin main is the local main');
     assert.equal(out(git(origin)('rev-parse', 'development')), out(g('rev-parse', 'development')), 'origin development is the local development');
-    assert.equal((await shipLines(stateRoot, sid, 2)).length, 2, 'the second ship confirms too');
+    // One production line per session (state.ts lastProductionLine): the second confirmation replaces the first.
+    let second: string[] = [];
+    for (let i = 0; i < 50 && (second.length !== 1 || second[0] === said[0]); i++) {
+      second = await shipLines(stateRoot, sid, 1);
+      if (second[0] === said[0]) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(second.length, 1, 'the second ship confirms too, as the one line');
+    assert.notEqual(second[0], said[0], 'and the line is the newer confirmation');
 
     // GitHub refuses the next push: the work lands in main, but no confirmation is written.
     g('checkout', '-q', '-b', 'feat/z', 'development');
@@ -234,7 +241,7 @@ test('ship it with no jobq: ticked work merges into main, and main and developme
     const j3 = await jobDone(base, String((bad['jobIds'] as string[])[0]));
     assert.equal(j3['state'], 'merged', JSON.stringify(j3));
     assert.match(String(j3['live']), /NOT pushed to origin/);
-    assert.equal((await shipLines(stateRoot, sid, 3)).length, 2, 'a failed push says no "Ship it succeeded"');
+    assert.deepEqual(await shipLines(stateRoot, sid, 2), second, 'a failed push says no "Ship it succeeded"');
   } finally {
     await close();
   }

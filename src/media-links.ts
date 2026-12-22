@@ -233,3 +233,64 @@ export async function shownElsewhere(sessionsDir: string, self: string, parent: 
   }
   return seen;
 }
+
+/** One file of the Media rail: what an answer showed, and the session that showed it. */
+export interface RailMedia extends AnswerMedia {
+  readonly session: string;
+  readonly at: string;
+}
+
+/** Only things made to look at or listen to: files, pages and links stay in their own answer. */
+const RAIL_KINDS: ReadonlySet<MediaKind> = new Set(['image', 'video', 'audio', 'model']);
+export const RAIL_SESSIONS = 100;
+export const RAIL_MAX = 400;
+const railCache = new Map<string, { stamp: string; items: RailMedia[] }>();
+
+/**
+ * Every picture, video, sound and 3D model the answers of the newest RAIL_SESSIONS
+ * sessions showed in Media, newest first, once per address (owner, 2026-12-22: the
+ * Media rail, so made files are found without searching sessions). A log is parsed
+ * again only when its size or time changed.
+ * shortcut: older sessions than the newest 100 are left out; widen if the owner misses them.
+ */
+export async function railMedia(sessionsDir: string, visible?: (id: string) => boolean): Promise<RailMedia[]> {
+  const names = (await readdir(sessionsDir).catch(() => [] as string[])).filter((n) => n.endsWith('.jsonl') && (visible?.(n.slice(0, -6)) ?? true));
+  const timed = await Promise.all(names.map(async (n) => {
+    const st = await stat(join(sessionsDir, n)).catch(() => null);
+    return { n, t: st?.mtimeMs ?? 0, stamp: st === null ? '' : `${st.size}:${st.mtimeMs}` };
+  }));
+  const all: RailMedia[] = [];
+  for (const { n, stamp } of timed.sort((a, b) => b.t - a.t).slice(0, RAIL_SESSIONS)) {
+    const hit = railCache.get(n);
+    if (hit !== undefined && hit.stamp === stamp) {
+      all.push(...hit.items);
+      continue;
+    }
+    const items: RailMedia[] = [];
+    const text = await readFile(join(sessionsDir, n), 'utf8').catch(() => '');
+    for (const line of text.split('\n')) {
+      if (!line.includes('"t":"outcome"') || !line.includes('"media"')) continue;
+      let r: { at?: unknown; media?: unknown };
+      try {
+        r = JSON.parse(line) as typeof r;
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(r.media)) continue;
+      for (const m of r.media as AnswerMedia[]) {
+        if (typeof m?.url !== 'string' || !RAIL_KINDS.has(m.kind)) continue;
+        items.push({ ...m, session: n.slice(0, -6), at: typeof r.at === 'string' ? r.at : '' });
+      }
+    }
+    railCache.set(n, { stamp, items });
+    all.push(...items);
+  }
+  const seen = new Set<string>();
+  return all
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .filter((m) => {
+      const k = urlKey(m.url);
+      return !seen.has(k) && seen.add(k) !== undefined;
+    })
+    .slice(0, RAIL_MAX);
+}

@@ -1170,13 +1170,13 @@ export class Store {
 
   async conversation(id: string): Promise<readonly Record_[] | null> {
     const read = await this.readRecords(id);
-    return read === null ? null : applyRewinds(read.records);
+    return read === null ? null : lastProductionLine(applyRewinds(read.records));
   }
 
   async load(id: string, strict = false): Promise<SessionSnapshot | null> {
     const read = await this.readRecords(id, strict);
     if (read === null) return null;
-    const records = applyRewinds(read.records);
+    const records = lastProductionLine(applyRewinds(read.records));
     const rawNo = new Map(read.records.map((r, i) => [r, i] as const));
     const { corrupt } = read;
 
@@ -1851,6 +1851,27 @@ export function applyRewinds(records: readonly Record_[]): Record_[] {
     out.push(r);
   }
   return out;
+}
+
+/**
+ * Is this the session's "where the work stands in production" line? The merge queue
+ * writes one at every live measurement (daemon.ts tellLive and the ship endings).
+ */
+export function isProductionLine(r: Record_): boolean {
+  return r.t === 'outcome' && r.provider === 'merge' &&
+    (r.status === 'production-unmeasured' || r.status === 'production-unconfirmed' || (r.status === 'merge-landed' && r.report.startsWith('Ship it succeeded')));
+}
+
+/**
+ * Only the newest production line stands (owner, 2026-12-22: "jedna linija, izvor
+ * trenutne činjenice, ne milion linija iz prošlosti"). The log stays append-only --
+ * a new measurement is a new record -- and every reader drops the older ones here,
+ * so the logs that already hold fifty of them show one too. Nothing else is touched.
+ */
+export function lastProductionLine(records: Record_[]): Record_[] {
+  let last = -1;
+  for (let i = records.length - 1; i >= 0 && last < 0; i--) if (isProductionLine(records[i]!)) last = i;
+  return last < 0 ? records : records.filter((r, i) => i === last || !isProductionLine(r));
 }
 
 /** One several-model run in the log: from its `fanout` record to the run's last outcome. */

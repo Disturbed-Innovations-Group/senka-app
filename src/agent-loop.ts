@@ -17,7 +17,8 @@ import { newFolderRulesState } from './folder-rules.ts';
 import { ProviderFailure, attachSpent, redactKnown, type Attachment, type Message, type Provider, type Turn } from './providers.ts';
 import { latinTurn } from './latin.ts';
 import { panelLang, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
-import { ANSWER_POINTS, missesTodoPoint, todoPointMessage } from './turn-summary.ts';
+import { ANSWER_POINTS, missesTodoPoint, pointsSummary, todoPointMessage } from './turn-summary.ts';
+import { CREATIVE_BACK, CREATIVE_INSTRUCTION, WORK_BACK, reportMode, turnFacts } from './report-mode.ts';
 import { decide, fingerprint as approvalFingerprint, copilotUnscopedTool, type PolicyContext } from './policy.ts';
 import { learnRunSecrets } from './secret-learn.ts';
 import { releaseParked } from './cli-live.ts';
@@ -317,6 +318,7 @@ export function answerShapeInstruction(replyLang?: ReplyLang): string {
     `- When the work was an investigation or a question: 1. "**${h.happened}**" what the person saw or asked for, in their own words. 2. "**${h.problem}**" the essence, in one sentence. 3. "**${h.why}**" the cause, in plain words. 4. "**${h.solve}**" at most two ways to solve it, and what each brings and costs. 5. "**${h.propose}**" your recommendation, and one question when you need the person's decision.`,
     `- When the work changed something (code, files, data, settings): the same six points, except 4. is "**${h.changed}**" -- what changed, in everyday words, and whether it was measured to work -- and 5. is "**${h.next}**" -- what still waits (a merge, a restart, the person's decision), or that nothing does.`,
     `- When the person asked for a PLAN (a plan, a proposal, a roadmap, "how would we do this") or plan mode is on: the answer IS the plan, not the six points and not an account of what is wrong. Put the whole plan in \`done\`'s \`plan\` argument, in Markdown: one sentence on what it achieves, then numbered phases or steps -- each saying what is done and what the person gets from it -- then the questions that need the person's decision, numbered -- and give the same questions, each with its options, in \`done\`'s \`questions\` argument, so the person answers them in the question window. Senka shows it under your report in the chat and alone on the session's Plan page, beside the Report page. Senka itself draws a "Run plan" button under every plan, so never write one yourself. The \`report\` is then only one or two sentences that lead into it (what the plan is for, and that it is below and on the Plan page) -- no "${h.happened}" / "${h.problem}" points, no diagnosis, no story of the session. The proof still goes to \`evidence\`.`,
+    CREATIVE_INSTRUCTION,
     `- Point 6 is always "**${h.todo}**": every problem you met in this turn that still stands -- in the product, the code, the data or Senka itself, also one outside the request -- and where it went. A problem is fixed in this turn, or it goes on the to-do list: add it with the \`todo\` tool before \`done\` (it refuses a duplicate and gives you the existing number) and say it in one plain sentence with its to-do number. One you could not measure, or when \`todo\` is not offered, you name and propose for the list. Met none: say so in one short sentence. Never leave a problem out, and never say it is on the list without the number the tool gave you. A plan's report ends with this line too.`,
     '- If the person only answers questions from a proposed plan they asked you to write, update the proposal with those answers and return it through `done`. Start implementation only when the person asks you to carry out the plan. Once they approve execution, use their answers to finish the remaining work and verification. Use `ask_owner` for a decision that genuinely blocks execution.',
     `Everything that proves it -- ids, files and line numbers, commands and their output, hashes, query results, test counts -- goes in \`done\`'s \`evidence\` argument: Senka shows it on the session page, never in the chat. After point 6 the chat answer has exactly one more line: "${h.evidence}" (left out only when there is no evidence at all).`,
@@ -1681,6 +1683,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     },
   ];
   seen.messages = messages;
+  const runFrom = messages.length - 1;
 
   // Redrawn at once under THIS worker: the panel then shows the list as the
   // one being worked, and a reload replays it as this worker's (daemon.ts
@@ -1771,6 +1774,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   let creativeDone: unknown;
   const runStartedMs = Date.now();
   let sentBackFolder = false;
+  let sentBackShape = false;
   /** A "read-only" claim with nothing refused is sent back once per run (read-only-claim.ts). */
   let sentBackReadOnly = false;
   /** An answer that does not say where the problems it met went is sent back once per run. */
@@ -3718,6 +3722,22 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         emit({ type: 'result', provider: opts.provider.id, detail: SAME_ANSWER.slice(0, 300), callId: call.id, ok: false, full: SAME_ANSWER });
         messages.push({ role: 'tool', content: SAME_ANSWER, toolCallId: call.id });
         continue;
+      }
+      // Creative or work report (report-mode.ts): decided from what the run did, sent back once when the shape does not fit.
+      // A work turn that made no media keeps today's rules; only the mixed turn is held to the six points here.
+      if (call.name === 'done' && r.ok && !onLastSteps && !sentBackShape) {
+        const said = String((call.input as { report?: unknown } | null)?.report ?? '');
+        const dl = await opts.ctx.downloads?.dir().catch(() => undefined);
+        const planned = opts.ctx.planOnly === true || donePlan(call.input).plan !== undefined;
+        const facts = turnFacts(messages.slice(runFrom), dl === undefined ? [] : await filesSince(dl, runStartedMs - 2_000), dl, planned);
+        const points = pointsSummary(said) !== null;
+        const back = reportMode(facts) === 'creative' ? (points ? CREATIVE_BACK : null) : facts.madeMedia > 0 && facts.changedCode && !planned && !points ? WORK_BACK : null;
+        if (back !== null) {
+          sentBackShape = true;
+          emit({ type: 'result', provider: opts.provider.id, detail: back.slice(0, 300), callId: call.id, ok: false, full: back });
+          messages.push({ role: 'tool', content: back, toolCallId: call.id });
+          continue;
+        }
       }
       if (call.name === 'done' && r.ok && !onLastSteps && lacksTodoPoint(String((call.input as { report?: unknown } | null)?.report ?? ''))) {
         const back = todoPointBack();
