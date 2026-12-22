@@ -10577,10 +10577,10 @@ export class Daemon {
       console.error(`light ${mode} ${sessionId}: ${provider} ${status}, first text ${firstText === 0 ? 'none' : `${firstText - started} ms`}, total ${Date.now() - started} ms`);
       // Until 2026-12-19 only the report was kept: a Research or Review answer lost its plan and its evidence here (TODO -602).
       const kept = plan !== undefined && plan.trim() !== '' ? plan : undefined;
-      await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider, status, report, ...(kept !== undefined ? { plan: kept } : {}), ...(evidence !== undefined && evidence.trim() !== '' ? { evidence } : {}) });
+      await this.store.append(sessionId, { t: 'outcome', at: new Date().toISOString(), provider, status, report, ...(mode === 'chat' ? { chat: true } : {}), ...(kept !== undefined ? { plan: kept } : {}), ...(evidence !== undefined && evidence.trim() !== '' ? { evidence } : {}) });
       // The session's Report and Plan pages, from the record just written (writeSessionDoc never throws).
       if (mode === 'research' || mode === 'review') void this.track(() => this.writeSessionDoc(sessionId), sessionId);
-      this.broadcast(sessionId, { type: 'outcome', provider, status, report, plan: kept ?? null, media: [], reportWasStreamed: streamed, firstTextMs: firstText === 0 ? null : firstText - started, totalMs: Date.now() - started });
+      this.broadcast(sessionId, { type: 'outcome', provider, status, report, plan: kept ?? null, media: [], ...(mode === 'chat' ? { chat: true } : {}), reportWasStreamed: streamed, firstTextMs: firstText === 0 ? null : firstText - started, totalMs: Date.now() - started });
     } finally {
       if (this.lights.get(sessionId) === ctrl) this.lights.delete(sessionId);
       this.busy.delete(sessionId);

@@ -12724,6 +12724,8 @@ export function mount(root, host) {
 
   function answerCompass(el, e) {
     const box = turnCompass(e);
+    // A Chat answer is only words: no Workflow strip (branch, development, main, live) under it.
+    if (e.chat === true) return box;
     // Under the answer, folded to its route strip; a click opens the rows
     // (owner, 2026-12-05: "skupljen na traku puta, otvara se klikom").
     const flow = document.createElement('details');
@@ -13206,7 +13208,7 @@ export function mount(root, host) {
     appendMedia(el, e.media);
     appendSessionPages(el, e);
     if (e.reviewDue === true) holdForReview(el);
-    if (e.status === 'done' && e.reviewDue !== true && !(typeof e.report === 'string' && e.report.startsWith(ASK_MARK))) addRedoButton(el);
+    if (e.status === 'done' && e.reviewDue !== true && e.chat !== true && !(typeof e.report === 'string' && e.report.startsWith(ASK_MARK))) addRedoButton(el);
 
     if (e.proof?.kind === 'unavailable') {
       const why = document.createElement('div');

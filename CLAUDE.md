@@ -200,6 +200,11 @@ Lab `blender-mcp` executable on the daemon's PATH and its matching extension's
 bridge running in Blender (default `localhost:9876`). The similarly named PyPI
 project uses a different Blender add-on.
 
+## Image generation default (owner rule, 2026-12-21)
+
+- Every Stvorio image job uses Nano Banana 3 at 1K unless the owner asks for another model or resolution in that message. 4K/2K and other models are never chosen on the worker's own judgement.
+- Measured 2026-12-21: a 4K attempt cost 21 credits, so two of them nearly emptied a 50-credit budget; 1K keeps more attempts inside the limit.
+
 ## Video generation (owner rule, 2026-11-05)
 
 - audio: true is the default for every video job (Stvorio generate_video), draft and final alike. Set generate_audio true unless the owner says otherwise.
