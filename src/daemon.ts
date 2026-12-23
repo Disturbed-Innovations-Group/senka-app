@@ -34,12 +34,13 @@ import { foldedOf, parseQuery, searchRecords, stemHit, type SessionHits } from '
 import { SearchIndex, sessionsMatched, syncSessions, useful } from './search-index.ts';
 import { termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
-import { Store, ownershipFacts, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
+import { Store, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
 import { askJudges, councilClass, highest, judgeContext, judgesSawRisk, judgeWaitFrom, JUDGE_IDS, JUDGE_QUORUM, JUDGE_WAIT_MS, NAMER_IDS, type JudgeVote } from './judges.ts';
 import { resolveTitle, resolveTitleFrom, validateTitle, ownerNamed, isDefaultTitle } from './session-title.ts';
 import { slimRecords, detailAt } from './session-slim.ts';
+import { redactSecretsOnly } from './share-redact.ts';
 import { OpenRequests, countBy } from './open-requests.ts';
 import { askName, hasRename, requestFor, AUTO_NAME_TRIES } from './auto-name.ts';
 import { askBrief, fallbackBrief, type RejectBrief, type RejectInput } from './reject-brief.ts';
@@ -98,6 +99,7 @@ import {
   useKnownSecrets,
   envSecretValues,
   ProviderFailure,
+  redact,
   redactKnown,
   takeSpent,
   type Attachment,
@@ -207,7 +209,7 @@ import {
   TRANSCRIPTION_KEY_NAMES,
   voiceUnavailableWhy,
 } from './voice.ts';
-import { webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
+import { deepSeekSearchAvailable, deepSeekWebSearch, DEEPSEEK_SEARCH_MODEL, webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
 import { voiceOutStatus, speakUnavailableWhy } from './tts.ts';
 import { liveKey } from './live-voice.ts';
 import { codexCommand, liveVoiceProvider } from './voice-chatgpt.ts';
@@ -284,7 +286,7 @@ import { agyRunsOnHub, agyUsageText, claudeRunsOn, codexRunsOnHub, codexUsageTex
 import { LOCAL, loginWatch, type LoginEvent, type LoginFact } from './login-watch.ts';
 import { hubClaudeLimits, hubGeminiLimits, hubKimiLimits, hubLongLived, type HubLongLived } from './hub-client.ts';
 import { finishHubSignIn, hubSshHost, sameHub, sshTo, startHubSignIn, type Ssh } from './hub-signin.ts';
-import { liveText, spareScope } from './cli-live.ts';
+import { THINKING_CAP, liveText, spareScope } from './cli-live.ts';
 import { appendScore, readScorecard } from './scorecard.ts';
 import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
@@ -3239,14 +3241,13 @@ export class Daemon {
      * that never runs.
      *
      * Descriptions are trimmed to a line: the interface is offering a choice,
-     * not teaching the skill. The whole text goes to the model when the skill
-     * actually fires.
+     * not teaching the skill. The model can request the procedure by name.
      */
     readonly commands: readonly { readonly name: string; readonly summary: string }[];
     readonly problems: readonly string[];
   } | null> {
     if (this.opts.knowledge === undefined) return null;
-    this.knowledge ??= await loadKnowledge(this.opts.knowledge);
+    this.knowledge ??= await loadKnowledge({ ...this.opts.knowledge, catalogueOnly: true });
     // Recounted in the background at most once a minute, one walk at a time:
     // status is polled, and a busy machine has measured 29 s for a single stat
     // (2026-09-29). The rest of the knowledge status never waits on it beyond
@@ -4851,6 +4852,11 @@ export class Daemon {
   private readonly lastBeat = new Map<string, number>();
 
   private broadcast(sessionId: string, event: unknown): void {
+    // A step's reasoning text is for the record (persist), never a live frame -- whichever path forwarded the event whole.
+    if (event !== null && typeof event === 'object' && 'thinking' in event) {
+      const { thinking: _thinking, ...rest } = event as Record<string, unknown>;
+      event = rest;
+    }
     // The tasks above it too: a task waiting on its sub-sessions is not silent.
     const now = Date.now();
     for (let id: string | undefined = sessionId, hops = 0; id !== undefined && hops < 16; id = this.parentOf.get(id), hops++) this.lastBeat.set(id, now);
@@ -4881,13 +4887,20 @@ export class Daemon {
    * rather than swallowed.
    */
   private persist(sessionId: string, e: LoopEvent, provider: string): Promise<void> {
-    // A token count is for the live display. Stored, it would fall through to
-    // the `result` branch below and replay to the model as a tool_result with
-    // no call to pair with.
     // A red proof is stored by the result beside it.
-    if (e.type === 'usage' || e.type === 'check') return Promise.resolve();
+    if (e.type === 'check') return Promise.resolve();
 
     const at = new Date().toISOString();
+
+    // A step's count is stored as its OWN record type (state.ts `step`), which
+    // no replay reads: as a `result` it would reach the model as a tool_result
+    // with no call to pair with. A step with neither a count nor reasoning
+    // text stores nothing.
+    if (e.type === 'usage') {
+      const rec = stepRecord(e, provider, at, (text) => redactSecretsOnly(redact(text)).text, THINKING_CAP);
+      if (rec === null) return Promise.resolve();
+      return this.store.append(sessionId, rec).catch((err: unknown) => console.error(`session ${sessionId}: a step's token count was not stored -- ${String(err)}`));
+    }
 
     if (e.type === 'answer') {
       if (e.answer === undefined) return Promise.resolve();
@@ -5522,9 +5535,8 @@ export class Daemon {
             }
           }
         }
-        // The usage record is never stored (a stored token count replays as a
-        // broken tool exchange), so the model id it carries would be invisible
-        // after a reload. Broadcast it separately, live only.
+        // The model id a usage event carries is drawn live from this frame (the
+        // stored `step` record is not read by the panel).
         if (e.type === 'usage' && e.model !== undefined) {
           this.broadcast(sessionId, { type: 'usage-model', provider: e.provider, model: e.model });
         }
@@ -5672,10 +5684,14 @@ export class Daemon {
       // this is the second lock): the owner's procedure library is not a chat
       // answer's business. The memories stay -- they are the product's own.
       const product = this.opts.copilotBridge?.names.product;
+      const repoMapRoot = prepared.repoMapRoot;
       const recallSet =
-        inRoom && prepared.recallSet !== undefined
-          ? { ...prepared.recallSet, skills: copilotSkills(product, prepared.recallSet.skills) }
-          : prepared.recallSet;
+        prepared.recallSet === undefined ? undefined
+          : inRoom ? { ...prepared.recallSet, skills: copilotSkills(product, prepared.recallSet.skills) }
+          : {
+              ...prepared.recallSet,
+              ...(repoMapRoot === undefined ? {} : { repoMap: (query: string) => this.contextService.repoMap(repoMapRoot, query) }),
+            };
       const turnSkills = skillIndex === null ? null : inRoom ? copilotSkills(product, skillIndex.entries) : skillIndex.entries;
       const projectExcerpts = prepared.projectExcerpts ?? [];
       const reference = knowledgePrompt(projectExcerpts);
@@ -6836,8 +6852,7 @@ export class Daemon {
          */
         agents: this.agents,
 
-        // What `recall` may read: this turn's memories and skills, bodies
-        // included (the pack above shows descriptions only). Asking the owner
+        // What `recall` may read from this turn's catalogue. Asking the owner
         // is offered to the session's own worker, never to its delegates.
         ...(recallSet !== undefined ? { recall: recallSet } : {}),
         // The id is bound here, never taken from the model: `history` reads
@@ -7317,7 +7332,9 @@ export class Daemon {
           status: result.outcome.asked === true ? 'question' : result.outcome.openSteps !== undefined ? 'done-open' : result.outcome.status,
           ...(result.outcome.proof !== undefined ? { proof: result.outcome.proof.kind } : {}),
           ...(turnUsd !== null ? { usd: turnUsd } : {}),
-          ...(u !== undefined ? { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedTokens: u.cachedTokens } : {}),
+          // No count at all is written as ABSENT, never as 0: "the tool told us
+          // nothing" must not read as "it cost nothing" (scorecard.ts noUsage).
+          ...(u !== undefined && u.inputTokens + u.outputTokens > 0 ? { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedTokens: u.cachedTokens } : {}),
           ...(u?.cacheWriteTokens !== undefined ? { cacheWriteTokens: u.cacheWriteTokens } : {}),
           ...(u?.thinkingTokens !== undefined ? { thinkingTokens: u.thinkingTokens } : {}),
           // The depth the worker that finished was asked for (docs/PLAN-effort.md Faza 0).
@@ -10529,7 +10546,9 @@ export class Daemon {
 
   /** `web_search` / `research` for one turn, with a fresh search budget; undefined without a key. */
   private webResearchFor(sessionId: string): LoopOptions['webResearch'] {
-    if (webResearchUnavailableWhy() !== null) return undefined;
+    const generic = webResearchUnavailableWhy() === null;
+    const deepseek = deepSeekSearchAvailable();
+    if (!generic && !deepseek) return undefined;
     this.searchBudgets.set(sessionId, new SessionBudget());
     const budget = this.searchBudgets.get(sessionId) as SessionBudget;
     // Key-billed Gemini usage (research/voice/tts) is not on any
@@ -10539,12 +10558,12 @@ export class Daemon {
     // itself; the MODEL carries the rate.
     // Perplexity reports its own bill (usage.cost.total_cost): that
     // is charged as-is under 'perplexity-key', never priced as Gemini.
-    const charge = (usage: Usage | undefined, pplx?: { readonly usd?: number | undefined }) => {
+    const charge = (usage: Usage | undefined, pplx?: { readonly usd?: number | undefined }, deepseekSearch = false) => {
       if (pplx === undefined && (usage === undefined || (usage.inputTokens === 0 && usage.outputTokens === 0))) return;
       const u: Usage = usage ?? { inputTokens: 0, outputTokens: 0 };
       const priced = pplx !== undefined
         ? { ...u, provider: 'perplexity-key', model: PERPLEXITY_MODEL, usd: pplx.usd ?? null }
-        : priceOf(WEB_RESEARCH_MODEL, u, 'google-key');
+        : deepseekSearch ? priceOf(DEEPSEEK_SEARCH_MODEL, u, 'deepseek') : priceOf(WEB_RESEARCH_MODEL, u, 'google-key');
       this.ledger.add(sessionId, priced);
       this.broadcast(sessionId, {
         type: 'cost',
@@ -10557,6 +10576,13 @@ export class Daemon {
       });
     };
     return {
+      ...(!generic ? { generic: false as const } : {}),
+      ...(deepseek ? { deepseekSearch: async (query: string, max?: number) => {
+        budget.spend();
+        const r = await deepSeekWebSearch(query, max);
+        charge(r.usage, undefined, true);
+        return r;
+      } } : {}),
       search: async (query: string, max?: number) => {
         budget.spend();
         const r = await webSearch(query, max);
@@ -16528,7 +16554,9 @@ This request comes from the person's Senka session, where they asked for the res
         planUsage.refreshCodex(() => codexUsageText()),
         // Claude runs on the hub when there is one (availability): its reading comes from there too.
         planUsage.refreshClaudeHub(async () => (hub === null ? null : hubClaudeLimits(hub))),
+        planUsage.refreshDeepSeek(lookupKey('DEEPSEEK_API_KEY')),
       ]);
+      const balance = planUsage.deepseekBalance;
       const deepseek = this.ledger.summary().byProvider.find((row) => row.id === 'deepseek') ?? { input: 0, output: 0, usd: 0, unpriced: 0 };
       return this.json(res, 200, {
         rows: [...planUsage.snapshot().rows, {
@@ -16537,6 +16565,7 @@ This request comes from the person's Senka session, where they asked for the res
           windows: [],
           seenAt: Date.now(),
           usage: { input: deepseek.input, output: deepseek.output, usd: deepseek.usd, unpriced: deepseek.unpriced },
+          ...(balance !== null ? { balance } : {}),
         }],
       });
     }

@@ -134,7 +134,8 @@ test('a Copilot turn carries the room and none of the owner\'s coding context; a
     assert.match(control, new RegExp(CANARY.ownerRules), 'control: owner rules reach an ordinary turn');
     assert.match(control, new RegExp(CANARY.projectRules), 'control: repository rules reach an ordinary turn');
     assert.match(control, new RegExp(CANARY.vault), 'control: the vault map reaches an ordinary turn');
-    assert.match(control, new RegExp(CANARY.ownerSkill), 'control: the matched owner skill reaches an ordinary turn');
+    assert.match(control, /Relevant skill: seedance-blocking/, 'control: an ordinary turn gets the matching skill description');
+    assert.doesNotMatch(control, new RegExp(CANARY.ownerSkill), 'an ordinary turn reads the procedure only on request');
 
     const room = await store.create('copilot', workDir, [], false, false, false);
     await daemon.send(room, brief, 'claude', 'owner', undefined, undefined, 'copilot', undefined, undefined, { generator: 'video' });

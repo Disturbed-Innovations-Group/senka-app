@@ -98,7 +98,7 @@ function usageOf(u: Record<string, unknown>): LiveUsage {
   // The same shape parseCodex reports, so the meter reads both paths alike.
   return {
     inputTokens: n(u['input_tokens']),
-    outputTokens: n(u['output_tokens']) + thinking,
+    outputTokens: n(u['output_tokens']),
     cachedTokens: n(u['cached_input_tokens']),
     ...(thinking > 0 ? { thinkingTokens: thinking } : {}),
   };
@@ -129,6 +129,13 @@ export const codexStream: LiveStream = {
     const e = event(line);
     return e?.type === 'turn.completed' && e.usage !== undefined ? usageOf(e.usage) : null;
   },
+  thinking(line) {
+    if (!line.includes('"reasoning"')) return null;
+    const e = event(line);
+    return e?.type === 'item.completed' && e.item?.type === 'reasoning' && typeof e.item.text === 'string' && e.item.text.trim() !== '' ? e.item.text : null;
+  },
+  // One total, on turn.completed: a turn closed by `done` was let go before it (282 of 419 GPT turns read 0 tokens, 2026-12-22).
+  lateUsage: true,
 };
 
 /** Codex features (`codex features list`, 0.153.4) that add tools Senka never lets run. NOT code_mode_host: measured, without it no MCP call can run ("code-mode host is disabled"). */
@@ -461,6 +468,7 @@ export async function codexLiveStep(
     stop: p.toolCalls.length > 0 ? 'tools' : 'end',
     model,
     ...(p.usage !== undefined ? { usage: p.usage } : {}),
+    ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
     ...(p.sameStep === true ? { sameStep: true } : {}),
   });
   const drive = async (run: LiveRun, first: () => Promise<string | null>): Promise<Turn | null> => {

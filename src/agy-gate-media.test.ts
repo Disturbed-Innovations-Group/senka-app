@@ -87,6 +87,13 @@ test('only view_file gets the exception: read_file, run_command and the rest sta
   }
 });
 
+test('vendor web tools cannot execute directly, while Senka’s fetch and web_search go through MCP', () => {
+  for (const [name, tool] of [['read_url_content', 'fetch'], ['search_web', 'web_search']]) {
+    assert.equal(decide(JSON.stringify({ toolCall: { name, args: {} } }), env).ok, false);
+    assert.equal(decide(JSON.stringify({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'senka', ToolName: tool } } }), env).ok, true);
+  }
+});
+
 test('senka MCP calls still pass; malformed payloads are denied', () => {
   assert.equal(decide(JSON.stringify({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'senka' } } }), env).ok, true);
   for (const raw of ['', 'x', 'null', '{"toolCall":null}', '{"toolCall":"view_file"}']) assert.equal(decide(raw, env).ok, false, raw);

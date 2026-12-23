@@ -372,6 +372,8 @@ interface Parsed {
   readonly mediaErrors?: readonly string[];
   /** Part of the model step before (cli-live.ts SAME_STEP_MS). */
   readonly sameStep?: boolean;
+  /** The step's reasoning text, where the CLI shows it (cli-live.ts LiveParsed). */
+  readonly thinking?: string;
 }
 
 /**
@@ -963,7 +965,7 @@ export function parseCodex(stdout: string, stderr = ''): Parsed {
     if (ev.type === 'turn.completed' && ev.usage !== undefined) {
       usage = {
         inputTokens: ev.usage['input_tokens'] ?? 0,
-        outputTokens: (ev.usage['output_tokens'] ?? 0) + (ev.usage['reasoning_output_tokens'] ?? 0),
+        outputTokens: ev.usage['output_tokens'] ?? 0,
         cachedTokens: ev.usage['cached_input_tokens'] ?? 0,
         ...((ev.usage['reasoning_output_tokens'] ?? 0) > 0 ? { thinkingTokens: ev.usage['reasoning_output_tokens'] } : {}),
       };
@@ -1901,6 +1903,9 @@ export function failureFrom(
   // The original message is kept either way, so a wrong match is visible.
   const orig = e instanceof Error ? e.message : String(e);
   const diedSilent = code !== 0 && /no result|no answer|not report its session|printed no result/.test(orig);
+  if (kind === 'dsh' && /insufficient balance/i.test(diedSilent ? stderr : orig)) {
+    return new ProviderFailure({ kind: 'auth', reason: 'payment required' }, 'DeepSeek: insufficient account balance (HTTP 402)');
+  }
   if (/\b(?:subscription|paid plan) (?:has |is )?(?:expired|inactive)|payment required|insufficient balance|\bHTTP 402\b/i.test(diedSilent ? stderr : orig)) {
     return new ProviderFailure({ kind: 'auth', reason: 'subscription expired' }, `${kind}: subscription requires renewal`);
   }
@@ -2513,6 +2518,7 @@ export function cliProvider(cfg: ProviderConfig, kind: CliKind, model: string, e
         stop: toolCalls.length > 0 ? 'tools' : 'end',
         model: r.model ?? model,
         ...(r.usage !== undefined ? { usage: r.usage } : {}),
+        ...(r.thinking !== undefined ? { thinking: r.thinking } : {}),
         ...(r.sameStep === true ? { sameStep: true } : {}),
       };
     },

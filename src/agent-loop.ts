@@ -21,7 +21,7 @@ import { ANSWER_POINTS, missesTodoPoint, pointsSummary, todoPointMessage } from 
 import { CREATIVE_BACK, CREATIVE_INSTRUCTION, WORK_BACK, reportMode, turnFacts } from './report-mode.ts';
 import { decide, fingerprint as approvalFingerprint, copilotUnscopedTool, type PolicyContext } from './policy.ts';
 import { learnRunSecrets } from './secret-learn.ts';
-import { releaseParked } from './cli-live.ts';
+import { releaseParked, settleParked } from './cli-live.ts';
 import { FAST_PROOF_ENV, failedStep, findProof, gateVerdict, runProof, proofMessage, type GateVerdict } from './proof.ts';
 import { creativeProof } from './creative.ts';
 import { filesSince, strayPath } from './downloads.ts';
@@ -40,7 +40,7 @@ import { workPrints, changedPaths, changedTracked, readOnlyShell, repoTop, turnS
 import { StallGuard, failedRunKey, readTargets, readRange, readQuery, readsFiles, type FileRead } from './stall-guard.ts';
 import { canonicalPath, integrationBranch } from './worktree.ts';
 import { lineEndingRewrite, lineEndingRewriteMessage } from './line-ending-rewrite.ts';
-import { RECALL_TOOL, ASK_TOOL, JOURNAL_TOOL, TODO_TOOL, ROOM_REVIEW_TOOL, SCRATCH_TOOL, journalTool, todoTool, findDoc, recallText, judgeQuestion, stringFields, type RecallDoc } from './owner-tools.ts';
+import { RECALL_TOOL, ASK_TOOL, JOURNAL_TOOL, TODO_TOOL, ROOM_REVIEW_TOOL, SCRATCH_TOOL, journalTool, todoTool, runRecallTool, judgeQuestion, stringFields, type RecallSources } from './owner-tools.ts';
 import { SCHEDULE_TOOL } from './schedule.ts';
 import type { JournalEntry } from './journal.ts';
 import {
@@ -63,7 +63,7 @@ import { WEB_SEARCH_TOOL, RESEARCH_TOOL, WebResearchUnavailable, type WebSearchR
 import { copilotToolAllowed, type HostTools } from './copilot-tools.ts';
 import { roomRenderTools } from './spend-budget.ts';
 import type { Agent } from './agents.ts';
-import { MAX_MCP_TOOL_BYTES, selectTools } from './toolset.ts';
+import { CALL_TOOL_NAME, FIND_TOOLS_NAME, MAX_MCP_TOOL_BYTES, calledTool, findTools, forModel, selectTools, unlockTools } from './toolset.ts';
 import { appendVolatile, beforeBoundary } from './cache-boundary.ts';
 import { withoutBranchBlock } from './branch-facts.ts';
 import { compact, sizeOf } from './compact.ts';
@@ -452,6 +452,10 @@ export interface LoopEvent {
    */
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  /** On a `usage` event: the rest of the step's count, absent when the vendor reported no usage for it. */
+  readonly step?: { readonly cachedTokens?: number | undefined; readonly cacheWriteTokens?: number | undefined; readonly thinkingTokens?: number | undefined };
+  /** On a `usage` event: what the model reasoned in the step, where the vendor shows it. */
+  readonly thinking?: string;
   /**
    * Which model answered this step, when the provider said.
    *
@@ -817,11 +821,10 @@ export interface LoopOptions {
   /** Commit turns only: confirm a disposable untracked file by path and hash. */
   readonly scratch?: (path: string, reason: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   /**
-   * The memories and skills `recall` may read. Supplying it is what offers the
-   * tool at all (see owner-tools.ts). Delegates get it too: reading is not an
-   * authority a sub-task could abuse.
+   * The sources `recall` may read in this turn, including for delegates.
+   * Supplying them offers the tool (see owner-tools.ts).
    */
-  readonly recall?: { readonly memories: readonly RecallDoc[]; readonly skills: readonly RecallDoc[] };
+  readonly recall?: RecallSources;
   /**
    * Reads THIS session's log whole (Store.allRecords), bound by the daemon to
    * the session it runs. Supplying it is what offers the `history` tool (history-tool.ts).
@@ -873,6 +876,8 @@ export interface LoopOptions {
    */
   readonly webResearch?: {
     readonly search: (query: string, max?: number) => Promise<WebSearchResult>;
+    readonly deepseekSearch?: (query: string, max?: number) => Promise<WebSearchResult>;
+    readonly generic?: false;
     readonly research: (question: string, depth?: number) => Promise<ResearchResult>;
   };
   /**
@@ -1142,6 +1147,9 @@ const HISTORY_BUDGET_BYTES = 400_000;
 export const PROVIDER_HISTORY_BUDGET_BYTES: Readonly<Record<string, number>> = { kimi: 200_000, gpt: 200_000, gemini: 200_000 };
 
 /** The fold point for one run: an explicit budget, else the provider's, else the default. */
+/** Owner's decision (docs/PLAN-kontekst-usteda.md, Phase 6): never lower without a new one. */
+export const FRESH_START_TOKENS = 600_000;
+
 export function historyBudgetFor(providerId: string, explicit?: number): number {
   return explicit ?? PROVIDER_HISTORY_BUDGET_BYTES[providerId] ?? HISTORY_BUDGET_BYTES;
 }
@@ -1442,18 +1450,59 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopOutcome> {
   // The loop's own list, held from outside: a run that THROWS (a provider
   // failure handed to the router) must let go of its parked process too.
   const seen: LoopSeen = {};
+  let out: LoopOutcome | undefined;
+  let failed: { readonly error: unknown } | undefined;
   try {
-    return await loopRun(opts, seen);
+    out = await loopRun(opts, seen);
   } catch (e) {
+    failed = { error: e };
+  }
+  // What the parked process consumed and no step carried: a CLI that prints
+  // its usage after its tools ran, or only at its end (cli-live.ts settle).
+  // A stopped run is not kept waiting for it.
+  let stopped = false;
+  try {
+    stopped = opts.shouldStop?.() === true;
+  } catch {
+    stopped = true;
+  }
+  const { usage: late, thinking } = await settleParked(seen.messages, stopped || out?.status !== 'done' || out?.asked === true ? 0 : undefined);
+  if (seen.tally !== undefined && (late !== undefined || thinking !== undefined)) {
+    if (late !== undefined) addUsageTo(seen.tally, late);
+    // Its own line in the session record, like every step's count (daemon persist): for a CLI with one total at its end, the only one.
+    try {
+      opts.onEvent?.({
+        type: 'usage',
+        provider: opts.provider.id,
+        detail: '',
+        inputTokens: late?.inputTokens ?? 0,
+        outputTokens: late?.outputTokens ?? 0,
+        ...(late !== undefined ? { step: { cachedTokens: late.cachedTokens, cacheWriteTokens: late.cacheWriteTokens, thinkingTokens: late.thinkingTokens } } : {}),
+        ...(thinking !== undefined ? { thinking } : {}),
+        ...(seen.tally.model !== '' ? { model: seen.tally.model } : {}),
+      });
+    } catch (e) {
+      console.error(`agent-loop: the late usage was counted but its event was not delivered: ${String(e)}`);
+    }
+  }
+  if (failed !== undefined) {
     // Whatever ends the run by THROWING -- a vendor failure handed to the
     // router, a tool or a state read blowing up -- takes what the earlier steps
     // spent with it, so whoever catches it can charge it (TODO -316). Before
     // this, the tally died here and the ledger called the run free.
-    attachSpent(e, seen.tally);
-    throw e;
-  } finally {
-    await releaseParked(seen.messages);
+    attachSpent(failed.error, seen.tally);
+    throw failed.error;
   }
+  return out as LoopOutcome;
+}
+
+/** Add one step's usage to the turn's tally (the same object the outcome returns). */
+function addUsageTo(tally: NonNullable<LoopSeen['tally']>, u: { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number; thinkingTokens?: number }): void {
+  tally.inputTokens += u.inputTokens;
+  tally.outputTokens += u.outputTokens;
+  tally.cachedTokens += u.cachedTokens ?? 0;
+  if ((u.cacheWriteTokens ?? 0) > 0) tally.cacheWriteTokens = (tally.cacheWriteTokens ?? 0) + u.cacheWriteTokens!;
+  if ((u.thinkingTokens ?? 0) > 0) tally.thinkingTokens = (tally.thinkingTokens ?? 0) + u.thinkingTokens!;
 }
 
 /** What runAgentLoop can still read after loopRun throws. */
@@ -1734,6 +1783,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     model: '',
   };
   seen.tally = tally;
+  /** Set when a step's input passed FRESH_START_TOKENS; read at the next step's fold. */
+  let freshStart = false;
 
   // The last proof this turn ran, carried so an EXHAUSTED outcome can still say
   // what the last verdict was rather than looking unverified by omission.
@@ -1905,7 +1956,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     ...(opts.todo !== undefined ? [todoTool(opts.ownerLang)] : []),
   ...(opts.scratch !== undefined ? [SCRATCH_TOOL] : []),
     ...(opts.roomReview !== undefined ? [ROOM_REVIEW_TOOL] : []),
-    ...(opts.webResearch !== undefined ? [WEB_SEARCH_TOOL, RESEARCH_TOOL] : []),
+    ...(opts.webResearch !== undefined && opts.webResearch.generic !== false ? [RESEARCH_TOOL] : []),
+    ...(opts.webResearch !== undefined && (opts.webResearch.generic !== false || (opts.provider.id === 'deepseek' && opts.webResearch.deepseekSearch !== undefined)) ? [WEB_SEARCH_TOOL] : []),
     ...(opts.pages !== undefined ? PAGE_TOOLS : []),
     ...(opts.skills !== undefined ? [skillTool(opts.skills, skillCatalogueWords(opts.history, opts.task))] : []),
     ...(opts.createSkill !== undefined ? [CREATE_SKILL_TOOL] : []),
@@ -1995,21 +2047,13 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   // 2026-09-19: 58 tools cost ~24,000 tokens of schema on EVERY call, so a
   // ten-step turn spent a quarter of a million tokens describing tools it
   // never touched. The built-ins are never filtered -- see toolset.ts.
-  // A continuation such as "nastavi" has no domain words of its own. Carry
-  // only MCP tools used in the immediately preceding human turn: older tools
-  // are stale context, while the normal count and byte ceilings still apply.
+  // Phase 4 (docs/PLAN-kontekst-usteda.md): chosen on the session's FIRST message and kept, so the
+  // list -- cached before the system prompt -- is the same on every message. MCP tools the session
+  // has used stay in it, in the order first used; anything else is one find_tools away.
   const history = opts.history ?? [];
-  let previousHuman = -1;
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i]?.role === 'user' && history[i]?.human === true) {
-      previousHuman = i;
-      break;
-    }
-  }
-  const previousMcp = [...new Set(
+  const sessionMcp = [...new Set(
     history
-      .slice(previousHuman + 1)
-      .flatMap((message) => message.role === 'assistant' ? (message.toolCalls ?? []).map((call) => call.name) : [])
+      .flatMap((message) => message.role === 'assistant' ? (message.toolCalls ?? []).map((call) => calledTool(call, mcpTools).name) : [])
       .filter((name) => mcpTools.some((tool) => tool.name === name)),
   )];
   // A tool the instructions name by its FULL name is wanted whatever words the
@@ -2027,8 +2071,11 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   // own panel carries no gate, and until 2026-11-22 that turn was back under the word filter.
   const roomServer = opts.offerServer ?? (opts.ctx.copilot === true ? (opts.ctx.copilotSpend?.server ?? '') : '');
   const roomApp = roomServer === '' ? [] : mcpTools.filter((t) => t.name.startsWith(`mcp__${roomServer}__`));
-  const picked = selectTools(base, roomApp.length === 0 ? mcpTools : mcpTools.filter((t) => !roomApp.includes(t)), opts.task, 12, MAX_MCP_TOOL_BYTES, [...namedMcp, ...previousMcp]);
-  const allTools = [...picked.tools, ...roomApp].filter((t) => only === undefined || only.has(t.name));
+  const picked = selectTools(base, roomApp.length === 0 ? mcpTools : mcpTools.filter((t) => !roomApp.includes(t)), skillCatalogueWords(opts.history, opts.task), 12, MAX_MCP_TOOL_BYTES, [...namedMcp, ...sessionMcp]);
+  const listed = [...picked.tools, ...roomApp].filter((t) => only === undefined || only.has(t.name));
+  // Not on a Copilot turn or a light mode: those run only their allow-lists.
+  const withheld = opts.ctx.copilot === true || only !== undefined ? [] : mcpTools.filter((t) => !listed.some((o) => o.name === t.name));
+  const allTools = [...listed, ...unlockTools(withheld)];
   if (picked.withheld > 0) {
     emit({
       type: 'tool',
@@ -2051,6 +2098,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
 
   /** Loop rounds that were not a model step of their own (Turn.sameStep): charged to no budget. */
   let sameStepRounds = 0;
+  const completedBeforeLength = new Set<string>();
+  const firstTaskMessage = messages.length;
+  let resumedAfterLength = false;
   for (let step = 0; step - sameStepRounds < maxSteps && (opts.stepBudget === undefined || opts.stepBudget.used < opts.stepBudget.limit); step++) {
     if (opts.shouldStop?.() === true) {
       return {
@@ -2110,7 +2160,11 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
      * a 400 from the vendor -- and its summary, which names the files already
      * touched and says not to redo them.
      */
-    const budget = historyBudgetFor(opts.provider.id, opts.historyBudgetBytes);
+    // Phase 6: a step past FRESH_START_TOKENS folds everything but the newest exchanges into the
+    // internal note (compact's summary) and lets the live process go, so the next step starts fresh from it.
+    const fresh = freshStart;
+    freshStart = false;
+    const budget = fresh ? 0 : historyBudgetFor(opts.provider.id, opts.historyBudgetBytes);
     if (sizeOf(messages) > budget) {
       let folded = compact(messages, { budgetBytes: budget });
       // A fold that happens gets the branch as it is NOW at the top of its
@@ -2124,6 +2178,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         folded = compact(messages, { budgetBytes: budget, preface });
       }
       if (folded.compacted) {
+        // The parked process still holds the whole old conversation: let it go before the note replaces it.
+        if (fresh) await releaseParked(messages);
         folderRules = newFolderRulesState(folderRules.base);
         messages.length = 0;
         messages.push(...folded.messages);
@@ -2139,7 +2195,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         emit({
           type: 'tool',
           provider: opts.provider.id,
-          detail: `folded ${folded.droppedMessages} earlier messages to stay inside the context window`,
+          detail: fresh
+            ? `a step passed ${FRESH_START_TOKENS} tokens: folded ${folded.droppedMessages} earlier messages into a note and started the worker fresh`
+            : `folded ${folded.droppedMessages} earlier messages to stay inside the context window`,
           toolName: 'context',
         });
       }
@@ -2259,17 +2317,21 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     }
 
     if (turn.usage !== undefined) {
-      tally.inputTokens += turn.usage.inputTokens;
-      tally.outputTokens += turn.usage.outputTokens;
-      tally.cachedTokens += turn.usage.cachedTokens ?? 0;
-      if ((turn.usage.cacheWriteTokens ?? 0) > 0) tally.cacheWriteTokens = (tally.cacheWriteTokens ?? 0) + turn.usage.cacheWriteTokens!;
-      if ((turn.usage.thinkingTokens ?? 0) > 0) tally.thinkingTokens = (tally.thinkingTokens ?? 0) + turn.usage.thinkingTokens!;
+      if (turn.usage.inputTokens > FRESH_START_TOKENS) freshStart = true;
+      addUsageTo(tally, turn.usage);
+    }
+    // One per model step that reported anything: the live token count, and
+    // (daemon persist) the step's line in the session record -- its tokens,
+    // cache and reasoning, the same shape for every vendor.
+    if (turn.usage !== undefined || turn.thinking !== undefined) {
       emit({
         type: 'usage',
         provider: opts.provider.id,
         detail: '',
-        inputTokens: turn.usage.inputTokens,
-        outputTokens: turn.usage.outputTokens,
+        inputTokens: turn.usage?.inputTokens ?? 0,
+        outputTokens: turn.usage?.outputTokens ?? 0,
+        ...(turn.usage !== undefined ? { step: { cachedTokens: turn.usage.cachedTokens, cacheWriteTokens: turn.usage.cacheWriteTokens, thinkingTokens: turn.usage.thinkingTokens } } : {}),
+        ...(turn.thinking !== undefined ? { thinking: turn.thinking } : {}),
         ...(turn.model !== undefined ? { model: turn.model } : {}),
       });
     }
@@ -2291,6 +2353,25 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     if (turn.text !== '') emit({ type: 'text', provider: opts.provider.id, detail: turn.text });
 
     if (turn.stop === 'length' && turn.toolCalls.length === 0) {
+      const hasStep = step - sameStepRounds + 1 < maxSteps && (opts.stepBudget === undefined || opts.stepBudget.used < opts.stepBudget.limit);
+      if (turn.resumeAfterLength === true && !resumedAfterLength && hasStep) {
+        resumedAfterLength = true;
+        const current = messages.slice(firstTaskMessage);
+        const answered = new Set(current.filter((m) => m.role === 'tool').map((m) => m.toolCallId));
+        for (const message of current) {
+          for (const call of message.toolCalls ?? []) {
+            if (answered.has(call.id)) completedBeforeLength.add(approvalFingerprint({ tool: call.name, input: call.input }));
+          }
+        }
+        if (turn.text.trim() !== '') messages.push({ role: 'assistant', content: turn.text });
+        const detail = 'The previous DeepSeek step reached its output token limit. You have one continuation with the normal per-step token budget. Continue the current task from the conversation and recorded tool results. Do not repeat calls that already have a result. Prioritize finishing the answer.';
+        emit({ type: 'tool', provider: opts.provider.id, detail, toolName: 'stop-check' });
+        messages.push({ role: 'user', content: detail });
+        continue;
+      }
+      if (turn.resumeAfterLength === true) {
+        return { status: 'failed', report: 'DeepSeek Harness reached its output limit with no continuation remaining.', messages, steps: step + 1, usage: tally };
+      }
       // HTTP 200 with empty content and finish_reason=length: a reasoning model
       // spent its whole budget before emitting a character. Measured on both
       // OpenAI-compatible workers. Never treated as an answer.
@@ -2606,7 +2687,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     // delegate branch); keyed by call id and awaited in order, so results keep
     // the calls' order and every other tool keeps its sequential turn.
     const delegateRuns = new Map<string, Promise<{ ok: boolean; text: string }>>();
-    for (const call of turn.toolCalls) {
+    for (const asked of turn.toolCalls) {
+      // call_tool runs as the tool it names, so every check below sees that tool.
+      const call = withheld.length > 0 ? calledTool(asked, mcpTools) : asked;
       /**
        * Stop is honoured BETWEEN tool calls, not only between steps.
        *
@@ -2651,6 +2734,13 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         ...(call.signature !== undefined ? { signature: call.signature } : {}),
       });
 
+      if (completedBeforeLength.size > 0 && completedBeforeLength.has(approvalFingerprint({ tool: call.name, input: call.input }))) {
+        const err = 'ERROR: This call already has a result from before the output limit. Check that result in the conversation before taking another action.';
+        emit({ type: 'result', provider: opts.provider.id, detail: err, callId: call.id, ok: false, full: err });
+        messages.push({ role: 'tool', content: err, toolCallId: call.id });
+        continue;
+      }
+
       // The person spoke: a command that may hang does not start (see
       // messageWaiting). A write or `done` takes milliseconds and still runs.
       if (MAY_HANG.has(call.name) && messageWaits(opts.messageWaiting)) {
@@ -2693,12 +2783,31 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         continue;
       }
 
+      if (opts.provider.id === 'deepseek' && call.name === 'fetch' &&
+        (Object.keys(call.input).length !== 1 || typeof call.input['url'] !== 'string' || call.input['url'].length > 2048)) {
+        const err = 'ERROR: Give exactly one URL of at most 2,048 characters';
+        emit({ type: 'result', provider: opts.provider.id, detail: err, callId: call.id, ok: false, full: err });
+        messages.push({ role: 'tool', content: err, toolCallId: call.id });
+        continue;
+      }
+
       if (copilotUnscopedTool(call.name, call.input, opts.ctx)) {
         const err = opts.ctx.readFence?.stateOnly === true
           ? `ERROR: Refused by policy: ${call.name} lists Senka's other sessions, which a session that works with the app does not search. This session's own record is history, its Copilot room's is copilot_log. Go on without it.`
           : `ERROR: Refused by policy: ${call.name} searches outside this Copilot session. Use history, copilot_log, the canvas, or a file location named by the owner.`;
         emit({ type: 'result', provider: opts.provider.id, detail: err, callId: call.id, ok: false, full: err });
         messages.push({ role: 'tool', content: err, toolCallId: call.id });
+        continue;
+      }
+
+      // The unlocking pair (toolset.ts). A call_tool still named so here did not name a connected MCP tool.
+      if (withheld.length > 0 && (call.name === FIND_TOOLS_NAME || call.name === CALL_TOOL_NAME)) {
+        const text = call.name === FIND_TOOLS_NAME
+          ? findTools(withheld, call.input)
+          : `ERROR: ${CALL_TOOL_NAME} runs only a tool ${FIND_TOOLS_NAME} showed you; ${JSON.stringify(call.input['name'] ?? '')} is not one. Call ${FIND_TOOLS_NAME} first.`;
+        const ok = !text.startsWith('ERROR');
+        emit({ type: 'result', provider: opts.provider.id, detail: text.slice(0, 300), callId: call.id, ok, full: text });
+        messages.push({ role: 'tool', content: text, toolCallId: call.id });
         continue;
       }
 
@@ -2972,27 +3081,16 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         continue;
       }
 
-      // `recall` reads what the daemon already loaded; nothing on the machine is
-      // touched, so the gate has nothing to decide. Matched on the name alone
-      // and then branched, like rename_session: a call replayed into a worker
-      // without the capability is told why rather than "unknown tool".
+      // A replayed call without the capability still gets a tool error.
       if (call.name === RECALL_TOOL.name) {
-        let text: string;
-        let ok = false;
-        if (opts.recall === undefined) {
-          text = 'ERROR: recall is not available to this worker';
-        } else {
-          const kind = call.input['kind'];
-          const docs = kind === 'memory' ? opts.recall.memories : kind === 'skill' ? opts.recall.skills : null;
-          if (docs === null) {
-            text = 'ERROR: kind must be "memory" or "skill"';
-          } else {
-            const found = findDoc(docs, typeof call.input['name'] === 'string' ? (call.input['name'] as string) : '');
-            ok = 'doc' in found;
-            text = 'doc' in found ? recallText(found.doc) : `ERROR: ${found.error}`;
-          }
-        }
-        emit({ type: 'result', provider: opts.provider.id, detail: text.slice(0, 300), callId: call.id, ok, full: text });
+        const result = opts.recall === undefined
+          ? { ok: false as const, error: 'recall is not available to this worker' }
+          : await runRecallTool(opts.recall, call.input, (path) => {
+              const decision = decide({ tool: 'read', input: { path } }, ctx);
+              return decision.kind === 'allow' ? undefined : decision.reason;
+            });
+        const text = result.ok ? result.text : `ERROR: ${result.error}`;
+        emit({ type: 'result', provider: opts.provider.id, detail: text.slice(0, 300), callId: call.id, ok: result.ok, full: text });
         messages.push({ role: 'tool', content: text, toolCallId: call.id });
         continue;
       }
@@ -3134,13 +3232,23 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       if (call.name === WEB_SEARCH_TOOL.name) {
         let text: string;
         let ok = false;
-        if (opts.webResearch === undefined) {
+        const nativeSearch = opts.provider.id === 'deepseek' ? opts.webResearch?.deepseekSearch : undefined;
+        const search = nativeSearch ?? (opts.webResearch?.generic === false ? undefined : opts.webResearch?.search);
+        const query = call.input['query'];
+        const max = call.input['max'];
+        const invalid = Object.keys(call.input).some((key) => key !== 'query' && key !== 'max') ||
+          typeof query !== 'string' || query.trim() === '' || query.length > 2_000 ||
+          (max !== undefined && (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > 10));
+        const verdict = search === undefined || invalid ? undefined : await gate({ tool: call.name, input: call.input }, opts.ctx);
+        if (search === undefined) {
           text = 'ERROR: web search is not available to this worker';
+        } else if (invalid) {
+          text = 'ERROR: Give a search query of 1–2,000 characters and optionally 1–10 sources';
+        } else if (verdict?.kind === 'deny' || (verdict?.kind === 'ask' && opts.ctx.approved?.has(verdict.fingerprint) !== true)) {
+          text = `ERROR: Refused by policy: ${verdict.reason}`;
         } else {
-          const query = typeof call.input['query'] === 'string' ? (call.input['query'] as string) : '';
-          const max = typeof call.input['max'] === 'number' ? (call.input['max'] as number) : undefined;
           try {
-            const r = await opts.webResearch.search(query, max);
+            const r = await search(query, max);
             ok = true;
             const sourcesText = r.sources.length === 0 ? '(no sources returned)' : r.sources.map((s) => `- ${s.title}: ${s.url}`).join('\n');
             text =
@@ -3151,6 +3259,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             text = `ERROR: ${e instanceof WebResearchUnavailable ? e.message : (e as Error).message}`;
           }
         }
+        text = redactKnown(text);
         emit({ type: 'result', provider: opts.provider.id, detail: text.slice(0, 300), callId: call.id, ok, full: text });
         messages.push({ role: 'tool', content: text, toolCallId: call.id });
         continue;
@@ -3216,7 +3325,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       if (call.name === RESEARCH_TOOL.name) {
         let text: string;
         let ok = false;
-        if (opts.webResearch === undefined) {
+        if (opts.webResearch === undefined || opts.webResearch.generic === false) {
           text = 'ERROR: research is not available to this worker';
         } else {
           const question = typeof call.input['question'] === 'string' ? (call.input['question'] as string) : '';
@@ -3925,7 +4034,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       // Anthropic tool_result, or a following user turn for OpenAI and Gemini).
       // Without this the pixels reach ToolResult and stop here.
       const excluded = (toolImages?.length ?? 0) - (validImages?.length ?? 0);
-      const content = excluded === 0 ? shown : `${shown.replace(/\[image returned below\]/g, '[tool image]')}\n[${excluded} invalid tool image(s) omitted]`;
+      const content = forModel(call.name, excluded === 0 ? shown : `${shown.replace(/\[image returned below\]/g, '[tool image]')}\n[${excluded} invalid tool image(s) omitted]`);
       messages.push({
         role: 'tool',
         content,

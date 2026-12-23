@@ -52,3 +52,19 @@ test('cached tokens are summed apart from input tokens', () => {
   assert.equal(c.providers[0]?.inputTokens, 1700);
   assert.equal(c.providers[0]?.cachedTokens, 1050);
 });
+
+test('a provider whose finished turns carry no token count is named: its reader is blind, the work was not free', () => {
+  const turn = (provider: string, tokens: number | null, status = 'done') =>
+    JSON.stringify({ kind: 'turn', at: '2026-12-22T10:00:00.000Z', session: `s-${provider}`, provider, status, fixRound: 0, ...(tokens !== null ? { inputTokens: tokens, outputTokens: tokens > 0 ? 1 : 0, cachedTokens: 0 } : {}) });
+  const card = summarise([
+    // Written as 0 + 0 before 2026-12-22, as absent since: both are "no count".
+    turn('kimi', 0), turn('kimi', null), turn('kimi', 0),
+    turn('claude', 500), turn('claude', 500), turn('claude', null),
+    // Two finished turns are too few to say anything; a stopped turn may have run no model step.
+    turn('gemini', null), turn('gemini', null), turn('gemini', null, 'stopped'),
+  ]);
+  assert.equal(card.usageAlarms.length, 1);
+  assert.match(card.usageAlarms[0]!, /^kimi: 3 of its last 3 finished turns recorded no token count/);
+  assert.equal(card.providers.find((p) => p.provider === 'kimi')?.noUsage, 3);
+  assert.equal(card.providers.find((p) => p.provider === 'claude')?.noUsage, 1);
+});

@@ -22,7 +22,7 @@ test('the stream announces a Senka call, the words, the end and the usage', () =
   assert.equal(codexStream.isResult(done), true);
   assert.equal(codexStream.isResult(said), false);
   assert.equal(codexStream.reachedInit('{"type":"thread.started","thread_id":"x"}\n'), true);
-  assert.deepEqual(codexStream.usage!(done), { inputTokens: 54661, outputTokens: 129, cachedTokens: 40192, thinkingTokens: 24 });
+  assert.deepEqual(codexStream.usage!(done), { inputTokens: 54661, outputTokens: 105, cachedTokens: 40192, thinkingTokens: 24 });
 });
 
 test('a finished run answers with its last words once every shown call was answered', () => {
@@ -89,4 +89,10 @@ test('Chat on Codex: its own tool, a failed turn or a refused request is never a
   // A retried error is not the end; the answer after it stands.
   const retried = [line({ method: 'error', params: { willRetry: true, error: { message: 'reconnecting' } } }), said].join('\n');
   assert.equal(parseCodexApp(retried, '', null, '', [], 'm').text, 'x');
+});
+
+test('the exec stream shows its reasoning as an item, and says its usage comes late', () => {
+  assert.equal(codexStream.thinking?.('{"type":"item.completed","item":{"id":"i1","type":"reasoning","text":"**Reading the spec**"}}'), '**Reading the spec**');
+  assert.equal(codexStream.thinking?.('{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"reasoning about it"}}'), null);
+  assert.equal(codexStream.lateUsage, true);
 });

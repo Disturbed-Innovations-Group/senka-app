@@ -258,7 +258,7 @@ export interface AgyParsed {
   readonly text: string;
   readonly toolCalls: readonly RequestedTool[];
   readonly model: string;
-  readonly usage?: { inputTokens: number; outputTokens: number; cachedTokens: number };
+  readonly usage?: { inputTokens: number; outputTokens: number; cachedTokens: number; thinkingTokens?: number };
   /** agy's own tools the gate denied: a model that then asks for nothing gave up, and is retried (cli-provider). */
   readonly turnedAway?: readonly string[];
   /**
@@ -552,10 +552,12 @@ export function parseAgy(
     text,
     toolCalls: calls,
     model,
+    // thinking_tokens is inside output_tokens (agy-live.ts agyUsage, measured 1.6.2).
     usage: {
       inputTokens: (u['input_tokens'] ?? 0) + (u['cache_read_tokens'] ?? 0),
-      outputTokens: (u['output_tokens'] ?? 0) + (u['thinking_tokens'] ?? 0),
+      outputTokens: u['output_tokens'] ?? 0,
       cachedTokens: u['cache_read_tokens'] ?? 0,
+      ...((u['thinking_tokens'] ?? 0) > 0 ? { thinkingTokens: u['thinking_tokens'] } : {}),
     },
     ...(turnedAway.length > 0 ? { turnedAway } : {}),
     ...(rejectedArgs.length > 0 ? { rejectedArgs } : {}),

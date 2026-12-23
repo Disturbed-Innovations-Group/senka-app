@@ -102,7 +102,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ jsonrpc: '2.0', id, result: { tools } });
   } else if (method === 'tools/call') {
     const name = String(params?.name ?? '');
-    const args = params?.arguments ?? {};
+    const args = params?.arguments === undefined ? {} : params.arguments;
     // Recorded once the outcome is known, one line per call either way (Senka
     // checks the lines against the calls the CLI shows). A hand-over that
     // failed is marked, so Senka never runs it later in the model's place.

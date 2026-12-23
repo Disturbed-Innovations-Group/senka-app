@@ -616,7 +616,7 @@ export function parseCodexBoxResult(
       const n = (k: string): number => (typeof u[k] === 'number' ? (u[k] as number) : 0);
       turns++;
       sum.inputTokens += n('input_tokens');
-      sum.outputTokens += n('output_tokens') + n('reasoning_output_tokens');
+      sum.outputTokens += n('output_tokens');
       sum.cachedTokens += n('cached_input_tokens');
     }
   }

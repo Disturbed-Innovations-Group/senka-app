@@ -438,6 +438,70 @@ function addUsage(cur: Usage | undefined, u: Usage): Usage {
   };
 }
 
+export const DEEPSEEK_SEARCH_MODEL = 'deepseek-v4-flash';
+
+export function deepSeekSearchAvailable(): boolean {
+  return mayUseKey('web-research') && lookupKey('DEEPSEEK_API_KEY') !== null;
+}
+
+/** The Messages web_search tool used by DeepSeek Harness's own search provider. */
+export async function deepSeekWebSearch(query: string, max = 5): Promise<WebSearchResult> {
+  const key = mayUseKey('web-research') ? lookupKey('DEEPSEEK_API_KEY') : null;
+  if (key === null) throw new WebResearchUnavailable('no-key', 'DeepSeek web search is unavailable');
+  const q = query.trim();
+  if (q === '' || q.length > 2_000 || !Number.isInteger(max) || max < 1 || max > 10) {
+    throw new WebResearchUnavailable('rejected', 'Give a search query of 1–2,000 characters and at most 10 sources');
+  }
+  const res = await fetch('https://api.deepseek.com/anthropic/v1/messages', {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+    headers: {
+      'x-api-key': key,
+      authorization: `Bearer ${key}`,
+      'anthropic-version': '2023-06-01',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: DEEPSEEK_SEARCH_MODEL,
+      max_tokens: 4096,
+      messages: [{ role: 'user', content: `Perform a web search for the query: ${q}` }],
+      tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 1 }],
+      thinking: { type: 'disabled' },
+    }),
+  }).catch(() => { throw new WebResearchUnavailable('transport', 'DeepSeek web search request failed'); });
+  if (res.status === 402) throw new WebResearchUnavailable('rejected', 'DeepSeek web search: insufficient account balance (HTTP 402)');
+  if (!res.ok) throw new WebResearchUnavailable('rejected', `DeepSeek web search returned HTTP ${res.status}`);
+  const badResponse = () => new WebResearchUnavailable('rejected', 'DeepSeek returned no valid native web search result');
+  const payload = await res.json().catch(() => { throw badResponse(); }) as { content?: unknown } | null;
+  if (!Array.isArray(payload?.content)) throw badResponse();
+  const blocks = payload.content.filter((block): block is Record<string, unknown> => block !== null && typeof block === 'object' && !Array.isArray(block));
+  const results = blocks.filter((block) => block.type === 'web_search_tool_result');
+  if (results.length === 0 || results.some((block) => !Array.isArray(block.content))) throw badResponse();
+  const sources = new Map<string, SearchSource>();
+  for (const block of results) {
+    for (const item of block.content as unknown[]) {
+      if (item === null || typeof item !== 'object') throw badResponse();
+      const source = item as Record<string, unknown>;
+      if (source.type !== 'web_search_result' || typeof source.url !== 'string' || source.url.length > 2048 || !URL.canParse(source.url)) throw badResponse();
+      const url = new URL(source.url);
+      if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || isPrivateHost(url.hostname)) continue;
+      if (!sources.has(url.href)) {
+        sources.set(url.href, { url: url.href, title: typeof source.title === 'string' && source.title.trim() !== '' ? source.title.slice(0, 300) : url.hostname });
+      }
+    }
+  }
+  const answer = blocks.filter((block) => block.type === 'text' && typeof block.text === 'string').map((block) => block.text).join('\n').slice(0, 8_000);
+  return {
+    answer: sources.size === 0 ? 'No public HTTPS sources found.' : answer,
+    sources: [...sources.values()].slice(0, max),
+    grounded: sources.size > 0,
+    queries: [q],
+    backend: 'deepseek',
+    usage: usageFrom('anthropic', payload),
+  };
+}
+
 // ------------------------------------------------------------------ budget
 
 /**

@@ -29,6 +29,7 @@ import { isTurnNote } from './session-state.ts';
 import { worstState, type BranchState } from './branch-state.ts';
 import type { OwnershipFacts } from './main-senka.ts';
 import type { Step } from './plan.ts';
+import { forModel } from './toolset.ts';
 
 /**
  * How one turn was routed: who classified it and what each said, which model
@@ -643,6 +644,27 @@ export type Record_ =
   | { readonly t: 'bg'; readonly at: string; readonly id: string; readonly event: 'match' | 'exit' | 'ended'; readonly detail: string }
   /** Something the daemon did for the session after its turn went wrong (e.g. the report to the app was refused). Informational; never replayed to a model. */
   | { readonly t: 'notice'; readonly at: string; readonly source: string; readonly detail: string }
+  /**
+   * One model step's own count, the same shape for all five vendors: tokens,
+   * cache and reasoning (owner, 2026-12-22 -- until then only the turn's total
+   * was kept, and the reasoning text of every model was thrown away).
+   * `inputTokens` includes the cache read and write. The token fields are
+   * absent when the vendor's tool reported no usage for the step, which is
+   * not the same as zero. `thinking` is redacted and capped (cli-live.ts
+   * THINKING_CAP). Informational; never replayed to a model, never shared.
+   */
+  | {
+      readonly t: 'step';
+      readonly at: string;
+      readonly provider: string;
+      readonly model?: string;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly cachedTokens?: number;
+      readonly cacheWriteTokens?: number;
+      readonly thinkingTokens?: number;
+      readonly thinking?: string;
+    }
   /**
    * The done flag: this session is finished and tucked out of the active list.
    *
@@ -1872,7 +1894,40 @@ const TURN_RECORDS: ReadonlySet<Record_['t']> = new Set<Record_['t']>([
   'pick',
   'desktop-action',
   'bg',
+  'step',
 ]);
+
+/** The `usage` event of one model step (agent-loop.ts LoopEvent), as far as its record needs it. */
+export interface StepEvent {
+  readonly model?: string;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly step?: { readonly cachedTokens?: number | undefined; readonly cacheWriteTokens?: number | undefined; readonly thinkingTokens?: number | undefined };
+  readonly thinking?: string;
+}
+
+/**
+ * The `step` record of one model step, or null when the step reported neither
+ * a count nor reasoning. `clean` takes secrets out of the reasoning text
+ * (providers.ts redact) BEFORE the cut: half a key no longer matches the key.
+ */
+export function stepRecord(e: StepEvent, provider: string, at: string, clean: (text: string) => string, cap: number): Extract<Record_, { t: 'step' }> | null {
+  if (e.step === undefined && e.thinking === undefined) return null;
+  return {
+    t: 'step',
+    at,
+    provider,
+    ...(e.model !== undefined ? { model: e.model } : {}),
+    ...(e.step !== undefined ? {
+      ...(e.inputTokens !== undefined ? { inputTokens: e.inputTokens } : {}),
+      ...(e.outputTokens !== undefined ? { outputTokens: e.outputTokens } : {}),
+      ...(e.step.cachedTokens !== undefined ? { cachedTokens: e.step.cachedTokens } : {}),
+      ...(e.step.cacheWriteTokens !== undefined ? { cacheWriteTokens: e.step.cacheWriteTokens } : {}),
+      ...(e.step.thinkingTokens !== undefined ? { thinkingTokens: e.step.thinkingTokens } : {}),
+    } : {}),
+    ...(e.thinking !== undefined ? { thinking: clean(e.thinking).slice(0, cap) } : {}),
+  };
+}
 
 /**
  * The log as the session sees it after every rewind in it.
@@ -2029,7 +2084,7 @@ export function recordsUpTo(records: readonly Record_[], toAt: string): Record_[
   return live.slice(0, cut).flatMap((r) => {
     if (r.t === 'moved' && r.choice !== undefined) return [r.choice];
     // A copy has its own authority and never inherits an approval or a live background process.
-    return TURN_RECORDS.has(r.t) && r.t !== 'approval' && r.t !== 'bg' ? [r] : [];
+    return TURN_RECORDS.has(r.t) && r.t !== 'approval' && r.t !== 'bg' && r.t !== 'step' ? [r] : [];
   });
 }
 
@@ -2204,7 +2259,7 @@ export function toMessages(snap: SessionSnapshot, forProvider?: string): Message
             : '[tool image]',
         );
         if (call !== undefined && structural(call)) {
-          out.push({ role: 'tool', content: replayed, toolCallId: r.callId as string, ...images });
+          out.push({ role: 'tool', content: forModel(call.t === 'tool' ? call.name : '', replayed), toolCallId: r.callId as string, ...images });
           break;
         }
         out.push({ role: 'user', content: `[tool ${r.ok ? 'result' : 'error'}] ${replayed.slice(0, 2000)}`, ...images });

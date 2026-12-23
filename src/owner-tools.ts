@@ -11,6 +11,10 @@
 
 import type { ToolDefinition } from './tools.ts';
 import type { Plan } from './plan.ts';
+import { basename, dirname, join } from 'node:path';
+import { parseFrontmatter } from './knowledge.ts';
+import { readMarkdownPrefix, MARKDOWN_HEADER_BYTES } from './markdown-source.ts';
+import { withDeadline } from './deadline.ts';
 import type { StallSnapshot } from './stall-guard.ts';
 import type { ReplyLang } from './reply-lang.ts';
 
@@ -168,26 +172,36 @@ export const TODO_TOOL: ToolDefinition = {
 export const RECALL_TOOL: ToolDefinition = {
   name: 'recall',
   description:
-    'Read the full text of a memory (a measured finding from this machine) or of a skill (a procedure), by name. ' +
-    'Use it when a finding listed under "Relevant measured findings" matters to the task, or when a skill would help ' +
-    'and was not loaded. Names are case-insensitive; a partial name that matches exactly one entry works.',
+    'Read a memory, skill, Obsidian decision, incident or project note by title. Names are case-insensitive and a unique partial title works. ' +
+    'For decisions or incidents, use "?words" to search the titles. For "repo-map", pass a topic or symbol to get a map of the current checkout.',
   parameters: {
     type: 'object',
     properties: {
-      kind: { type: 'string', enum: ['memory', 'skill'] },
+      kind: { type: 'string', enum: ['memory', 'skill', 'decision', 'incident', 'vault-map', 'repo-map'] },
       name: { type: 'string' },
     },
     required: ['kind', 'name'],
   },
 };
 
-export interface RecallDoc {
-  readonly name: string;
-  readonly body: string;
+export type RecallDoc = { readonly name: string } & (
+  { readonly body: string } | { readonly path: string }
+);
+
+export interface RecallSources {
+  readonly memories: readonly RecallDoc[];
+  readonly skills: readonly RecallDoc[];
+  readonly vault?: {
+    readonly name: string;
+    readonly mapPath: string;
+    readonly decisions: readonly string[];
+    readonly incidents: readonly string[];
+  };
+  readonly repoMap?: (query: string) => Promise<string>;
 }
 
 /** Find one document by name: exact (case-insensitive) first, then a unique partial match. */
-export function findDoc(docs: readonly RecallDoc[], wanted: string): { doc: RecallDoc } | { error: string } {
+export function findDoc<T extends { readonly name: string }>(docs: readonly T[], wanted: string): { doc: T } | { error: string } {
   const w = wanted.trim().toLowerCase().replace(/\.md$/, '');
   if (w === '') return { error: 'a name is needed' };
   const exact = docs.find((d) => d.name.toLowerCase() === w);
@@ -203,9 +217,86 @@ export function findDoc(docs: readonly RecallDoc[], wanted: string): { doc: Reca
 /** Bodies are capped: a skill of 80 KB read twice would push the task out of the window. */
 export const RECALL_MAX_CHARS = 24_000;
 
-export function recallText(doc: RecallDoc): string {
+export function recallText(doc: { readonly name: string; readonly body: string }): string {
   const body = doc.body.length > RECALL_MAX_CHARS ? `${doc.body.slice(0, RECALL_MAX_CHARS)}\n[... cut at ${RECALL_MAX_CHARS} characters]` : doc.body;
   return `# ${doc.name}\n\n${body}`;
+}
+
+/** Source paths come from the turn's catalogue, never from tool arguments. */
+export async function readRecallDoc(doc: RecallDoc, root?: string): Promise<string> {
+  if ('body' in doc) return recallText(doc);
+  const cap = MARKDOWN_HEADER_BYTES + 4 * RECALL_MAX_CHARS;
+  const { text, bytes } = await readMarkdownPrefix(doc.path, cap, root);
+  const parsed = parseFrontmatter(text);
+  if (root === undefined && parsed.name !== doc.name) throw new Error('the source no longer has that name');
+  const body = root === undefined ? parsed.body : text;
+  const shown = recallText({ name: doc.name, body });
+  return bytes > cap ? `${shown}\n[... source read capped at ${cap} bytes]` : shown;
+}
+
+type RecallResult = { ok: true; text: string } | { ok: false; error: string };
+
+export async function runRecallTool(
+  sources: RecallSources,
+  input: Readonly<Record<string, unknown>>,
+  refuseRead?: (path: string) => string | undefined,
+): Promise<RecallResult> {
+  const kind = input['kind'];
+  const name = typeof input['name'] === 'string' ? input['name'].trim() : '';
+  if (name === '') return { ok: false, error: 'a name is needed' };
+
+  const read = async (): Promise<RecallResult> => {
+    if (kind === 'repo-map') {
+      if (sources.repoMap === undefined) return { ok: false, error: 'no repository map is available for this turn' };
+      const text = await sources.repoMap(name);
+      return text === '' ? { ok: false, error: 'the checkout has no indexed source files' } : { ok: true, text };
+    }
+    if (kind === 'memory' || kind === 'skill') {
+      const found = findDoc(kind === 'memory' ? sources.memories : sources.skills, name);
+      return 'doc' in found ? { ok: true, text: await readRecallDoc(found.doc) } : { ok: false, error: found.error };
+    }
+    if (kind !== 'decision' && kind !== 'incident' && kind !== 'vault-map') {
+      return { ok: false, error: 'kind must be memory, skill, decision, incident, vault-map or repo-map' };
+    }
+    const vault = sources.vault;
+    if (vault === undefined) return { ok: false, error: 'no Obsidian project is attached to this turn' };
+    const root = dirname(vault.mapPath);
+    const readNote = async (doc: { name: string; path: string }): Promise<RecallResult> => {
+      const refusal = refuseRead?.(doc.path);
+      return refusal === undefined ? { ok: true, text: await readRecallDoc(doc, root) } : { ok: false, error: refusal };
+    };
+    if (kind === 'vault-map') {
+      const found = findDoc([{ name: vault.name, path: vault.mapPath }], name);
+      return 'doc' in found ? readNote(found.doc) : { ok: false, error: found.error };
+    }
+
+    const titles = kind === 'decision' ? vault.decisions : vault.incidents;
+    if (name.startsWith('?')) {
+      const refusal = refuseRead?.(vault.mapPath);
+      if (refusal !== undefined) return { ok: false, error: refusal };
+      const words = name.slice(1).toLowerCase().trim().split(/\s+/).filter(Boolean);
+      // "?" alone lists every title: the overview names only the ones that match the request.
+      if (words.length === 0) {
+        if (titles.length === 0) return { ok: false, error: `no ${kind} notes yet` };
+        const more = titles.length > 50 ? `\n... and ${titles.length - 50} more; add words after "?" to narrow` : '';
+        return { ok: true, text: `${titles.length} title(s):\n${titles.slice(0, 50).join('\n')}${more}` };
+      }
+      const hits = titles.filter((title) => words.every((word) => title.toLowerCase().includes(word)));
+      if (hits.length === 0) return { ok: false, error: `no ${kind} matches "${name.slice(1)}"` };
+      return { ok: true, text: `${hits.length} matching title(s):\n${hits.slice(0, 10).join('\n')}` };
+    }
+    const found = findDoc(titles.map((title) => ({ name: title })), name);
+    if ('error' in found) return { ok: false, error: found.error };
+    const file = `${found.doc.name}.md`;
+    if (file !== basename(file) || /[\\/:]/.test(file)) return { ok: false, error: 'invalid note title' };
+    return readNote({ name: found.doc.name, path: join(root, kind === 'decision' ? 'Decisions' : 'Incidents', file) });
+  };
+
+  const result = await withDeadline(read(), kind === 'repo-map' ? 35_000 : 10_000).then(
+    (r): RecallResult => r.ok ? r.value : { ok: false, error: 'the requested source did not answer in time' },
+    (error: unknown): RecallResult => ({ ok: false, error: `could not read "${name}": ${error instanceof Error ? error.message : String(error)}` }),
+  );
+  return result;
 }
 
 // ----------------------------------------------------------- room_review

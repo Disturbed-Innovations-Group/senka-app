@@ -24,6 +24,7 @@ import { mapLimited } from './worktree.ts';
 import { CACHE_BOUNDARY } from './cache-boundary.ts';
 import { foldKey, underKey } from './path-key.ts';
 import { looksSecret } from './policy.ts';
+import { readMarkdownHeader, readMarkdownPrefix } from './markdown-source.ts';
 
 export interface Doc {
   readonly name: string;
@@ -51,8 +52,10 @@ export interface KnowledgeSet {
   readonly projectRules?: readonly { readonly path: string; readonly text: string }[];
   /** The repository's Obsidian project notes, when attached. See `loadVaultProject`. */
   readonly vaultProject?: VaultNotes;
-  /** Ranked declaration index for this request, read from the session's checkout. */
-  readonly repoMap?: string;
+  /** This checkout can supply a repository map on request. */
+  readonly hasRepoMap?: boolean;
+  /** Coding turns carry skill descriptions. Room procedures are pinned separately. */
+  readonly catalogueOnly?: boolean;
   /**
    * Set for a Copilot room turn (copilot-room.ts): `rules` are the ROOM's, said
    * under their own heading (`title`) with no coding-session additions, and
@@ -68,15 +71,15 @@ export interface VaultNotes {
   readonly name: string;
   /** Projects/<name>/<name>.md */
   readonly mapPath: string;
-  /** The map, capped at VAULT_MAP_CAP characters with the cut said. */
+  /** Bounded source for the overview. Full notes are read separately on demand. */
   readonly map: string;
   /** Note NAMES only -- contents are read on demand. Null: the folder is missing or unreadable. */
   readonly decisions: readonly string[] | null;
   readonly incidents: readonly string[] | null;
 }
 
-export const VAULT_MAP_CAP = 8192;
-const VAULT_LIST_CAP = 50;
+export const VAULT_MAP_CAP = 4_096;
+const VAULT_SOURCE_BYTES = 256 * 1024;
 
 /**
  * The Obsidian notes of the project this repository belongs to: its map and
@@ -127,11 +130,10 @@ export async function loadVaultProject(
   const mapPath = join(project.dir, `${project.name}.md`);
   let map: string;
   try {
-    map = await readFile(mapPath, 'utf8');
+    map = (await readMarkdownPrefix(mapPath, VAULT_SOURCE_BYTES, projects)).text;
   } catch (e) {
     return { notes: null, skipped: [{ path: mapPath, why: `VAULT MAP NOT LOADED: ${(e as Error).message}` }] };
   }
-  if (map.length > VAULT_MAP_CAP) map = `${map.slice(0, VAULT_MAP_CAP)}\n\n[... map truncated at ${VAULT_MAP_CAP} characters -- read the full file]`;
 
   const skipped: { path: string; why: string }[] = [...unreadable];
   // null = the folder is not there, which the section says -- "(none yet)"
@@ -153,21 +155,38 @@ export async function loadVaultProject(
   };
 }
 
-function vaultSection(v: VaultNotes): string {
+function vaultSection(v: VaultNotes, request: string): string {
+  const headings = [...v.map.matchAll(/^##[ \t]+(.+)$/gm)];
+  const section = (title: string): string => {
+    const i = headings.findIndex((h) => fold(h[1]!.trim()) === title);
+    const heading = headings[i];
+    if (heading === undefined) return '';
+    return v.map.slice(heading.index + heading[0].length, headings[i + 1]?.index).trim();
+  };
+  const excerpt = (text: string, cap: number): string => {
+    const bytes = Buffer.from(text, 'utf8');
+    if (bytes.length <= cap) return text;
+    const lead = new TextDecoder().decode(bytes.subarray(0, cap - 3), { stream: true });
+    const lastLine = lead.lastIndexOf('\n');
+    return `${lastLine > 0 ? lead.slice(0, lastLine) : lead.trimEnd()}…`;
+  };
+  const state = section('trenutno stanje') || v.map.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim().split(/^## /m)[0] || '';
+  const open = section('otvoreno');
+  const overview = [
+    `# Obsidian project notes (project: ${v.name})`,
+    'Use `recall` with kind "decision", "incident", or "vault-map" and the title to read one source. Use "?words" in place of a note title to find matching titles, or "?" alone to list them all. Read a relevant decision or incident before working on it.',
+    ...(state === '' ? [] : [`## Trenutno stanje\n${excerpt(state, 1_500)}`]),
+    ...(open === '' ? [] : [`## Otvoreno\n${excerpt(open, 800)}`]),
+  ].join('\n\n');
   const list = (names: readonly string[] | null, sub: string): string => {
     if (names === null) return `- (${sub} folder missing or unreadable)`;
     if (names.length === 0) return '- (none yet)';
-    const shown = names.slice(0, VAULT_LIST_CAP).map((n) => `- ${n}`);
-    if (names.length > VAULT_LIST_CAP) shown.push(`- ... and ${names.length - VAULT_LIST_CAP} more`);
-    return shown.join('\n');
+    const hits = selectMemories(names.map((name) => ({ name, description: '' })), request, 6);
+    if (hits.length === 0) return `- (${names.length} titles; recall with name "?" lists them)`;
+    return hits.map(({ name }) => `- ${name}`).join('\n');
   };
-  return (
-    `# Obsidian project notes (project: ${v.name})\n\n` +
-    `Map file: ${v.mapPath}\n` +
-    'Read a decision or incident note in full before working on what it covers. ' +
-    'Record new decisions and incidents there (the journal does it for you when you report them).\n\n' +
-    `## Decisions\n${list(v.decisions, 'Decisions')}\n\n## Incidents\n${list(v.incidents, 'Incidents')}\n\n## Project map\n${v.map}`
-  );
+  const notes = `## Decisions\n${list(v.decisions, 'Decisions')}\n\n## Incidents\n${list(v.incidents, 'Incidents')}`;
+  return `${overview}\n\n${excerpt(notes, VAULT_MAP_CAP - Buffer.byteLength(overview) - 2)}`;
 }
 
 /**
@@ -296,7 +315,8 @@ function memoryEntry(entry: string): string | null {
 async function loadDir(
   dir: string,
   pick: (entry: string) => string | null,
-  skipped: { path: string; why: string }[],
+  skipped: Skipped,
+  catalogueOnly: boolean,
 ): Promise<Doc[]> {
   let entries: string[];
   try {
@@ -308,7 +328,7 @@ async function loadDir(
 
   const rels = entries.map((entry) => pick(entry)).filter((rel) => rel !== null);
   // One after another, a busy disk took minutes for one memory folder (2026-12-13).
-  const docs = await mapLimited(rels, 4, (rel) => readDoc(join(dir, rel), skipped));
+  const docs = await mapLimited(rels, 4, (rel) => readDoc(join(dir, rel), skipped, catalogueOnly));
   return docs.filter((doc) => doc !== null);
 }
 
@@ -319,6 +339,7 @@ export interface KnowledgePaths {
   /** Absent: no memories -- the daemon picks one per session's repository. */
   readonly memoryDir?: string;
   readonly skillsDir: string;
+  readonly catalogueOnly?: boolean;
 }
 
 export async function load(paths: KnowledgePaths): Promise<KnowledgeSet> {
@@ -357,10 +378,11 @@ export async function load(paths: KnowledgePaths): Promise<KnowledgeSet> {
         paths.memoryDir,
         memoryEntry,
         skipped,
+        paths.catalogueOnly === true,
       );
-  const skills = await loadSkills(paths.skillsDir, skipped);
+  const skills = await loadSkills(paths.skillsDir, skipped, paths.catalogueOnly);
 
-  return { rules, memories, skills, skipped, rulesPath };
+  return { rules, memories, skills, skipped, rulesPath, ...(paths.catalogueOnly === true ? { catalogueOnly: true } : {}) };
 }
 
 type Skipped = { path: string; why: string; kind?: 'content' }[];
@@ -387,7 +409,7 @@ type Skipped = { path: string; why: string; kind?: 'content' }[];
  * the file system lists them in. The losing copies are not reported: two
  * accounts syncing the same set is the normal case, not a problem.
  */
-export async function loadSkills(dir: string, skipped: Skipped): Promise<Doc[]> {
+export async function loadSkills(dir: string, skipped: Skipped, catalogueOnly = false): Promise<Doc[]> {
   let entries: string[];
   try {
     entries = await readdir(dir);
@@ -400,7 +422,7 @@ export async function loadSkills(dir: string, skipped: Skipped): Promise<Doc[]> 
   const nested: { doc: Doc; mtime: number }[] = [];
   const files: { path: string; mtime?: number }[] = [];
   for await (const f of skillFiles(dir, entries, skipped)) files.push(f);
-  const docs = await mapLimited(files, 4, (f) => readDoc(f.path, skipped));
+  const docs = await mapLimited(files, 4, (f) => readDoc(f.path, skipped, catalogueOnly));
   for (const [i, f] of files.entries()) {
     const doc = docs[i];
     if (doc === null || doc === undefined) continue;
@@ -579,21 +601,21 @@ async function subdirs(dir: string, problems: Skipped | null, strict = false): P
   return out;
 }
 
-async function readDoc(path: string, skipped: Skipped): Promise<Doc | null> {
-  let text: string;
+async function readDoc(path: string, skipped: Skipped, catalogueOnly: boolean): Promise<Doc | null> {
+  let source: { text: string; bytes: number };
   try {
-    text = await readFile(path, 'utf8');
+    source = catalogueOnly ? await readMarkdownHeader(path) : await readFile(path, 'utf8').then((text) => ({ text, bytes: Buffer.byteLength(text) }));
   } catch (e) {
     skipped.push({ path, why: (e as Error).message });
     return null;
   }
-  const { name, description, body } = parseFrontmatter(text);
+  const { name, description, body } = parseFrontmatter(source.text);
   if (name === '') {
     // An index or a stray file, not a document with an identity.
     skipped.push({ path, why: UNNAMED, kind: 'content' });
     return null;
   }
-  return { name, description, body, path, bytes: Buffer.byteLength(text, 'utf8') };
+  return { name, description, body, path, bytes: source.bytes };
 }
 
 /**
@@ -738,7 +760,7 @@ export function selectSkills(skills: readonly Doc[], request: string, limit = 3)
  * Splitting after the fold also means the character class no longer has to
  * list the diacritics -- there are none left by then.
  */
-export function selectMemories(memories: readonly Doc[], request: string, limit = 8): readonly Doc[] {
+export function selectMemories<T extends Pick<Doc, 'name' | 'description'>>(memories: readonly T[], request: string, limit = 8): readonly T[] {
   const words = new Set(
     fold(request)
       .split(/[^a-z0-9]+/i)
@@ -746,7 +768,7 @@ export function selectMemories(memories: readonly Doc[], request: string, limit 
   );
   if (words.size === 0) return [];
 
-  const scored: { doc: Doc; score: number }[] = [];
+  const scored: { doc: T; score: number }[] = [];
   for (const doc of memories) {
     const hay = fold(`${doc.name} ${doc.description}`);
     let score = 0;
@@ -946,7 +968,7 @@ export function buildContext(
   // every session's journal entry rewrites the map: measured 2026-12-22, it
   // differed between consecutive messages in 275 of 605 pairs, each time
   // turning the whole stable prefix into a fresh cache write.
-  if (knowledge.vaultProject !== undefined) add('vault-project', `Obsidian project notes (${knowledge.vaultProject.name})`, knowledge.vaultProject.mapPath, vaultSection(knowledge.vaultProject));
+  if (knowledge.vaultProject !== undefined) add('vault-project', `Obsidian project notes (${knowledge.vaultProject.name})`, knowledge.vaultProject.mapPath, vaultSection(knowledge.vaultProject, request));
 
   const pinnedMemories = (pins?.memories ?? [])
     .map((name) => knowledge.memories.find((m) => m.name === name))
@@ -970,10 +992,8 @@ export function buildContext(
     );
   }
 
-  if (knowledge.repoMap) {
-    const total = Buffer.byteLength(parts.join('\n\n'), 'utf8') + Buffer.byteLength(knowledge.repoMap, 'utf8') + 2;
-    if (total <= budgetBytes) add('repo-map', 'Project map', 'builtin:repo-map', knowledge.repoMap);
-    else warnings.push('PROJECT MAP NOT LOADED: the context budget is full');
+  if (knowledge.hasRepoMap) {
+    add('repo-map', 'Repository map on demand', 'builtin:repo-map', 'For a map of tracked source files and declarations, use `recall` (kind "repo-map", name: the topic or symbol).');
   }
 
   const pinnedNames = [...(knowledge.room?.pinned ?? []), ...(pins?.skills ?? [])];
@@ -996,7 +1016,9 @@ export function buildContext(
   let used = Buffer.byteLength(parts.join('\n\n'), 'utf8');
 
   for (const s of skills) {
-    const block = `# Skill: ${s.name}\n\n${s.body}`;
+    const block = knowledge.catalogueOnly === true
+      ? `# Relevant skill: ${s.name}\n\n${s.description.slice(0, 320)}\n\nRead this procedure before using it with \`recall\` (kind "skill", name "${s.name}").`
+      : `# Skill: ${s.name}\n\n${s.body}`;
     const size = Buffer.byteLength(block, 'utf8');
     if (used + size > budgetBytes) {
       // Named, not dropped quietly. A half-loaded procedure is worse than an
@@ -1004,8 +1026,8 @@ export function buildContext(
       warnings.push(`skill "${s.name}" matched but did not fit the context budget (${size} bytes)`);
       continue;
     }
-    add('loaded-skill', `Skill: ${s.name}`, s.path, block);
-    included.push(s.name);
+    add(knowledge.catalogueOnly === true ? 'skill-index' : 'loaded-skill', `Skill: ${s.name}`, s.path, block);
+    if (knowledge.catalogueOnly !== true) included.push(s.name);
     used += size;
   }
 

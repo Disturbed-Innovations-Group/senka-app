@@ -73,7 +73,8 @@ async function turnSystem(workDir: string, f: Awaited<ReturnType<typeof fixture>
   try {
     const base = `http://127.0.0.1:${port}`;
     const { id } = await post<{ id: string }>(`${base}/api/session`, { title: 'vault notes', workDir, scope: [] });
-    await post(`${base}/api/session/${id}/send`, { text: 'koje odluke postoje' });
+    // The overview names only titles that match the request (the rest via recall "?").
+    await post(`${base}/api/session/${id}/send`, { text: 'koje odluke postoje o dva prolaza za sliku' });
   } finally {
     await close();
   }

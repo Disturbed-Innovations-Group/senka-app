@@ -2,19 +2,11 @@
  * Skills as executable procedures, and the tool that lets a worker read or
  * write one.
  *
- * Until now a skill only reached a worker two ways: pattern-matched into the
- * system prompt by trigger words (knowledge.ts `selectSkills`, at most 3,
- * decided before the task started), or read in full through `recall` (
- * owner-tools.ts) if its name happened to be known already. Neither lets a
- * worker BROWSE what exists mid-task, and neither sees the skills that live
- * outside `~/.claude/skills` -- the ones bundled into enabled plugins
- * (measured on this machine: `~/.claude/plugins/cache/<marketplace>/<plugin>/
- * <version>/skills/<name>/SKILL.md`) or checked into the repository itself
- * (`.claude/skills/<name>/SKILL.md`).
+ * Coding turns receive a skill catalogue. The tool reads the selected
+ * procedure from the user's, enabled plugins', team's or repo's skills.
  *
- * `skill(name)` is the read side: one tool, one index built from all three
- * sources, a catalogue compact enough to sit in the tool's own description so
- * the model can choose without spending a separate turn listing things.
+ * The tool description carries a compact catalogue so the model can choose
+ * a skill without spending a separate turn listing them.
  *
  * `create_skill` is the write side, and it is deliberately narrow: owner-only,
  * top-level names only, and it goes through the SAME safe-write discipline as
@@ -24,13 +16,15 @@
  * line.
  */
 
-import { readFile, readdir, stat, mkdir, writeFile, rename } from 'node:fs/promises';
+import { readFile, readdir, realpath, stat, mkdir, writeFile, rename } from 'node:fs/promises';
+import { foldKey, underKey } from './path-key.ts';
 import type { Stats } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname, relative, resolve, sep } from 'node:path';
 import { parseFrontmatter } from './knowledge.ts';
 import type { ToolDefinition } from './tools.ts';
 import { redactSecretsOnly } from './share-redact.ts';
+import { MARKDOWN_HEADER_BYTES, readMarkdownHeader, readMarkdownPrefix } from './markdown-source.ts';
 
 /**
  * `team`: SKILL.md files an owner or admin published to Senka Cloud, synced to
@@ -53,6 +47,7 @@ export interface SkillEntry {
   readonly path: string;
   /** Absolute paths to every other file the skill folder carries (references/, scripts/, ...). */
   readonly files: readonly string[];
+  readonly catalogueOnly?: true;
   readonly bytes: number;
   readonly mtimeMs: number;
 }
@@ -83,6 +78,7 @@ export interface SkillIndexPaths {
    * Absent: no team skills. Written only by the sync, never by `writeSkill`.
    */
   readonly teamSkillsDir?: string;
+  readonly catalogueOnly?: boolean;
 }
 
 /** A skill folder: its SKILL.md and every other file beside it, recursively. */
@@ -91,21 +87,22 @@ async function readSkillFolder(
   source: SkillSource,
   plugin: string | undefined,
   skipped: { path: string; why: string }[],
+  catalogueOnly: boolean,
   /** Team skills are named by their FOLDER (validated at sync), not by frontmatter someone else wrote. */
   fixedName?: string,
 ): Promise<SkillEntry | null> {
   const skillMd = join(dir, 'SKILL.md');
-  let text: string;
+  let header: { text: string; bytes: number };
   let st: Stats;
   try {
-    text = await readFile(skillMd, 'utf8');
+    header = await readMarkdownHeader(skillMd);
     st = await stat(skillMd);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') skipped.push({ path: skillMd, why: (e as Error).message });
     return null;
   }
-  const parsed = parseFrontmatter(text);
+  const parsed = parseFrontmatter(header.text);
   const name = fixedName ?? parsed.name;
   const description = parsed.description;
   if (name === '') {
@@ -113,8 +110,7 @@ async function readSkillFolder(
     return null;
   }
 
-  const files: string[] = [];
-  await walk(dir, dir, files, skipped);
+  const files = catalogueOnly ? [] : await bundledFiles(dir, skipped);
 
   return {
     name: plugin === undefined ? name : `${plugin}:${name}`,
@@ -122,34 +118,45 @@ async function readSkillFolder(
     source,
     ...(plugin !== undefined ? { plugin } : {}),
     path: skillMd,
-    files: files.filter((f) => f !== skillMd),
-    bytes: Buffer.byteLength(text, 'utf8'),
+    files,
+    ...(catalogueOnly ? { catalogueOnly: true } : {}),
+    bytes: header.bytes,
     mtimeMs: st.mtimeMs,
   };
 }
 
-/** Every file under `dir`, recursively, skipping dot-entries and the SKILL.md itself is left in for the caller to filter. */
-async function walk(root: string, dir: string, out: string[], skipped: { path: string; why: string }[]): Promise<void> {
-  let entries: string[];
-  try {
-    entries = await readdir(dir);
-  } catch (e) {
-    skipped.push({ path: dir, why: `unreadable: ${(e as Error).message}` });
-    return;
-  }
-  for (const entry of entries.sort()) {
-    if (entry.startsWith('.')) continue;
-    const p = join(dir, entry);
-    let st: Stats;
-    try {
-      st = await stat(p);
-    } catch (e) {
-      skipped.push({ path: p, why: (e as Error).message });
-      continue;
+/** Follow bundled links within this skill and report links that cannot be shown. */
+async function bundledFiles(dir: string, skipped: { path: string; why: string }[]): Promise<string[]> {
+  const report = (path: string, error: unknown): null => {
+    skipped.push({ path, why: error instanceof Error ? error.message : String(error) });
+    return null;
+  };
+  const root = await realpath(dir).then(foldKey, (error: unknown) => report(dir, error));
+  if (root === null) return [];
+  const ancestors = new Set<string>();
+  const files: string[] = [];
+  const walk = async (folder: string, key: string): Promise<void> => {
+    if (ancestors.has(key)) {
+      report(folder, 'bundled folder links back to an ancestor');
+      return;
     }
-    if (st.isDirectory()) await walk(root, p, out, skipped);
-    else out.push(p);
-  }
+    ancestors.add(key);
+    const entries = await readdir(folder).catch((error: unknown) => report(folder, error)) ?? [];
+    for (const name of entries.sort()) {
+      if (name.startsWith('.') || (folder === dir && name === 'SKILL.md')) continue;
+      const path = join(folder, name);
+      const info = await realpath(path).then(async (target) => {
+        const targetKey = foldKey(target);
+        if (!underKey(root, targetKey)) return report(path, 'bundled path is outside the skill folder');
+        return { key: targetKey, stat: await stat(target) };
+      }).catch((error: unknown) => report(path, error));
+      if (info?.stat.isDirectory()) await walk(path, info.key);
+      else if (info?.stat.isFile()) files.push(path);
+    }
+    ancestors.delete(key);
+  };
+  await walk(dir, root);
+  return files;
 }
 
 /**
@@ -170,11 +177,11 @@ async function subfolderNames(dir: string, skipped: { path: string; why: string 
 }
 
 /** `~/.claude/skills/<name>/SKILL.md`, one skill per top-level folder. */
-async function loadUserSkills(dir: string, skipped: { path: string; why: string }[]): Promise<SkillEntry[]> {
+async function loadUserSkills(dir: string, skipped: { path: string; why: string }[], catalogueOnly: boolean): Promise<SkillEntry[]> {
   const names = await subfolderNames(dir, skipped);
   const out: SkillEntry[] = [];
   for (const name of names) {
-    const entry = await readSkillFolder(join(dir, name), 'user', undefined, skipped);
+    const entry = await readSkillFolder(join(dir, name), 'user', undefined, skipped, catalogueOnly);
     if (entry !== null) out.push(entry);
   }
   return out;
@@ -238,6 +245,7 @@ async function loadPluginSkills(
   settingsPath: string,
   installedPath: string,
   skipped: { path: string; why: string }[],
+  catalogueOnly: boolean,
 ): Promise<SkillEntry[]> {
   const plugins = await enabledPluginPaths(settingsPath, installedPath, skipped);
   const out: SkillEntry[] = [];
@@ -246,7 +254,7 @@ async function loadPluginSkills(
     // No skills/ folder answers [] -- not every plugin has one.
     const names = await subfolderNames(skillsDir, skipped);
     for (const name of names) {
-      const entry = await readSkillFolder(join(skillsDir, name), 'plugin', p.name, skipped);
+      const entry = await readSkillFolder(join(skillsDir, name), 'plugin', p.name, skipped, catalogueOnly);
       if (entry !== null) out.push(entry);
     }
   }
@@ -254,19 +262,19 @@ async function loadPluginSkills(
 }
 
 /** `<repoRoot>/.claude/skills/<name>/SKILL.md`, checked into the repository. */
-async function loadRepoSkills(repoRoot: string, skipped: { path: string; why: string }[]): Promise<SkillEntry[]> {
+async function loadRepoSkills(repoRoot: string, skipped: { path: string; why: string }[], catalogueOnly: boolean): Promise<SkillEntry[]> {
   const dir = join(repoRoot, '.claude', 'skills');
   const names = await subfolderNames(dir, skipped);
   const out: SkillEntry[] = [];
   for (const name of names) {
-    const entry = await readSkillFolder(join(dir, name), 'repo', undefined, skipped);
+    const entry = await readSkillFolder(join(dir, name), 'repo', undefined, skipped, catalogueOnly);
     if (entry !== null) out.push(entry);
   }
   return out;
 }
 
 /** `<teamRoot>/<teamId>/<name>/SKILL.md` -- every team folder the sync left in place (normally one). */
-async function loadTeamSkills(root: string, skipped: { path: string; why: string }[]): Promise<SkillEntry[]> {
+async function loadTeamSkills(root: string, skipped: { path: string; why: string }[], catalogueOnly: boolean): Promise<SkillEntry[]> {
   const out: SkillEntry[] = [];
   for (const team of await subfolderNames(root, skipped)) {
     const teamDir = join(root, team);
@@ -277,7 +285,7 @@ async function loadTeamSkills(root: string, skipped: { path: string; why: string
         skipped.push({ path: join(teamDir, name), why: 'team skill folder name is not a valid skill name' });
         continue;
       }
-      const entry = await readSkillFolder(join(teamDir, name), 'team', undefined, skipped, name);
+      const entry = await readSkillFolder(join(teamDir, name), 'team', undefined, skipped, catalogueOnly, name);
       if (entry !== null) out.push(entry);
     }
   }
@@ -292,10 +300,11 @@ async function loadTeamSkills(root: string, skipped: { path: string; why: string
  */
 export async function buildSkillIndex(paths: SkillIndexPaths): Promise<SkillIndex> {
   const skipped: { path: string; why: string }[] = [];
-  const user = await loadUserSkills(paths.userSkillsDir, skipped);
-  const plugin = await loadPluginSkills(paths.claudeSettingsPath, paths.installedPluginsPath, skipped);
-  const repo = paths.repoRoot === undefined ? [] : await loadRepoSkills(paths.repoRoot, skipped);
-  const team = paths.teamSkillsDir === undefined ? [] : await loadTeamSkills(paths.teamSkillsDir, skipped);
+  const catalogueOnly = paths.catalogueOnly === true;
+  const user = await loadUserSkills(paths.userSkillsDir, skipped, catalogueOnly);
+  const plugin = await loadPluginSkills(paths.claudeSettingsPath, paths.installedPluginsPath, skipped, catalogueOnly);
+  const repo = paths.repoRoot === undefined ? [] : await loadRepoSkills(paths.repoRoot, skipped, catalogueOnly);
+  const team = paths.teamSkillsDir === undefined ? [] : await loadTeamSkills(paths.teamSkillsDir, skipped, catalogueOnly);
 
   // A repo skill and a user skill sharing a name is the owner's own skill
   // living in both places (or a repo intentionally overriding one) -- repo
@@ -539,22 +548,21 @@ export async function runSkillTool(entries: readonly SkillEntry[], input: Readon
  * ok: true, so the failure reached the model dressed as the skill's text.
  */
 export async function skillBody(entry: SkillEntry, args: string | undefined): Promise<string> {
-  let text: string;
-  try {
-    text = await readFile(entry.path, 'utf8');
-  } catch (e) {
-    throw new Error(`${entry.path} could not be read: ${(e as Error).message}`);
-  }
+  const cap = MARKDOWN_HEADER_BYTES + 4 * SKILL_BODY_MAX;
+  const { text, bytes } = await readMarkdownPrefix(entry.path, cap).catch((error: unknown) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`${entry.path} could not be read: ${reason}`);
+  });
   const { body } = parseFrontmatter(text);
-  const truncated = body.length > SKILL_BODY_MAX;
-  const shown = truncated ? `${body.slice(0, SKILL_BODY_MAX)}\n[... cut at ${SKILL_BODY_MAX} characters]` : body;
+  const parts = [`# Skill: ${entry.name}`, entry.description, body.slice(0, SKILL_BODY_MAX)];
+  if (body.length > SKILL_BODY_MAX) parts.push(`[... cut at ${SKILL_BODY_MAX} characters]`);
+  if (bytes > cap) parts.push(`[... source read capped at ${cap} bytes]`);
 
-  const parts = [`# Skill: ${entry.name}`, entry.description, shown];
-  if (entry.files.length > 0) {
-    parts.push(`## Bundled files\n${entry.files.map((f) => `- ${f}`).join('\n')}`);
-  }
+  const skipped: { path: string; why: string }[] = [];
+  const files = entry.catalogueOnly ? await bundledFiles(dirname(entry.path), skipped) : entry.files;
+  if (files.length > 0) parts.push(`## Bundled files\n${files.map((f) => `- ${f}`).join('\n')}`);
+  if (skipped.length > 0) parts.push(`Some bundled files could not be listed:\n${skipped.map((s) => `- ${s.path}: ${s.why}`).join('\n')}`);
   if (args !== undefined && args !== '') parts.push(`## Your args\n${args}`);
-  if (truncated) parts.push(`(body truncated at ${SKILL_BODY_MAX} characters)`);
   return parts.filter((p) => p !== '').join('\n\n');
 }
 

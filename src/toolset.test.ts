@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { MAX_MCP_TOOL_BYTES, selectTools, toolBytes } from './toolset.ts';
 import { TOOLS } from './tools.ts';
 import type { ToolDefinition } from './tools.ts';
+import type { Provider } from './providers.ts';
 
 const mcp = (name: string, description = ''): ToolDefinition => ({
   name,
@@ -212,4 +213,72 @@ test('the limit is respected', async () => {
   const offered = sel.tools.filter((t) => t.name.startsWith('mcp__')).length;
   assert.equal(offered, 5);
   assert.equal(sel.withheld, 55);
+});
+
+// Phase 4 (docs/PLAN-kontekst-usteda.md): the list stays put between messages; find_tools/call_tool reach the rest.
+test('find_tools shows a group or a word match; call_tool becomes the tool it names, only a connected one', async () => {
+  const { findTools, calledTool, unlockTools } = await import('./toolset.ts');
+  const kept = MANY.filter((t) => !t.name.startsWith('mcp__stvorio__'));
+  assert.match(unlockTools(kept)[0]?.description ?? '', /perplexity \(2\), lazyweb \(2\), db \(2\)/);
+  assert.deepEqual(unlockTools([]), []);
+  assert.deepEqual(JSON.parse(findTools(kept, { group: 'db' })).map((t: { name: string }) => t.name), ['mcp__db__execute_sql', 'mcp__db__list_tables']);
+  assert.ok(JSON.parse(findTools(kept, { words: 'render a frame' })).some((t: { name: string }) => t.name === 'mcp__blender__render_frame'));
+  assert.match(findTools(kept, { group: 'nope' }), /^ERROR: .*Groups: perplexity/);
+  const call = { id: 'c1', name: 'call_tool', input: { name: 'mcp__db__list_tables', input: { schema: 'public' } } };
+  assert.deepEqual(calledTool(call, MANY), { id: 'c1', name: 'mcp__db__list_tables', input: { schema: 'public' } });
+  // Never a built-in through the side door, never a name nobody connected.
+  for (const name of ['bash', 'mcp__ghost__x']) assert.equal(calledTool({ id: 'c', name: 'call_tool', input: { name } }, MANY).name, 'call_tool');
+});
+
+test('a later message with other words gets the SAME tool list, and call_tool runs a tool left out of it', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { runAgentLoop } = await import('./agent-loop.ts');
+  const surface = MANY.map((t) => ({ ...t, server: /^mcp__(.+?)__/.exec(t.name)?.[1] ?? '', bareName: t.name.replace(/^mcp__.+?__/, '') }));
+  const ran: string[] = [];
+  const registry = {
+    tools: surface, connected: [], failed: [],
+    call: async (name: string) => { ran.push(name); return { text: 'tables: a, b', images: [] }; },
+    retryFailed: async () => {}, visibleTo() { return registry; }, close: async () => {},
+  };
+  const lists: string[][] = [];
+  const script = (steps: { name: string; input: Record<string, unknown> }[]): Provider => {
+    let i = 0;
+    return {
+      id: 'fake', capabilities: [],
+      async send(_m: unknown, tools: readonly ToolDefinition[]) {
+        lists.push(tools.map((t) => t.name));
+        const s = steps[i++];
+        return s === undefined ? { text: 'gotovo', toolCalls: [], stop: 'end' as const } : { text: '', toolCalls: [{ id: `c${i}`, ...s }], stop: 'tools' as const };
+      },
+    };
+  };
+  const dir = await mkdtemp(join(tmpdir(), 'senka-toolset-'));
+  try {
+    await runAgentLoop({ provider: script([]), ctx: { workDir: dir, scope: [] }, system: 'RULES', task: 'generate a video', mcp: registry });
+    const history = [{ role: 'user' as const, content: 'generate a video', human: true as const }, { role: 'assistant' as const, content: 'ok' }];
+    await runAgentLoop({
+      provider: script([{ name: 'find_tools', input: { group: 'db' } }, { name: 'call_tool', input: { name: 'mcp__db__list_tables', input: {} } }]),
+      ctx: { workDir: dir, scope: [] }, system: 'RULES', task: 'list the database tables', history, mcp: registry,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+  assert.deepEqual(lists[1], lists[0], 'the second message is offered exactly the first one\'s list');
+  assert.ok(lists[0]?.includes('mcp__stvorio__generate_video') && !lists[0]?.includes('mcp__db__list_tables'));
+  assert.ok(lists[0]?.includes('find_tools') && lists[0]?.includes('call_tool'));
+  assert.deepEqual(ran, ['mcp__db__list_tables'], 'call_tool ran the db tool through the MCP dispatch');
+});
+
+// Phase 5 (docs/PLAN-kontekst-usteda.md): a long result reaches the model as its start and end.
+test('a long tool result reaches the model as its start and end; read and short results stay whole', async () => {
+  const { forModel, MODEL_RESULT_CHARS } = await import('./toolset.ts');
+  const long = `HEAD${'x'.repeat(50_000)}TAIL`;
+  const cut = forModel('bash', long);
+  assert.ok(cut.startsWith('HEAD') && cut.endsWith('TAIL'));
+  assert.ok(cut.length < MODEL_RESULT_CHARS + 200, `${cut.length} characters`);
+  assert.match(cut, /\[30008 characters cut from the middle; the whole output is in this session's log \(history\)\]/);
+  assert.equal(forModel('read', long), long, 'read pages itself');
+  assert.equal(forModel('bash', 'short'), 'short');
 });

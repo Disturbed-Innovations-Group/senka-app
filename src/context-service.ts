@@ -8,6 +8,7 @@ import { roomOf, roomRules } from './copilot-room.ts';
 import type { KnowledgePaths, ContextPack } from './knowledge.ts';
 import type { SkillIndexPaths, SkillIndex } from './skills.ts';
 import type { KnowledgeExcerpt } from './project-knowledge.ts';
+import type { RecallSources } from './owner-tools.ts';
 
 export interface ContextOptions {
   readonly stateRoot: string;
@@ -65,10 +66,8 @@ export interface ContextResult {
   readonly system: string;
   readonly context: ContextPack | null;
   readonly skillIndex: SkillIndex | null;
-  readonly recallSet?: {
-    readonly memories: readonly { name: string; body: string }[];
-    readonly skills: readonly { name: string; body: string }[];
-  };
+  readonly recallSet?: Omit<RecallSources, 'repoMap'>;
+  readonly repoMapRoot?: string;
   readonly skillError?: string;
   readonly projectExcerpts?: readonly KnowledgeExcerpt[];
   readonly projectKnowledgeWarning?: string;
@@ -87,7 +86,7 @@ export const CONTEXT_DEADLINE_MS = 4 * PREP_DEADLINE_MS.projectRules +
  */
 export const CONTEXT_COLD_DEADLINE_MS = 180_000;
 
-/** Sessions whose last full build is kept; each holds a system prompt and recall bodies. */
+/** Sessions whose last full build is kept; each holds its prompt and recall catalogue. */
 const LAST_GOOD_KEPT = 64;
 
 /**
@@ -124,6 +123,10 @@ export class ContextService {
         ...(options.maxConcurrent === undefined ? {} : { maxConcurrent: options.maxConcurrent }),
       },
     );
+  }
+
+  repoMap(root: string, query: string): Promise<string> {
+    return this.rpc.request<string>({ repoMap: { root, query } }, Date.now() + 30_000);
   }
 
   async prepare(input: ContextInput, deadline?: number): Promise<ContextResult> {

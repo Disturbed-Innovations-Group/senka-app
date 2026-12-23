@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { ContextEngine, FRESHNESS_RECHECK_MS } from './context-engine.ts';
-import { load, knowledgeSignature } from './knowledge.ts';
+import { load, knowledgeSignature, type KnowledgePaths } from './knowledge.ts';
+import { readRecallDoc } from './owner-tools.ts';
 import type { ContextInput } from './context-service.ts';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
@@ -27,20 +28,22 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   let loads = 0;
   const hooks = {
     now: () => time,
-    load: async (paths: Parameters<typeof load>[0]) => { loads++; return load(paths); },
+    load: async (paths: KnowledgePaths) => { loads++; return load(paths); },
   };
   return { input, memory, memoryDir, skillsDir, rulesFile, hooks, loads: () => loads, advance: () => { time += FRESHNESS_RECHECK_MS; } };
 }
 const doc = (name: string, body: string) => `---\nname: ${name}\ndescription: finding\n---\n${body}`;
 
-test('knowledge freshness: edits wait for the interval, then refresh without invalidate', async (t) => {
+test('knowledge freshness: descriptions wait for the interval, recall reads the latest body', async (t) => {
   const f = await fixture(t);
   const engine = new ContextEngine(f.input.options, undefined, f.hooks);
   await engine.prepare(f.input);
-  await writeFile(f.memory, doc('finding', 'edited externally with a longer body'));
-  assert.equal((await engine.prepare(f.input)).recallSet?.memories[0]?.body, 'original');
+  await writeFile(f.memory, doc('finding', 'edited externally with a longer body').replace('description: finding', 'description: revised catalogue'));
+  const cached = await engine.prepare(f.input);
+  assert.doesNotMatch(cached.system, /revised catalogue/);
+  assert.match(await readRecallDoc(cached.recallSet!.memories[0]!), /edited externally with a longer body/);
   f.advance();
-  assert.equal((await engine.prepare(f.input)).recallSet?.memories[0]?.body, 'edited externally with a longer body');
+  assert.match((await engine.prepare(f.input)).system, /revised catalogue/);
   assert.equal(f.loads(), 2);
 });
 
@@ -78,13 +81,13 @@ for (const nested of [false, true]) test(`knowledge freshness: ${nested ? 'conta
   await engine.prepare(f.input);
   await writeFile(file, doc('skill', 'externally updated skill'));
   f.advance();
-  assert.equal((await engine.prepare(f.input)).recallSet?.skills[0]?.body, 'externally updated skill');
+  assert.match(await readRecallDoc((await engine.prepare(f.input)).recallSet!.skills[0]!), /externally updated skill/);
   await rm(file);
   f.advance();
   assert.deepEqual((await engine.prepare(f.input)).recallSet?.skills, []);
   await writeFile(file, doc('skill', 'restored'));
   f.advance();
-  assert.equal((await engine.prepare(f.input)).recallSet?.skills[0]?.body, 'restored');
+  assert.match(await readRecallDoc((await engine.prepare(f.input)).recallSet!.skills[0]!), /restored/);
 });
 
 test('knowledge freshness: unchanged inputs and ignored files never reload', async (t) => {
@@ -129,7 +132,8 @@ for (const late of [false, true]) test(`knowledge freshness: ${late ? 'late' : '
   // One walk per folder at a time: let the late one finish before the retry.
   if (late) await pause(80);
   f.advance();
-  assert.equal((await engine.prepare(f.input)).recallSet?.memories[0]?.body, 'changed outside daemon');
+  assert.match(await readRecallDoc((await engine.prepare(f.input)).recallSet!.memories[0]!), /changed outside daemon/);
+  assert.equal(f.loads(), 2);
 });
 
 test('knowledge freshness: a dangling link in a synced skills folder is part of the signature, not a check that always fails', async (t) => {

@@ -40,20 +40,30 @@
  *     session with ONE pasted picture ran every Kimi step as a plain API call
  *     resending the whole history: 5.5 M input tokens in one 62-step turn.
  *     A video still makes the step a plain API call (withKimiCli).
- *   - No token counts: the stream carries none, so these steps report no usage.
+ *   - Token counts: the print stream carries none (23 of 23 Kimi turns read 0
+ *     tokens in the 30 days to 2026-12-22), and 2.3.1 has no `--wire` switch.
+ *     But the CLI writes its WIRE record to a file all the same --
+ *     <KIMI_CODE_HOME>/sessions/<workspace>/session_<id>/agents/main/wire.jsonl
+ *     -- and that home is the step's own scratch folder. Measured 2026-12-22:
+ *     one `usage.record` per model step ({inputOther, output, inputCacheRead,
+ *     inputCacheCreation}), written BEFORE the step's tool calls go out, and
+ *     the reasoning as `content.part` events of type `think`. kimiWire reads
+ *     it as the run's side record (cli-live.ts LiveSide). SENKA_KIMI_WIRE=0
+ *     is the way back: the process runs exactly as before and reports no usage.
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { closeSync, fstatSync, openSync, readSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mcpTools } from './agy.ts';
 import { normalise } from './agy-gate-lib.mjs';
 import { cliAvailability, type AvailabilityService } from './availability-service.ts';
 import { flatSystem } from './cache-boundary.ts';
 import { cliUnavailableWhy } from './cli-command.ts';
-import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveStream } from './cli-live.ts';
+import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveSide, type LiveStream } from './cli-live.ts';
 import { CLAUDE_LIVE_SCRIPT, CLI_STEP_TIMEOUT_MS, Refused, SENKA_MCP_PREFIX, checkedCommand, childEnv, classifyMessage, failureFrom, killTree, removeScratch, writeAgyMedia } from './cli-provider.ts';
 import { withPonytail } from './ponytail.ts';
 import { ProviderFailure, isVideo, keyViaHub, lookupKey, type Effort, type Message, type Provider, type ProviderConfig, type RequestedTool, type Tuning, type Turn } from './providers.ts';
@@ -72,7 +82,7 @@ export const KIMI_PROMPT = "Your instructions and the whole conversation so far 
 export const KIMI_LIVE_TOOL_NOTE =
   'TOOLS: your tools are Senka\'s, offered natively by the MCP server "senka" (named mcp__senka__<tool>); you have no file, shell or web tools of your own. ' +
   'Call them directly, like any tool: each one RUNS and returns its real result to you immediately. Work step by step -- read what you need, then act on it; do not re-read what you already have. ' +
-  'Calls that do not depend on each other go out together in one step. ' +
+  'Calls that do not depend on each other go out together in one step. For web search or reading a URL, use Senka’s web_search or fetch when offered. If Senka denies a call, respect that decision. ' +
   "When the task is finished, call Senka's `done` tool if it is offered, and put your WHOLE answer to the person in its `report` and the proof in its `evidence` -- " +
   'Senka ends this process once `done` is accepted, so nothing you write after that call is kept or shown. Without `done`, your last message is what the person reads.';
 
@@ -109,24 +119,97 @@ export const kimiStream: LiveStream = {
     }
   },
   reachedInit: (stdout) => stdout.includes('"system.version"'),
+  // Box/older streams can include the count on the assistant message.
   usage(line) {
-    if (!line.includes('"role":"assistant"')) return null;
-    let e: { role?: unknown; usage?: Record<string, unknown> };
+    if (!line.includes('"usage"')) return null;
+    let e: { role?: unknown; usage?: Record<string, unknown> | null };
     try {
       e = JSON.parse(line) as typeof e;
     } catch {
       return null;
     }
-    if (e.role !== 'assistant' || e.usage === undefined) return null;
+    if (e.role !== 'assistant' || e.usage == null) return null;
     const u = e.usage;
-    const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+    const n = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
     return {
-      inputTokens: n(u['prompt_tokens']) + n(u['input_tokens']),
-      outputTokens: n(u['completion_tokens']) + n(u['output_tokens']),
-      cachedTokens: n(u['cached_tokens']) + n(u['cache_read_tokens']),
+      inputTokens: n(u['prompt_tokens'] ?? u['input_tokens']),
+      outputTokens: n(u['completion_tokens'] ?? u['output_tokens']),
+      cachedTokens: n(u['cached_tokens'] ?? u['cache_read_tokens']),
     };
   },
 };
+
+/** `SENKA_KIMI_WIRE=0`: the wire record is not read (the step reports no usage, as before 2026-12-22). */
+export function kimiWireEnabled(): boolean {
+  return process.env['SENKA_KIMI_WIRE'] !== '0';
+}
+
+/**
+ * The reader of one step's wire record: every call returns the process's
+ * totals so far. It reads only what was appended since the last call, whole
+ * lines only, and keeps its totals when the scratch folder is gone -- the
+ * last hand-over comes after the cleanup.
+ */
+export function kimiWire(home: string): () => LiveSide {
+  const pos = new Map<string, number>();
+  const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0 };
+  const thinking: string[] = [];
+  const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  return () => {
+    for (const file of kimiWireFiles(home)) {
+      const from = pos.get(file) ?? 0;
+      let buf: Buffer;
+      try {
+        const fd = openSync(file, 'r');
+        try {
+          const length = fstatSync(fd).size - from;
+          if (length <= 0) continue;
+          buf = Buffer.allocUnsafe(length);
+          buf = buf.subarray(0, readSync(fd, buf, 0, length, from));
+        } finally {
+          closeSync(fd);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        continue;
+      }
+      const end = buf.lastIndexOf(0x0a);
+      if (end < 0) continue;
+      pos.set(file, from + end + 1);
+      for (const line of buf.subarray(0, end).toString('utf8').split('\n')) {
+        const isUsage = line.includes('"usage.record"');
+        if (!isUsage && !line.includes('"think"')) continue;
+        let e: { type?: unknown; usage?: Record<string, unknown>; event?: { type?: unknown; part?: { type?: unknown; think?: unknown } } };
+        try {
+          e = JSON.parse(line) as typeof e;
+        } catch {
+          continue;
+        }
+        if (e.type === 'usage.record' && e.usage !== undefined) {
+          const read = n(e.usage['inputCacheRead']);
+          const write = n(e.usage['inputCacheCreation']);
+          usage.inputTokens += n(e.usage['inputOther']) + read + write;
+          usage.outputTokens += n(e.usage['output']);
+          usage.cachedTokens += read;
+          usage.cacheWriteTokens += write;
+        } else if (e.event?.type === 'content.part' && e.event.part?.type === 'think' && typeof e.event.part.think === 'string' && e.event.part.think.trim() !== '') {
+          thinking.push(e.event.part.think);
+        }
+      }
+    }
+    return { usage: { ...usage }, thinking: [...thinking] };
+  };
+}
+
+/** Every wire file under a step's own KIMI_CODE_HOME (sessions/<workspace>/session_<id>/agents/<agent>/wire.jsonl). */
+export function kimiWireFiles(home: string): string[] {
+  try {
+    return (readdirSync(join(home, 'sessions'), { recursive: true }) as string[]).filter((f) => basename(f) === 'wire.jsonl').map((f) => join(home, 'sessions', f));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return [];
+  }
+}
 
 /** The CLI prints a call's arguments as the JSON string the model wrote. */
 function parseArgs(a: unknown): Record<string, unknown> {
@@ -336,8 +419,8 @@ export async function kimiLiveStep(
       } catch (e) {
         throw new ProviderFailure({ kind: 'transient', status: 500 }, `kimi CLI: could not create a scratch folder: ${String(e)}`);
       }
-      const cleanup = () => removeScratch(scratch);
       const home = join(scratch, 'home');
+      const cleanup = () => removeScratch(scratch);
       const noSkills = join(scratch, 'no-skills');
       const agentPath = join(scratch, 'senka-agent.md');
       const toolsFile = join(scratch, 'tools.json');
@@ -375,7 +458,7 @@ export async function kimiLiveStep(
         throw new ProviderFailure({ kind: 'fatal', message: msg }, msg);
       }
       child.stdin.on('error', () => undefined);
-      return { child, callsFile, cleanup };
+      return { child, callsFile, cleanup, ...(kimiWireEnabled() ? { side: kimiWire(home) } : {}) };
     },
   };
   const turnOf = (p: LiveParsed): Turn => ({
@@ -384,6 +467,7 @@ export async function kimiLiveStep(
     stop: p.toolCalls.length > 0 ? 'tools' : 'end',
     model,
     ...(p.usage !== undefined ? { usage: p.usage } : {}),
+    ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
     ...(p.sameStep === true ? { sameStep: true } : {}),
   });
   const drive = async (run: LiveRun, first: () => Promise<string | null>): Promise<Turn | null> => {

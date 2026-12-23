@@ -25,6 +25,12 @@ test('a long result is trimmed to what a trace line draws, naming its length and
   assert.deepEqual(s[4], log[4], 'a short result is untouched');
 });
 
+test('step reasoning stays in the local record while the panel receives the numbers', () => {
+  const record = { t: 'step', inputTokens: 12, thinking: 'internal reasoning' };
+  assert.deepEqual(slimRecords([record]), [{ t: 'step', inputTokens: 12 }]);
+  assert.equal(record.thinking, 'internal reasoning');
+});
+
 test('tool inputs are dropped, except the report a done call echoes', () => {
   const s = slimRecords(log);
   assert.equal(s[1]!['input'], undefined);

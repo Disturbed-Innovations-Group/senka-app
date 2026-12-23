@@ -73,18 +73,48 @@ export const dshStream: LiveStream = {
     if (e.type !== 'tool_call' || typeof e.tool !== 'string' || !e.tool.startsWith(prefix)) return null;
     const name = e.tool.slice(prefix.length);
     if (!offered.has(name)) return null;
-    const input = e.input !== null && typeof e.input === 'object' && !Array.isArray(e.input) ? (e.input as Record<string, unknown>) : {};
-    return { said: [], calls: [{ name, input }] };
+    if (e.input === null || typeof e.input !== 'object' || Array.isArray(e.input)) return null;
+    return { said: [], calls: [{ name, input: e.input as Record<string, unknown> }] };
   },
   isResult: (line) => eventType(line) === 'final',
   reachedInit: (stdout) => stdout.includes('"type":"session"'),
   usage(line) {
     if (!line.includes('"step_end"') || eventType(line) !== 'status') return null;
-    const e = JSON.parse(line) as { phase?: unknown; usage?: { inputTokens?: unknown; outputTokens?: unknown } };
-    if (e.phase !== 'step_end') return null;
-    return { inputTokens: Number(e.usage?.inputTokens ?? 0) || 0, outputTokens: Number(e.usage?.outputTokens ?? 0) || 0, cachedTokens: 0 };
+    const e = JSON.parse(line) as { phase?: unknown; usage?: Record<string, unknown> };
+    if (e.phase !== 'step_end' || e.usage === undefined) return null;
+    return dshUsage(e.usage);
   },
+  thinking(line) {
+    if (eventType(line) !== 'thinking') return null;
+    const t = (JSON.parse(line) as { text?: unknown }).text;
+    return typeof t === 'string' && t.trim() !== '' ? t : null;
+  },
+  // step_end is written when the step's tools have run (dsh-headless json-stream.js).
+  lateUsage: true,
 };
+
+/**
+ * One step_end usage block in Senka's shape. Read off the harness's own code
+ * (dsh-llm-pi-ai mapUsage, 0.2.1-rc.2): `inputTokens` is the input that MISSED
+ * the cache, `cacheReadTokens` / `cacheWriteTokens` appear only above zero,
+ * and reasoning is folded into `outputTokens` with no count of its own.
+ * Until 2026-12-22 the cache was written down as 0, so every DeepSeek turn
+ * was priced at the full input rate (30x a cache hit) and its input was short
+ * by the part that hit.
+ */
+export function dshUsage(u: Record<string, unknown>): LiveUsage {
+  const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  const read = n(u['cacheReadTokens']);
+  const write = n(u['cacheWriteTokens']);
+  const thinking = n(u['reasoningTokens']);
+  return {
+    inputTokens: n(u['inputTokens']) + read + write,
+    outputTokens: n(u['outputTokens']),
+    cachedTokens: read,
+    ...(write > 0 ? { cacheWriteTokens: write } : {}),
+    ...(thinking > 0 ? { thinkingTokens: thinking } : {}),
+  };
+}
 
 function eventType(line: string): string | null {
   if (!line.startsWith('{"type":')) return null;
@@ -125,7 +155,8 @@ export function dshPatch(model: string, mcp: { command: string; args: readonly s
 
 /** The step's settings: one route to the provider's endpoint, its model, the depth. */
 export function dshSettings(cfg: ProviderConfig, model: string, effort: Effort | undefined): string {
-  const depth = effort === undefined ? undefined : { low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' }[effort];
+  // DeepSeek's own levels are low, high and max (api-docs.deepseek.com thinking_mode, 2026-12-22): max was sent as high until then.
+  const depth = effort === undefined ? undefined : { low: 'low', medium: 'high', high: 'high', xhigh: 'high', max: 'max' }[effort];
   return `${JSON.stringify({
     'llm-pi-ai': {
       providers: {
@@ -133,7 +164,10 @@ export function dshSettings(cfg: ProviderConfig, model: string, effort: Effort |
           apiKeyEnv: KEY_ENV,
           api: 'openai-completions',
           baseURL: cfg.baseUrl,
-          models: [{ id: model, maxTokens: cfg.maxTokens, reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' } }],
+          // A private route name does not pick up the installed DeepSeek wire defaults.
+          compat: { thinkingFormat: 'deepseek', supportsReasoningEffort: true, maxTokensField: 'max_tokens' },
+          ...(depth !== undefined ? { reasoning: depth } : {}),
+          models: [{ id: model, maxTokens: cfg.maxTokens, reasoningEfforts: { low: 'low', high: 'high', max: 'max' } }],
         },
       },
     },
@@ -153,25 +187,36 @@ export function dshEnv(model: string, home: string, key: string, source: NodeJS.
  * own, and that every Senka call it showed was handed over and answered (or
  * failed on the way back). Usage is the sum of its step_end counts. Throws Refused.
  */
-export function parseDsh(stdout: string, stderr: string, code: number | null, recorded: string, delivered: readonly RequestedTool[], model: string): LiveParsed & Record<string, unknown> {
+export function parseDsh(stdout: string, stderr: string, code: number | null, recorded: string, delivered: readonly RequestedTool[], model: string): LiveParsed & Record<string, unknown> & { model: string; maxTokens?: true } {
   let final: string | null = null;
   let reason: string | null = null;
   let shown = 0;
   const own: string[] = [];
-  let input = 0;
-  let output = 0;
+  let spent: LiveUsage | undefined;
   for (const line of stdout.split(/\r?\n/)) {
     if (eventType(line) === null) continue;
-    const e = JSON.parse(line) as { type: string; text?: unknown; tool?: unknown; phase?: unknown; usage?: { inputTokens?: unknown; outputTokens?: unknown }; reason?: { kind?: unknown } };
+    const e = JSON.parse(line) as { type: string; text?: unknown; tool?: unknown; phase?: unknown; usage?: Record<string, unknown>; reason?: { kind?: unknown; error?: { message?: unknown } } };
     if (e.type === 'final') final = typeof e.text === 'string' ? e.text.trim() : '';
     else if (e.type === 'tool_call') {
       const name = String(e.tool ?? '');
       if (name.startsWith(SENKA_MCP_PREFIX)) shown++;
       else own.push(name);
-    } else if (e.type === 'status' && e.phase === 'step_end') {
-      input += Number(e.usage?.inputTokens ?? 0) || 0;
-      output += Number(e.usage?.outputTokens ?? 0) || 0;
-    } else if (e.type === 'status' && e.phase === 'turn_end') reason = String(e.reason?.kind ?? '');
+    } else if (e.type === 'status' && e.phase === 'step_end' && e.usage !== undefined) {
+      const u = dshUsage(e.usage);
+      spent = spent === undefined ? u : {
+        inputTokens: spent.inputTokens + u.inputTokens,
+        outputTokens: spent.outputTokens + u.outputTokens,
+        cachedTokens: spent.cachedTokens + u.cachedTokens,
+        cacheWriteTokens: (spent.cacheWriteTokens ?? 0) + (u.cacheWriteTokens ?? 0),
+        thinkingTokens: (spent.thinkingTokens ?? 0) + (u.thinkingTokens ?? 0),
+      };
+    } else if (e.type === 'status' && e.phase === 'turn_end') {
+      reason = String(e.reason?.kind ?? '');
+      const message = e.reason?.error?.message;
+      if (reason === 'error' && typeof message === 'string' && /^402:/.test(message) && /insufficient_balance_error|insufficient balance/i.test(message)) {
+        throw new ProviderFailure({ kind: 'auth', reason: 'payment required' }, 'DeepSeek: insufficient account balance (HTTP 402)');
+      }
+    }
   }
   if (own.length > 0) throw new Refused('fatal', `DeepSeek harness used a tool of its own (${own.join(', ')}) -- refusing its answer`);
   if (final === null) {
@@ -179,7 +224,7 @@ export function parseDsh(stdout: string, stderr: string, code: number | null, re
     throw new Refused('transient', 'DeepSeek harness printed no answer');
   }
   // A turn that failed in-turn still ends with a (often empty) `final`: turn_end says how it really went.
-  if (reason !== null && reason !== 'completed') throw new Refused(classifyMessage(stderr), `DeepSeek harness turn ended "${reason}": ${stderr.trim().slice(-300)}`);
+  if (reason !== null && reason !== 'completed' && reason !== 'max-tokens') throw new Refused(classifyMessage(stderr), `DeepSeek harness turn ended "${reason}": ${stderr.trim().slice(-300)}`);
   const failed = recorded.split('\n').filter((l) => {
     try {
       return l.trim() !== '' && (JSON.parse(l) as { failed?: unknown }).failed === true;
@@ -190,10 +235,16 @@ export function parseDsh(stdout: string, stderr: string, code: number | null, re
   if (shown !== delivered.length + failed) {
     throw new Refused('transient', `DeepSeek harness showed ${shown} Senka call(s), ${delivered.length} were answered and ${failed} failed -- a call went unrecorded; refusing its answer`);
   }
-  if (code !== null && code !== 0) throw new Refused(classifyMessage(stderr), `DeepSeek harness exited ${String(code)} after answering: ${stderr.trim().slice(-300)}`);
-  if (final === '') throw new Refused('transient', 'DeepSeek harness ended with no words and no call');
-  const usage: LiveUsage = { inputTokens: input, outputTokens: output, cachedTokens: 0 };
-  return { text: final, toolCalls: [], model, ...(input + output > 0 ? { usage } : {}) };
+  // The headless CLI exits 1 for every non-completed turn, including max-tokens.
+  if (code !== null && code !== 0 && !(reason === 'max-tokens' && code === 1)) throw new Refused(classifyMessage(stderr), `DeepSeek harness exited ${String(code)} after answering: ${stderr.trim().slice(-300)}`);
+  if (final === '' && reason !== 'max-tokens') throw new Refused('transient', 'DeepSeek harness ended with no words and no call');
+  return {
+    text: final,
+    toolCalls: [],
+    model,
+    ...(reason === 'max-tokens' ? { maxTokens: true } : {}),
+    ...(spent !== undefined && spent.inputTokens + spent.outputTokens > 0 ? { usage: spent } : {}),
+  };
 }
 
 /** One DeepSeek step through a LIVE harness process: resumes the parked run this conversation continues, or starts one. */
@@ -215,6 +266,7 @@ export async function dshLiveStep(
   const task = dshTask(withPonytail(system), renderConversation(messages));
   const deps: LiveDeps = {
     offered: new Set(tools.map((t) => t.name)),
+    strictCalls: true,
     prefix: SENKA_MCP_PREFIX,
     stream: dshStream,
     kill: (pid) => killTree(pid),
@@ -266,12 +318,14 @@ export async function dshLiveStep(
       return { child, callsFile, cleanup };
     },
   };
-  const turnOf = (p: LiveParsed): Turn => ({
+  const turnOf = (p: LiveParsed & { maxTokens?: unknown }): Turn => ({
     text: p.text,
     toolCalls: p.toolCalls,
-    stop: p.toolCalls.length > 0 ? 'tools' : 'end',
+    stop: p.toolCalls.length > 0 ? 'tools' : p.maxTokens === true ? 'length' : 'end',
+    ...(p.maxTokens === true ? { resumeAfterLength: true } : {}),
     model,
     ...(p.usage !== undefined ? { usage: p.usage } : {}),
+    ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
     ...(p.sameStep === true ? { sameStep: true } : {}),
   });
   const drive = async (run: LiveRun, first: () => Promise<string | null>): Promise<Turn | null> => {

@@ -170,7 +170,9 @@ test('recorded calls become Senka tool calls; a tool the gate denied is fine', (
   assert.equal(r.text, 'Requested.');
   assert.deepEqual(r.toolCalls.map((c) => [c.name, c.input]), [['read', { path: 'a.txt' }]]);
   assert.equal(r.model, 'gemini-3.1-pro-low');
-  assert.equal(r.usage?.outputTokens, 12, 'thinking counts as output');
+  // thinking_tokens is INSIDE output_tokens (measured agy 1.6.2): added, it was counted twice.
+  assert.equal(r.usage?.outputTokens, 5);
+  assert.equal(r.usage?.thinkingTokens, 7);
 });
 
 test('a step that went ACTIVE then DONE is judged by where it ENDED', () => {

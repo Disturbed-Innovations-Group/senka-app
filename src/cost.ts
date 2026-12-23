@@ -254,9 +254,18 @@ export function usageFrom(wire: 'anthropic' | 'openai-compat' | 'gemini', body: 
 
   const u = (b['usage'] ?? {}) as Record<string, number | Record<string, number>>;
   const details = (u['prompt_tokens_details'] ?? {}) as Record<string, number>;
+  const out = (u['completion_tokens_details'] ?? {}) as Record<string, number>;
+  // Vendor docs, 2026-12-22: Kimi reports the cache write beside the read
+  // (prompt_tokens_details.cache_write_tokens), DeepSeek spells the read
+  // prompt_cache_hit_tokens as well, and both count reasoning inside
+  // completion_tokens (completion_tokens_details.reasoning_tokens).
+  const write = details['cache_write_tokens'] ?? 0;
+  const thinking = out['reasoning_tokens'] ?? 0;
   return {
     inputTokens: (u['prompt_tokens'] as number) ?? 0,
     outputTokens: (u['completion_tokens'] as number) ?? 0,
-    cachedTokens: details['cached_tokens'] ?? 0,
+    cachedTokens: details['cached_tokens'] ?? (u['prompt_cache_hit_tokens'] as number | undefined) ?? 0,
+    ...(write > 0 ? { cacheWriteTokens: write } : {}),
+    ...(thinking > 0 ? { thinkingTokens: thinking } : {}),
   };
 }

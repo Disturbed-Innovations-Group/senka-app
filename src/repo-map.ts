@@ -66,8 +66,10 @@ export async function indexRepo(root: string, opts: { readonly tests?: boolean }
   for (const f of files) {
     const target = await realpath(join(root, f)).catch(() => null);
     if (target === null || !underKey(dir, foldKey(target)) || looksSecret(foldKey(target))) continue;
+    const size = await stat(target).then((s) => s.isFile() ? s.size : Infinity, () => Infinity);
+    if (size > FILE_MAX) continue;
     const text = await readFile(target, 'utf8').catch(() => null);
-    if (text === null || text.length > FILE_MAX) continue;
+    if (text === null || Buffer.byteLength(text) > FILE_MAX) continue;
     const { symbols, imports } = symbolsOf(f, text);
     const resolved = imports.flatMap((spec) => {
       const base = posix.normalize(posix.join(posix.dirname(f), spec));

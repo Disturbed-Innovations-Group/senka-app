@@ -14,7 +14,7 @@ export interface Plan {
   readonly messages: readonly (readonly { name: string; input: unknown }[])[];
   readonly text: string;
   readonly own?: string;
-  readonly usage?: { prompt_tokens?: number; completion_tokens?: number; cached_tokens?: number };
+  readonly usage?: { inputOther?: number; output?: number; inputCacheRead?: number; inputCacheCreation?: number };
 }
 
 export async function withLive(plans: readonly Plan[], fn: () => Promise<void>): Promise<{ starts: { argv: string[]; agent: string; env: Record<string, string>; config?: string }[]; results: string[] }> {

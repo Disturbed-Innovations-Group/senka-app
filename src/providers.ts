@@ -171,6 +171,8 @@ export interface Turn {
   readonly toolCalls: readonly RequestedTool[];
   /** Why the model stopped. 'tools' means it is waiting on results. */
   readonly stop: 'tools' | 'end' | 'length';
+  /** A closed live process can continue from the recorded conversation in another charged step. */
+  readonly resumeAfterLength?: true;
   /** What the vendor reported this call consumed. Absent on a test double. */
   readonly usage?: Usage;
   /** Which model actually answered, for pricing. */
@@ -179,6 +181,8 @@ export interface Turn {
   readonly native?: NativeTurn;
   /** These calls belong to the model step before: a live CLI hands calls the model sent together over one by one (cli-live.ts). Not a new step of any budget. */
   readonly sameStep?: boolean;
+  /** What the model reasoned in this step, where the vendor shows it. For the session record only: never replayed to a model. */
+  readonly thinking?: string;
 }
 
 export type ProviderError =
@@ -1241,6 +1245,7 @@ function openAiProvider(cfg: ProviderConfig, model: string, effort: Effort | und
         toolCalls,
         stop: toolCalls.length > 0 ? 'tools' : choice?.finish_reason === 'length' ? 'length' : 'end',
         ...(nativeTurn !== undefined ? { native: nativeTurn } : {}),
+        ...(typeof reasoning === 'string' && reasoning.trim() !== '' ? { thinking: reasoning } : {}),
       };
     },
   };
@@ -1731,10 +1736,8 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
     tiers: {
       hard: 'deepseek-v4-pro',
     },
-    // Measured 2026-09-24: reasoning_effort low/medium/high all answer 200. The
-    // effect on a one-word prompt was noise (7 / 13 / 11 reasoning tokens), so
-    // acceptance is proven and the depth difference is not.
-    reasoning: { field: 'reasoning_effort', values: { low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' } },
+    // DeepSeek maps medium and xhigh to high but takes max as its own level.
+    reasoning: { field: 'reasoning_effort', values: { low: 'low', medium: 'high', high: 'high', xhigh: 'high', max: 'max' } },
     capabilities: ['shell', 'repo', 'write'],
     // Text only: HTTP 200 and "NO IMAGE" / "NO VIDEO" with the media attached.
     media: { image: 'describe', video: 'describe' },

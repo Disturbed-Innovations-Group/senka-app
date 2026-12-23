@@ -19309,6 +19309,11 @@ export function mount(root, host) {
           spent.textContent = tokens === 0
             ? 'No DeepSeek usage since the daemon started'
             : tokens.toLocaleString() + ' tokens since the daemon started (' + Math.max(0, usage.input).toLocaleString() + ' input · ' + Math.max(0, usage.output).toLocaleString() + ' output)' + dollars;
+          // The account's balance (plan-usage.ts refreshDeepSeek): DeepSeek's own word on whether a call can be paid.
+          const bal = r.balance;
+          if (bal && Number.isFinite(bal.total)) {
+            spent.textContent = (bal.available ? 'Balance ' : 'Balance unavailable for new requests: ') + bal.total.toFixed(2) + ' ' + bal.currency + ' · ' + spent.textContent;
+          }
           row.append(spent);
         } else if (!(r.windows || []).length) {
           // Kept on the list with no bars (plan-usage.ts): said, not left blank.

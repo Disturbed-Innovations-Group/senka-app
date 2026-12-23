@@ -1,23 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join, basename, dirname } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as pause } from 'node:timers/promises';
-import { ContextService, type ContextInput, type ContextResult } from './context-service.ts';
+import { ContextService, type ContextInput } from './context-service.ts';
 import { ContextEngine } from './context-engine.ts';
-import { CACHE_BOUNDARY } from './cache-boundary.ts';
-import { repoMapFor } from './repo-map.ts';
-import { load, loadProjectRules, loadVaultProject, buildContext, type PlaybookPins } from './knowledge.ts';
-import { buildSkillIndex } from './skills.ts';
-import { git, checkoutTop, repoRoot } from './worktree.ts';
-import { measureScope, scopeNotice } from './scope-guard.ts';
+import { splitSystem } from './cache-boundary.ts';
+import { runSkillTool } from './skills.ts';
+import { git } from './worktree.ts';
 import { Store } from './state.ts';
-import { Playbooks } from './playbooks.ts';
-import { typedRepos } from './recent-repos.ts';
 import { PANEL_WARNING } from './daemon.ts';
 import { LateError, type WorkerRpc } from './worker-rpc.ts';
-import { findDoc, recallText } from './owner-tools.ts';
+import { findDoc, readRecallDoc, runRecallTool } from './owner-tools.ts';
 import { MemoryStore } from './memory-store.ts';
 import { createHash } from 'node:crypto';
 
@@ -66,92 +61,73 @@ async function fixture() {
   return { root, repo, memoryFile, memoryDir, input, cleanup: () => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) };
 }
 
-/** Independent healthy-path oracle: the pre-worker calls, in their old order. */
-async function inProcess(input: ContextInput): Promise<ContextResult> {
-  const options = input.options;
-  const here = input.snap.movedTo?.dir ?? input.snap.workDir;
-  assert.ok(options.knowledge !== undefined);
-  const knowledge = await load(options.knowledge);
-  const top = await checkoutTop(here) ?? here;
-  const project = await loadProjectRules(top, [options.knowledge.rulesFile]);
-  const vault = options.vault === null
-    ? { notes: null, skipped: [options.vaultOff] }
-    : await loadVaultProject(options.vault, await repoRoot(here) ?? here);
-  let pins: PlaybookPins | undefined;
-  if (input.snap.playbookId !== undefined) {
-    const books = new Playbooks(options.stateRoot);
-    await books.load();
-    const live = books.resolve(input.snap.playbookId);
-    const repos = [...new Set([
-      ...(await new Store(options.stateRoot).list()).map((s) => s.workDir),
-      ...await typedRepos(options.stateRoot),
-    ].map((r) => r.trim()).filter(Boolean))];
-    pins = {
-      path: live?.path ?? input.snap.playbookPath ?? '', workDir: here,
-      repos: repos.filter((r) => r.toLowerCase() !== here.toLowerCase()),
-      ...(live?.brief === undefined ? {} : { brief: live.brief }),
-      ...(live?.skills === undefined ? {} : { skills: live.skills }),
-      ...(live?.memories === undefined ? {} : { memories: live.memories }),
-    };
-  }
-  const context = buildContext({
-    ...knowledge, projectRules: project.rules,
-    ...(vault.notes === null ? {} : { vaultProject: vault.notes }),
-    skipped: [...knowledge.skipped, ...project.skipped, ...vault.skipped],
-  }, input.text, input.system, pins);
-  let system = context.system;
-  if (input.firstTurn) {
-    const facts = await measureScope(here);
-    const notice = facts === null ? null : scopeNotice(facts);
-    if (notice !== null) system += `\n\n# Session start\n\n${notice}`;
-  }
-  return {
-    system, context,
-    skillIndex: options.skills === undefined ? null : await buildSkillIndex({ ...options.skills, repoRoot: top }),
-    recallSet: {
-      memories: knowledge.memories.map((m) => ({ name: m.name || basename(m.path, '.md'), body: m.body })),
-      skills: knowledge.skills.map((s) => ({ name: s.name || basename(dirname(s.path)), body: s.body })),
-    },
-  };
-}
-
-test('context service: prompt, rules, warnings, selections, recall and index equal the old calls byte for byte', async () => {
+test('coding context sends catalogues and keeps rules stable while requested knowledge is read fresh', async () => {
   const f = await fixture();
   const service = new ContextService();
   try {
-    const old = await inProcess(f.input);
-    const actual = await service.prepare(f.input);
-    assert.deepEqual(actual, old);
-    assert.ok(Buffer.from(actual.system).equals(Buffer.from(old.system)));
-    assert.match(actual.system, /LIVE BRIEF/);
-    assert.deepEqual(actual.context?.loadedSkills, ['ship']);
-    assert.deepEqual(actual.context?.loadedMemories, ['finding']);
-    assert.match(actual.context?.warnings.join('\n') ?? '', /missing.*pinned/);
-    // A second request must be selected from its OWN text, not a cached prompt.
-    const next = { ...f.input, text: 'unrelated request', snap: { id: f.input.snap.id, workDir: f.repo }, firstTurn: false };
-    assert.deepEqual(await service.prepare(next), await inProcess(next));
+    const extra = join(f.memoryDir, 'second.md');
+    await writeFile(extra, '---\nname: second\ndescription: Extra deployment finding\n---\nUnrequested body');
+    const initial = await service.prepare(f.input);
+    const { stable, volatile } = splitSystem(initial.system);
+    assert.match(stable, /Keep the exact bytes\. čćžšđ/);
+    assert.match(stable, /Do not truncate me/);
+    assert.match(stable, /LIVE BRIEF/);
+    assert.match(volatile, /Relevant skill: ship[\s\S]*Trigger with "ship it"/);
+    assert.match(volatile, /deployment finding old/);
+    assert.doesNotMatch(initial.system, /Whole ship procedure|Recall body old|A decision|Unrequested body/);
+    assert.deepEqual(initial.context?.loadedSkills, []);
+    assert.deepEqual(initial.context?.loadedMemories, ['finding', 'second']);
+    assert.match(initial.context?.warnings.join('\n') ?? '', /missing.*pinned/);
+    const sources = initial.recallSet!;
+    assert.deepEqual(sources.memories, [{ name: 'finding', path: f.memoryFile }, { name: 'second', path: extra }]);
+    assert.ok(sources.skills.every((skill) => 'path' in skill));
+    assert.deepEqual(sources.vault?.decisions, ['One']);
+
+    const skill = initial.skillIndex?.entries.find(({ name }) => name === 'ship');
+    assert.ok(skill?.catalogueOnly);
+    assert.deepEqual(skill.files, []);
+    const folder = join(skill.path, '..');
+    const references = join(folder, 'references');
+    await mkdir(references);
+    await writeFile(join(references, 'later.md'), 'reference');
+    await writeFile(join(references, 'SKILL.md'), 'a bundled example');
+    await symlink(references, join(folder, 'linked'), 'junction');
+    await symlink(f.repo, join(folder, 'outside'), 'junction');
+    await symlink(folder, join(references, 'cycle'), 'junction');
+    const procedure = await runSkillTool(initial.skillIndex!.entries, { name: 'ship' });
+    assert.ok(procedure.ok);
+    assert.match(procedure.text, /Whole ship procedure[\s\S]*linked[\\/]later\.md/);
+    assert.match(procedure.text, /references[\\/]SKILL\.md/);
+    assert.match(procedure.text, /outside: bundled path is outside the skill folder/);
+    assert.match(procedure.text, /cycle: bundled folder links back to an ancestor/);
+    assert.deepEqual(await runRecallTool(sources, { kind: 'decision', name: 'One' }), { ok: true, text: '# One\n\nA decision' });
+
+    const next = await service.prepare({ ...f.input, text: 'unrelated request' });
+    assert.equal(splitSystem(next.system).stable, stable);
+    assert.match(next.system, /deployment finding old/, 'a Playbook pin stays relevant');
+    assert.doesNotMatch(next.system, /Extra deployment finding/);
   } finally { await service.close(); await f.cleanup(); }
 });
 
-test('coding context ranks and includes the repository map below the cache boundary', async () => {
+test('the context worker only builds a repository map when recall requests it', async () => {
   const f = await fixture();
+  const service = new ContextService();
   try {
-    await writeFile(join(f.repo, 'example.ts'), 'export function exampleSymbol() {}\n');
+    const file = join(f.repo, 'example.ts');
+    await writeFile(file, 'export function beforeRequest() {}\n');
     assert.equal((await git(['add', '--', 'example.ts'], f.repo)).code, 0);
-    assert.equal((await git(['-c', 'user.name=test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'fixture'], f.repo)).code, 0);
-    const top = await checkoutTop(f.repo);
-    assert.ok(top !== null);
-    await repoMapFor(top, 'exampleSymbol');
-    const context = await new ContextEngine(f.input.options).prepare({ ...f.input, text: 'find exampleSymbol' });
-    const block = context.context?.ruleBlocks?.find((entry) => entry.kind === 'repo-map');
-    assert.ok(block, (context.context?.warnings ?? []).join('\n') || 'repository map is missing');
-    const boundary = context.system.indexOf(CACHE_BOUNDARY);
-    assert.ok(boundary >= 0 && context.system.indexOf(block.text) > boundary);
-    assert.match(block.text, /example\.ts\n  function exampleSymbol\(\)/);
-    assert.equal(block.cachedPrefix, false);
-  } finally {
-    await f.cleanup();
-  }
+    const context = await service.prepare({ ...f.input, text: 'find exampleSymbol' });
+    assert.doesNotMatch(context.system, /beforeRequest|function exampleSymbol\(\)/);
+    assert.match(splitSystem(context.system).volatile, /kind "repo-map"/);
+    assert.ok(context.repoMapRoot);
+    const root = context.repoMapRoot;
+    // Neither HEAD nor the Git index changes. An eager index would serve the old declaration.
+    await writeFile(file, 'export function exampleSymbol() {}\n');
+    const out = await runRecallTool({ ...context.recallSet!, repoMap: (q) => service.repoMap(root, q) }, { kind: 'repo-map', name: 'exampleSymbol' });
+    assert.ok(out.ok);
+    assert.match(out.text, /example\.ts\n  function exampleSymbol\(\)/);
+    assert.doesNotMatch(out.text, /beforeRequest/);
+  } finally { await service.close(); await f.cleanup(); }
 });
 
 test('context service: with no knowledge and no skills there is nothing to load -- same answer, no worker', async () => {
@@ -181,7 +157,7 @@ test('context service: memory invalidation is ordered before the next request', 
     service.invalidate(f.memoryDir);
     const next = await service.prepare(f.input);
     assert.match(next.system, /deployment finding NEW/);
-    assert.equal(next.recallSet?.memories[0]?.body, 'New recall body.\n');
+    assert.equal(await readRecallDoc(next.recallSet!.memories[0]!), '# finding\n\nNew recall body.\n');
   } finally { await service.close(); await f.cleanup(); }
 });
 
@@ -198,7 +174,7 @@ test('Memory Settings clears fallback and prevents late recall of archived conte
     assert.match(old.system, /deployment finding old/);
     const found = findDoc(old.recallSet?.memories ?? [], 'finding');
     assert.ok('doc' in found);
-    assert.match(recallText(found.doc), /Recall body old/);
+    assert.match(await readRecallDoc(found.doc), /Recall body old/);
 
     let finishOld!: () => void;
     rpc.request = async (_input, _until, late) => {
@@ -223,7 +199,7 @@ test('Memory Settings clears fallback and prevents late recall of archived conte
     const restored = await service.prepare(f.input);
     const restoredDoc = findDoc(restored.recallSet?.memories ?? [], 'finding');
     assert.ok('doc' in restoredDoc);
-    assert.equal(recallText(restoredDoc.doc), recallText(found.doc));
+    assert.equal(await readRecallDoc(restoredDoc.doc), '# finding\n\nRecall body old.\n');
   } finally { await service.close(); await f.cleanup(); }
 });
 
@@ -247,8 +223,9 @@ test('a late Playbook extra leaves the fresh brief and the other source in place
   const books = join(f.input.options.stateRoot, 'playbooks.json');
   const engine = new ContextEngine(f.input.options);
   const snap = f.input.snap;
+  const never = (): Promise<never> => new Promise(() => {});
   const pins = (input: ContextInput['snap'], loadFiles?: () => Promise<{ path: string; text: string }[]>) =>
-    engine['playbookPinsInTime'](input, f.repo, 100, loadFiles);
+    engine['playbookPinsInTime'](input, f.repo, 1_000, loadFiles);
   try {
     assert.equal((await pins(snap))?.brief, 'LIVE BRIEF');
     await writeFile(books, JSON.stringify([
@@ -256,7 +233,7 @@ test('a late Playbook extra leaves the fresh brief and the other source in place
       { id: 'other', name: 'Other', parent: null, brief: 'OTHER BRIEF' },
     ]));
     await writeFile(join(f.repo, 'context.md'), 'FILE CONTENT');
-    engine['knownRepos'] = async () => { await pause(260); return ['repo late']; };
+    engine['knownRepos'] = never;
     const [lateRepo, other] = await Promise.all([
       pins(snap),
       pins({ ...snap, id: 'other-session', playbookId: 'other' }),
@@ -268,7 +245,7 @@ test('a late Playbook extra leaves the fresh brief and the other source in place
     assert.equal(other?.knowledge, undefined);
 
     engine['knownRepos'] = async () => [join(f.root, 'other')];
-    const lateFile = await pins(snap, async () => { await pause(260); return [{ path: 'context.md', text: 'LATE' }]; });
+    const lateFile = await pins(snap, never);
     assert.equal(lateFile?.brief, 'FRESH');
     assert.match(lateFile?.note ?? '', /knowledge files.*could not be read in time/);
     assert.deepEqual(lateFile?.repos, [join(f.root, 'other')]);
@@ -284,7 +261,7 @@ test('a late Playbook extra leaves the fresh brief and the other source in place
     assert.equal(deleted?.note, undefined);
     assert.equal(await pins({ id: snap.id, workDir: snap.workDir }), undefined);
 
-    engine['playbooks'].load = async () => { await pause(260); };
+    engine['playbooks'].load = never;
     const lateDefinition = await pins(snap);
     assert.equal(lateDefinition?.brief, 'SAVED BRIEF');
     assert.match(lateDefinition?.note ?? '', /Playbook was not re-read in time/);

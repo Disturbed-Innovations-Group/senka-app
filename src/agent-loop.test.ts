@@ -366,3 +366,34 @@ test('an MCP tool the instructions name by its full name is offered, whatever wo
   await run('no tool named here');
   assert.ok(!offered.at(-1)!.includes('mcp__senka__senka_fanout'), 'not named: the word filter still decides');
 });
+
+// Phase 6 (docs/PLAN-kontekst-usteda.md): past 600k tokens in one step the worker starts fresh from the note.
+test('a step past 600k input tokens folds the conversation into a note before the next step; below it nothing folds', async () => {
+  const { FRESH_START_TOKENS } = await import('./agent-loop.ts');
+  assert.equal(FRESH_START_TOKENS, 600_000, 'the owner\'s threshold');
+  const history = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 === 0 ? 'user' as const : 'assistant' as const, content: `earlier message ${i}` }));
+  const run = async (tokens: number) => {
+    const sent: number[] = [];
+    const details: string[] = [];
+    let k = 0;
+    const provider: Provider = {
+      id: 'fake',
+      capabilities: [],
+      async send(messages): Promise<Turn> {
+        sent.push(messages.length);
+        return k++ === 0
+          ? { text: '', toolCalls: [{ id: 'c1', name: 'list', input: { path: '.' } }], stop: 'tools', usage: { inputTokens: tokens, outputTokens: 10, cachedTokens: 0 } }
+          : { text: 'gotovo', toolCalls: [], stop: 'end' };
+      },
+    };
+    const dir = await mkdtemp(join(tmpdir(), 'senka-fresh-'));
+    await runAgentLoop({ provider, ctx: { workDir: dir, scope: [] }, system: 'RULES', task: 'nastavi', history, onEvent: (e) => { details.push(e.detail); } });
+    return { sent, details };
+  };
+  const big = await run(FRESH_START_TOKENS + 1);
+  assert.ok((big.sent[1] ?? 0) < (big.sent[0] ?? 0), `the second step got ${big.sent[1]} messages after ${big.sent[0]}`);
+  assert.ok(big.details.some((d) => /passed 600000 tokens: folded \d+ earlier messages into a note and started the worker fresh/.test(d)));
+  const small = await run(FRESH_START_TOKENS);
+  assert.ok((small.sent[1] ?? 0) > (small.sent[0] ?? 0), 'at the threshold itself the conversation only grows');
+  assert.ok(!small.details.some((d) => /started the worker fresh/.test(d)));
+});

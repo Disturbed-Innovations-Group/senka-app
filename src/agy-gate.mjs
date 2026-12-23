@@ -61,6 +61,8 @@ process.stdin.on('end', () => {
         : {
             decision: 'deny',
             reason:
+              (d.name === 'search_web' ? 'For web search use Senka’s web_search if offered. ' :
+                d.name === 'read_url_content' ? 'For reading this page use Senka’s fetch if offered. ' : '') +
               `Tool ${d.name || '(unnamed)'} is disabled here. You have no tools of your own: the only tools are Senka's, ` +
               'called through call_mcp_tool with server "senka" (and view_file, only on the media files named in the conversation). ' +
               'Use them, and never state a result you have not received.',

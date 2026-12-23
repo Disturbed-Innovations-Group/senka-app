@@ -53,6 +53,8 @@ export interface LiveParsed {
    * docs/PLAN-effort.md Faza 0.
    */
   readonly usage?: LiveUsage;
+  /** What the model reasoned in this step, where its CLI shows it (kept in the session record, never replayed). */
+  readonly thinking?: string;
   /** The call came too soon after the last answer for the model to have seen it (SAME_STEP_MS). */
   readonly sameStep?: boolean;
 }
@@ -182,7 +184,8 @@ function subUsage(a: Required<LiveUsage>, b: Required<LiveUsage>): Required<Live
   };
 }
 
-const anyUsage = (u: LiveUsage): boolean => u.inputTokens > 0 || u.outputTokens > 0;
+const anyUsage = (u: LiveUsage): boolean =>
+  u.inputTokens > 0 || u.outputTokens > 0 || u.cachedTokens > 0 || (u.cacheWriteTokens ?? 0) > 0 || (u.thinkingTokens ?? 0) > 0;
 
 function fullUsage(u: LiveUsage | undefined): Required<LiveUsage> {
   if (u === undefined) return ZERO;
@@ -228,7 +231,25 @@ export interface LiveStream {
   reachedInit(stdout: string): boolean;
   /** One model step's usage when `line` reports it (a CLI without Claude's message_delta events). */
   usage?(line: string): LiveUsage | null;
+  /** The reasoning text `line` carries, when the CLI prints it. */
+  thinking?(line: string): string | null;
+  /**
+   * This CLI prints a step's usage only AFTER the step's tools ran (or the
+   * whole turn's at its end), so a run closed by `done` is given a moment to
+   * print it before it is let go (LiveRun.settle).
+   */
+  readonly lateUsage?: boolean;
 }
+
+/** What a CLI keeps beside its stdout (Kimi's wire file): the process's totals so far. */
+export interface LiveSide {
+  readonly usage?: LiveUsage;
+  /** Every reasoning text so far, in order. */
+  readonly thinking?: readonly string[];
+}
+
+/** At most this much reasoning text is kept per step in the session record (state.ts stepRecord): it is a record, not a replay. */
+export const THINKING_CAP = 8_000;
 
 /** `claude -p --output-format stream-json --verbose`: assistant events with tool_use blocks, a system/init event, a result event. */
 export const claudeStream: LiveStream = {
@@ -264,6 +285,18 @@ export const claudeStream: LiveStream = {
     }
   },
   reachedInit: (stdout) => /"subtype":"init"/.test(stdout),
+  thinking(line) {
+    if (!line.includes('"thinking"') || !line.includes('"assistant"')) return null;
+    let e: { type?: string; message?: { content?: { type?: string; thinking?: unknown }[] } };
+    try {
+      e = JSON.parse(line) as typeof e;
+    } catch {
+      return null;
+    }
+    if (e.type !== 'assistant') return null;
+    const t = (e.message?.content ?? []).flatMap((b) => (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim() !== '' ? [b.thinking] : []));
+    return t.length > 0 ? t.join('\n\n') : null;
+  },
 };
 
 /** How the provider starts, checks and finishes one live CLI process. */
@@ -275,7 +308,7 @@ export interface LiveDeps {
    * stays OPEN: the prompt goes in later through LiveRun.feed(), so a spare
    * process can be started before anyone has asked it anything.
    */
-  start(live: { url: string; token: string; toolTimeoutMs: number }): Promise<{ child: ChildProcessWithoutNullStreams; callsFile: string; cleanup: () => Promise<void> }>;
+  start(live: { url: string; token: string; toolTimeoutMs: number }): Promise<{ child: ChildProcessWithoutNullStreams; callsFile: string; cleanup: () => Promise<void>; side?: () => LiveSide }>;
   /** Throw when the session the CLI reported may not run Senka's tools (billing, own tools). */
   checkInit(stdout: string): void;
   /**
@@ -289,6 +322,7 @@ export interface LiveDeps {
   kill(pid: number | undefined, child: ChildProcessWithoutNullStreams): Promise<void>;
   /** The names Senka offered; a call to any other never reaches the server. */
   readonly offered: ReadonlySet<string>;
+  readonly strictCalls?: true;
   readonly prefix: string;
 }
 
@@ -388,6 +422,10 @@ export class LiveRun {
   /** Sum of every finished message's usage (message_delta), and how much of it was handed over. */
   private spent: Required<LiveUsage> = ZERO;
   private reported: Required<LiveUsage> = ZERO;
+  /** Reasoning text read from the stream since the last hand-over, and how much of the side record's was handed over. */
+  private thought: string[] = [];
+  private sideThoughts = 0;
+  private side: (() => LiveSide) | undefined;
   /** API messages started and finished, from the stream events: equal when none is mid-flight. */
   private started = 0;
   private finished = 0;
@@ -443,6 +481,7 @@ export class LiveRun {
     this.child = s.child;
     this.callsFile = s.callsFile;
     this.cleanup = s.cleanup;
+    this.side = s.side;
     s.child.stdout.setEncoding('utf8');
     s.child.stderr.setEncoding('utf8');
     s.child.stdout.on('data', (d: string) => {
@@ -527,11 +566,16 @@ export class LiveRun {
         res.writeHead(400).end('not JSON');
         return;
       }
-      if (m.token !== this.token) {
+      if (m === null || typeof m !== 'object' || m.token !== this.token) {
         res.writeHead(403).end('wrong token');
         return;
       }
-      const args = m.arguments !== null && typeof m.arguments === 'object' && !Array.isArray(m.arguments) ? (m.arguments as Record<string, unknown>) : {};
+      const objectArgs = m.arguments !== null && typeof m.arguments === 'object' && !Array.isArray(m.arguments);
+      if (this.deps.strictCalls === true && (typeof m.name !== 'string' || !this.deps.offered.has(m.name) || !objectArgs)) {
+        res.writeHead(400).end('Refused by policy: expected an offered tool name and an arguments object');
+        return;
+      }
+      const args = objectArgs ? (m.arguments as Record<string, unknown>) : {};
       this.held.push({
         name: String(m.name ?? ''),
         args,
@@ -575,6 +619,8 @@ export class LiveRun {
       this.stdout += `${line}\n`;
       const u = this.stream.usage?.(line) ?? null;
       if (u !== null) this.spent = addUsage(this.spent, fullUsage(u));
+      const t = this.stream.thinking?.(line) ?? null;
+      if (t !== null && t !== '') this.thought.push(t);
       this.noteResult(line);
     }
   }
@@ -596,15 +642,18 @@ export class LiveRun {
     // The larger of the two, field by field: a message whose delta was never
     // seen is still in the CLI's total, and the total never hides a delta.
     const w = whole === undefined ? ZERO : fullUsage(whole);
+    // The CLI's own record beside the stream (Kimi's wire file) is a total too.
+    const s = fullUsage(this.readSide().usage);
     const total: Required<LiveUsage> = {
-      inputTokens: Math.max(this.spent.inputTokens, w.inputTokens),
-      outputTokens: Math.max(this.spent.outputTokens, w.outputTokens),
-      cachedTokens: Math.max(this.spent.cachedTokens, w.cachedTokens),
-      cacheWriteTokens: Math.max(this.spent.cacheWriteTokens, w.cacheWriteTokens),
-      thinkingTokens: Math.max(this.spent.thinkingTokens, w.thinkingTokens),
+      inputTokens: Math.max(this.spent.inputTokens, w.inputTokens, s.inputTokens),
+      outputTokens: Math.max(this.spent.outputTokens, w.outputTokens, s.outputTokens),
+      cachedTokens: Math.max(this.spent.cachedTokens, w.cachedTokens, s.cachedTokens),
+      cacheWriteTokens: Math.max(this.spent.cacheWriteTokens, w.cacheWriteTokens, s.cacheWriteTokens),
+      thinkingTokens: Math.max(this.spent.thinkingTokens, w.thinkingTokens, s.thinkingTokens),
     };
     const now = subUsage(total, this.reported);
-    this.reported = total;
+    // A temporary loss of a usage source cannot undo tokens already handed over.
+    this.reported = addUsage(this.reported, now);
     if (!anyUsage(now)) return undefined;
     return {
       inputTokens: now.inputTokens,
@@ -613,6 +662,53 @@ export class LiveRun {
       ...(now.cacheWriteTokens > 0 ? { cacheWriteTokens: now.cacheWriteTokens } : {}),
       ...(now.thinkingTokens > 0 ? { thinkingTokens: now.thinkingTokens } : {}),
     };
+  }
+
+  private readSide(): LiveSide {
+    try {
+      return this.side?.() ?? {};
+    } catch (e) {
+      // A record that cannot be read costs the count, never the step -- but it is said.
+      console.error(`cli-live: the CLI's own usage record could not be read: ${String(e)}`);
+      return {};
+    }
+  }
+
+  /** The reasoning text since the last hand-over (stream and side record); undefined when there is none. */
+  private takeThought(): string | undefined {
+    const side = this.readSide().thinking ?? [];
+    const all = [...this.thought, ...side.slice(this.sideThoughts)];
+    this.thought = [];
+    this.sideThoughts = Math.max(this.sideThoughts, side.length);
+    // Whole: it is cut where it is stored, AFTER the keys are taken out of it (state.ts stepRecord) -- half a key no longer matches the key.
+    const text = all.join('\n\n').trim();
+    return text === '' ? undefined : text;
+  }
+
+  /**
+   * The loop that parked this run has ended: what it consumed and nobody was
+   * handed yet. A CLI that prints a step's usage only after its tools ran
+   * (`lateUsage`) gets its held calls answered and up to `graceMs` to print it
+   * -- before this, every such turn closed by `done` lost its last step, and a
+   * CLI with one total at the end lost everything (282 of 419 GPT turns in 30
+   * days read 0 tokens, 2026-12-22). The caller disposes the run.
+   */
+  async settle(graceMs: number): Promise<{ usage?: LiveUsage; thinking?: string }> {
+    if (this.stream.lateUsage === true && graceMs > 0 && lateUsageEnabled() && !this.closed && !this.resulted && this.held.length > 0) {
+      // Says only what is true of every ending (done, a question, a refusal): the turn is over.
+      for (const h of this.held.splice(0)) h.answer({ text: 'The turn has ended here: nothing after this call is kept or shown. Stop now, in one short sentence, and call no more tools.' });
+      // To the CLI's own end of answer, not to the first count: the result just
+      // handed back makes it ask its model once more, and that request is paid
+      // for -- so it is counted, never cut off half-way and left out.
+      // shortcut: one extra model request per turn closed this way; read the CLI's own record instead (as kimiWire does) once it keeps one.
+      await this.until(() => this.closed || this.resulted, graceMs, undefined, 'the usage after the last call').catch((e: unknown) => {
+        notTimeout(e);
+        console.error('cli-live: final token count did not arrive before the process was released');
+      });
+    }
+    const usage = this.handOver();
+    const thinking = this.takeThought();
+    return { ...(usage !== undefined ? { usage } : {}), ...(thinking !== undefined ? { thinking } : {}) };
   }
 
   /** Read the new complete lines of the stream: Senka calls and spoken text. */
@@ -684,8 +780,9 @@ export class LiveRun {
       // The result's usage covers the whole process; the steps already
       // handed over carried their part, so only the rest goes with the end.
       const rest = this.handOver(parsed.usage as LiveUsage | undefined);
+      const thinking = this.takeThought();
       const { usage: _whole, ...answer } = parsed;
-      return { kind: 'end', parsed: { ...answer, ...(rest !== undefined ? { usage: rest } : {}) } };
+      return { kind: 'end', parsed: { ...answer, ...(rest !== undefined ? { usage: rest } : {}), ...(thinking !== undefined ? { thinking } : {}) } };
     }
     const sameStep = this.answeredAt !== undefined && Date.now() - this.answeredAt < SAME_STEP_MS;
     // The first tool call is the first moment a tool would run: the session
@@ -724,8 +821,9 @@ export class LiveRun {
       await this.until(() => this.finished >= this.started || this.closed, ANNOUNCE_WAIT_MS, signal, 'the message usage').catch(notTimeout);
     }
     const usage = this.handOver();
+    const thinking = this.takeThought();
     this.park();
-    return { kind: 'calls', parsed: { text, toolCalls: this.batch, ...(usage !== undefined ? { usage } : {}), ...(sameStep ? { sameStep } : {}) } };
+    return { kind: 'calls', parsed: { text, toolCalls: this.batch, ...(usage !== undefined ? { usage } : {}), ...(thinking !== undefined ? { thinking } : {}), ...(sameStep ? { sameStep } : {}) } };
   }
 
   private park(): void {
@@ -800,6 +898,8 @@ export class LiveRun {
     // Connections first: a keep-alive socket from the MCP server would hold close() open.
     this.server?.closeAllConnections?.();
     await new Promise<void>((ok) => (this.server ? this.server.close(() => ok()) : ok()));
+    // The side record lives in the scratch folder: read once more before it goes (its reader keeps the totals).
+    this.readSide();
     await this.cleanup?.();
     this.cleanup = undefined;
   }
@@ -866,6 +966,43 @@ export async function releaseParked(messages: readonly Message[] | undefined): P
     if (run !== undefined) runs.add(run);
   }
   for (const run of runs) await run.dispose().catch((e: unknown) => console.error(`cli-live: could not release a parked Claude process: ${String(e)}`));
+}
+
+/** How long a `lateUsage` CLI may take to print its usage once the turn has ended. */
+export const LATE_USAGE_MS = 8_000;
+
+/** `SENKA_LATE_USAGE=0`: a turn's end waits for nothing (the last step of such a CLI reads no usage, as before 2026-12-22). */
+export function lateUsageEnabled(): boolean {
+  return process.env['SENKA_LATE_USAGE'] !== '0';
+}
+
+/**
+ * releaseParked for the loop that has ENDED (agent-loop.ts runAgentLoop): the
+ * same letting go, and what the runs had consumed that no step carried
+ * (LiveRun.settle). Never throws.
+ */
+export async function settleParked(messages: readonly Message[] | undefined, graceMs = LATE_USAGE_MS): Promise<{ usage?: LiveUsage; thinking?: string }> {
+  const runs = new Set<LiveRun>();
+  for (const m of messages ?? []) for (const c of m.toolCalls ?? []) {
+    const run = parked.get(c.id);
+    if (run !== undefined) runs.add(run);
+  }
+  let late: LiveUsage | undefined;
+  const thoughts: string[] = [];
+  for (const run of runs) {
+    try {
+      const { usage, thinking } = await run.settle(graceMs);
+      if (usage !== undefined) late = late === undefined ? usage : addUsage(fullUsage(late), fullUsage(usage));
+      if (thinking !== undefined) thoughts.push(thinking);
+    } catch (e) {
+      console.error(`cli-live: a parked process's last usage could not be read: ${String(e)}`);
+    }
+    await run.dispose().catch((e: unknown) => console.error(`cli-live: could not release a parked process: ${String(e)}`));
+  }
+  return {
+    ...(late !== undefined ? { usage: late } : {}),
+    ...(thoughts.length > 0 ? { thinking: thoughts.join('\n\n') } : {}),
+  };
 }
 
 /** Testing seam: how many runs are parked right now. */

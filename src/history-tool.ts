@@ -51,6 +51,9 @@ function recordText(r: Record_): string {
         r.toolImageIds === undefined ? '[image not available in resumed context]' : '[tool image]')}`;
     case 'outcome':
       return `outcome (${r.provider}, ${r.status}): ${r.report}`;
+    // The count only: a model's reasoning is a record for people, never text handed back to a model.
+    case 'step':
+      return `step (${r.provider}${r.model !== undefined ? ` ${r.model}` : ''}): ${r.inputTokens === undefined ? 'no usage reported' : `input ${r.inputTokens}, output ${r.outputTokens ?? 0}, cached ${r.cachedTokens ?? 0}`}`;
     default:
       return `${r.t}: ${JSON.stringify(r)}`;
   }

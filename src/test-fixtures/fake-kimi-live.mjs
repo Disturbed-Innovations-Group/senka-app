@@ -5,13 +5,15 @@
 //
 // FAKE_KIMI_PLANS: JSON array, one plan per process started (in order):
 //   { "messages": [[{name, input}, ...], ...], "text": "final words", "own"?: "Bash",
-//     "usage"?: { "prompt_tokens": N, "completion_tokens": N, "cached_tokens": N } }
+//     "usage"?: { "inputOther": N, "output": N, "inputCacheRead": N, "inputCacheCreation": N } }
 //   Each inner list is ONE assistant message; its calls go out one at a time.
 //   `own`: ALSO shows a call to a tool of its own by that name (never run).
-//   `usage`: attached to the LAST assistant message (the one carrying `text`).
+//   `usage`: the LAST message's step, written as the real CLI writes it (measured
+//   2.3.1, 2026-12-22): a `usage.record` and the reasoning in the WIRE file under
+//   $KIMI_CODE_HOME, before the step's calls go out. The print stream carries none.
 // FAKE_KIMI_LOG: one JSON line per process ({ start, argv, agent, env }) and
 // per result ({ result }).
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
@@ -59,7 +61,15 @@ for (const message of plan.messages) {
   if (plan.own !== undefined && k === 0) calls.push({ type: 'function', id: 'tool_own', function: { name: plan.own, arguments: '{}' } });
   const isLast = k === plan.messages.length - 1;
   const assistantEvent = { role: 'assistant', content: isLast ? plan.text : `step ${k}`, tool_calls: calls };
-  if (isLast && plan.usage !== undefined) assistantEvent.usage = plan.usage;
+  if (isLast && plan.usage !== undefined) {
+    const dir = join(process.env.KIMI_CODE_HOME, 'sessions', 'wd_fake', 'session_fake', 'agents', 'main');
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(
+      join(dir, 'wire.jsonl'),
+      `${JSON.stringify({ type: 'context.append_loop_event', agentId: 'main', event: { type: 'content.part', part: { type: 'think', think: 'FAKE-REASONING' } } })}\n` +
+        `${JSON.stringify({ type: 'usage.record', agentId: 'main', usage: plan.usage, usageScope: 'turn' })}\n`,
+    );
+  }
   out(assistantEvent);
   for (const [i, c] of message.entries()) {
     const r = await rpc('tools/call', { name: c.name, arguments: c.input });

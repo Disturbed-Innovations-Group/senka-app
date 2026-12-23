@@ -207,3 +207,14 @@ test('a total is always formattable, which is what the header needs', () => {
   assert.ok(Number.isFinite(s.output), `output: ${s.output}`);
   assert.ok(!s.usd.toFixed(3).includes('NaN'), 'and it formats to something readable');
 });
+
+test('an OpenAI-shaped answer: Kimi\'s cache write, DeepSeek\'s cache hit and the reasoning inside the output', () => {
+  // platform.kimi.ai/docs/api/chat, 2026-12-22.
+  assert.deepEqual(
+    usageFrom('openai-compat', { usage: { prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 700, cache_write_tokens: 250 }, completion_tokens_details: { reasoning_tokens: 150 } } }),
+    { inputTokens: 1000, outputTokens: 200, cachedTokens: 700, cacheWriteTokens: 250, thinkingTokens: 150 },
+  );
+  // api-docs.deepseek.com/guides/kv_cache: the older spelling, when the details block is absent.
+  assert.deepEqual(usageFrom('openai-compat', { usage: { prompt_tokens: 1000, completion_tokens: 200, prompt_cache_hit_tokens: 900, prompt_cache_miss_tokens: 100 } }), { inputTokens: 1000, outputTokens: 200, cachedTokens: 900 });
+  assert.deepEqual(usageFrom('openai-compat', { usage: { prompt_tokens: 10, completion_tokens: 2 } }), { inputTokens: 10, outputTokens: 2, cachedTokens: 0 });
+});

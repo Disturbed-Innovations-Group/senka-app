@@ -332,6 +332,29 @@ export function parseAgyUsage(text: string): Record<string, StoredWindow> | null
 
 const KIMI_USAGES_URL = 'https://api.kimi.com/coding/v1/usages';
 const KIMI_REFRESH_MS = 55_000;
+const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
+
+/** What DeepSeek's account holds: it is paid per token from a balance, so this is its "limit". */
+export interface DeepSeekBalance {
+  /** DeepSeek's own word on whether the balance covers a call. */
+  readonly available: boolean;
+  readonly currency: string;
+  readonly total: number;
+  readonly seenAt: number;
+}
+
+/** `GET /user/balance` (api-docs.deepseek.com, 2026-12-22): { is_available, balance_infos: [{ currency, total_balance }] }. Null for any other shape. */
+export function parseDeepSeekBalance(body: unknown, now: number): DeepSeekBalance | null {
+  const b = body as { is_available?: unknown; balance_infos?: unknown } | null;
+  if (b === null || typeof b !== 'object' || typeof b.is_available !== 'boolean') return null;
+  const first = (Array.isArray(b.balance_infos) ? b.balance_infos : [])[0] as { currency?: unknown; total_balance?: unknown } | undefined;
+  if (typeof first?.currency !== 'string' || first.currency === '' ||
+      (typeof first.total_balance !== 'string' && typeof first.total_balance !== 'number') ||
+      (typeof first.total_balance === 'string' && first.total_balance.trim() === '')) return null;
+  const total = Number(first.total_balance);
+  if (!Number.isFinite(total)) return null;
+  return { available: b.is_available, currency: first.currency, total, seenAt: now };
+}
 // agy is a process start (~4 s measured), not an HTTP call: asked less often.
 const GEMINI_REFRESH_MS = 120_000;
 // codex app-server answered in ~0.8 s (measured 2026-10-21).
@@ -413,6 +436,28 @@ export class PlanUsage {
       .then(() => writeFile(tmp, JSON.stringify({ claude: this.claude, kimi: this.kimi, gemini: this.gemini, codex: this.codexLive })))
       .then(() => rename(tmp, file))
       .catch((e: unknown) => console.error(`plan-usage: could not save ${file}: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  private deepseek: DeepSeekBalance | null = null;
+  private deepseekAt = 0;
+  /** The last balance read, or null before the first (and without a key). */
+  get deepseekBalance(): DeepSeekBalance | null {
+    return this.deepseek;
+  }
+
+  /** Ask DeepSeek what the account holds; throttled like Kimi, and a failed read keeps the last good one. The key is only sent as a header. */
+  async refreshDeepSeek(key: string | null, fetchFn: typeof fetch = fetch, now: number = Date.now()): Promise<void> {
+    if (key === null || key === '' || now - this.deepseekAt < KIMI_REFRESH_MS) return;
+    this.deepseekAt = now;
+    try {
+      const res = await fetchFn(DEEPSEEK_BALANCE_URL, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const b = parseDeepSeekBalance(await res.json(), now);
+      if (b === null) throw new Error('unrecognised balance shape');
+      this.deepseek = b;
+    } catch (e) {
+      console.error(`plan-usage: deepseek balance not read: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /**

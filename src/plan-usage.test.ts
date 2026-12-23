@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PlanUsage, parseAgyUsage, parseClaudeEvents, parseCodexRateLimits, parseCodexRollout, parseKimiUsages } from './plan-usage.ts';
+import { PlanUsage, parseAgyUsage, parseClaudeEvents, parseCodexRateLimits, parseCodexRollout, parseDeepSeekBalance, parseKimiUsages } from './plan-usage.ts';
 
 const claudeLine = (five: number, week: number): string =>
   JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: five, resetsAt: 2_000_000_000 }, seven_day: { utilization: week, resetsAt: 2_100_000_000 } } } });
@@ -206,4 +206,18 @@ test('an expired Claude window absent from a new reading is dropped (Ultra has n
   p.noteClaudeStream(ev({ five_hour: { utilization: 0.1, resetsAt: 2_000_000_000 } }), 2_000_001);
   p.noteClaudeStream(ev({ seven_day: { utilization: 0.4, resetsAt: 2_100_000_000 } }), 2_000_002);
   assert.deepEqual(p.snapshot(2_000_002).rows[0]!.windows.map((w) => w.key).sort(), ['five_hour', 'seven_day']);
+});
+
+test('DeepSeek balance: its own word on whether a call can be paid, and a failed read keeps the last good one', async () => {
+  // api-docs.deepseek.com/api/get-user-balance, 2026-12-22.
+  assert.deepEqual(parseDeepSeekBalance({ is_available: false, balance_infos: [{ currency: 'USD', total_balance: '0.00', granted_balance: '0.00', topped_up_balance: '0.00' }] }, 5), { available: false, currency: 'USD', total: 0, seenAt: 5 });
+  assert.equal(parseDeepSeekBalance({ error: 'nope' }, 5), null);
+  const u = new PlanUsage();
+  const answer = (body: unknown, ok = true) => (async () => ({ ok, status: ok ? 200 : 500, json: async () => body })) as unknown as typeof fetch;
+  await u.refreshDeepSeek(null, answer({}), 1_000_000);
+  assert.equal(u.deepseekBalance === null, true, 'no key, no read');
+  await u.refreshDeepSeek('k', answer({ is_available: true, balance_infos: [{ currency: 'USD', total_balance: '12.50' }] }), 1_000_000);
+  assert.deepEqual(u.deepseekBalance, { available: true, currency: 'USD', total: 12.5, seenAt: 1_000_000 });
+  await u.refreshDeepSeek('k', answer({}, false), 2_000_000);
+  assert.equal(u.deepseekBalance?.total, 12.5);
 });

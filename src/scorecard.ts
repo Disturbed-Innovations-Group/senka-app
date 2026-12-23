@@ -115,6 +115,8 @@ export interface ProviderScore {
   usd: number;
   /** Turns whose cost was not known (no usage reported, or a model with no rate). */
   usdUnknown: number;
+  /** Turns whose worker reported no token count at all: not zero spend, an unread one. */
+  noUsage: number;
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
@@ -132,6 +134,13 @@ export interface Scorecard {
    * -- a strict reviewer must not be labelled by another one's history.
    */
   readonly reviewAlarms: Readonly<Record<string, string>>;
+  /**
+   * One line per provider most of whose recent turns recorded no token count:
+   * its usage reader is not seeing what the vendor's tool prints (a new tool
+   * version, a changed stream). Kimi and Gemini read 0 on every turn for
+   * weeks before anyone looked (2026-12-22).
+   */
+  readonly usageAlarms: readonly string[];
   readonly rows: number;
   /** Lines that could not be parsed -- counted, never silently dropped. */
   readonly unreadable: number;
@@ -256,6 +265,7 @@ function blank(provider: string): ProviderScore {
     verifyFailed: 0,
     usd: 0,
     usdUnknown: 0,
+    noUsage: 0,
     inputTokens: 0,
     outputTokens: 0,
     cachedTokens: 0,
@@ -277,6 +287,8 @@ export function summarise(lines: readonly string[]): Scorecard {
   let unreadable = 0;
   /** PASS / FIX review verdicts in file order, for the alarm. */
   const reviews: { verdict: string; reviewer?: string }[] = [];
+  /** Per provider, whether each turn carried a token count, in file order. */
+  const counted = new Map<string, boolean[]>();
 
   const touch = (map: Map<string, ProviderScore>, p: string): ProviderScore => {
     let s = map.get(p);
@@ -301,6 +313,12 @@ export function summarise(lines: readonly string[]): Scorecard {
       continue;
     }
     rows++;
+    // A stopped or failed turn may have ended before any model step: only finished work is evidence of a blind reader.
+    if (v.kind === 'turn' && (v.status === 'done' || v.status === 'done-open' || v.status === 'question')) {
+      const list = counted.get(v.provider) ?? [];
+      list.push(hasUsage(v));
+      counted.set(v.provider, list);
+    }
     if (v.kind === 'verdict' && (v.verdict === 'PASS' || v.verdict === 'FIX')) {
       reviews.push({ verdict: v.verdict, ...(v.reviewer !== undefined ? { reviewer: v.reviewer } : {}) });
     }
@@ -325,6 +343,7 @@ export function summarise(lines: readonly string[]): Scorecard {
         if (v.fixRound > 0) s.fixRounds++;
         if (typeof v.usd === 'number') s.usd += v.usd;
         else s.usdUnknown++;
+        if (!hasUsage(v)) s.noUsage++;
         if (typeof v.inputTokens === 'number') s.inputTokens += v.inputTokens;
         if (typeof v.outputTokens === 'number') s.outputTokens += v.outputTokens;
         if (typeof v.cachedTokens === 'number') s.cachedTokens += v.cachedTokens;
@@ -345,12 +364,27 @@ export function summarise(lines: readonly string[]): Scorecard {
         .map((who) => [who, reviewAlarm(reviews.filter((r) => r.reviewer === who))] as const)
         .filter((e): e is readonly [string, string] => e[1] !== null),
     ),
+    usageAlarms: [...counted].flatMap(([provider, list]) => {
+      const recent = list.slice(-USAGE_ALARM_WINDOW);
+      const blind = recent.filter((ok) => !ok).length;
+      return recent.length >= USAGE_ALARM_MIN && blind * 2 > recent.length
+        ? [`${provider}: ${blind} of its last ${recent.length} finished turns recorded no token count -- its usage reader is not seeing what the vendor's tool prints.`]
+        : [];
+    }),
     rows,
     unreadable,
     providers: sorted(all),
     byClass: Object.fromEntries([...byClass].map(([k, m]) => [k, sorted(m)])),
     arms: armScores(lines),
   };
+}
+
+const USAGE_ALARM_WINDOW = 10;
+const USAGE_ALARM_MIN = 3;
+
+/** Whether a turn row carries a token count: absent (not reported) and 0 + 0 (how it was written before 2026-12-22) both mean none. */
+function hasUsage(v: { inputTokens?: number; outputTokens?: number }): boolean {
+  return (typeof v.inputTokens === 'number' ? v.inputTokens : 0) + (typeof v.outputTokens === 'number' ? v.outputTokens : 0) > 0;
 }
 
 function reviewAlarm(reviews: readonly { verdict: string; reviewer?: string }[]): string | null {

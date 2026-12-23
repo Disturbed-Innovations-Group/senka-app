@@ -59,8 +59,6 @@ export const PREP_DEADLINE_MS = {
   freshness: 3_000,
   /** The checkout's top folder and its CLAUDE.md files. */
   projectRules: 10_000,
-  /** A warm repository index is quick. A new one can finish after the turn starts. */
-  repoMap: 1_500,
   /** The project's Obsidian map. */
   vault: 5_000,
   /** Whose uncommitted files were already here, on a session's first turn. */

@@ -55,14 +55,15 @@ for (const message of plan.messages) {
     appendFileSync(log, `${JSON.stringify({ result: text, isError: r.isError === true })}\n`);
     out({ type: 'tool_result', callId: `c${k}_${i}`, status: 'completed', result: text });
   }
-  out({ type: 'status', phase: 'step_end', turn: 1, step: k + 1, usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } });
+  // As the harness (dsh-headless json-stream.js): AFTER the step's tools ran; inputTokens is the cache miss, the read beside it.
+  out({ type: 'status', phase: 'step_end', turn: 1, step: k + 1, usage: { inputTokens: 100, outputTokens: 10, totalTokens: 170, cacheReadTokens: 60 } });
   k++;
 }
 out({ type: 'text', text: plan.text });
 out({ type: 'status', phase: 'step_end', turn: 1, step: k + 1, usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } });
-out({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } });
+out({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: plan.reason ?? 'completed' } });
 out({ type: 'final', text: plan.text });
 await new Promise((r) => setTimeout(r, 200));
 server.stdin.end();
 server.kill();
-process.exit(0);
+process.exit(plan.reason === 'max-tokens' ? 1 : 0);

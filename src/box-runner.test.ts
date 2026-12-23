@@ -319,7 +319,7 @@ test('the Codex head result: the last message is the report, usage sums every tu
     'not json',
   ].join('\n');
   const ok = parseCodexBoxResult(ev, 'done from -o\n', 0);
-  assert.deepEqual(ok, { report: 'done from -o', usage: { inputTokens: 150, outputTokens: 16, cachedTokens: 40 }, usd: null, isError: false }, 'a transient Reconnecting error does not fail a run that finished');
+  assert.deepEqual(ok, { report: 'done from -o', usage: { inputTokens: 150, outputTokens: 11, cachedTokens: 40 }, usd: null, isError: false }, 'a transient Reconnecting error does not fail a run that finished');
   assert.equal(parseCodexBoxResult(ev, '', 0).report, 'done from events');
   const failed = parseCodexBoxResult(JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit reached' } }), '', 1);
   assert.equal(failed.isError, true);

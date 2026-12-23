@@ -223,6 +223,7 @@
       "kanal": "javna kopija (mehanizam); sadrzaj po stavci",
       "src": [
         "knowledge",
+        "markdown-source",
         "context-engine",
         "context-service",
         "context-worker",

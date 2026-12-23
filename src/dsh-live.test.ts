@@ -13,8 +13,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KNOWN_PROVIDERS, createProvider } from './providers.ts';
 import { Router } from './router.ts';
+import { deepSeekWebSearch } from './research.ts';
 import { parkedCount } from './cli-live.ts';
-import { DSH_OWN_TOOLS, dshEnv, dshStream, parseDsh } from './dsh-live.ts';
+import { DSH_OWN_TOOLS, dshEnv, dshSettings, dshStream, dshUsage, parseDsh } from './dsh-live.ts';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'test-fixtures', 'fake-dsh-live.mjs');
 const ds = KNOWN_PROVIDERS.find((p) => p.id === 'deepseek')!;
@@ -23,6 +24,7 @@ interface Plan {
   readonly messages: readonly (readonly { name: string; input: unknown }[])[];
   readonly text: string;
   readonly own?: string;
+  readonly reason?: 'max-tokens';
 }
 interface Start { argv: string[]; task: string; patch: { id?: string; disabled?: boolean; config?: Record<string, unknown> }[]; settings: Record<string, Record<string, unknown>>; env: Record<string, string> }
 
@@ -64,7 +66,11 @@ test('one DeepSeek harness process runs every tool call of the turn, and each re
   assert.match(seen.results[0]!, /THE-NOTE-SAYS-SEVEN/, 'the real result, inside the same process');
   assert.match(seen.results[1]!, /ALPHA/);
   assert.equal(parkedCount(), 0, 'nothing is left parked once the loop has ended');
-  if (r?.kind === 'completed') assert.ok((r.outcome.usage?.inputTokens ?? 0) >= 200, `step_end usage counted: ${JSON.stringify(r.outcome.usage)}`);
+  // Three steps, the third closed by `done`: its step_end comes after the call, and is waited for (cli-live.ts settle).
+  if (r?.kind === 'completed') {
+    assert.ok((r.outcome.usage?.inputTokens ?? 0) >= 480, `the step that called done is counted too: ${JSON.stringify(r.outcome.usage)}`);
+    assert.ok((r.outcome.usage?.cachedTokens ?? 0) >= 180, `the cache read is counted: ${JSON.stringify(r.outcome.usage)}`);
+  }
   const s = seen.starts[0]!;
   // Instructions and conversation ride on stdin, braces untouched; no task argument.
   assert.match(s.task, /SENKA-SYSTEM-PROMPT/);
@@ -96,6 +102,104 @@ test('a turn that failed in-turn is refused even with a final event; an unrecord
   assert.equal(parseDsh(shown, '', 0, '', [{ id: 'live-1', name: 'read', input: { path: 'a' } }], 'm').text, 'I read it');
 });
 
+test('a max-tokens turn starts one charged continuation with its completed calls intact', async () => {
+  const w = await mkdtemp(join(tmpdir(), 'senka-dsh-work-'));
+  const write = { name: 'write', input: { path: 'once.txt', content: 'written once' } };
+  const limited = { messages: [[write]], text: 'a partial answer', reason: 'max-tokens' as const };
+  const router = new Router([createProvider(ds)]);
+  const run = (maxSteps: number) => router.run({
+    task: 'write the result',
+    ctx: { workDir: w, scope: [] } as never,
+    system: '',
+    prefer: 'deepseek',
+    maxSteps,
+  });
+  const seen = await withLive([limited, {
+    messages: [[write], [{ name: 'done', input: { report: 'finished' } }]],
+    text: 'finished',
+  }], async () => {
+    // Keep the normal wrap-up warning out of the first process so this isolates the output limit.
+    const result = await run(12);
+    assert.equal(result.kind, 'completed');
+    if (result.kind === 'completed') {
+      assert.equal(result.outcome.status, 'done');
+      assert.ok((result.outcome.usage?.outputTokens ?? 0) >= 40);
+    }
+  });
+  assert.equal(readFileSync(join(w, 'once.txt'), 'utf8'), 'written once');
+  assert.equal(seen.starts.length, 2);
+  assert.deepEqual(seen.starts[0]?.settings, seen.starts[1]?.settings);
+  assert.match(seen.starts[1]!.task, /tool result for call[\s\S]*partial answer[\s\S]*one continuation/);
+  assert.match(seen.results[1]!, /already has a result/);
+
+  const exhausted = { messages: [], text: '', reason: 'max-tokens' as const };
+  for (const [limit, expectedStarts] of [[1, 1], [6, 2]] as const) {
+    const attempts = await withLive([exhausted], async () => {
+      const result = await run(limit);
+      assert.equal(result.kind, 'completed');
+      if (result.kind === 'completed') {
+        assert.equal(result.outcome.status, 'failed');
+        assert.match(result.outcome.report, /no continuation remaining/);
+      }
+    });
+    assert.equal(attempts.starts.length, expectedStarts);
+  }
+});
+
+test('native DeepSeek search and page fetch use Senka and invalid calls never reach the network', async (t) => {
+  const w = await mkdtemp(join(tmpdir(), 'senka-dsh-work-'));
+  const network: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
+    network.push(String(url));
+    if (String(url) === 'https://api.deepseek.com/anthropic/v1/messages') {
+      const request = JSON.parse(String(init?.body));
+      assert.deepEqual(request.tools, [{ type: 'web_search_20250305', name: 'web_search', max_uses: 1 }]);
+      assert.match(request.messages[0].content, /public topic/);
+      return Response.json({ content: [
+        { type: 'web_search_tool_result', content: [{ type: 'web_search_result', title: 'Source', url: 'https://example.com/source' }] },
+        { type: 'text', text: 'Native search found a source' },
+      ] });
+    }
+    return new Response('page body');
+  });
+  const seen = await withLive([{ messages: [
+    [{ name: 'shell_typo', input: {} }],
+    [{ name: 'web_search', input: [] }],
+    [{ name: 'web_search', input: null }],
+    [{ name: 'web_search', input: { query: 'public topic', max: 99 } }],
+    [{ name: 'web_search', input: { query: 'public topic' } }],
+    [{ name: 'fetch', input: { url: 'https://127.0.0.1/' } }],
+    [{ name: 'fetch', input: { url: 'https://example.com/source' } }],
+  ], text: 'finished' }], async () => {
+    const result = await new Router([createProvider(ds)]).run({
+      task: 'look up a public topic',
+      ctx: { workDir: w, scope: [] } as never,
+      system: '',
+      prefer: 'deepseek',
+      webResearch: {
+        generic: false,
+        deepseekSearch: deepSeekWebSearch,
+        search: () => assert.fail('other search backend'),
+        research: () => assert.fail('other research backend'),
+      },
+    });
+    assert.equal(result.kind, 'completed');
+  });
+  assert.deepEqual(network, ['https://api.deepseek.com/anthropic/v1/messages', 'https://example.com/source']);
+  assert.match(seen.results[0]!, /Refused by policy/);
+  assert.match(seen.results[1]!, /Refused by policy/);
+  assert.match(seen.results[2]!, /Refused by policy/);
+  assert.match(seen.results[3]!, /1–10 sources/);
+  assert.match(seen.results[4]!, /Native search found a source[\s\S]*https:\/\/example.com\/source/);
+  assert.match(seen.results[5]!, /private address/);
+  assert.match(seen.results[6]!, /page body/);
+});
+
+test('an unfunded DeepSeek account is reported as a balance failure', () => {
+  const turnEnd = JSON.stringify({ type: 'status', phase: 'turn_end', reason: { kind: 'error', error: { message: '402: {"code":"insufficient_balance_error"}' } } });
+  assert.throws(() => parseDsh(turnEnd, '', 1, '', [], 'deepseek-v4-pro'), /insufficient account balance \(HTTP 402\)/);
+});
+
 test('the stream reader: tool_call is a Senka call, text is said, final ends, session is init, step_end is usage', () => {
   const offered = new Set(['ping']);
   assert.deepEqual(dshStream.assistant('{"type":"tool_call","callId":"c","tool":"mcp__senka__ping","input":{"n":7}}', offered, 'mcp__senka__'), { said: [], calls: [{ name: 'ping', input: { n: 7 } }] });
@@ -105,6 +209,28 @@ test('the stream reader: tool_call is a Senka call, text is said, final ends, se
   assert.equal(dshStream.isResult('{"type":"tool_result","result":"{\\"type\\":\\"final\\"}"}'), false);
   assert.equal(dshStream.reachedInit('{"type":"session","sessionId":"s"}\n'), true);
   assert.deepEqual(dshStream.usage?.('{"type":"status","phase":"step_end","usage":{"inputTokens":5,"outputTokens":2}}'), { inputTokens: 5, outputTokens: 2, cachedTokens: 0 });
+  // A step with a retried attempt carries no usage at all (the harness omits a sum it cannot complete): not a zero.
+  assert.equal(dshStream.usage?.('{"type":"status","phase":"step_end","turn":1,"step":1}'), null);
+  assert.equal(dshStream.thinking?.('{"type":"thinking","text":"weighing it"}'), 'weighing it');
+  assert.equal(dshStream.thinking?.('{"type":"text","text":"on it"}'), null);
+});
+
+test('step_end usage: the cache read and write are part of the input, and are said apart', () => {
+  // The shape of dsh-llm-pi-ai mapUsage (0.2.1-rc.2): inputTokens is the miss; cache fields only above zero.
+  assert.deepEqual(dshUsage({ inputTokens: 300, outputTokens: 40, totalTokens: 9340, cacheReadTokens: 9000 }), { inputTokens: 9300, outputTokens: 40, cachedTokens: 9000 });
+  assert.deepEqual(dshUsage({ inputTokens: 300, outputTokens: 40, cacheReadTokens: 9000, cacheWriteTokens: 50, reasoningTokens: 12 }), { inputTokens: 9350, outputTokens: 40, cachedTokens: 9000, cacheWriteTokens: 50, thinkingTokens: 12 });
+});
+
+test('the deepest level reaches DeepSeek as max, not as high', () => {
+  const s = JSON.parse(dshSettings(ds, 'deepseek-v4-pro', 'max')) as { 'agent-default-model': { reasoningEffort?: string }; 'llm-pi-ai': { providers: { senka: { models: { reasoningEfforts: Record<string, string> }[] } } } };
+  assert.equal(s['agent-default-model'].reasoningEffort, 'max');
+  assert.equal(s['llm-pi-ai'].providers.senka.models[0]!.reasoningEfforts['max'], 'max');
+  assert.deepEqual(s['llm-pi-ai'].providers.senka, {
+    apiKeyEnv: 'SENKA_DSH_API_KEY', api: 'openai-completions', baseURL: ds.baseUrl,
+    compat: { thinkingFormat: 'deepseek', supportsReasoningEffort: true, maxTokensField: 'max_tokens' },
+    reasoning: 'max', models: [{ id: ds.model, maxTokens: ds.maxTokens, reasoningEfforts: { low: 'low', high: 'high', max: 'max' } }],
+  });
+  assert.equal((JSON.parse(dshSettings(ds, 'deepseek-v4-pro', 'xhigh')) as typeof s)['agent-default-model'].reasoningEffort, 'high');
 });
 
 test('the child environment: every key stripped, the route\'s own set', () => {

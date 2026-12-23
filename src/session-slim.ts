@@ -32,6 +32,10 @@ export function slimRecords(records: readonly object[]): Rec[] {
       const full = r['detail'];
       return { ...r, detail: full.slice(0, SLIM_DETAIL), detailLength: full.length, n };
     }
+    if (r.t === 'step' && r['thinking'] !== undefined) {
+      const { thinking: _thinking, ...rest } = r;
+      return rest;
+    }
     if (r.t === 'worker' && r['report'] !== undefined) {
       // Kept in the log for picking an answer; the panel draws the answer from the `assistant` records.
       const { report: _answer, ...rest } = r;

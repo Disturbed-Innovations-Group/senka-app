@@ -8,7 +8,12 @@ if (parentPort === null) throw new Error('context-worker: no parent port');
 let engine: ContextEngine | undefined;
 let configuration = '';
 serveWorker(parentPort, async (raw) => {
-  const input = raw as ContextInput;
+  const input = raw as ContextInput | { repoMap: { root: string; query: string } };
+  if ('repoMap' in input) {
+    const { root, query } = input.repoMap;
+    const { repoMapFor } = await import('./repo-map.ts');
+    return repoMapFor(root, query);
+  }
   const key = JSON.stringify(input.options);
   if (engine === undefined || key !== configuration) {
     configuration = key;

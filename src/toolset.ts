@@ -224,3 +224,87 @@ export function selectTools(
   const described = ranked.filter((x) => x.n < NAME_WEIGHT).map((x) => x.t);
   return pick(withPrior([...capped(named), ...capped(described)]));
 }
+
+/**
+ * Phase 4 (docs/PLAN-kontekst-usteda.md): the tool list goes BEFORE the system prompt in the
+ * cache, so a list that changes between messages reads nothing from the cache (measured
+ * 2026-12-22: 43% of message pairs). The list is chosen once per session; a tool kept out of it
+ * is reached through these two, which leave the list as it is -- a live process is started with
+ * its tools and cannot take new ones mid-turn anyway.
+ */
+export const FIND_TOOLS_NAME = 'find_tools';
+export const CALL_TOOL_NAME = 'call_tool';
+/** What one find_tools answer may carry: half the list's own ceiling. */
+const FIND_BUDGET = 20_000;
+
+/** The groups (MCP servers) with tools kept out of the list, in one line: "stvorio (22), rea (170)". */
+export function groupLine(withheld: readonly ToolDefinition[]): string {
+  const n = new Map<string, number>();
+  for (const t of withheld) n.set(serverOf(t), (n.get(serverOf(t)) ?? 0) + 1);
+  return [...n].map(([s, k]) => `${s} (${k})`).join(', ');
+}
+
+/** The two unlocking tools, or none when every MCP tool is already in the list. */
+export function unlockTools(withheld: readonly ToolDefinition[]): ToolDefinition[] {
+  if (withheld.length === 0) return [];
+  return [
+    {
+      name: FIND_TOOLS_NAME,
+      description: `More tools are connected than your list shows. Not in it, by group: ${groupLine(withheld)}. Call this with a group or with words for what you need; it answers with those tools' names, what they do and their input. Run one with ${CALL_TOOL_NAME}.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          group: { type: 'string', description: 'One group from the list above' },
+          words: { type: 'string', description: 'What the tool should do' },
+        },
+      },
+    },
+    {
+      name: CALL_TOOL_NAME,
+      description: `Run a tool ${FIND_TOOLS_NAME} showed you. It goes through the same checks as any tool in your list.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'The tool name, exactly as find_tools gave it' },
+          input: { type: 'object', description: 'Its input, as find_tools described it' },
+        },
+        required: ['name'],
+      },
+    },
+  ];
+}
+
+/** The answer to find_tools: the matching withheld tools with their input schemas. */
+export function findTools(withheld: readonly ToolDefinition[], input: Readonly<Record<string, unknown>>): string {
+  const group = typeof input['group'] === 'string' ? input['group'].trim() : '';
+  const want = typeof input['words'] === 'string' ? input['words'].trim() : '';
+  const pool = group === '' ? withheld : withheld.filter((t) => serverOf(t) === group);
+  if (pool.length === 0) return `ERROR: no tool kept out of your list${group !== '' ? ` is in the group "${group}"` : ''}. Groups: ${groupLine(withheld) || 'none'}.`;
+  const found = want === '' ? admit(pool, 12, FIND_BUDGET) : selectTools([], pool, want, 12, FIND_BUDGET).tools;
+  const shown = found.map((t) => ({ name: t.name, description: t.description ?? '', input: t.parameters ?? {} }));
+  const more = pool.length > found.length ? `\n${found.length} of ${pool.length} shown; other words show others.` : '';
+  return `${JSON.stringify(shown)}${more}`;
+}
+
+/** The tool a call really runs: call_tool's inner tool when it names a connected MCP tool, else the call itself. */
+export function calledTool<T extends { readonly name: string; readonly input: Readonly<Record<string, unknown>> }>(call: T, mcp: readonly ToolDefinition[]): T {
+  if (call.name !== CALL_TOOL_NAME) return call;
+  const name = call.input['name'];
+  if (typeof name !== 'string' || !mcp.some((t) => t.name === name)) return call;
+  const inner = call.input['input'];
+  return { ...call, name, input: inner !== null && typeof inner === 'object' && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {} };
+}
+
+/**
+ * What one tool result carries to the MODEL (Phase 5, docs/PLAN-kontekst-usteda.md): every
+ * later step of the turn sends it again, so 60,000 characters once became 15,000 tokens on
+ * every call after it. The start and the end stay (a command's header and its verdict); the
+ * whole output stays in the session's log for `history`. `read` pages itself and is left whole.
+ */
+export const MODEL_RESULT_CHARS = 20_000;
+
+export function forModel(tool: string, s: string): string {
+  if (tool === 'read' || s.length <= MODEL_RESULT_CHARS) return s;
+  const half = MODEL_RESULT_CHARS / 2;
+  return `${s.slice(0, half)}\n\n[${s.length - MODEL_RESULT_CHARS} characters cut from the middle; the whole output is in this session's log (history)]\n\n${s.slice(-half)}`;
+}

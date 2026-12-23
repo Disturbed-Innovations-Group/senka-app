@@ -40,6 +40,7 @@ import { join, basename } from 'node:path';
 import { spawn } from 'node:child_process';
 import { updateOwnerFile } from './owner-file.ts';
 import { gitBin } from './git-bin.ts';
+import { readMarkdownHeader } from './markdown-source.ts';
 
 /** The short HEAD commit of `dir`, or null. Never throws: a missing sha costs the entry a field, not the entry. */
 export function shortHead(dir: string): Promise<string | null> {
@@ -294,7 +295,7 @@ export async function findProject(
   // A map that is not there is skipped; one that cannot be READ is said --
   // silently, the project would look missing and its notes would go astray.
   const readMap = (path: string): Promise<string | null> =>
-    readFile(path, 'utf8').catch((e: NodeJS.ErrnoException) => {
+    readMarkdownHeader(path).then((header) => header.text).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== 'ENOENT') {
         console.error(`journal: project map ${path} unreadable: ${String(e)}`);
         onUnreadable?.(path, e);
@@ -316,6 +317,15 @@ export async function findProject(
   const want = normPath(repoDir);
   const byRepo = maps.find((m) => m.repo !== null && normPath(m.repo) === want);
   if (byRepo !== undefined) return { name: byRepo.name, dir: byRepo.dir, byRepo: true };
+  // Git expands Windows 8.3 paths. A project map may have been written with the shorter spelling.
+  const realRepo = await realpath(repoDir).then(normPath, () => null);
+  if (realRepo !== null) {
+    for (const map of maps) {
+      if (map.repo === null) continue;
+      const real = await realpath(map.repo).then(normPath, () => null);
+      if (real === realRepo) return { name: map.name, dir: map.dir, byRepo: true };
+    }
+  }
   // By name only among maps that DO NOT name their repository: a map that
   // says `repo: X` is not also the project of every repo whose folder starts
   // like it (claude-plugins is not "Claude sistem", stvorio-site is not Stvorio).

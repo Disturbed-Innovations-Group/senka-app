@@ -38,7 +38,7 @@ import { join } from 'node:path';
 import { AgyRefused, agyInput, classifyAgy, mcpTools, parseAgy } from './agy.ts';
 import { cliAvailability, type AvailabilityService } from './availability-service.ts';
 import { flatSystem } from './cache-boundary.ts';
-import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveStream } from './cli-live.ts';
+import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveStream, type LiveUsage } from './cli-live.ts';
 import { CLAUDE_LIVE_SCRIPT, CLI_STEP_TIMEOUT_MS, SENKA_MCP_PREFIX, agyEnv, agyRunsOnHub, checkedCommand, failureFrom, killTree, removeScratch } from './cli-provider.ts';
 import { renderConversation } from './kimi-live.ts';
 import { withPonytail } from './ponytail.ts';
@@ -55,14 +55,28 @@ export const AGY_LIVE_TOOL_NOTE =
   'TOOLS: your own tools are all disabled BY DESIGN -- a denial of one is expected and does NOT mean you cannot work. ' +
   'Your tools are Senka\'s, offered by the MCP server "senka": call them with call_mcp_tool, ServerName "senka" and ToolName <name> ' +
   '(there is no tool named mcp__senka__<name> here, whatever earlier steps show). Each one RUNS and returns its real result to you immediately; ' +
-  'a call may take minutes (a long command, an approval) -- wait for it. Work step by step and do not re-read what you already have. ' +
+  'A call may take minutes (a long command, an approval) -- wait for it. For web search or reading a URL, use Senka’s web_search or fetch when offered. If Senka denies a call, respect that decision. ' +
   "When the task is finished, call Senka's `done` tool if it is offered, and put your WHOLE answer to the person in its `report` and the proof in its `evidence` -- " +
   'Senka ends this process once `done` is accepted, so nothing you write after that call is kept or shown. Without `done`, your last message is what the person reads.';
 
 interface AgyEvent {
   event?: unknown;
   init?: { model?: unknown };
-  step_update?: { step_index?: unknown; step_type?: unknown; state?: unknown; tool_name?: unknown; text_delta?: unknown; tool_info?: { parameters?: unknown } };
+  step_update?: { step_index?: unknown; step_type?: unknown; state?: unknown; tool_name?: unknown; text_delta?: unknown; tool_info?: { parameters?: unknown }; usage?: Record<string, unknown> };
+}
+
+/**
+ * agy's usage block in Senka's shape. Measured on agy 1.6.2 (2026-12-22, six
+ * steps): `input_tokens` is the fresh input only, `total_tokens` is input +
+ * output, and `thinking_tokens` is INSIDE `output_tokens` (a step whose only
+ * visible output was one `list({})` call read output 556, thinking 484).
+ * Until then the two were added and thinking was counted twice.
+ */
+export function agyUsage(u: Record<string, unknown>): LiveUsage {
+  const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  const read = n(u['cache_read_tokens']);
+  const thinking = n(u['thinking_tokens']);
+  return { inputTokens: n(u['input_tokens']) + read, outputTokens: n(u['output_tokens']), cachedTokens: read, ...(thinking > 0 ? { thinkingTokens: thinking } : {}) };
 }
 
 function event(line: string): AgyEvent | null {
@@ -94,6 +108,7 @@ function argsOf(v: unknown): Record<string, unknown> {
  */
 export function agyStream(): LiveStream {
   const seen = new Set<string>();
+  const counted = new Set<string>();
   let text = '';
   return {
     assistant(line, offered) {
@@ -117,6 +132,17 @@ export function agyStream(): LiveStream {
     },
     isResult: (line) => event(line)?.event === 'result',
     reachedInit: (stdout) => stdout.includes('"event":"init"'),
+    // Each finished model step carries its own usage, BEFORE the step's tool calls
+    // (measured 1.6.2): a turn closed by `done` never reaches the `result` total.
+    usage(line) {
+      if (!line.includes('"usage"')) return null;
+      const s = event(line)?.step_update;
+      if (s === undefined || s.step_type !== 'agent_response' || s.state !== 'DONE' || s.usage === undefined) return null;
+      const key = String(s.step_index);
+      if (counted.has(key)) return null;
+      counted.add(key);
+      return agyUsage(s.usage);
+    },
   };
 }
 
@@ -250,6 +276,7 @@ export async function agyLiveStep(
     stop: p.toolCalls.length > 0 ? 'tools' : 'end',
     model,
     ...(p.usage !== undefined ? { usage: p.usage } : {}),
+    ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
     ...(p.sameStep === true ? { sameStep: true } : {}),
   });
   const drive = async (run: LiveRun, first: () => Promise<string | null>): Promise<Turn | null> => {

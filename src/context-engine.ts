@@ -5,8 +5,8 @@
  */
 import { stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join, resolve, basename, dirname } from 'node:path';
-import { load as loadKnowledge, isContentSkip, knowledgeSignature, loadProjectRules, loadVaultProject, buildContext, loadSkills, readKnowledgeFiles, type Doc, type KnowledgeSet, type ContextPack, type PlaybookPins, DEFAULT_CONTEXT_BUDGET } from './knowledge.ts';
+import { join, resolve } from 'node:path';
+import { load as loadKnowledge, isContentSkip, knowledgeSignature, loadProjectRules, loadVaultProject, buildContext, loadSkills, readKnowledgeFiles, type Doc, type VaultNotes, type KnowledgeSet, type ContextPack, type PlaybookPins, DEFAULT_CONTEXT_BUDGET } from './knowledge.ts';
 import { ROOM_KIT_DIR, isRoomSkillName, roomModelCards, roomOf, roomRules, roomSkillsFor } from './copilot-room.ts';
 import { cachedSkillIndex, type SkillIndex } from './skills.ts';
 import { repoRoot, checkoutTop } from './worktree.ts';
@@ -88,6 +88,8 @@ export class ContextEngine {
     let system = input.system;
     let context: ContextPack | null = null;
     let skillError: string | undefined;
+    let vaultProject: VaultNotes | null = null;
+    let repoMapRoot: string | undefined;
     await this.beforeLoad();
     // Memories are the session's REPOSITORY's, read from its own folder.
     const turnKnowledge = await this.knowledgeFor(await this.memoryDirFor(snap).catch((e: unknown) => {
@@ -116,7 +118,7 @@ export class ContextEngine {
         (e: unknown) => ({ dir: null, repository: false, why: String(e) }),
       );
       const topDir = top.dir;
-      const map = topDir !== null && top.repository === true ? this.repoMapInTime(topDir, text) : null;
+      if (top.repository && topDir !== null) repoMapRoot = topDir;
       const project =
         topDir === null
           ? { rules: [], skipped: [{ path: here, why: `PROJECT RULES NOT LOADED: ${top.why ?? 'git failed'}` }] }
@@ -143,13 +145,13 @@ export class ContextEngine {
                 r.ok ? r.value : { notes: null, skipped: [{ path: here, why: `VAULT MAP NOT LOADED: not read within ${r.afterMs} ms (machine busy)` }] },
               )
               .catch((e: unknown) => ({ notes: null, skipped: [{ path: here, why: `VAULT MAP NOT LOADED: ${String(e)}` }] }));
-      const repoMap = await map;
+      vaultProject = vault.notes;
       const withProject: KnowledgeSet = {
         ...turnKnowledge,
         projectRules: project.rules,
         ...(vault.notes !== null ? { vaultProject: vault.notes } : {}),
-        ...(repoMap?.text ? { repoMap: repoMap.text } : {}),
-        skipped: [...turnKnowledge.skipped, ...project.skipped, ...vault.skipped, ...(repoMap?.skipped ?? [])],
+        hasRepoMap: repoMapRoot !== undefined,
+        skipped: [...turnKnowledge.skipped, ...project.skipped, ...vault.skipped],
       };
       const pack = buildContext(withProject, text, input.system, await this.playbookPinsInTime(snap, here));
       system = pack.system;
@@ -197,16 +199,15 @@ export class ContextEngine {
       return null;
     });
 
-    // What `recall` may read this turn: memories and skills with their BODIES
-    // (the pack above carries descriptions only). One value, handed to the
-    // worker and to its delegates alike.
-    const recallSet =
-      turnKnowledge === null
-        ? undefined
-        : {
-            memories: turnKnowledge.memories.map((m) => ({ name: m.name || basename(m.path, '.md'), body: m.body })),
-            skills: turnKnowledge.skills.map((s) => ({ name: s.name || basename(dirname(s.path)), body: s.body })),
-          };
+    // The context worker sends a catalogue; recall reads just the selected source.
+    const recallSet = turnKnowledge === null ? undefined : {
+      memories: turnKnowledge.memories.map(({ name, path }) => ({ name, path })),
+      skills: turnKnowledge.skills.map(({ name, path }) => ({ name, path })),
+      ...(vaultProject === null ? {} : { vault: {
+        name: vaultProject.name, mapPath: vaultProject.mapPath,
+        decisions: vaultProject.decisions ?? [], incidents: vaultProject.incidents ?? [],
+      } }),
+    };
 
     let projectExcerpts: readonly KnowledgeExcerpt[] = [];
     let projectKnowledgeWarning: string | undefined;
@@ -229,28 +230,11 @@ export class ContextEngine {
     return {
       system, context, skillIndex,
       ...(recallSet === undefined ? {} : { recallSet }),
+      ...(repoMapRoot === undefined ? {} : { repoMapRoot }),
       ...(skillError === undefined ? {} : { skillError }),
       ...(projectExcerpts.length === 0 ? {} : { projectExcerpts }),
       ...(projectKnowledgeWarning === undefined ? {} : { projectKnowledgeWarning }),
     };
-  }
-
-  private async repoMapInTime(dir: string, request: string): Promise<{ text: string; skipped?: KnowledgeSet['skipped'] }> {
-    let last = () => '';
-    const load = import('./repo-map.ts').then((module) => {
-      last = () => module.cachedRepoMap(dir, request);
-      return module.repoMapFor(dir, request);
-    });
-    const fallback = (why: string) => {
-      const text = last();
-      return { text, skipped: [{ path: dir, why: `PROJECT MAP NOT LOADED fresh: ${why}${text === '' ? '' : '; using the previous index at its shown commit'}` }] };
-    };
-    try {
-      const result = await withDeadline(load, PREP_DEADLINE_MS.repoMap);
-      return result.ok ? { text: result.value } : fallback(`index not ready within ${result.afterMs} ms`);
-    } catch (error) {
-      return fallback((error as Error).message);
-    }
   }
 
   /**
@@ -320,7 +304,7 @@ export class ContextEngine {
       context: pack,
       skillIndex,
       recallSet: {
-        memories: memories.map((m) => ({ name: m.name || basename(m.path, '.md'), body: m.body })),
+        memories: memories.map(({ name, path }) => ({ name, path })),
         skills: skills.map((s) => ({ name: s.name, body: s.body })),
       },
     };
@@ -545,7 +529,7 @@ export class ContextEngine {
     if (this.opts.skills === undefined) return null;
     const here = snap.movedTo?.dir ?? snap.workDir;
     const top = await checkoutTop(here).catch(() => null);
-    return cachedSkillIndex({ ...this.opts.skills, repoRoot: top ?? here });
+    return cachedSkillIndex({ ...this.opts.skills, repoRoot: top ?? here, catalogueOnly: true });
   }
 
   /** The knowledge set for one memory folder, rechecked without reading bodies. */
@@ -559,7 +543,7 @@ export class ContextEngine {
     // time. At the measured 29 s per stat a new walk every 5 s would pile up.
     if (cached !== undefined && this.checking.has(key)) return this.notRechecked(cached, 'the previous check is still running');
     const revision = this.revision;
-    const paths = { ...this.opts.knowledge, ...(memoryDir !== undefined ? { memoryDir } : {}) };
+    const paths = { ...this.opts.knowledge, catalogueOnly: true, ...(memoryDir !== undefined ? { memoryDir } : {}) };
     // Reserve the interval before awaiting: overlapping turns use the old copy.
     if (cached !== undefined) cached.checkedAt = now;
     let signature: string | undefined;
