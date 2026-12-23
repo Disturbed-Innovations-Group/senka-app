@@ -107,7 +107,7 @@ describe('listModels', () => {
     assert.equal(r.source, 'live');
     assert.ok(r.models.includes('gemini-3.8-flash-high'));
     // The ladder ids are selectable even where this older fixture lacks them.
-    for (const id of ['gemini-3.8-flash-medium', 'gemini-4-argon-high']) assert.ok(r.models.includes(id), id);
+    for (const id of ['gemini-4-neon-medium', 'gemini-4-carbon-high']) assert.ok(r.models.includes(id), id);
     const offered = parseAgyModels(AGY);
     for (const id of offered) assert.ok(r.models.includes(id) || r.refused.includes(id), `${id} is shown`);
     assert.equal(r.count, new Set(offered).size, 'the count is the vendor\'s whole list');
@@ -131,13 +131,14 @@ describe('listModels', () => {
   it('the real agy list of 2026-10-16 (3.8 Flash and 4 Argon only) hides nothing and refuses nothing', async () => {
     const real = [
       'gemini-4-argon-medium', 'gemini-4-argon-high', 'gemini-4-argon-low',
+      'gemini-4-neon-medium', 'gemini-4-carbon-high',
       'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low',
       'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high',
       'claude-sonnet-5-5-low', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-high',
       'gpt-oss-120b-medium',
     ];
     const r = await listModels(byId('gemini'), { run: ran(`Fetching available models...\r\n${real.map((id) => `${id}\t${id}`).join('\r\n')}`), env: REAL });
-    assert.equal(r.count, 13);
+    assert.equal(r.count, 15);
     assert.deepEqual(r.refused, []);
     for (const id of real) assert.ok(r.models.includes(id), id);
     for (const id of Object.values(byId('gemini').tiers ?? {})) assert.ok(real.includes(id!), `the ladder runs on what agy offers: ${id}`);

@@ -48,7 +48,7 @@ describe('the Models rows', () => {
     // A level with no model of its own says what it climbs to.
     assert.equal(ds?.runs?.standard, 'deepseek-v4-pro');
     assert.equal(ds?.runs?.frontier, 'deepseek-v4-pro');
-    assert.equal(rows.find((r) => r.id === 'gemini')?.runs?.frontier, 'gemini-4-argon-high');
+    assert.equal(rows.find((r) => r.id === 'gemini')?.runs?.frontier, 'gemini-4-carbon-high');
   });
 });
 

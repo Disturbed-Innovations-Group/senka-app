@@ -256,9 +256,9 @@ test('a vendor without a rung climbs, never drops', () => {
   // DeepSeek lists only its hard rung: standard work climbs to it.
   assert.equal(modelFor(cfg('deepseek'), 'standard'), 'deepseek-v4-pro');
   // Gemini lists all three rungs: 3.8 Flash, then 4 Argon medium and high.
-  assert.equal(modelFor(cfg('gemini'), 'standard'), 'gemini-3.8-flash-medium');
-  assert.equal(modelFor(cfg('gemini'), 'hard'), 'gemini-4-argon-high');
-  assert.equal(modelFor(cfg('gemini'), 'frontier'), 'gemini-4-argon-high');
+  assert.equal(modelFor(cfg('gemini'), 'standard'), 'gemini-4-neon-medium');
+  assert.equal(modelFor(cfg('gemini'), 'hard'), 'gemini-4-carbon-high');
+  assert.equal(modelFor(cfg('gemini'), 'frontier'), 'gemini-4-carbon-high');
   // Kimi: three different models, weakest to strongest.
   assert.equal(modelFor(cfg('kimi'), 'standard'), 'kimi-for-coding');
   assert.equal(modelFor(cfg('kimi'), 'hard'), 'k3');
@@ -435,10 +435,10 @@ test('a small model typed into Settings is reported, with what runs instead', as
     await daemon.refreshProviders();
     const s = daemon.providerStatus();
     const g = s.all.find((p) => p.id === 'gemini');
-    assert.equal(g?.model, 'gemini-3.8-flash-medium', 'the panel shows what runs');
+    assert.equal(g?.model, 'gemini-4-neon-medium', 'the panel shows what runs');
     assert.equal(g?.replaced, 'gemini-3.5-flash', 'and what was typed');
     assert.ok(
-      s.problems.some((p) => /gemini-3\.5-flash/.test(p.why) && /gemini-3\.8-flash-medium/.test(p.why)),
+      s.problems.some((p) => /gemini-3\.5-flash/.test(p.why) && /gemini-4-neon-medium/.test(p.why)),
       'the substitution is listed as a problem, never silent',
     );
   } finally {

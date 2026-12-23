@@ -58,11 +58,11 @@ test('the list is read off KNOWN_PROVIDERS, nothing invented: the claude, codex 
   }
   assert.deepEqual(new Set(HUB_MODEL_IDS), expected);
   // As measured on 2026-11-18 in providers.ts; a change there shows here by name.
-  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-3.8-flash-medium', 'gemini-4-argon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
+  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon-medium', 'gemini-4-carbon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
   assert.equal(new Set(HUB_MODEL_IDS).size, HUB_MODEL_IDS.length, 'no id twice');
   assert.deepEqual(HUB_MODELS.map((m) => m.cli), ['claude', 'claude', 'claude', 'codex', 'codex', 'agy', 'agy', 'key', 'key', 'key', 'key', 'key']);
-  assert.equal(hubCliOf('gemini-4-argon-high'), 'agy', 'Gemini runs on the hub since 2026-12-01 (agy)');
-  assert.equal(hubCliOf('gemini-4-argon-low'), 'agy', 'at every depth of a listed Gemini model');
+  assert.equal(hubCliOf('gemini-4-carbon-high'), 'agy', 'Gemini runs on the hub since 2026-12-01 (agy)');
+  assert.equal(hubCliOf('gemini-4-carbon-low'), 'agy', 'at every depth of a listed Gemini model');
   assert.equal(hubCliOf('gpt-4o'), null, 'a model the hub does not run is not on the list');
 });
 

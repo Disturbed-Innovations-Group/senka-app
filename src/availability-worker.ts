@@ -33,7 +33,7 @@ serveWorker(parentPort, async (raw) => {
     try { prepareAgyHome(home); }
     catch (e) { return { state: 'unknown', why: `agy gate preparation failed: ${String(e)}`, command: bin } satisfies CheckResult; }
     // The same builder the step uses, so the check asks about the profile the step will run in.
-    checkEnv = agyEnv('gemini-3.8-flash-high', home, env);
+    checkEnv = agyEnv('gemini-4-hydrogen-low', home, env);
   }
   const codex = input.kind === 'codex';
   const result = await runQuiet(

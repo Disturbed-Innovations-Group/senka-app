@@ -6,7 +6,7 @@
 // Run from PowerShell, keys by reference through the owner's secrets helper:
 //   ~/.claude/scripts/secrets.ps1 run -Keys KIMI_CODING_API_KEY,DEEPSEEK_API_KEY -- node --experimental-strip-types scripts/probe-all-models.mjs [kimi|deepseek|claude|gpt|gemini|all]
 // Prints no secret.
-import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -127,6 +127,13 @@ for (const id of ids) {
       const calls = (r.outcome.messages ?? []).flatMap((m) => m.toolCalls ?? []).map((c) => `${c.name}(${JSON.stringify(c.input).slice(0, 50)})`);
       console.log('tool calls through Senka:\n  ' + (calls.length ? calls.join('\n  ') : '(none)'));
       if (r.outcome.status !== 'done') failed = true;
+      // The task's own measurable outcome, so a comparison never rests on reading the report by eye.
+      const rep = String(r.outcome.report ?? '');
+      const correct = fix
+        ? /return a \+ b/.test(await readFile(join(w, 'math.js'), 'utf8')) && /return a \* b/.test(await readFile(join(w, 'math.js'), 'utf8'))
+        : search ? webResults.some((v) => v.ok) && /\b\d{2}\b/.test(rep) && /https:\/\//.test(rep)
+        : web ? null : /4711/.test(rep);
+      console.log('check:', JSON.stringify({ task: process.env.PROBE_TASK ?? 'read', correct }));
       if (search && !webResults.some((v) => v.ok)) {
         console.error('Search probe: no web_search call came back ok.');
         failed = true;

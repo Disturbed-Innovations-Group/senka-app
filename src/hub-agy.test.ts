@@ -159,12 +159,12 @@ test('the spec and the team owner\'s policy for Gemini on the hub', () => {
   assert.equal(typeof readSpec({ cli: 'agy', mode: 'live', model: GEMINI.model, system: '', tools: [{ name: 'read', description: 'r' }] }), 'string', 'agy runs capture or plain on the hub');
   assert.equal(typeof readSpec({ cli: 'gemini', mode: 'plain', model: 'm', system: '' }), 'string', 'an unknown CLI is refused');
   const member: HubPolicy = { teamId: 't', userId: 'u', role: 'member', serverAccess: 'seats', seats: [], models: null, version: 1, budgetWeekPct: null, budget5hPct: null, reservePct: null };
-  assert.deepEqual(decideRun(member, 'agy', 'gemini-3.8-flash-low'), { ok: true }, 'every depth of a listed Gemini model');
-  assert.deepEqual(decideRun(member, 'agy', 'gemini-4-argon-medium'), { ok: true });
+  assert.deepEqual(decideRun(member, 'agy', 'gemini-4-neon-low'), { ok: true }, 'every depth of a listed Gemini model');
+  assert.deepEqual(decideRun(member, 'agy', 'gemini-4-carbon-medium'), { ok: true });
   // Seats are Claude/Codex sign-ins: a member with only a Claude seat still gets Gemini.
   assert.deepEqual(decideRun({ ...member, seats: [{ id: 's', provider: 'claude', label: 'c', status: 'active' }] }, 'agy', GEMINI.model), { ok: true });
   assert.equal(decideRun({ ...member, models: ['claude-opus-5-5'] }, 'agy', GEMINI.model).ok, false, 'Gemini not ticked: refused');
-  assert.equal(decideRun({ ...member, models: ['gemini-3.8-flash-medium'] }, 'agy', 'gemini-4-argon-high').ok, true, 'a ticked company allows its every model');
+  assert.equal(decideRun({ ...member, models: ['gemini-4-neon-medium'] }, 'agy', 'gemini-4-carbon-high').ok, true, 'a ticked company allows its every model');
   assert.equal(decideRun({ ...member, serverAccess: 'none' }, 'agy', GEMINI.model).ok, false);
   assert.equal(decideRun(member, 'agy', 'claude-opus-5-5').ok, false, 'a Claude model does not run on agy');
   assert.equal(decideRun(member, 'agy', 'gemini-9-unknown-low').ok, false, 'an unlisted Gemini model is not run');

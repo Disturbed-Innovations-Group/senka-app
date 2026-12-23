@@ -325,29 +325,30 @@ test('Gemini is a subscription CLI worker with no key, on the two Gemini models 
   assert.deepEqual(GEMINI.keyEnv, []);
   // Since 2026-10-18 the class's depth goes into the id: light thinks less
   // than standard on the same Flash, hard and frontier run Argon High.
-  assert.equal(tuningFor(GEMINI, 'light')?.model, 'gemini-3.8-flash-low');
-  assert.equal(tuningFor(GEMINI, 'standard')?.model, 'gemini-3.8-flash-medium');
-  assert.equal(tuningFor(GEMINI, 'hard')?.model, 'gemini-4-argon-high');
-  assert.equal(tuningFor(GEMINI, 'frontier')?.model, 'gemini-4-argon-high');
+  assert.equal(tuningFor(GEMINI, 'light')?.model, 'gemini-4-hydrogen-low');
+  assert.equal(tuningFor(GEMINI, 'standard')?.model, 'gemini-4-neon-medium');
+  assert.equal(tuningFor(GEMINI, 'hard')?.model, 'gemini-4-carbon-high');
+  assert.equal(tuningFor(GEMINI, 'frontier')?.model, 'gemini-4-carbon-high');
   // Measured 2026-10-16: `agy models` lists only TWO Gemini models (3.8 Flash
   // and 4 Argon, each low/medium/high) -- 3.1 Pro, 3.6 and 3.7 Flash are gone.
   // Three different models is no longer possible, so the ladder is 3.8 Flash
   // for everyday work and 4 Argon for the two upper levels, deeper at the top.
   const rungs = [GEMINI.tiers?.standard, GEMINI.tiers?.hard, GEMINI.tiers?.frontier].map((m) => m?.replace(/-(low|medium|high)$/, ''));
-  assert.deepEqual(rungs, ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-argon'], `the ladder: ${rungs.join(', ')}`);
+  assert.deepEqual(rungs, ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-carbon'], `the ladder: ${rungs.join(', ')}`);
   assert.equal(tuningFor(GEMINI, 'hard')?.effort, 'high');
   assert.equal(tuningFor(GEMINI, 'frontier')?.effort, 'high', 'agy has nothing deeper than high: xhigh runs as high');
 });
 
 test('the class depth reaches the Gemini id: A/B arms and the plan rung are real choices, not one id', () => {
   // Opus-medium arm of the hard bucket: the hard rung, thinking medium.
-  assert.equal(tuningFor(GEMINI, 'hard', { tier: 'hard', effort: 'medium' })?.model, 'gemini-4-argon-medium');
+  assert.equal(tuningFor(GEMINI, 'hard', { tier: 'hard', effort: 'medium' })?.model, 'gemini-4-carbon-medium');
   // The plan rung: the standard model, thinking hard.
-  assert.equal(tuningFor(GEMINI, 'hard', { tier: 'standard', effort: 'high' })?.model, 'gemini-3.8-flash-high');
+  assert.equal(tuningFor(GEMINI, 'hard', { tier: 'standard', effort: 'high' })?.model, 'gemini-4-neon-high');
   // max (a failure at xhigh deepens to it) is still high: agy lists no deeper id.
-  assert.equal(tuningFor(GEMINI, 'frontier', { tier: 'frontier', effort: 'max' })?.model, 'gemini-4-argon-high');
+  assert.equal(tuningFor(GEMINI, 'frontier', { tier: 'frontier', effort: 'max' })?.model, 'gemini-4-carbon-high');
   // An id without a depth suffix is left as it is.
-  const plain = { ...GEMINI, tiers: { standard: 'gemini-3.8-flash' } };
+  const { lightModel: _l, ...noLight } = GEMINI;
+  const plain = { ...noLight, tiers: { standard: 'gemini-3.8-flash' } };
   assert.equal(tuningFor(plain, 'light')?.model, 'gemini-3.8-flash');
 });
 
@@ -422,7 +423,7 @@ test('one step: stdin input, the model id, no --effort, Senka\'s own profile, an
   });
   const c = calls[0]!;
   assert.deepEqual(c.argv.slice(0, 4), ['--input-format', 'stream-json', '--output-format', 'stream-json']);
-  assert.equal(c.argv[c.argv.indexOf('--model') + 1], 'gemini-4-argon-high');
+  assert.equal(c.argv[c.argv.indexOf('--model') + 1], 'gemini-4-carbon-high');
   assert.ok(!c.argv.includes('--effort'), 'the depth is in the id; --effort beside it is refused (measured)');
   assert.ok(!c.argv.includes('-p'), 'the prompt goes on stdin, not the command line');
   const input = JSON.parse(c.stdin);
@@ -751,7 +752,7 @@ test('an auto turn through the Router: Gemini requests Senka\'s tool, Senka runs
   );
   assert.equal(r?.kind, 'completed');
   if (r?.kind === 'completed') {
-    assert.equal(r.tuning?.model, 'gemini-3.8-flash-medium');
+    assert.equal(r.tuning?.model, 'gemini-4-neon-medium');
     assert.equal(r.tuning?.effort, 'medium', 'the route line shows the depth that ran');
     assert.equal(r.outcome.status, 'done');
     assert.equal(r.outcome.report, 'KANARINAC ČAPLJA-12');

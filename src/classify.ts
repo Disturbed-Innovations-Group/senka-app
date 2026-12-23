@@ -533,7 +533,7 @@ export function tuningFor(
   rung?: Rung,
 ): { readonly model: string; readonly effort: Effort; readonly tier: ModelTier } | null {
   const plan = rung ?? CLASS_PLAN[klass];
-  const model = modelFor(cfg, plan.tier);
+  const model = rung === undefined && klass === 'light' && cfg.lightModel ? cfg.lightModel : modelFor(cfg, plan.tier);
   if (model === null) return null;
   // agy's Gemini carries its depth in the model id (gemini-3.8-flash-low/
   // -medium/-high, gemini-4-argon-low/-medium/-high) and refuses `--effort`

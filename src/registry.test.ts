@@ -248,7 +248,7 @@ describe('Registry file', () => {
     // Nothing was written: a file this daemon would reject on the next boot is a
     // silent failure wearing a success message.
     await assert.rejects(() => import(`file://${join(dir, 'providers.json')}`));
-    assert.equal(r.effective().providers.find((p) => p.id === 'gemini')?.model, 'gemini-3.8-flash-medium');
+    assert.equal(r.effective().providers.find((p) => p.id === 'gemini')?.model, 'gemini-4-neon-medium');
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 

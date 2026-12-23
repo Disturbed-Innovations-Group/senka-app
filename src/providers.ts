@@ -452,6 +452,8 @@ export interface ProviderConfig {
    * was asked for -- a test double, an old caller.
    */
   readonly tiers?: Partial<Record<ModelTier, string>>;
+  /** The light class's own model (it shares the standard tier otherwise); only used when no rung is forced. */
+  readonly lightModel?: string;
   /**
    * Environment variable NAMES that may hold the key, in order of preference.
    * A list rather than one name because this machine's vault predates the
@@ -1675,13 +1677,17 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
     // standard Flash Medium, hard and frontier Argon High -- measured
     // 2026-10-18, Argon High took no longer than Medium (31.2 s vs 31.5 s on
     // the same tool-calling step), and all six ids called Senka's tool.
-    model: 'gemini-3.8-flash-medium',
+    // 2026-12-23: the ladder is the four new ids, measured the same day (6 of 6
+    // correct for Hydrogen, Neon and Carbon; Carbon 4x slower): light Hydrogen,
+    // everyday Neon, hard and frontier Carbon (the owner's choice).
+    model: 'gemini-4-neon-medium',
     keyEnv: [],
     maxTokens: 16000,
+    lightModel: 'gemini-4-hydrogen-low',
     tiers: {
-      standard: 'gemini-3.8-flash-medium',
-      hard: 'gemini-4-argon-high',
-      frontier: 'gemini-4-argon-high',
+      standard: 'gemini-4-neon-medium',
+      hard: 'gemini-4-carbon-high',
+      frontier: 'gemini-4-carbon-high',
     },
     capabilities: ['shell', 'repo', 'write', 'judgement'],
     // agy's stdin takes text only; the media go as files its view_file opens,
