@@ -2025,7 +2025,7 @@ export class Daemon {
       console.error(`merge ${job.id}: ending not written to session ${job.sessionId} -- ${String(e)}`);
       return;
     }
-    this.broadcast(job.sessionId, { type: 'outcome', provider: 'merge', status, report, pending: null });
+    this.broadcast(job.sessionId, { type: 'outcome', at, provider: 'merge', status, report, pending: null });
     const note = landed ? landedJournalEntry(job) : null;
     const vault = this.journalPaths().vault;
     if (note !== null && vault !== null) {
@@ -2106,8 +2106,9 @@ export class Daemon {
         // Said once per session and job, across restarts (ship-told.ts).
         if (ledger?.has(key, id) === true) continue;
         try {
-          await this.store.append(id, { t: 'outcome', at: new Date().toISOString(), provider: 'merge', status, report });
-          this.broadcast(id, { type: 'outcome', provider: 'merge', status, report, pending: null });
+          const at = new Date().toISOString();
+          await this.store.append(id, { t: 'outcome', at, provider: 'merge', status, report });
+          this.broadcast(id, { type: 'outcome', at, provider: 'merge', status, report, pending: null });
           await ledger?.mark(key, [id]).catch((e: unknown) => console.error(`ship it job ${jobId}: told-mark for ${id} not written -- ${String(e)}`));
         } catch (e) {
           console.error(`ship it job ${jobId}: ending not written to session ${id} -- ${String(e)}`);
@@ -2318,8 +2319,9 @@ export class Daemon {
   /** One ending written to a session and pushed to its open panels. */
   private async tellSession(id: string, status: string, report: string): Promise<boolean> {
     try {
-      await this.store.append(id, { t: 'outcome', at: new Date().toISOString(), provider: 'merge', status, report });
-      this.broadcast(id, { type: 'outcome', provider: 'merge', status, report, pending: null });
+      const at = new Date().toISOString();
+      await this.store.append(id, { t: 'outcome', at, provider: 'merge', status, report });
+      this.broadcast(id, { type: 'outcome', at, provider: 'merge', status, report, pending: null });
       return true;
     } catch (e) {
       console.error(`session ${id}: ending not written -- ${String(e)}`);

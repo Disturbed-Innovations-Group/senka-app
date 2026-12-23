@@ -4048,7 +4048,7 @@ export function mount(root, host) {
    * whose approval still waits stays open: its button must not be buried.
    */
   function foldOlderTurns(target) {
-    for (const el of target.querySelectorAll(':scope > .fo-outcome:not([data-fold])')) {
+    for (const el of target.querySelectorAll(':scope > .fo-outcome:not([data-fold], [data-prod-line])')) {
       if (el.querySelector('[data-approval] button:not(:disabled)') !== null) continue;
       el.dataset['fold'] = 'closed';
       const head = el.querySelector(':scope > .fo-who');
@@ -4307,7 +4307,7 @@ export function mount(root, host) {
    * instead, which is the whole of the grouping mechanism. Anything with no
    * worker keeps landing in the log, where it belongs.
    */
-  function turn(kind, who, text, extra = '', into = null, images = null, absorb = false) {
+  function turn(kind, who, text, extra = '', into = null, images = null, absorb = false, existing = null) {
     empty?.remove();
     empty = null;
     const stick = !replaying && atBottom();
@@ -4519,7 +4519,8 @@ export function mount(root, host) {
       }
       }
     } else {
-      el = document.createElement('div');
+      el = existing ?? document.createElement('div');
+      if (existing !== null) el.replaceChildren();
       el.className = `fo-turn fo-${kind} ${extra}`.trim();
       // Senka's own turns carry her name, like a chat: "Senka" on the left,
       // the worker and status beside it in the quieter .fo-who (owner,
@@ -4662,7 +4663,7 @@ export function mount(root, host) {
         }
         b.append(row);
       }
-      target.append(el);
+      if (existing === null) target.append(el);
     }
 
     if (workingIndicator) target.append(workingIndicator);
@@ -10411,7 +10412,7 @@ export function mount(root, host) {
           replayProse = null;
         }
         const fv = failureView(`${r.provider} · ${r.status}${proven}${openStepsLabel(r.openSteps)}`, withPlan(r.report, r.plan), r.status, r.brief);
-        const box = drawAnswer(fv.label, fv.report, r.status, replayProse, r.reportWasStreamed);
+        const box = drawAnswer(fv.label, fv.report, r.status, replayProse, r.reportWasStreamed, r);
         replayProse = null;
         if (box?.dataset) box.dataset.at = r.at;
         appendFailureDetail(box, fv.detail);
@@ -10419,7 +10420,6 @@ export function mount(root, host) {
         appendApps(box, r.apps);
         appendMedia(box, r.media);
         appendSessionPages(box, r);
-        if (r.provider === 'merge') markProdLine(box, r);
         if (r.status === 'done') drawCheck(box, r);
         if (r.reviewDue === true) holdForReview(box);
         const waiting = pendingOf.get(r);
@@ -12732,7 +12732,7 @@ export function mount(root, host) {
    * last prose carries the substance and the report is only a short sign-off,
    * both are kept, prose first, so the answer is never a bare "done".
    */
-  function drawAnswer(label, report, status, prose, streamed) {
+  function drawAnswer(label, report, status, prose, streamed, outcome) {
     const said = prose !== null && prose !== undefined ? (proseText.get(prose) ?? '') : '';
     let text = typeof report === 'string' ? report : '';
     // A question is recognised FIRST, from the report alone, and never has
@@ -12772,7 +12772,10 @@ export function mount(root, host) {
         }
       }
     }
-    const el = turn('outcome', asked ? 'question for you' : label, text, `${status}${asked ? ' fo-ask' : ''}`);
+    const production = outcome !== undefined && isProductionOutcome(outcome);
+    const row = production ? log.querySelector('[data-prod-line]') : null;
+    const el = turn('outcome', asked ? 'question for you' : label, text, `${status}${asked ? ' fo-ask' : ''}`, null, null, false, row);
+    if (production) el.dataset.prodLine = '';
     if (isEnvelope && typeof copilotShots === 'function') copilotShots(el);
     // Guarded: the answer tests run drawAnswer() alone, without the window.
     if ((status === 'done' || asked) && typeof attachAskForm === 'function') attachAskForm(el, report);
@@ -13079,7 +13082,7 @@ export function mount(root, host) {
   function questionAnswers() {
     const out = [];
     for (let n = log.lastElementChild; n !== null && !n.classList.contains('fo-user'); n = n.previousElementSibling) {
-      if (n.classList.contains('fo-outcome')) out.unshift(n);
+      if (n.classList.contains('fo-outcome') && n.dataset.prodLine === undefined) out.unshift(n);
     }
     return out;
   }
@@ -13566,11 +13569,9 @@ export function mount(root, host) {
     return null;
   }
 
-  /** One production line per session, the newest (state.ts lastProductionLine, owner 2026-12-22): live and on replay. */
-  function markProdLine(el, e) {
-    if (e.provider !== 'merge' || !(e.status === 'production-unmeasured' || e.status === 'production-unconfirmed' || (e.status === 'merge-landed' && String(e.report ?? '').startsWith('Ship it succeeded')))) return;
-    for (const old of log.querySelectorAll('[data-prod-line]')) if (old !== el) old.remove();
-    el?.setAttribute('data-prod-line', '');
+  function isProductionOutcome(e) {
+    return e.provider === 'merge' && (e.status === 'production-unmeasured' || e.status === 'production-unconfirmed' ||
+      (e.status === 'merge-landed' && String(e.report ?? '').startsWith('Ship it succeeded')));
   }
 
   function renderOutcome(e) {
@@ -13612,9 +13613,9 @@ export function mount(root, host) {
       lastProse = null;
     }
     const fv = failureView(`${e.provider} · ${e.status}${proofLabel}${openStepsLabel(e.openSteps)}`, withPlan(e.report, e.plan), e.status, e.brief);
-    const el = takeEarly(fv.report, e.status) ?? drawAnswer(fv.label, fv.report, e.status, lastProse, e.reportWasStreamed);
+    const el = takeEarly(fv.report, e.status) ?? drawAnswer(fv.label, fv.report, e.status, lastProse, e.reportWasStreamed, e);
     lastProse = null;
-    if (e.provider === 'merge') markProdLine(el, e);
+    if (typeof e.at === 'string') el.dataset.at = e.at;
     paintChip(el, e);
     if (e.status === 'done') drawCheck(el, e);
     appendFailureDetail(el, fv.detail);

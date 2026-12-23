@@ -58,6 +58,7 @@ test('a short requested plan stays the final answer without earlier diagnostic n
     const drawCheck = () => {};
     ${functionSource('withPlan')}
     ${functionSource('drawAnswer')}
+    ${functionSource('isProductionOutcome')}
     ${functionSource('renderOutcome')}
     renderOutcome({ provider: 'gpt', status: 'done', report, plan });
     answer;

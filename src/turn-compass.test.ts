@@ -102,7 +102,7 @@ test('the panel keeps the answer in the done box and takes back its prose copy',
   const body = fn.slice(0, fn.indexOf('\n  /**\n   * Where a single turn'));
   // Since 2026-09-28 through drawAnswer(), shared with the replay.
   // Since 2026-10-16 with the plan the worker handed in apart, under the report.
-  assert.match(body, /failureView\([^\n]*, withPlan\(e\.report, e\.plan\), e\.status, e\.brief\)[\s\S]{0,90}drawAnswer\(fv\.label, fv\.report, e\.status, lastProse, e\.reportWasStreamed\)/, 'the box carries the report');
+  assert.match(body, /failureView\([^\n]*, withPlan\(e\.report, e\.plan\), e\.status, e\.brief\)[\s\S]{0,90}drawAnswer\(fv\.label, fv\.report, e\.status, lastProse, e\.reportWasStreamed, e\)/, 'the box carries the report');
   const draw = src.slice(src.indexOf('function drawAnswer('));
   assert.match(draw, /if \(streamed === true \|\| text\.trim\(\) === ''\) \{[^}]*prose\.remove\(\);/, 'the streamed copy is removed');
   assert.doesNotMatch(body, /e\.reportWasStreamed === true \? '' : e\.report/, 'never an empty box');

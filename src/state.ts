@@ -6,17 +6,20 @@
  * incompatible formats; because it lives here as plain records, the second
  * provider is simply handed the same history.
  *
- * Append-only JSONL, one file per session. Chosen over a database because the
+ * JSONL, one file per session. Conversation records are appended, while the
+ * current production measurement is replaced atomically in its existing slot.
+ * Chosen over a database because the
  * failure mode matters more than the query power: a torn write at the end of a
  * line loses ONE record and the rest still replays, whereas a half-written
  * database page can lose everything. Recovery is therefore explicit -- an
  * unparseable trailing line is dropped and counted, never guessed at.
  */
 
-import { appendFile, readFile, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { appendFile, readFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mapLimited } from './worktree.ts';
+import { renameWithRetry } from './owner-file.ts';
 import type { Message } from './providers.ts';
 import type { TaskClass } from './classify.ts';
 import type { SessionContract } from './session-contract.ts';
@@ -266,6 +269,8 @@ export type Record_ =
       readonly provider: string;
       readonly status: string;
       readonly report: string;
+      /** Position in replay for a production measurement updated in an earlier log slot. */
+      readonly productionAfter?: number;
       /** A Chat-mode answer: the panel draws no redo button and no Workflow strip under it. */
       readonly chat?: true;
       /** Where the turn's wall time went (turn-timing.ts). Absent before 2026-10-23. */
@@ -1064,27 +1069,27 @@ export class Store {
   }
 
   private async queueRecord(id: string, rec: Record_ | (() => Promise<Record_>)): Promise<void> {
-    // Normal records are snapshotted now. A factory reserves its place now,
-    // then finishes any file writes that the record references in queue order.
+    // Take the snapshot now. A factory reserves its place before preparing its record.
     const serialized = typeof rec === 'function' ? undefined : JSON.stringify(rec);
-
-    // Queued behind this session's previous write. `.catch(() => {})` on the
-    // link, not on the returned promise: a failed write must still be seen by
-    // ITS caller, but must not poison every write that follows it.
-    const previous = this.writes.get(id) ?? Promise.resolve();
-    const mine = previous.catch(() => {}).then(async () => {
+    return this.queueWrite(id, async () => {
       const record = typeof rec === 'function' ? await rec() : rec;
-      const line = `${serialized ?? JSON.stringify(record)}\n`;
       const p = this.path(id);
-      await mkdir(dirname(p), { recursive: true });
-      // One JSON object per line. A newline terminates every record, so a
-      // process killed mid-write leaves an incomplete LAST line and nothing
-      // else.
-      await appendFile(p, line, 'utf8');
+      if (isProductionLine(record)) {
+        await this.writeProductionLine(p, serialized ?? JSON.stringify(record));
+        this.parsed.delete(id);
+      } else {
+        await mkdir(dirname(p), { recursive: true });
+        await appendFile(p, `${serialized ?? JSON.stringify(record)}\n`, 'utf8');
+      }
       this.notify(record.t, id);
     });
+  }
 
-    const tail = mine.catch(() => {});
+  private queueWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
+    const previous = this.writes.get(id) ?? Promise.resolve();
+    const mine = previous.then(write);
+    // A failed write reaches its caller and the next write can still go ahead.
+    const tail = mine.then(() => {}, () => {});
     this.writes.set(id, tail);
 
     // Dropped once nothing is queued behind it, so the map does not grow one
@@ -1095,7 +1100,39 @@ export class Store {
       if (this.writes.get(id) === tail) this.writes.delete(id);
     });
 
-    await mine;
+    return mine;
+  }
+
+  private async writeProductionLine(file: string, serialized: string): Promise<void> {
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(file));
+    const lines = raw.split('\n');
+    let slot = -1;
+    let lastRecord = -1;
+    for (const [index, line] of lines.entries()) {
+      let record: Record_ | null;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        continue; // Keep malformed and blank lines byte-for-byte.
+      }
+      lastRecord++;
+      if (record && isProductionLine(record)) slot = index;
+    }
+    // The anchor belongs to this file, including when a session is copied.
+    const updated = JSON.stringify({ ...JSON.parse(serialized), productionAfter: slot === -1 ? undefined : lastRecord });
+    if (slot === -1) {
+      await appendFile(file, `${raw === '' || raw.endsWith('\n') ? '' : '\n'}${updated}\n`, 'utf8');
+      return;
+    }
+    // Replacing in the same slot keeps the record numbers cited by history.
+    lines[slot] = lines[slot]?.endsWith('\r') ? `${updated}\r` : updated;
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temp, lines.join('\n'), { encoding: 'utf8', flush: true });
+      await renameWithRetry(temp, file);
+    } finally {
+      await rm(temp, { force: true });
+    }
   }
 
   /**
@@ -1104,20 +1141,19 @@ export class Store {
    * Every route that names a session loads it, and the rail's status poll
    * loads EVERY session twice (the listing, and the storage report built on
    * it). Measured 2026-09-26: 5.5 MB across nine logs, read and parsed in full
-   * on every poll and every click. The log is append-only, so any write
-   * changes its size -- a size and mtime that match mean the same bytes.
+   * on every poll and every click. The file identity also changes after an atomic replacement.
    *
    * Only the parse is kept. Everything `load` derives from the records is
    * derived again each time, because some of it (the desktop switch's expiry)
    * is judged against the clock at load.
    */
-  private readonly parsed = new Map<string, { size: number; mtimeMs: number; records: readonly Record_[]; corrupt: number }>();
+  private readonly parsed = new Map<string, { size: number; mtimeMs: number; ino: number; records: readonly Record_[]; corrupt: number }>();
 
   private async readRecords(id: string, strict = false): Promise<{ records: Record_[]; corrupt: number } | null> {
     // Measured BEFORE the read: an append landing between the two leaves a
     // key older than the bytes, which only costs one extra parse next time.
     // The other order could file old bytes under a new key, for good.
-    let st: { size: number; mtimeMs: number };
+    let st: { size: number; mtimeMs: number; ino: number };
     try {
       st = await stat(this.path(id));
     } catch (e) {
@@ -1126,7 +1162,7 @@ export class Store {
       return null;
     }
     const hit = this.parsed.get(id);
-    if (hit !== undefined && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
+    if (hit !== undefined && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.ino === st.ino) {
       // A fresh array each time, so no caller can change another's copy.
       return { records: hit.records.slice(), corrupt: hit.corrupt };
     }
@@ -1157,7 +1193,7 @@ export class Store {
         corrupt++;
       }
     }
-    this.parsed.set(id, { size: st.size, mtimeMs: st.mtimeMs, records, corrupt });
+    this.parsed.set(id, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, records, corrupt });
     return { records: records.slice(), corrupt };
   }
 
@@ -1169,18 +1205,18 @@ export class Store {
   /** The log's size and time: they change with every write, so a copy kept elsewhere (search-index.ts) knows it is behind. */
   async stamp(id: string): Promise<string | null> {
     const st = await stat(this.path(id)).catch(() => null);
-    return st === null ? null : `${st.size}:${st.mtimeMs}`;
+    return st === null ? null : `${st.size}:${st.mtimeMs}:${st.ino}`;
   }
 
   async conversation(id: string): Promise<readonly Record_[] | null> {
     const read = await this.readRecords(id);
-    return read === null ? null : lastProductionLine(applyRewinds(read.records));
+    return read === null ? null : lastProductionLine(applyRewinds(productionWriteOrder(read.records)));
   }
 
   async load(id: string, strict = false): Promise<SessionSnapshot | null> {
     const read = await this.readRecords(id, strict);
     if (read === null) return null;
-    const records = lastProductionLine(applyRewinds(read.records));
+    const records = lastProductionLine(applyRewinds(productionWriteOrder(read.records)));
     const rawNo = new Map(read.records.map((r, i) => [r, i] as const));
     const { corrupt } = read;
 
@@ -1437,17 +1473,17 @@ export class Store {
    * not a way to undo work, and pretending otherwise would be the more dangerous
    * of the two possible surprises.
    */
-  async remove(id: string): Promise<boolean> {
-    try {
-      await rm(this.path(id));
-      // `readRecords` would find the file gone and drop it anyway; this frees
-      // the memory now rather than on the next load that may never come.
-      this.parsed.delete(id);
-      this.notify('delete', id);
-      return true;
-    } catch {
-      return false;
-    }
+  remove(id: string): Promise<boolean> {
+    return this.queueWrite(id, async () => {
+      try {
+        await rm(this.path(id));
+        this.parsed.delete(id);
+        this.notify('delete', id);
+        return true;
+      } catch {
+        return false;
+      }
+    });
   }
 
   /**
@@ -1869,15 +1905,24 @@ export function applyRewinds(records: readonly Record_[]): Record_[] {
  */
 export function isProductionLine(r: Record_): boolean {
   return r.t === 'outcome' && r.provider === 'merge' &&
-    (r.status === 'production-unmeasured' || r.status === 'production-unconfirmed' || (r.status === 'merge-landed' && r.report.startsWith('Ship it succeeded')));
+    (r.status === 'production-unmeasured' || r.status === 'production-unconfirmed' ||
+      (r.status === 'merge-landed' && typeof r.report === 'string' && r.report.startsWith('Ship it succeeded')));
 }
 
-/**
- * Only the newest production line stands (owner, 2026-12-22: "jedna linija, izvor
- * trenutne činjenice, ne milion linija iz prošlosti"). The log stays append-only --
- * a new measurement is a new record -- and every reader drops the older ones here,
- * so the logs that already hold fifty of them show one too. Nothing else is touched.
- */
+/** Replay a replaced measurement where its latest write occurred, before applying any rewinds. */
+function productionWriteOrder(records: Record_[]): Record_[] {
+  const slot = records.findLastIndex(isProductionLine);
+  const record = records[slot];
+  if (record?.t !== 'outcome') return records;
+  const after = record.productionAfter;
+  if (after === undefined || !Number.isInteger(after) || after <= slot || after >= records.length) return records;
+  const ordered = records.slice();
+  ordered.splice(slot, 1);
+  ordered.splice(after, 0, record);
+  return ordered;
+}
+
+/** Preexisting logs can contain several production measurements. Only the newest is displayed. */
 export function lastProductionLine(records: Record_[]): Record_[] {
   let last = -1;
   for (let i = records.length - 1; i >= 0 && last < 0; i--) if (isProductionLine(records[i]!)) last = i;

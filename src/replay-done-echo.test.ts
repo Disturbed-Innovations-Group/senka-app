@@ -111,7 +111,7 @@ test('the panel replay skips the done echo and honours the streamed flag', async
   assert.match(src, /if \(streamed === true \|\| text\.trim\(\) === ''\) \{[^}]*prose\.remove\(\);/, 'prose copy removed');
   assert.match(
     src,
-    /const fv = failureView\(`\$\{r\.provider\} · \$\{r\.status\}\$\{proven\}\$\{openStepsLabel\(r\.openSteps\)\}`, withPlan\(r\.report, r\.plan\), r\.status, r\.brief\);[\s\S]{0,40}const box = drawAnswer\(fv\.label, fv\.report, r\.status, replayProse, r\.reportWasStreamed\);[\s\S]{0,160}appendOpenSteps\(box, r\.openSteps\);/,
+    /const fv = failureView\(`\$\{r\.provider\} · \$\{r\.status\}\$\{proven\}\$\{openStepsLabel\(r\.openSteps\)\}`, withPlan\(r\.report, r\.plan\), r\.status, r\.brief\);[\s\S]{0,40}const box = drawAnswer\(fv\.label, fv\.report, r\.status, replayProse, r\.reportWasStreamed, r\);[\s\S]{0,160}appendOpenSteps\(box, r\.openSteps\);/,
     'the replayed box carries the report, and says which plan steps were left open',
   );
 });

@@ -1,29 +1,59 @@
-/**
- * One production line per session (owner, 2026-12-22): each live measurement is
- * written as a new record, but every reader sees only the newest -- two
- * measurements leave exactly one line with the last value, and nothing else goes.
- */
+/** Production measurements share one persisted record per session. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, isProductionLine } from './state.ts';
 
-test('two measurements leave exactly one production line, the last one', async () => {
-  const store = new Store(await mkdtemp(join(tmpdir(), 'senka-prodline-')));
+test('a new measurement replaces the persisted value for its own session', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-prodline-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
   const id = await store.create('x', tmpdir(), []);
+  const other = await store.create('y', tmpdir(), []);
+  const first = { t: 'outcome', at: '2026-12-22T10:01:00Z', provider: 'merge', status: 'production-unconfirmed', report: 'Production not confirmed' } as const;
+  const latest = { ...first, at: '2026-12-22T10:03:00Z', status: 'merge-landed', report: 'Ship it succeeded -- measured live' };
   await store.append(id, { t: 'outcome', at: '2026-12-22T10:00:00Z', provider: 'claude', status: 'done', report: 'the work' });
-  await store.append(id, { t: 'outcome', at: '2026-12-22T10:01:00Z', provider: 'merge', status: 'merge-landed', report: 'Ship it succeeded -- main ... (a at 11111111), measured live' });
-  await store.append(id, { t: 'outcome', at: '2026-12-22T10:02:00Z', provider: 'merge', status: 'merge-failed', report: 'merge needs you' });
-  await store.append(id, { t: 'outcome', at: '2026-12-22T10:03:00Z', provider: 'merge', status: 'merge-landed', report: 'Ship it succeeded -- main ... (a at 22222222), measured live' });
-  for (const records of [(await store.load(id))!.records, (await store.conversation(id))!]) {
-    const lines = records.filter(isProductionLine);
-    assert.equal(lines.length, 1);
-    assert.match(lines[0]!.t === 'outcome' ? lines[0]!.report : '', /22222222/);
-    const others = records.filter((r) => r.t === 'outcome' && !isProductionLine(r)).map((r) => (r.t === 'outcome' ? r.report : ''));
-    assert.deepEqual(others, ['the work', 'merge needs you'], 'every other record stays');
+  await store.append(id, first);
+  await store.append(other, { ...first, productionAfter: 99 });
+  const otherLog = join(root, 'sessions', `${other}.jsonl`);
+  const before = await readFile(otherLog, 'utf8');
+  assert.doesNotMatch(before, /productionAfter/, 'a copied measurement takes its position in the new log');
+  const reader = new Store(root);
+  await reader.load(id); // An already populated read cache must see the replacement.
+
+  await Promise.all([
+    store.append(id, { t: 'outcome', at: '2026-12-22T10:02:00Z', provider: 'merge', status: 'merge-failed', report: 'merge needs you' }),
+    store.append(id, latest),
+  ]);
+
+  assert.equal(await readFile(otherLog, 'utf8'), before);
+  const raw = (await reader.allRecords(id))!;
+  assert.equal(raw.filter(isProductionLine).length, 1);
+  assert.equal(raw[2]?.t === 'outcome' && raw[2].report, latest.report);
+  const snapshot = (await reader.load(id))!;
+  assert.deepEqual(snapshot.recordNos, [0, 1, 3, 2], 'existing history references stay valid');
+  for (const records of [snapshot.records, (await reader.conversation(id))!]) {
+    assert.deepEqual(records.flatMap((r) => r.t === 'outcome' ? [r.report] : []),
+      ['the work', 'merge needs you', latest.report]);
   }
+});
+
+test('updating a legacy log replaces its newest measurement and preserves the archived history', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-prodline-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  const id = await store.create('old', tmpdir(), []);
+  const first = { t: 'outcome', at: '2026-12-22T10:01:00Z', provider: 'merge', status: 'production-unmeasured', report: 'No measurement yet' } as const;
+  const second = { ...first, at: '2026-12-22T10:02:00Z', status: 'production-unconfirmed', report: 'Production not confirmed' };
+  await appendFile(join(root, 'sessions', `${id}.jsonl`), `${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
+  const latest = { ...first, at: '2026-12-22T10:03:00Z', status: 'merge-landed', report: 'Ship it succeeded -- measured live' };
+  await store.append(id, latest);
+  const reports = (records: Awaited<ReturnType<Store['allRecords']>>) =>
+    records!.flatMap((r) => r.t === 'outcome' && isProductionLine(r) ? [r.report] : []);
+  assert.deepEqual(reports(await store.allRecords(id)), [first.report, latest.report]);
+  assert.deepEqual(reports(await store.conversation(id)), [latest.report]);
 });
 
 test('the Media rail: made files of every session, newest first, once each, nothing hidden', async () => {
