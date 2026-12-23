@@ -63,6 +63,7 @@ export interface CopilotSetup {
   readonly mcpServer: string;
   /** The app's page where an MCP key is created (https only). */
   readonly keyPage?: string;
+  readonly connect?: { readonly page: string; readonly mcpUrl: string };
 }
 
 /**
@@ -87,15 +88,18 @@ export async function readBridgeConfig(
   } catch (e) {
     return { problem: `${path} is not valid JSON (${e instanceof Error ? e.message : String(e)})` };
   }
-  const o = parsed as { enabled?: unknown; url?: unknown; key?: unknown; label?: unknown; product?: unknown; mcpServer?: unknown; pages?: unknown; keyPage?: unknown; imageModel?: unknown };
+  const o = parsed as { enabled?: unknown; url?: unknown; key?: unknown; label?: unknown; product?: unknown; mcpServer?: unknown; pages?: unknown; keyPage?: unknown; connectPage?: unknown; imageModel?: unknown };
   if (o.enabled === false) return { off: true };
   const product = typeof o.product === 'string' && o.product.trim() !== '' ? o.product.trim().slice(0, 60) : DEFAULT_NAMES.product;
   const mcpServer = typeof o.mcpServer === 'string' && /^[\w-]{1,60}$/.test(o.mcpServer) ? o.mcpServer : '';
+  const page = typeof o.connectPage === 'string' && o.connectPage.startsWith('https://') ? URL.parse(o.connectPage) : null;
+  const bridge = typeof o.url === 'string' && o.url.startsWith('https://') ? URL.parse(o.url) : null;
   const setup: CopilotSetup = {
     product,
     mcpServer,
     keyName: typeof o.key === 'string' ? (/\$\{(\w+)/.exec(o.key)?.[1] ?? '') : '',
     ...(typeof o.keyPage === 'string' && o.keyPage.startsWith('https://') ? { keyPage: o.keyPage } : {}),
+    ...(page !== null && bridge !== null ? { connect: { page: page.href, mcpUrl: new URL('./mcp-server', bridge).href } } : {}),
   };
   const missing: string[] = [];
   const url = typeof o.url === 'string' ? expandVars(o.url, env, missing) : '';

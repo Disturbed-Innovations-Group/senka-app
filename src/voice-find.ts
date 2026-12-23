@@ -12,7 +12,7 @@ import { readdir } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { DL_TYPES } from './downloads.ts';
 import { redact } from './providers.ts';
-import { sessionsMatched, syncSessions, useful, type SearchIndex } from './search-index.ts';
+import { sessionsMatched, syncSessions, type SearchIndex } from './search-index.ts';
 import { fold, foldedOf, type Folded } from './session-search.ts';
 import type { Record_ } from './state.ts';
 import { heldIn, termsOf, vaultSearch, weigh, type Term } from './voice-vault.ts';
@@ -37,11 +37,11 @@ const stems = (terms: readonly Term[]): string => terms.map((t) => t.stem).join(
  * whether the title holds them -- not by date: measured 2026-12-19, the house's own
  * session (49 messages with the word) stood sixth behind newer ones that said it once.
  */
-export async function sessionsFound(src: Pick<FindSources, 'sessions' | 'conversation' | 'index' | 'stamp'>, terms: readonly Term[]): Promise<string> {
+export async function sessionsFound(src: Pick<FindSources, 'sessions' | 'conversation' | 'index' | 'stamp'>, terms: readonly Term[], indexLimit?: number): Promise<string> {
   const index = src.index?.();
   if (index !== undefined && src.stamp !== undefined) {
     try {
-      return await sessionsIndexed(index, src.stamp, src, terms);
+      return await sessionsIndexed(index, src.stamp, src, terms, indexLimit);
     } catch (e) {
       console.error(`voice find: the index failed, every session is read instead -- ${String(e)}`);
     }
@@ -89,13 +89,15 @@ export async function sessionsFound(src: Pick<FindSources, 'sessions' | 'convers
 }
 
 /** The same answer from the index: only changed sessions are read, and only the shown ones are opened for their lines. */
-async function sessionsIndexed(index: SearchIndex, stamp: (id: string) => Promise<string | null>, src: Pick<FindSources, 'sessions' | 'conversation'>, terms: readonly Term[]): Promise<string> {
+async function sessionsIndexed(index: SearchIndex, stamp: (id: string) => Promise<string | null>, src: Pick<FindSources, 'sessions' | 'conversation'>, terms: readonly Term[], limit?: number): Promise<string> {
   const rows = await src.sessions();
   const unread = await syncSessions(index, rows, stamp, src.conversation);
   const missed = unread === 0 ? '' : ` ${unread} session(s) could not be read just now, so this may be incomplete.`;
-  const found = sessionsMatched(index, rows, terms);
-  if (found.length === 0) return `SESSIONS: nothing said in any of the ${rows.length} sessions holds: ${stems(terms)}.${missed}`;
-  const asked = useful(terms);
+  const { found, asked, capped } = sessionsMatched(index, rows, terms, limit);
+  if (found.length === 0 && !capped) return `SESSIONS: nothing said in any of the ${rows.length} sessions holds: ${stems(asked)}.${missed}`;
+  const minimum = capped ? 'at least ' : '';
+  const matchLimit = capped ? ' The index reached its match limit.' : '';
+  const searchedWords = asked.length === terms.length ? '' : ` The session index looked for: ${stems(asked)}.`;
   const lines = await Promise.all(found.slice(0, SHOWN).map(async (h) => {
     const best = h.parts[0];
     let said = '';
@@ -110,9 +112,9 @@ async function sessionsIndexed(index: SearchIndex, stamp: (id: string) => Promis
       }
     }
     const last = h.parts.reduce((a, p) => (p.at > a ? p.at : a), '');
-    return `- "${h.row.title}" (id ${h.row.id}${last === '' ? '' : `, last said ${last.slice(0, 10)}`}; in ${h.parts.length} message(s)${h.inTitle.length > 0 ? ', and in its title' : ''})${said}`;
+    return `- "${h.row.title}" (id ${h.row.id}${last === '' ? '' : `, last said ${last.slice(0, 10)}`}; in ${minimum}${h.parts.length} message(s)${h.inTitle.length > 0 ? ', and in its title' : ''})${said}`;
   }));
-  return `SESSIONS: ${found.length} of ${rows.length} hold the words; the ${lines.length} that fit best:${missed}\n${lines.join('\n')}\nsenka_status with an id reads that session's last report.`;
+  return `SESSIONS: ${minimum}${found.length} of ${rows.length} hold the words; the ${lines.length} that fit best:${missed}${matchLimit}${searchedWords}\n${lines.join('\n')}\nsenka_status with an id reads that session's last report.`;
 }
 
 const kindOf = (file: string): 'picture' | 'video' | 'other' => {

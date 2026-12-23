@@ -678,6 +678,18 @@
       ]
     },
     {
+      "id": "stvorio-povezivanje",
+      "ime": "Povezivanje Stvorio naloga",
+      "namena": "KREATOR",
+      "kanal": "javna kopija",
+      "src": [
+        "connect-app"
+      ],
+      "rute": [
+        "connect-app"
+      ]
+    },
+    {
       "id": "copilot-soba",
       "ime": "Stvorio Copilot soba i kreativni rad",
       "namena": "TIM",
@@ -685,6 +697,7 @@
       "src": [
         "copilot-bridge",
         "copilot-dispatch",
+        "repo-media",
         "copilot-report",
         "copilot-room",
         "copilot-scope",
@@ -1135,6 +1148,11 @@
     }
   ],
   "izuzeci": [
+    {
+      "file": "src/connect-app.ts",
+      "system": "stvorio-povezivanje",
+      "oznaka": "KREATOR · ostaje u javnoj kopiji po odluci vlasnika da se objavljuje lokalni Stvorio kod"
+    },
     {
       "file": ".github/workflows/senka-setup.yml",
       "system": "objava-senke",

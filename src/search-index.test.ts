@@ -96,6 +96,12 @@ test('sessions through the index: best fit first, whole words only, and a new me
     assert.match(found[2] ?? '', /^- "Nedeljni izveštaj" \(id other, last said 2026-12-18; in 1 message\(s\)\): Pošalji slike timu\.$/);
     assert.doesNotMatch(found.join('\n'), /Polje za unos/, '"kucanje" begins with "kuc" but is not the house');
 
+    assert.match(await sessionsFound(src, termsOf('kod vodokotlić')), /holds: vodokotlic\./);
+    const capped = await sessionsFound(src, termsOf('kod slike'), 1);
+    assert.match(capped, /at least 1 of 3 hold the words.*match limit/);
+    assert.match(capped, /in at least 1 message/);
+    assert.match(capped, /session index looked for: slik\./);
+
     // Nothing changed: no log is read again but the two shown.
     read.length = 0;
     await sessionsFound(src, termsOf('kuća'));

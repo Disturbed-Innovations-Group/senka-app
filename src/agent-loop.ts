@@ -101,7 +101,7 @@ function currentWorkDir(ctx: PolicyContext): { dir: string; error?: string } {
  * worktree because it READ something is how a plan request grows a branch.
  */
 export function mayChangeTree(name: string, input: Readonly<Record<string, unknown>>): boolean {
-  if (name === 'write' || name === 'edit' || name === 'remove' || name === 'adopt') return true;
+  if (name === 'write' || name === 'edit' || name === 'remove' || name === 'adopt' || /^mcp__.+__export_result$/.test(name)) return true;
   if (name !== 'bash' && name !== 'shell' && name !== 'bg_start') return false;
   // Every shell command that is not a known reader: `cat > f`, `sed -i`, a
   // patch script and `npm install` write without any git verb in sight.
@@ -1638,8 +1638,10 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
    * failure from a fresh scratch file each time. Counts, never judgement.
    */
   const stall = new StallGuard(Date.now(), {}, opts.ctx.shellNoise ?? []);
+  let fileRevision = 0;
   /** Every place the run changes a file also tells the stall check. */
-  const markWrote = (): void => {
+  const markWrote = (ownWrite = true): void => {
+    if (ownWrite) fileRevision++;
     wroteFiles = true;
     stall.onWrote();
   };
@@ -2099,9 +2101,9 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
 
   /** Loop rounds that were not a model step of their own (Turn.sameStep): charged to no budget. */
   let sameStepRounds = 0;
-  const completedBeforeLength = new Set<string>();
   const firstTaskMessage = messages.length;
   let resumedAfterLength = false;
+  const resumedCheckWorkTicks = new Map<string, number>();
   for (let step = 0; step - sameStepRounds < maxSteps && (opts.stepBudget === undefined || opts.stepBudget.used < opts.stepBudget.limit); step++) {
     if (opts.shouldStop?.() === true) {
       return {
@@ -2361,11 +2363,11 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         const answered = new Set(current.filter((m) => m.role === 'tool').map((m) => m.toolCallId));
         for (const message of current) {
           for (const call of message.toolCalls ?? []) {
-            if (answered.has(call.id)) completedBeforeLength.add(approvalFingerprint({ tool: call.name, input: call.input }));
+            if (answered.has(call.id)) resumedCheckWorkTicks.set(approvalFingerprint({ tool: call.name, input: call.input }), fileRevision);
           }
         }
         if (turn.text.trim() !== '') messages.push({ role: 'assistant', content: turn.text });
-        const detail = 'The previous DeepSeek step reached its output token limit. You have one continuation with the normal per-step token budget. Continue the current task from the conversation and recorded tool results. Do not repeat calls that already have a result. Prioritize finishing the answer.';
+        const detail = 'The previous DeepSeek step reached its output token limit. You have one continuation with the normal per-step token budget. Continue the current task from the conversation and recorded tool results. Do not repeat completed actions. You may repeat a test after making a new change. Prioritize finishing the answer.';
         emit({ type: 'tool', provider: opts.provider.id, detail, toolName: 'stop-check' });
         messages.push({ role: 'user', content: detail });
         continue;
@@ -2735,11 +2737,20 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         ...(call.signature !== undefined ? { signature: call.signature } : {}),
       });
 
-      if (completedBeforeLength.size > 0 && completedBeforeLength.has(approvalFingerprint({ tool: call.name, input: call.input }))) {
-        const err = 'ERROR: This call already has a result from before the output limit. Check that result in the conversation before taking another action.';
-        emit({ type: 'result', provider: opts.provider.id, detail: err, callId: call.id, ok: false, full: err });
-        messages.push({ role: 'tool', content: err, toolCallId: call.id });
-        continue;
+      const replayKey = resumedAfterLength ? approvalFingerprint({ tool: call.name, input: call.input }) : '';
+      const checkedAt = resumedCheckWorkTicks.get(replayKey);
+      if (checkedAt !== undefined) {
+        const command = call.input['command'];
+        // Only standalone test commands qualify. A shell command with additional actions stays blocked.
+        const isTest = call.name === 'bash' && typeof command === 'string' &&
+          /^(?:npm run test:files --|node (?:--experimental-strip-types )?--test)(?: [\w./-]+\.test\.[cm]?[jt]s)+$/.test(command);
+        if (!isTest || fileRevision === checkedAt) {
+          const err = 'ERROR: This call already has a result from before the output limit. Check that result in the conversation before taking another action.';
+          emit({ type: 'result', provider: opts.provider.id, detail: err, callId: call.id, ok: false, full: err });
+          messages.push({ role: 'tool', content: err, toolCallId: call.id });
+          continue;
+        }
+        resumedCheckWorkTicks.set(replayKey, fileRevision);
       }
 
       // The person spoke: a command that may hang does not start (see
@@ -3678,7 +3689,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           // have written them: across a minutes-long test run, another
           // session's saves show up too (readOnlyShell).
           if (changed.length > 0) {
-            markWrote();
+            markWrote(!readsOnly);
             // Progress for Loop only when the command could have written: a
             // test run that touches its own caches is not new work, and
             // counting it would let the finish check re-arm forever.

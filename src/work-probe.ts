@@ -23,6 +23,7 @@ import { spawn, execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { gitBin } from './git-bin.ts';
+import { statements } from './outside-paths.ts';
 
 /** A probe that takes longer than this is abandoned: it sits between every two tool calls. */
 export const PROBE_TIMEOUT_MS = 10_000;
@@ -135,8 +136,9 @@ export async function turnState(dir: string): Promise<string | null> {
  * this run's doing and are not reported as its paths.
  */
 export function readOnlyShell(cmd: string): boolean {
-  const segments = cmd
-    .split(/&&|\|\||;|\||\r?\n/)
+  // The scanner skips here-doc bodies, which may run substitutions.
+  if (/<<|\$\(|`/.test(cmd)) return false;
+  const segments = statements(cmd)
     .map((s) => s.trim().replace(/\s*[12]?>\s*(?:&[12]|\/dev\/null|\$null|nul)\s*$/i, '').trim())
     .filter((s) => s !== '');
   if (segments.length === 0) return false;

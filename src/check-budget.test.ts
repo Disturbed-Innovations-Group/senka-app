@@ -215,6 +215,32 @@ test('one line: a merge goes before checks already waiting, nothing behind it st
   }
 });
 
+test('holder names require a verified start time; inaccessible services and reused PIDs are omitted', { skip }, async () => {
+  const p = await pool();
+  const proof = await runCode(p, 'holder-notes', `
+$held = Join-Path $env:SENKA_CHECK_DIR 'test-holders'
+[void][IO.Directory]::CreateDirectory($held)
+$now = [DateTime]::UtcNow
+function Get-Process {
+    [CmdletBinding()]
+    param([int]$Id)
+    switch ($Id) {
+        101 { [pscustomobject]@{ StartTime = $now.AddMinutes(-10) } }
+        102 { [pscustomobject]@{ StartTime = $null } }
+        103 { [pscustomobject]@{ StartTime = $now.AddMinutes(-1) } }
+    }
+}
+foreach ($id in 101,102,103) {
+    $note = @{ pid = $id; threads = 3; since = $now.AddMinutes(-5).ToString('o'); what = "check-$id" }
+    [IO.File]::WriteAllText((Join-Path $held "$id.json"), ($note | ConvertTo-Json -Compress))
+}
+Write-Host "HOLDERS $((Get-CheckHolders $held) -join '; ')"
+`);
+  assert.equal(proof.code, 0, proof.out);
+  assert.match(proof.out, /HOLDERS 3 by pid 101 \(check-101\); 1 holder record\(s\) could not be verified\r?\n/);
+  assert.doesNotMatch(proof.out, /check-10[23]/);
+});
+
 test('a merge that stays first in line without room leaves, naming who holds it, and the line goes on', { skip }, async () => {
   const p = await pool();
   const started: ChildProcess[] = [];
@@ -278,17 +304,26 @@ test('the holder runs under a hard cap of its share: six busy threads get the tw
   try {
     const burn = join(p.dir, 'burn.cjs');
     await writeFile(burn, "const { Worker, isMainThread } = require('node:worker_threads');\nif (isMainThread) { for (let i = 0; i < 6; i++) new Worker(__filename); } else { const end = Date.now() + 5000; while (Date.now() < end) { /* spin */ } }\n", 'utf8');
-    const out = await run(p, 'cap', `
+    const proof = await runCode(p, 'cap', `
 $t = Enter-CheckBudget -Threads 2 -What 'burn'
 Write-Host "CAP [$($t.Cap)] env=$env:SENKA_CHECK_THREADS"
-& $env:SENKA_TEST_NODE '${burn}'
-$u = Exit-CheckBudget $t
-Write-Host ("USED avg={0} cpu={1} wall={2}" -f $u.AvgThreads, $u.CpuSec, $u.WallSec)`);
-    // Two of this computer's processors, as a share of all of them, and that many tests at a time.
-    assert.match(out, /CAP \[hard cap [\d.,]+%\] env=2/, out);
-    const avg = Number(/USED avg=([\d.,]+)/.exec(out)?.[1]?.replace(',', '.'));
-    // Uncapped it would use six. A busy computer gives it less than two, never more.
-    assert.ok(avg > 0 && avg <= 2.6, `six spinning threads used ${avg} processor threads on average under a cap of 2: ${out}`);
+try {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $before = [SenkaCheckJob]::CpuSeconds()
+    & $env:SENKA_TEST_NODE '${burn}'
+    if ($LASTEXITCODE -ne 0) { throw "CPU workload exited with $LASTEXITCODE" }
+    $after = [SenkaCheckJob]::CpuSeconds()
+    if ($before -lt 0 -or $after -lt 0) { throw 'CPU accounting unavailable' }
+    $avg = ($after - $before) / $timer.Elapsed.TotalSeconds
+    Write-Host ('USED avg=' + $avg.ToString('F8', [Globalization.CultureInfo]::InvariantCulture))
+} finally {
+    $null = Exit-CheckBudget $t
+}`);
+    assert.equal(proof.code, 0, proof.out);
+    assert.match(proof.out, /CAP \[hard cap [\d.,]+%\] env=2/, proof.out);
+    const avg = Number(/USED avg=([\d.]+)/.exec(proof.out)?.[1]);
+    // Use the measured average before it is rounded for display, keeping the cap assertion.
+    assert.ok(avg > 0 && avg <= 2.6, `six spinning threads used ${avg} processor threads on average under a cap of 2: ${proof.out}`);
   } finally {
     await rm(p.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

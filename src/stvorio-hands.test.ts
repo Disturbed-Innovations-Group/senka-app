@@ -195,6 +195,8 @@ test('4. "Uzmi poslednju sliku iz generatora slika i napravi od nje video od pet
   assert.equal(e.raw.some((c) => /spend_budget/.test(c.name)), false, 'no budget priced or opened on the way');
   assert.equal(e.dispatched.length, before + 1);
   assert.equal(e.dispatched.at(-1)?.['generator'], 'video');
+  assert.equal(e.dispatched.at(-1)?.['projectId'], OTHER, 'the video stays in the client folder opened for the image');
+  assert.equal(e.raw.filter((c) => c.name === 'mcp__app__list_canvas').at(-1)?.args['project_id'], OTHER);
   assert.doesNotMatch(await e.log(), /"t":"approval"/, 'no card and no question on the way');
 });
 
@@ -305,17 +307,17 @@ const books = (e: Env): RenderBooks => (e.daemon as unknown as { renderBooks: Re
 
 test('11. a fix round with a folder id copied wrong works in the session\'s own folder, with the shell (measured: e151bb41 #620)', async () => {
   const e = await the();
-  const bound = e.dispatched.at(-1)?.['projectId'] ?? FOLDER;
-  assert.equal(bound, FOLDER);
+  const bound = e.dispatched.at(-1)?.['projectId'];
+  assert.equal(bound, OTHER);
   const before = e.dispatched.length;
   const r = await e.say('Supervisor review, fix round 1. The picture is not finished.', [[
-    render({ project_id: FOLDER.replace('-4c6b', '') }),
-    call('mcp__app__list_canvas', { project_id: FOLDER }),
+    render({ project_id: OTHER.replace('-4333', '') }),
+    call('mcp__app__list_canvas', { project_id: OTHER }),
     call('bash', { command: 'echo fix-round-shell' }),
   ]], 'supervisor');
   assert.match(r.result('mcp__app__run_in_copilot'), /room answer/);
   assert.equal(e.dispatched.length, before + 1);
-  assert.equal(e.dispatched.at(-1)?.['projectId'], FOLDER, 'the slip is this folder');
+  assert.equal(e.dispatched.at(-1)?.['projectId'], OTHER, 'the slip is this folder');
   ran(r, 'mcp__app__list_canvas');
   assert.match(r.result('bash'), /fix-round-shell/);
 });

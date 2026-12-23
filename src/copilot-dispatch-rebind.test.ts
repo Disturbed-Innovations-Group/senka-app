@@ -40,7 +40,7 @@ test('a changed generator or folder carries the bound room so the bridge can clo
       const sameTarget =
         body['threadId'] === 'thread-1' &&
         body['generator'] === 'video' &&
-        body['projectId'] === undefined;
+        body['projectId'] === FOLDER;
       return {
         ok: true,
         turnId: TURN,

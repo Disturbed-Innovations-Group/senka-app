@@ -56,6 +56,27 @@ test('a migration is read as the objects it leaves behind; comments and quoted ;
   assert.equal(changesAgain('CREATE OR REPLACE FUNCTION public.attach_reference_360_video() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;', fn ?? col), true, 'a function replaced later');
 });
 
+test('policy checks match command and role separately from their predicates', () => {
+  const checks = migrationChecks(`
+    CREATE POLICY queue_jobs ON public.jobs FOR INSERT TO authenticated
+      WITH CHECK (auth.uid() = owner_id);
+    CREATE POLICY edit_jobs ON public.jobs AS RESTRICTIVE FOR UPDATE TO authenticated
+      USING (auth.uid() = owner_id) WITH CHECK (state IN ('pending', 'running'));
+    CREATE POLICY read_jobs ON public.jobs TO authenticated;
+  `);
+  assert.deepEqual(checks.map((c) => c.definition), [
+    'PERMISSIVE|INSERT|authenticated', 'RESTRICTIVE|UPDATE|authenticated', 'PERMISSIVE|ALL|authenticated',
+  ]);
+  assert.deepEqual(checks.map((c) => c.needles), [
+    ['auth.uid', 'uid', 'owner_id'],
+    ["'pending'", "'running'", 'auth.uid', 'uid', 'owner_id', 'state', 'pending', 'running'],
+    [],
+  ]);
+  const sql = checksSql(checks);
+  assert.match(sql, /concat\(permissive, '\|', cmd, '\|', array_to_string\(roles, ','\)\) = 'PERMISSIVE\|INSERT\|authenticated'/);
+  assert.doesNotMatch(sql, /position\('(insert|update|authenticated)'/);
+});
+
 const DYNAMIC_POLICY_AND_CONSTRAINT = `
 DO $$
 DECLARE

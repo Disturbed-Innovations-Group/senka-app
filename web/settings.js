@@ -343,7 +343,7 @@ export const SCHEMA = [
      */
     id: 'appkey',
     title: 'App connection',
-    note: 'Connect your account in the app: make an MCP key there and paste it here. Encrypted on this machine and never shown again.',
+    note: 'Connect your account for this computer. Senka stores the key here in encrypted form.',
     scope: 'daemon',
     items: [{ key: 'appKey', type: 'appkey' }],
   },

@@ -207,6 +207,10 @@ test('still red after the recheck: round 2 reads the newest output, and a model 
   assert.equal(res.ok, false, 'the guard still stops a worker that does nothing about a real failure');
   assert.ok(!res.ok && res.infra, 'not a decision for the owner');
   assert.match(!res.ok ? res.why : '', /failed again when re-run.*did not change any file/);
+  assert.deepEqual(!res.ok && res.fixerDiagnostics, {
+    report: 'nothing to change',
+    checksTail: 'FAIL run 2',
+  });
   assert.equal(proofs, 2, 'the checks are asked again once, not after every round');
   assert.equal(tasks.length, 2);
   assert.match(tasks[1] ?? '', /FAIL run 2/, 'round 2 is shown the re-run, not the first output');

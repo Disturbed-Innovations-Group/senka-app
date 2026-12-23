@@ -534,19 +534,25 @@ test('in a worktree of its own, every change is the session\'s and is reviewed',
   }
 });
 
-test('a read-only turn never makes a worktree', async () => {
+test('a read-only Git search with a quoted alternation never makes a worktree', async () => {
   const work = await repo();
+  let output = '';
   const records = await session(work, () => ({
     worker: {
       id: 'claude',
       capabilities: ['shell', 'repo', 'write'],
       async send(messages: readonly Message[]): Promise<Turn> {
         const last = messages[messages.length - 1];
-        if (last?.role === 'tool') return { text: '', toolCalls: [{ id: 'd', name: 'done', input: { report: 'ok' } }], stop: 'tools' };
-        return { text: '', toolCalls: [{ id: 'r', name: 'read', input: { path: 'README.md' } }], stop: 'tools' };
+        if (last?.role === 'tool') {
+          output = last.content;
+          return { text: '', toolCalls: [{ id: 'd', name: 'done', input: { report: 'ok' } }], stop: 'tools' };
+        }
+        return { text: '', toolCalls: [{ id: 'r', name: 'bash', input: { command: "git grep -n -E 'x|missing' HEAD -- README.md" } }], stop: 'tools' };
       },
     },
     supervisors: [],
   }), 'explain the repository');
+  assert.match(output, /HEAD:README\.md:1:x/);
   assert.equal(records.some((r) => r.t === 'moved'), false);
+  assert.doesNotMatch(JSON.stringify(records), /install dependencies/);
 });

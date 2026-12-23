@@ -100,15 +100,41 @@ describe('a worker on loopback cannot reach the credential routes', () => {
    * These are LIVE HTTP calls against a real daemon, not source assertions: the
    * previous round's source-ordering checks passed while the hole was open.
    */
-  async function bootWithToken(): Promise<{ base: string; close: () => Promise<void>; stateRoot: string }> {
+  async function bootWithToken(pairing = false): Promise<{ base: string; close: () => Promise<void>; stateRoot: string }> {
     const { mkdtemp } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { Daemon } = await import('./daemon.ts');
     const stateRoot = await mkdtemp(join(tmpdir(), 'senka-authgate-'));
-    const daemon = new Daemon({ port: 0, stateRoot, system: 't', token: TOKEN });
+    const daemon = new Daemon({
+      port: 0, stateRoot, system: 't', token: TOKEN,
+      ...(pairing ? { copilotSetup: {
+        product: 'Stvorio', mcpServer: 'stvorio', keyName: 'PAIRING_FIXTURE_MCP_KEY',
+        connect: { page: 'https://example.test/senka/connect', mcpUrl: 'https://example.test/mcp' },
+      } } : {}),
+    });
     const { close, port } = await daemon.start();
     return { base: `http://127.0.0.1:${String(port)}`, close, stateRoot };
   }
+
+  it('only the local owner can start the Stvorio connection', async () => {
+    const { base, close, stateRoot } = await bootWithToken(true);
+    try {
+      const start = (authorization?: string) => fetch(`${base}/api/connect-app`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}) },
+        body: JSON.stringify({ action: 'start' }),
+      });
+      assert.equal((await start()).status, 401);
+      const approved = await start(`Bearer ${TOKEN}`);
+      assert.equal(approved.status, 200);
+      const { url, code } = await approved.json() as { url: string; code: string };
+      assert.equal(new URL(url).origin, 'https://example.test');
+      assert.match(code, /^[A-F0-9]{8}$/);
+    } finally {
+      await close();
+      await rm(stateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 
   it('a TOKENLESS loopback PUT to /api/providers is refused and writes nothing', async () => {
     const { base, close, stateRoot } = await bootWithToken();

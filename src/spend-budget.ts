@@ -42,6 +42,7 @@ export const FREE_APP_TOOLS: ReadonlySet<string> = new Set([
   'get_moodboard', 'view_moodboard_item', 'upload_asset', 'list_copilot_sessions', 'get_copilot_session',
   'get_generator_state', 'sync_copilot_session', 'list_senka_reports',
   'get_senka_report', 'list_capabilities', 'check_job', 'prepare_spend_budget', 'get_spend_budget',
+  'list_voices', 'plan_music', 'improve_prompt', 'analyze_image', 'extract_video_frame',
 ]);
 
 /** Free, but the room's: Library saves and review sends wait for the owner's explicit word; uploads, Elements and a session sync are set-up work. */

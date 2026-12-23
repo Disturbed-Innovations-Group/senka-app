@@ -15,6 +15,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { PassThrough, Writable } from 'node:stream';
 import { appendFile, writeFile } from 'node:fs/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -181,6 +182,7 @@ export class HubChild extends EventEmitter {
   gate: string | undefined;
   private done = false;
   private stopping = false;
+  private readonly liveRequests = new AbortController();
   private readonly target: HubTarget;
   readonly id: string;
   private readonly live: LocalLive | undefined;
@@ -223,6 +225,7 @@ export class HubChild extends EventEmitter {
   async stop(why = 'Senka ended this step'): Promise<void> {
     if (this.done || this.stopping) return;
     this.stopping = true;
+    this.liveRequests.abort(new Error(why));
     try {
       await request(this.target, `/hub/run/${this.id}/kill`, { why }, 10_000);
     } catch (e) {
@@ -292,6 +295,7 @@ export class HubChild extends EventEmitter {
       await writeFile(this.callsFile, this.recorded, 'utf8').catch((e: unknown) => this.stderr.write(`\n[hub: the recorded calls could not be written here: ${String(e)}]`));
     }
     this.done = true;
+    this.liveRequests.abort();
     this.exitCode = code;
     this.stdout.end();
     this.stderr.end();
@@ -309,10 +313,24 @@ export class HubChild extends EventEmitter {
     } else {
       let failed = false;
       try {
-        const res = await fetch(this.live.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: this.live.token, name, arguments: args }) });
-        const text = await res.text();
-        failed = !res.ok;
-        answer = res.ok ? (JSON.parse(text) as HubAnswer) : { text: `Senka on the computer refused the call (${res.status}): ${text.slice(0, 200)}`, isError: true };
+        const { url, token } = this.live;
+        const body = JSON.stringify({ token, name, arguments: args });
+        // The loopback live server holds the response while the tool runs, sometimes beyond fetch's five-minute header limit.
+        const res = await new Promise<IncomingMessage>((resolve, reject) => {
+          const req = httpRequest(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+            signal: this.liveRequests.signal,
+          }, resolve);
+          req.once('error', reject);
+          req.end(body);
+        });
+        res.setEncoding('utf8');
+        let text = '';
+        for await (const chunk of res) text += chunk;
+        const status = res.statusCode ?? 0;
+        failed = status < 200 || status >= 300;
+        answer = failed ? { text: `Senka on the computer refused the call (${status}): ${text.slice(0, 200)}`, isError: true } : JSON.parse(text) as HubAnswer;
       } catch (e) {
         failed = true;
         answer = { text: `the call could not reach Senka on the computer: ${(e as Error).message}`, isError: true };
@@ -323,16 +341,20 @@ export class HubChild extends EventEmitter {
       // later. Measured 2026-10-25 (session 7d22f9e1): two bash calls ran, the
       // file was still empty, and the whole answer was refused as unrecorded.
       if (this.callsFile !== undefined) {
-        await appendFile(this.callsFile, `${JSON.stringify({ name, arguments: args, ...(failed ? { failed: true } : {}) })}\n`, 'utf8').catch((e: unknown) =>
-          // It ran; only the bookkeeping failed -- the answer is then refused as unrecorded, which is loud.
-          this.stderr.write(`\n[hub: call ${call} (${name}) could not be recorded here: ${String(e)}]`),
-        );
+        await appendFile(this.callsFile, `${JSON.stringify({ name, arguments: args, ...(failed ? { failed: true } : {}) })}\n`, 'utf8').catch((e: unknown) => {
+          // It ran; only the bookkeeping failed -- the answer is then refused as unrecorded.
+          const detail = `[hub: call ${call} (${name}) could not be recorded here: ${String(e)}]`;
+          if (this.stderr.writableEnded) console.error(detail);
+          else this.stderr.write(`\n${detail}`);
+        });
       }
     }
+    if (this.liveRequests.signal.aborted) return;
     try {
       await request(this.target, `/hub/run/${this.id}/answer`, { call, answer });
     } catch (e) {
-      // The CLI on the hub is still waiting on this call: without its answer the run cannot go on.
+      // The CLI is waiting for its answer only while its run is still active.
+      if (this.liveRequests.signal.aborted) return;
       this.stderr.write(`\n[hub: the answer to call ${call} (${name}) did not reach the hub: ${(e as Error).message}]`);
       void this.stop('an answer could not be delivered');
     }

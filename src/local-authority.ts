@@ -4,7 +4,7 @@ import { authorise, hashToken, isLocalHost, isLoopback, isOwner, newToken, type 
 type Headers = Record<string, string | string[] | undefined>;
 
 export const OWNER_GRANTS_PATH = '/api/owner-grants';
-const credentialPath = /^\/api\/(?:keys(?:$|\/)|providers(?:$|\/)|accounts(?:$|\/)|cloud(?:$|\/)|push\/(?:subscribe|unsubscribe|test)$)/;
+const credentialPath = /^\/api\/(?:keys(?:$|\/)|connect-app$|providers(?:$|\/)|accounts(?:$|\/)|cloud(?:$|\/)|push\/(?:subscribe|unsubscribe|test)$)/;
 const authorityChange = /^\/api\/session\/[^/]+\/(?:approve|accept-review|desktop)$/;
 const postSettings = new Set(['/api/merge-lock/break', '/api/team/mcp']);
 
@@ -19,13 +19,13 @@ export function ownerAction(method: string, url: URL, configured: boolean): stri
   );
   const privileged = changesCredentials || (configured && credential)
     || (method === 'GET' && /^\/api\/providers\/[^/]+\/models$/.test(path))
-    || (method === 'POST' && (postSettings.has(path) || authorityChange.test(path)));
+    || (method === 'POST' && (path === '/api/connect-app' || postSettings.has(path) || authorityChange.test(path)));
   return privileged ? `${method} ${path}${url.search}` : null;
 }
 
 // The three groups a fresh install must reach before it can have an owner
 // credential at all: team sign-in, accounts/keys and model settings.
-const setupPath = /^\/api\/(?:cloud\/|accounts\/|keys$|providers(?:$|\/))/;
+const setupPath = /^\/api\/(?:cloud\/|accounts\/|keys$|connect-app$|providers(?:$|\/))/;
 
 /**
  * A machine with no token and no people has exactly one possible owner: the

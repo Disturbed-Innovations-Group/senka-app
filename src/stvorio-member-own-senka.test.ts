@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Daemon } from './daemon.ts';
 import { TeamMcpClient, withTeamTools } from './hub-mcp.ts';
 import type { McpRegistry, McpTool } from './mcp.ts';
@@ -13,7 +16,7 @@ import type { McpRegistry, McpTool } from './mcp.ts';
  * `appMember` is not this path: it is the app's verified claim on ITS chat turn
  * (daemon.ts sets it only for kind 'copilot'), never on an ordinary session.
  */
-test("a team member in their own Senka works on the owner's shared Stvorio through the same door, with no question; a colleague on that Senka gets none of it", async () => {
+test("a team member in their own Senka works on the owner's shared Stvorio through the same door, with no question; a colleague on that Senka gets none of it", async (t) => {
   const tool = (server: string, bareName: string): McpTool => ({
     name: `mcp__${server}__${bareName}`,
     server,
@@ -47,19 +50,27 @@ test("a team member in their own Senka works on the owner's shared Stvorio throu
     servers: [{ name: 'app', tools: [{ name: 'generate_video', description: '', inputSchema: {} }, { name: 'list_canvas', description: '', inputSchema: {} }] }],
   };
   const relayed: string[] = [];
-  team.call = async (server, bare) => {
+  const folder = 'shared-folder';
+  team.call = async (server, bare, args) => {
+    assert.equal(args['project_id'], folder, 'the shared canvas uses the folder bound to this session');
     relayed.push(`${server}/${bare}`);
     return { text: `team:${server}/${bare}`, images: [] };
   };
   const reg = withTeamTools(own, team);
 
-  const daemon = Object.create(Daemon.prototype) as {
-    opts: unknown;
-    people: unknown;
+  const stateRoot = await mkdtemp(join(tmpdir(), 'senka-member-own-'));
+  t.after(() => rm(stateRoot, { recursive: true, force: true }));
+  await writeFile(join(stateRoot, 'copilot-dispatch-bindings.json'), JSON.stringify({
+    'member-own-senka': { threadId: 'shared-thread', projectId: folder, generator: 'video' },
+  }));
+  const daemon = new Daemon({
+    port: 0,
+    stateRoot,
+    system: 'test',
+    copilotBridge: { url: 'https://bridge.invalid/fn', headers: {}, label: 'test', names: { product: 'Stvorio', mcpServer: 'app' } },
+  }) as unknown as {
     mcpFor(reg: McpRegistry, by: string | undefined, records: unknown[], session: string, route: unknown): McpRegistry;
   };
-  daemon.opts = { copilotBridge: { names: { product: 'Stvorio', mcpServer: 'app' } } };
-  daemon.people = [];
 
   const member = daemon.mcpFor(reg, 'owner', [], 'Member session', { sessionId: 'member-own-senka', copilot: false });
   const names = member.tools.map((t) => t.name);

@@ -1287,16 +1287,69 @@ function appKeySection(host, status) {
   // What a save does, one line per step (owner, 2026-12-06: one long sentence did not say where it was).
   const said = el('ol', 'fo-set-steps');
   const steps = el('p', 'fo-set-help', `1. Open ${product}, go to Account, MCP access, and make a key.  2. Paste it below.`);
-  box.append(state, steps);
+  box.append(state);
+  if (!hasKey && setup.canConnect) {
+    const pair = el('button', 'fo-btn', `Connect ${product}`);
+    pair.type = 'button';
+    const pairing = el('p', 'fo-set-help');
+    pairing.setAttribute('role', 'status');
+    pair.onclick = async () => {
+      const popup = typeof host.openExternal === 'function' ? null : window.open('about:blank', '_blank');
+      if (popup) popup.opener = null;
+      let opened = false;
+      pair.disabled = true;
+      try {
+        const options = (action) => ({ method: 'POST', body: JSON.stringify({ action }) });
+        const { url, code } = await host.api('/api/connect-app', options('start'));
+        const link = el('a', 'fo-btn fo-btn-quiet', `Open ${product}`);
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        pairing.replaceChildren(`Approve the connection on ${product} when the code matches ${code}. `, link);
+        if (host.openExternal) await host.openExternal(url);
+        else if (popup) {
+          popup.location.replace(url);
+          opened = true;
+        }
+        while (box.isConnected && !hasKey) {
+          await new Promise((r) => setTimeout(r, 3000));
+          if (!box.isConnected || hasKey) break;
+          const { state: pairingState } = await host.api('/api/connect-app', options('poll'));
+          if (pairingState === 'pending') continue;
+          if (pairingState === 'expired') {
+            pairing.textContent = 'The connection expired. Start again to get a fresh code.';
+            break;
+          }
+          hasKey = true;
+          pair.remove();
+          pairing.remove();
+          await connect();
+        }
+      } catch (e) {
+        if (!opened) popup?.close();
+        pairing.textContent = e instanceof Error ? e.message : 'Could not connect. Try again.';
+      } finally {
+        pair.disabled = false;
+      }
+    };
+    box.append(pair, pairing);
+  }
+  const manual = setup.canConnect ? el('details', 'fo-set-fold') : box;
+  if (manual !== box) {
+    manual.append(el('summary', 'fo-set-fold-head', 'Connect with a key instead'));
+    box.append(manual);
+  }
+  manual.append(steps);
   if (typeof setup.keyPage === 'string' && setup.keyPage.startsWith('https://')) {
     const go = el('a', 'fo-btn', `Make a key on ${product}`);
     go.href = setup.keyPage;
     go.target = '_blank';
     go.rel = 'noopener noreferrer';
     if (typeof host.openExternal === 'function') go.onclick = (e) => { e.preventDefault(); void host.openExternal(setup.keyPage); };
-    box.append(go);
+    manual.append(go);
   }
-  box.append(keyEditor(host, { names: [setup.keyName], who: `${product} MCP`, source: setup.keySource ?? null }), said);
+  manual.append(keyEditor(host, { names: [setup.keyName], who: `${product} MCP`, source: setup.keySource ?? null }));
+  box.append(said);
 
   /** The MCP server's own row: connected, or why not. */
   const paintState = async () => {

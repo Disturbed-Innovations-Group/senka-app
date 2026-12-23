@@ -37,6 +37,8 @@ export interface RenderAttempt {
   readonly change: string;
   readonly model?: string;
   readonly prompt?: string;
+  readonly projectId?: string;
+  readonly quality?: string;
   /** What it was expected to cost, until the app says what it did. */
   readonly estimate: number;
   credits?: number;
@@ -197,15 +199,22 @@ export function noteJob(b: RenderBook, jobId: string, answer: string): void {
 }
 
 /** A folder's canvas: a render whose answer never came back is found there by its prompt. */
-export function noteCanvas(b: RenderBook, answer: string): void {
+export function noteCanvas(b: RenderBook, answer: string, project?: string, allowLegacy = true): void {
   let items: { prompt?: unknown; url?: unknown; created_at?: unknown; status?: unknown }[] = [];
   try {
-    const j = JSON.parse(answer) as { items?: unknown };
+    const j = JSON.parse(answer) as { folder?: { id?: unknown }; items?: unknown };
+    if (typeof j.folder?.id === 'string') {
+      if (project !== undefined && project !== j.folder.id) return;
+      project = j.folder.id;
+    }
     if (Array.isArray(j.items)) items = j.items as typeof items;
   } catch { return; }
   const known = new Set(b.targets.flatMap((t) => t.attempts).map((a) => a.url));
   for (const a of unsettled(b)) {
-    const it = items.find((i) => typeof i.url === 'string' && !known.has(i.url) && i.status === 'completed' && typeof i.prompt === 'string' && i.prompt.slice(0, 2000) === a.prompt &&
+    if (a.projectId === undefined ? !allowLegacy : a.projectId !== project) continue;
+    const prompt = a.prompt?.slice(0, 2000);
+    if (prompt === undefined) continue;
+    const it = items.find((i) => typeof i.url === 'string' && !known.has(i.url) && i.status === 'completed' && typeof i.prompt === 'string' && i.prompt.slice(0, 2000) === prompt &&
       typeof i.created_at === 'string' && Date.parse(i.created_at) >= Date.parse(a.at) - 60_000);
     if (it === undefined) continue;
     a.url = it.url as string;
@@ -227,9 +236,11 @@ export async function reconcile(books: RenderBooks, session: string, project: st
       if (!/job_not_found/i.test(String(e))) throw e;
     }
   }
-  if (project !== undefined && unsettled(await books.read(session)).length > 0) {
-    const r = await look('list_canvas', { project_id: project, limit: 50 });
-    await books.edit(session, (b) => noteCanvas(b, r.text));
+  const folders = new Set(unsettled(await books.read(session)).map((a) => a.projectId ?? project));
+  for (const folder of folders) {
+    if (folder === undefined) continue;
+    const r = await look('list_canvas', { project_id: folder, limit: 50 });
+    await books.edit(session, (b) => noteCanvas(b, r.text, folder, folder === project));
   }
 }
 
@@ -257,6 +268,7 @@ export interface RoomGuard {
   readonly imageModel?: string;
   /** The owner's default models and qualities (generation-defaults.ts). */
   readonly defaults?: GenDefaults;
+  readonly projectId?: string;
   /** Read, change and write the session's book, one at a time. */
   readonly edit: <T>(work: (book: RenderBook) => T) => Promise<T>;
 }
@@ -333,7 +345,9 @@ export function withAttempts(view: McpRegistry, server: string, g: RoomGuard): M
       const a: RenderAttempt = {
         n: t.attempts.reduce((m, x) => Math.max(m, x.n), 0) + 1, at: new Date().toISOString(), round: t.round, status: 'running', change: g.change, estimate,
         ...(typeof args['model'] === 'string' ? { model: args['model'] } : {}),
-        ...(typeof args['prompt'] === 'string' ? { prompt: args['prompt'].slice(0, 2000) } : {}),
+        ...(typeof args['prompt'] === 'string' ? { prompt: args['prompt'] } : {}),
+        ...(g.projectId !== undefined ? { projectId: g.projectId } : {}),
+        ...(typeof args['resolution'] === 'string' ? { quality: args['resolution'] } : {}),
         ...(extra ? { extra: true } : {}),
       };
       t.attempts.push(a);

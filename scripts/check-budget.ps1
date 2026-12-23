@@ -265,18 +265,22 @@ public static class SenkaCheckJob {
 # (Windows reuses them) -- is a leftover and is removed.
 function Get-CheckHolders([string]$HoldDir) {
     $out = @()
+    $unverified = 0
     foreach ($f in @(Get-ChildItem -LiteralPath $HoldDir -File -Filter '*.json' -ErrorAction SilentlyContinue)) {
         try { $h = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json } catch { continue }   # being written right now
         $p = Get-Process -Id ([int]$h.pid) -ErrorAction SilentlyContinue
         $born = $null
-        if ($null -ne $p) { try { $born = $p.StartTime.ToUniversalTime() } catch { } }   # not ours to ask: taken as the holder
+        if ($null -ne $p) { try { $born = $p.StartTime.ToUniversalTime() } catch { } }
         $since = [DateTime]::MaxValue
         # PowerShell 7's ConvertFrom-Json already made it a date.
         if ($h.since -is [DateTime]) { $since = $h.since.ToUniversalTime() }
         elseif (-not [DateTime]::TryParse([string]$h.since, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$since)) { $since = [DateTime]::MaxValue }
         if ($null -eq $p -or ($null -ne $born -and $born -gt $since)) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue; continue }
+        # Windows may reuse this PID for a service whose start time we cannot read.
+        if ($null -eq $born -or $since -eq [DateTime]::MaxValue) { $unverified++; continue }
         $out += "$($h.threads) by pid $($h.pid)$(if ($h.what) { " ($($h.what))" })"
     }
+    if ($unverified -gt 0) { $out += "$unverified holder record(s) could not be verified" }
     return , $out
 }
 
@@ -368,7 +372,7 @@ function Enter-CheckBudget([int]$Threads = 0, [switch]$Merge, [int]$MaxWaitSec =
             $say = $null -eq $saidAt -or ((Get-Date) - $saidAt).TotalSeconds -ge 60
             if ($spent -or $stuck -or $say) {
                 $held = Get-CheckHolders $holdDir
-                $why = if ($null -ne $blocked) { "behind $blocked" } else { "in use: $(if ($held.Count) { $held -join '; ' } else { 'by checks that left no note' })" }
+                $why = if ($null -ne $blocked) { "behind $blocked" } else { "in use: $(if ($held.Count) { $held -join '; ' } else { 'by checks whose processes could not be confirmed' })" }
             }
             if ($spent -or $stuck) {
                 $script:CheckBudgetOutcome = 'timeout'

@@ -137,6 +137,26 @@ test('a render whose answer never came is found on the canvas before anything ne
   noteCanvas(other, 'not json');
 });
 
+test('the same prompt in another folder cannot settle a pending render', async () => {
+  const { books } = await session();
+  const later = 'https://s3.example/right-folder.png';
+  const wrong = 'https://s3.example/other-folder.png';
+  const folder = 'original-folder';
+  const guard: RoomGuard = { kind: 'image', names: ['stepenice'], change: 'frame', projectId: folder, edit: (work) => books.edit('s', work) };
+  await assert.rejects(withAttempts(app(() => 9, () => new Error('timed out')).reg, 'app', guard).call('mcp__app__generate_image', { prompt: 'p' }), /timed out/);
+  const result = (id: string, url: string) => JSON.stringify({ folder: { id }, items: [{ prompt: 'p', url, status: 'completed', created_at: new Date().toISOString() }] });
+  await books.edit('s', (b) => noteCanvas(b, result(FOLDER, wrong), FOLDER));
+  assert.equal((await books.read('s')).targets[0]?.attempts[0]?.url, undefined);
+  await reconcile(books, 's', FOLDER, async (bare, args) => {
+    assert.equal(bare, 'list_canvas');
+    assert.equal(args['project_id'], folder);
+    return { text: result(folder, later), images: [] };
+  });
+  const attempt = (await books.read('s')).targets[0]?.attempts[0];
+  assert.equal(attempt?.projectId, folder);
+  assert.equal(attempt?.url, later);
+});
+
 test('an expired job id can still be reconciled on the canvas', async () => {
   const { go, books } = await session();
   await go(app(() => 9, () => 'job_id: expired').reg, ask());

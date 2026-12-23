@@ -948,8 +948,20 @@ test('the fixer saying the checks would undo the branch reaches the owner; a fix
   const owner = await run({ land: [{ code: 30, output: MQ_RED }], fixRed: [{ ok: false, infra: false, why: 'passing would mean dropping the new export', cleanup: async () => null }] });
   assert.equal(owner.job.state, 'needs-owner');
   assert.equal(owner.job.reason, 'passing would mean dropping the new export');
-  const outage = await run({ land: [{ code: 30, output: MQ_RED }], fixRed: [{ ok: false, infra: true, why: 'no model could fix the merged code right now: 529', cleanup: async () => null }] });
+  const outage = await run({
+    land: [{ code: 30, output: MQ_RED }],
+    fixRed: [{
+      ok: false,
+      infra: true,
+      why: 'the model did not change any file',
+      cleanup: async () => null,
+      fixerDiagnostics: { report: 'nothing to change', checksTail: 'FAIL src/a.test.ts' },
+    }],
+  });
   assert.equal(outage.job.state, 'failed');
+  assert.equal(outage.job.reason, 'the model did not change any file');
+  const saved = (await outage.store.all()).jobs.find((job) => job.id === outage.job.id);
+  assert.deepEqual(saved?.fixerDiagnostics, { report: 'nothing to change', checksTail: 'FAIL src/a.test.ts' });
 });
 
 test('without a fixer on this machine, red code still reaches the owner as one plain sentence', async () => {

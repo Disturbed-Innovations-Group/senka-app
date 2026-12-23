@@ -105,7 +105,11 @@ test('a turn that failed in-turn is refused even with a final event; an unrecord
 test('a max-tokens turn starts one charged continuation with its completed calls intact', async () => {
   const w = await mkdtemp(join(tmpdir(), 'senka-dsh-work-'));
   const write = { name: 'write', input: { path: 'once.txt', content: 'written once' } };
-  const limited = { messages: [[write]], text: 'a partial answer', reason: 'max-tokens' as const };
+  await writeFile(join(w, 'verify.test.mjs'), "import { readFileSync } from 'node:fs';\nconsole.log(readFileSync('once.txt', 'utf8'));\n");
+  await writeFile(join(w, 'package.json'), JSON.stringify({ scripts: { 'test:files': 'node' } }));
+  const check = { name: 'bash', input: { command: 'npm run test:files -- verify.test.mjs' } };
+  const edit = { name: 'edit', input: { path: 'once.txt', old: 'written once', new: 'edited once' } };
+  const limited = { messages: [[write], [check]], text: 'a partial answer', reason: 'max-tokens' as const };
   const router = new Router([createProvider(ds)]);
   const run = (maxSteps: number) => router.run({
     task: 'write the result',
@@ -115,7 +119,7 @@ test('a max-tokens turn starts one charged continuation with its completed calls
     maxSteps,
   });
   const seen = await withLive([limited, {
-    messages: [[write], [{ name: 'done', input: { report: 'finished' } }]],
+    messages: [[write], [check], [edit], [check], [check], [{ name: 'done', input: { report: 'finished' } }]],
     text: 'finished',
   }], async () => {
     // Keep the normal wrap-up warning out of the first process so this isolates the output limit.
@@ -126,11 +130,15 @@ test('a max-tokens turn starts one charged continuation with its completed calls
       assert.ok((result.outcome.usage?.outputTokens ?? 0) >= 40);
     }
   });
-  assert.equal(readFileSync(join(w, 'once.txt'), 'utf8'), 'written once');
+  assert.equal(readFileSync(join(w, 'once.txt'), 'utf8'), 'edited once');
   assert.equal(seen.starts.length, 2);
   assert.deepEqual(seen.starts[0]?.settings, seen.starts[1]?.settings);
   assert.match(seen.starts[1]!.task, /tool result for call[\s\S]*partial answer[\s\S]*one continuation/);
-  assert.match(seen.results[1]!, /already has a result/);
+  assert.match(seen.results[1]!, /written once/);
+  assert.match(seen.results[2]!, /already has a result/, 'an earlier write stays blocked');
+  assert.match(seen.results[3]!, /already has a result/, 'the test has no new state to check yet');
+  assert.match(seen.results[5]!, /edited once/, 'the same test runs after the edit');
+  assert.match(seen.results[6]!, /already has a result/, 'another repeat needs another edit');
 
   const exhausted = { messages: [], text: '', reason: 'max-tokens' as const };
   for (const [limit, expectedStarts] of [[1, 1], [6, 2]] as const) {

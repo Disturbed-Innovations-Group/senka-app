@@ -294,11 +294,16 @@ export interface SessionFound {
 }
 
 /** The given sessions holding the words (by the same whole-word rule as before), best fit first. */
-export function sessionsMatched(index: SearchIndex, rows: readonly SessionRow[], terms: readonly Term[], limit = 20_000): SessionFound[] {
+export function sessionsMatched(index: SearchIndex, rows: readonly SessionRow[], terms: readonly Term[], limit = 20_000): {
+  readonly found: SessionFound[];
+  readonly asked: Term[];
+  readonly capped: boolean;
+} {
   const asked = useful(terms);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const out = new Map<string, SessionFound>();
-  for (const m of index.matchSessions(asked, [...byId.keys()], limit)) {
+  const matches = index.matchSessions(asked, [...byId.keys()], limit + 1);
+  for (const m of matches.slice(0, limit)) {
     const row = byId.get(m.key);
     if (row === undefined) continue;
     const f = out.get(m.key) ?? { row, parts: [], inTitle: [] };
@@ -306,5 +311,5 @@ export function sessionsMatched(index: SearchIndex, rows: readonly SessionRow[],
     if (m.part < 0) f.inTitle = heldIn(asked, fold(row.title));
     else f.parts.push(m);
   }
-  return [...out.values()];
+  return { found: [...out.values()], asked, capped: matches.length > limit };
 }

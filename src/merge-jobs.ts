@@ -31,6 +31,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { limitWork, mergeWaitFile, waitedMs } from './proof-wait.ts';
 import { SETUP_WAITING, type SetupReceipt } from './installer-proof.ts';
+import { redactSecretsOnly } from './share-redact.ts';
 
 export type JobState =
   | 'queued'
@@ -44,6 +45,11 @@ export type JobState =
   | 'failed';
 
 export const TERMINAL: ReadonlySet<JobState> = new Set(['merged', 'already-merged', 'needs-owner', 'failed']);
+
+interface FixerDiagnostics {
+  readonly report: string;
+  readonly checksTail: string;
+}
 
 export interface MergeJob {
   readonly id: string;
@@ -75,6 +81,7 @@ export interface MergeJob {
   readonly files?: readonly string[];
   /** Why it stopped, for needs-owner / failed: one sentence. */
   readonly reason?: string;
+  readonly fixerDiagnostics?: FixerDiagnostics;
   /** The branch that actually landed, when it was a resolved copy. */
   readonly landedAs?: string;
   /** What happened to the live daemon's folder after the merge. */
@@ -110,6 +117,7 @@ export type Resolution =
       readonly infra: boolean;
       /** A review item explicitly tagged [WORKER], to return to its author session. */
       readonly returnToSession?: string;
+      readonly fixerDiagnostics?: FixerDiagnostics;
       readonly cleanup: () => Promise<string | null>;
     };
 
@@ -904,6 +912,13 @@ export class MergeQueue {
       await this.set(j, state, left !== null ? { ...extra, leftover: left } : extra, words);
     };
     const stopResolution = async (j: MergeJob, r: Extract<Resolution, { readonly ok: false }>): Promise<void> => {
+      const diagnostics = r.fixerDiagnostics;
+      const extra = diagnostics === undefined ? {} : {
+        fixerDiagnostics: {
+          report: redactSecretsOnly(diagnostics.report).text.slice(0, 4_000),
+          checksTail: redactSecretsOnly(diagnostics.checksTail).text.slice(-10_000),
+        },
+      };
       const sendBack = this.deps.returnToSession;
       const returned =
         r.returnToSession !== undefined &&
@@ -913,11 +928,11 @@ export class MergeQueue {
           return false;
         }));
       if (returned) {
-        await end(j, 'failed', { reason: `returned to the author session: ${r.why}` }, 'returned to author session');
+        await end(j, 'failed', { ...extra, reason: `returned to the author session: ${r.why}` }, 'returned to author session');
         return;
       }
-      if (!r.infra) return toAuthor(j, r.why);
-      await end(j, 'failed', { reason: r.why });
+      if (!r.infra) return toAuthor(j, r.why, extra);
+      await end(j, 'failed', { ...extra, reason: r.why });
     };
     // A stop that is code, not machine, is the author session's to fix (owner, 2026-11-16:
     // "ne smeš da uznemiriš juzera"); the owner is asked only when no session can take it.

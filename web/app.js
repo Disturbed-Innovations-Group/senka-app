@@ -5825,14 +5825,14 @@ export function mount(root, host) {
     p.className = 'fo-hint';
     p.textContent = setup.keySource
       ? `${product} key saved; ${product} Copilot starts after Senka restarts.`
-      : `Connect ${product}: make an MCP key in your ${product} account and paste it in Settings.`;
+      : setup.canConnect ? `Connect your ${product} account in Settings.` : `Connect ${product}: make an MCP key in your ${product} account and paste it in Settings.`;
     wrap.append(p);
     if (settings) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'fo-btn';
       b.dataset['act'] = 'app-key';
-      b.textContent = setup.keySource ? `${product} settings` : `Add ${product} key`;
+      b.textContent = setup.keySource ? `${product} settings` : setup.canConnect ? `Connect ${product}` : `Add ${product} key`;
       b.onclick = () => openSettingsPanel(undefined, 'app-key');
       wrap.append(b);
     }

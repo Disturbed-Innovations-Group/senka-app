@@ -30,6 +30,10 @@ Ovo se ne otvara ponovo bez vlasnikove reči.
 8. **Redosled faza:** merenje, povezivanje, vidljivost, uvek budna, dom sesije i
    kreativni krug, VibeCode most, pune ruke. Sledeća faza se ne otvara dok prethodna
    nema dokaz.
+9. **Oznake u Senkinom registru:** povezivanje Stvorio naloga (faza 1) je KREATOR,
+   a izvoz medija u repozitorijum (faza 5) je TIM.
+10. **Merenje na živom Stvoriju je odloženo do posle isporuke.** Do tada se
+    izmene proveravaju lokalno. Merila iz tabele ostaju za proveru uživo.
 
 ## Faze
 
@@ -82,3 +86,24 @@ ljudi. Izmerene brojke su na strani sesije i u Obsidian belešci projekta, ne ov
 - **Ulaz za programiranje u Stvoriju:** ne postoji (pretraga bez pogodaka) i ne uvodi se.
 - **Prekidač u panelu:** Senka je podrazumevano uključena samo nalogu za koji je
   pregledač video da ima svoju Senku (`senkaSwitch.ts`).
+
+## Faza 6: razlike u ponudi
+
+Katalog produkcijskog Stvorija je pokazao 22 modela za slike, 13 od 16 modela za
+video, 5 modela za audio i 3 za 3D. Oznaka u katalogu govori da je model ponuđen
+preko MCP-a. Spisak ne dokazuje da naplata i čuvanje rade za svaki alat.
+
+- Kling 3.0 Pro ima poseban način rada na sajtu. Preko MCP-a pod istim tarifnim
+  ključem radi Kling 3.0 Omni, sa sopstvenom proverom referenci i zvuka.
+- Veo 3.1 Generate nema uključen put u MCP katalogu. Direktna podrška traži
+  proveru parametara, cene i izlaza za ovaj model.
+- FLUX 3 Video ostaje zatvoren dok probna predaja i završetak posla ne prođu u
+  razvojnom Stvoriju uz proveru reda posla i terećenja. Njegove komande za
+  poboljšanje nacrta i nastavak videa postoje na sajtu.
+- Kling 4.5 Preview već ima odvojene komande za nacrt i završetak u istom folderu.
+  Gemini Omni ima obradu i nastavak klipa na sajtu. Slaganje slojeva ostaje
+  interakcija u video editoru, bez izložene MCP komande.
+- Za zvuk, 3D i napredne video obrade strogi ključ Senke i dalje odbija operacije
+  za koje server ne može unapred izračunati cenu. Besplatna analiza slike,
+  pronalaženje glasova, predlog muzike, dorada teksta, izdvajanje kadra, sečenje
+  i spajanje videa imaju ograničenu listu izuzetaka bez naplate.

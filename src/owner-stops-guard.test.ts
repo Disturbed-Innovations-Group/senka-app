@@ -31,5 +31,5 @@ test('a conflicting promotion and red code go to the author session, not straigh
   const src = await readFile(new URL('./merge-jobs.ts', import.meta.url), 'utf8');
   assert.match(src, /await toAuthor\(job, `\$\{job\.branch\} conflicts with \$\{job\.target\}/);
   assert.match(src, /await toAuthor\(job, `the merged code fails its/);
-  assert.match(src, /if \(!r\.infra\) return toAuthor\(j, r\.why\);/);
+  assert.match(src, /if \(!r\.infra\) return toAuthor\(j, r\.why, extra\);/);
 });

@@ -465,12 +465,15 @@ export async function startHub(o: HubOptions): Promise<Hub> {
   };
 
   const end = (run: Run, why: string, detail?: string): void => {
+    if (run.exited) return;
     if (run.why === undefined) {
       run.why = why;
       run.detail = detail;
     }
     log(`hub: ending run ${run.id} of ${run.who}: ${detail ?? why}`);
-    void killTree(run.child?.pid);
+    const pid = run.child?.pid;
+    // On POSIX, a helper can keep the CLI's output pipes open after the CLI dies.
+    if (pid !== undefined) void killTree(process.platform === 'win32' ? pid : -pid);
   };
 
   const startRun = async (who: string, spec: HubRunSpec, cfgNow: HubConfig, cloudUser?: { userId: string; token: string; policy?: HubPolicy }): Promise<Run | string> => {
@@ -592,7 +595,13 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     if (spec.mode === 'live') childEnvNow['MCP_TOOL_TIMEOUT'] = String(spec.toolTimeoutMs ?? 12 * 60_000);
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(bin.cmd, [...bin.pre, ...args], { cwd: scratch, env: childEnvNow, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn(bin.cmd, [...bin.pre, ...args], {
+        cwd: scratch,
+        env: childEnvNow,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      });
     } catch (e) {
       await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
       return `the ${cliName} CLI could not start: ${(e as Error).message}`;

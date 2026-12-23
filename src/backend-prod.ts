@@ -135,9 +135,7 @@ function catalogNeedles(s: string): string[] {
   return [...found];
 }
 
-function policyDefinition(st: string): string {
-  const head = new RegExp(`^create\\s+policy\\s+${ID}\\s+on\\s+${QN}`, 'i').exec(st);
-  const body = head === null ? st : st.slice(head[0].length);
+function policyDefinition(body: string): string {
   const permissive = /\bas\s+restrictive\b/i.test(body) ? 'RESTRICTIVE' : 'PERMISSIVE';
   const command = /\bfor\s+(all|select|insert|update|delete)\b/i.exec(body)?.[1]?.toUpperCase() ?? 'ALL';
   const roles = /\bto\s+([\s\S]*?)(?=\s+(?:using|with\s+check)\s*\(|$)/i.exec(body)?.[1]
@@ -189,7 +187,12 @@ export function migrationChecks(sql: string): MigrationCheck[] {
       add({ kind: 'function', ...q, body: body === undefined ? null : noSpace(body), label: `function ${q.schema}.${q.name}` });
     } else if ((m = new RegExp(`^create\\s+policy\\s+(${ID})\\s+on\\s+${QN}`, 'i').exec(st))) {
       const t = qualified(m[2] ?? '');
-      add({ kind: 'policy', schema: t.schema, table: t.name, name: ident(m[1] ?? ''), definition: policyDefinition(st), needles: catalogNeedles(st.slice(m[0].length)), label: `policy "${ident(m[1] ?? '')}" on ${t.schema}.${t.name}` });
+      const body = st.slice(m[0].length);
+      const clause = [...body.matchAll(/"(?:[^"]|"")*"|(\b(?:using|with\s+check)\s*\()/gi)].find((match) => match[1] !== undefined);
+      const definition = policyDefinition(body.slice(0, clause?.index));
+      // Only the predicates follow this point. catalogNeedles ignores the WITH CHECK keywords.
+      const predicates = clause === undefined ? '' : body.slice(clause.index + clause[0].length);
+      add({ kind: 'policy', schema: t.schema, table: t.name, name: ident(m[1] ?? ''), definition, needles: catalogNeedles(predicates), label: `policy "${ident(m[1] ?? '')}" on ${t.schema}.${t.name}` });
     } else if ((m = new RegExp(`^create\\s+(?:or\\s+replace\\s+)?(?:constraint\\s+)?trigger\\s+(${ID})\\s+[\\s\\S]*?\\bon\\s+${QN}`, 'i').exec(st))) {
       const t = qualified(m[2] ?? '');
       add({ kind: 'trigger', schema: t.schema, table: t.name, name: ident(m[1] ?? ''), label: `trigger ${ident(m[1] ?? '')} on ${t.schema}.${t.name}` });

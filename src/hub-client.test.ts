@@ -11,6 +11,8 @@
  */
 
 import { test } from 'node:test';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
@@ -19,11 +21,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashToken } from './auth.ts';
 import { addPerson, startHub, type Hub } from './hub.ts';
-import { HubError, hubTarget, runOnHub } from './hub-client.ts';
+import { HubError, hubTarget, runOnHub, startHubRun } from './hub-client.ts';
 import { readHubTarget } from './hub-protocol.ts';
 import { KNOWN_PROVIDERS, availability, createProvider } from './providers.ts';
 import { Router } from './router.ts';
 import { parkedCount } from './cli-live.ts';
+import { BackgroundProcs } from './background.ts';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'test-fixtures', 'fake-claude-live.mjs');
 const claude = KNOWN_PROVIDERS.find((p) => p.id === 'claude')!;
@@ -115,6 +118,45 @@ test('a whole turn from a computer with no CLI: the model runs on the hub, the f
   }
 });
 
+test('a hub tool receives the output and exit code of a background process', { timeout: 550_000 }, async () => {
+  const w = await mkdtemp(join(tmpdir(), 'senka-hub-wait-'));
+  const procs = new BackgroundProcs({
+    dir: w,
+    shell: { file: process.execPath, args: (command) => ['-e', command] },
+    log: () => {},
+  });
+  const sessionId = 'hub-test';
+  const delay = process.env['SENKA_LONG_HUB_TEST'] === '1' ? 480_000 : 3_000;
+  const command = `const pulse = setInterval(() => console.log('still running'), 30000); setTimeout(() => { clearInterval(pulse); console.log('hub wait finished'); }, ${delay});`;
+  const processResult = procs.start({ sessionId, command, cwd: w });
+  assert.ok(processResult.ok);
+  try {
+    const s = await setup([{
+      messages: [[{ name: 'bg_wait', input: { id: processResult.rec.id, timeoutSec: 600 } }], [{ name: 'done', input: { report: 'finished' } }]],
+      text: 'finished',
+    }]);
+    try {
+      await asComputer(s.base, 'tok-a', async () => {
+        const result = await new Router([createProvider(claude)]).run({
+          task: 'Wait for the background process.',
+          ctx: { workDir: w, scope: [] },
+          system: 's',
+          prefer: 'claude',
+          background: { sessionId, procs },
+        });
+        assert.equal(result.kind, 'completed');
+      });
+      const answer = String(fakeLog(s.log).find((line) => line['result'] !== undefined)?.['result']);
+      assert.match(answer, /exited with code 0/);
+      assert.match(answer, /hub wait finished/);
+    } finally {
+      await s.hub.close();
+    }
+  } finally {
+    await procs.shutdown();
+  }
+});
+
 test('calls that ran live on the hub are on record when the answer arrives, before the hub process exits', async () => {
   // Measured 2026-10-25 (session 7d22f9e1): two bash calls ran live, the
   // `result` line came while the CLI still lingered, and the record -- sent by
@@ -168,6 +210,32 @@ test('Stop on the computer ends the process on the hub, not only the wait here',
     await until(() => s.hub.running() === 0, 10_000, 'the hub to end the run');
     assert.ok(s.hubLog.some((l) => /its computer ended it: stopped by the person/.test(l)), s.hubLog.join('\n'));
   } finally {
+    await s.hub.close();
+  }
+});
+
+test('stopping the hub run closes a pending local tool request', async () => {
+  const s = await setup([{ messages: [[{ name: 'read', input: { path: 'notes.txt' } }]] }]);
+  let asked = false;
+  let disconnected = false;
+  const local = createServer((_req, res) => {
+    asked = true;
+    res.once('close', () => { disconnected = true; });
+  }).listen(0, '127.0.0.1');
+  try {
+    await once(local, 'listening');
+    const address = local.address();
+    assert.ok(address !== null && typeof address === 'object');
+    const child = await startHubRun({ url: s.base, token: 'tok-a' },
+      { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS },
+      { url: `http://127.0.0.1:${address.port}`, token: 'local-test' });
+    child.stdin.end('{"type":"user"}\n');
+    await until(() => asked, 10_000, 'the local request to arrive');
+    await child.stop();
+    await until(() => disconnected, 10_000, 'the local request to disconnect');
+  } finally {
+    local.closeAllConnections();
+    await new Promise<void>((resolve) => local.close(() => resolve()));
     await s.hub.close();
   }
 });

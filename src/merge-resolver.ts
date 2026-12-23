@@ -547,8 +547,13 @@ export async function fixRedIntegration(deps: ResolverDeps, job: MergeJob, n: nu
   const plannedDir = resolutionDir(repoRoot, job.id, n);
   const plannedBranch = resolvedBranch(job.branch, job.id, n);
   const cleanup = () => closeResolution(repoRoot, plannedDir, plannedBranch);
-  const infra = (why: string): Resolution => ({ ok: false, why, infra: true, cleanup });
-  const owner = (why: string): Resolution => ({ ok: false, why, infra: false, cleanup });
+  let log = red.log;
+  let report = '';
+  const failure = (why: string, infra: boolean): Extract<Resolution, { readonly ok: false }> => ({
+    ok: false, why, infra, cleanup, fixerDiagnostics: { report, checksTail: log },
+  });
+  const infra = (why: string) => failure(why, true);
+  const owner = (why: string) => failure(why, false);
   const stopped = () => infra('stopped: the merge job ran past its deadline');
   const late = (): boolean => signal?.aborted === true;
 
@@ -606,7 +611,7 @@ export async function fixRedIntegration(deps: ResolverDeps, job: MergeJob, n: nu
 
     const sides = await sidesLog(dir, job.target, tip).catch(() => ({ ours: '', theirs: '' }));
     const gitFile = await readFile(join(dir, '.git'), 'utf8').catch(() => null);
-    let log = first.output.split('\n').slice(-60).join('\n') || red.log;
+    log = first.output.split('\n').slice(-60).join('\n') || log;
     let extra: string | undefined;
     let lastRefusal: 'nothing' | 'checks' | 'review' | 'protected' = 'nothing';
     let lastReview = '';
@@ -641,7 +646,8 @@ export async function fixRedIntegration(deps: ResolverDeps, job: MergeJob, n: nu
         extra = undefined;
         e = { report: e.exhausted, touched: e.touched };
       }
-      const said = UNRESOLVABLE.exec(e.report);
+      report = e.report;
+      const said = UNRESOLVABLE.exec(report);
       if (said !== null) return owner(said[1]?.trim() ?? 'making the checks pass would undo what the branch is for');
       if ((await readFile(join(dir, '.git'), 'utf8').catch(() => null)) !== gitFile) {
         return infra('the fixing model changed git\'s own files; the attempt was discarded');
@@ -737,10 +743,7 @@ export async function fixRedIntegration(deps: ResolverDeps, job: MergeJob, n: nu
       const why = `the merged code still fails its ${red.phase || 'checks'} after two fix rounds${red.files.length > 0 ? ` (${red.files.slice(0, 3).join(', ')})` : ''}`;
       // The author session used to get only `why` and started by guessing (job c61d9529, 2026-12-10).
       return {
-        ok: false,
-        why,
-        infra: false,
-        cleanup,
+        ...owner(why),
         returnToSession:
           `${job.branch} → ${job.target} stopped: ${why}. The newest failing output of the checks on the merged code:\n${log.slice(-4000)}\n\n` +
           `If this red is the machine (a timeout, a test that depends on load or timing), show it with a measurement and make the test independent of load; otherwise fix the cause. ` +

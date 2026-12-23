@@ -22,14 +22,15 @@ export function copilotDispatchTool(server: string, product: string): McpTool {
       `Looking and organising -- folders, a canvas, the library, elements, moodboards, a render's status, a new folder, moving, tagging, renaming -- are this server's own free tools (mcp__${server}__list_projects and the rest): call those yourself, in any folder of the account, without asking. ` +
       'Image and video files attached to the same Senka message are forwarded to that room automatically; say which reference, frame or video slots the request wants, never paste local paths into request. ' +
       'A file on this computer that was NOT attached goes in local_files by its absolute path, from any folder of this computer. Hidden metadata (GPS, phone, capture time) is removed from every forwarded file. ' +
-      'Omit project_id to use the same default MCP folder the product generation tools already use; any folder of the account (its id from list_projects) may be named. ' +
+      'Without project_id, keep the session’s bound folder or use the default MCP folder on first use. A client folder from list_projects can be named explicitly. ' +
       `Work that spends credits: call this tool with renders: true right away -- never ask the person or tell them a price first, and nothing is priced or budgeted beforehand; the room renders the whole task itself. The account's daily limit is the only stop: a request that would pass it comes back saying so, and only then do you tell the owner. Report what was spent afterwards. Work that only reads or sets up uses renders: false.`,
     parameters: {
       type: 'object',
       properties: {
         request: { type: 'string', description: 'The complete task for the Copilot room, including what to inspect or generate.' },
         generator: { type: 'string', enum: ['image', 'video', 'audio', 'model', 'storyboard'], description: 'Which generator conversation owns this work.' },
-        project_id: { type: 'string', description: 'Optional folder id. Omit for the existing default MCP folder.' },
+        project_id: { type: 'string', description: 'Optional client folder id. Omit for the bound folder or existing default MCP folder.' },
+        repository_asset: { type: 'boolean', description: 'True for an image or video made for the current coding repository. With no explicit client folder, uses a stable app folder named for the repository.' },
         renders: { type: 'boolean', description: 'true when the request generates, upscales or otherwise spends credits: the room renders it without asking anyone.' },
         targets: { type: 'array', items: { type: 'string' }, description: 'With renders: true for image or video: one short name per result the person asked for (e.g. "pogled prema stepenicama"). Keep the SAME name on every attempt: a picture has 3 attempts and 50 credits, a video 2 attempts, and Senka counts them.' },
         must: { type: 'array', items: { type: 'string' }, description: 'The list each result is compared with, from the person\'s own words (e.g. "nema nameštaja", "isti kadar"). Needed the first time a target is named.' },
@@ -44,7 +45,7 @@ export function copilotDispatchTool(server: string, product: string): McpTool {
 }
 
 /** The two tools that close an attempt (render-attempts.ts): Senka's own, free, beside the app's. */
-export function attemptTools(server: string): McpTool[] {
+export function attemptTools(server: string, repository: boolean): McpTool[] {
   const tool = (bareName: string, description: string, properties: Record<string, unknown>, required: string[]): McpTool =>
     ({ name: `mcp__${server}__${bareName}`, server, bareName, description, parameters: { type: 'object', properties, required } });
   const target = { type: 'string', description: 'The target name given to run_in_copilot.' };
@@ -63,6 +64,10 @@ export function attemptTools(server: string): McpTool[] {
         feather: { type: 'number', description: 'Soft edge in pixels, inside the polygon (default 6, at most 60).' },
       },
       ['target', 'path', 'regions']),
+    ...(repository ? [tool('export_result',
+      'For a coding task, save the chosen, judged image or video from the app and its prompt, model and folder as files in the current Git worktree. Use the right extension and an existing parent folder. If a file already exists, pick a new path.',
+      { target, attempt, kind: { type: 'string', enum: ['image', 'video'] }, path: { type: 'string', description: 'Repository-relative asset path, e.g. public/hero.webp.' } },
+      ['target', 'kind', 'path'])] : []),
   ];
 }
 
@@ -89,12 +94,14 @@ export function appMap(server: string, product: string, bare: readonly string[])
     ...line('library, elements, moodboards', ['list_assets', 'get_asset', 'list_elements', 'get_element', 'list_moodboards', 'get_moodboard', 'view_moodboard_item']),
     ...line('organise', ['create_folder', 'create_event', 'rename_event', 'move_asset', 'tag_asset', 'rename_asset', 'rename_folder']),
     ...line('what it can do and what it costs', ['list_capabilities', 'list_models', 'list_styles', 'get_balance', 'get_profile']),
+    ...line('prepare media without spending credits', ['analyze_image', 'improve_prompt', 'extract_video_frame', 'list_voices', 'plan_music']),
     ...line('a render\'s status and client review', ['check_job', 'list_review_projects', 'get_review_comments', 'get_review_status']),
     `Everything that renders, edits, upscales or otherwise spends credits goes through mcp__${server}__run_in_copilot: never ask and price nothing first; only a render over the account's daily limit comes back to the owner; report what was spent. So do saving to the Library and sending to client review -- and those two only when the owner asked for exactly that.`,
     ...(has('judge_result') ? [
       'A picture or video is worked on until it is right or its attempts are spent (the owner, 2026-12-18): name it in `targets`, render, open the result beside the original, write what is wrong with judge_result, change the METHOD and go on by yourself -- a picture has 3 attempts and 50 credits, a video 2 attempts and then the person decides. Never stop after one attempt with something still wrong, and never end with "I looked at it and made nothing". When things are taken out of a photograph (removes: true), carry only those places into a copy of the original with keep_original. Senka adds the attempts, the credits and the best result to your report herself: do not repeat them.',
       'A refusal that names a wrong folder id or a missing field is yours to fix: leave project_id out (this session\'s folder is used) and send it again. Never ask the person for permission over it.',
     ] : []),
+    ...(has('export_result') ? [`When the person wants an image or video for the program they are building, use repository_asset with run_in_copilot, then judge the result and call mcp__${server}__export_result to put it and its provenance in the worktree. Keep ordinary creative work in its app folder.`] : []),
     `Moving work between generators is yours to do: take the result's url from the canvas and name it in the next run_in_copilot request as the start frame, end frame or reference of the other generator; a file on this computer goes in local_files. Never ask the owner to carry a picture from one generator to another.`,
     `Deleting does not exist: no tool removes an asset, a folder, an element or an event. Asked to delete, say so in one sentence and stop -- no follow-up question, no other way around.${missing.length > 0 ? ` Not built yet either: ${missing.join('; ')}. Say "that is not built in ${product}", never "I cannot do that from here".` : ''}`,
     `After a result, name one or two concrete things ${product} can do with it as the next step (animate the still, upscale it, a reference sheet or an Element from it, sound for the video, a 3D model, send it to review).`,
@@ -118,11 +125,14 @@ export function throughCopilot(
   // `renders`: the room renders it itself (daemon.ts spendConfirmedTurns). Nothing is priced or opened first:
   // the app counts the account's daily total on its server and refuses only past the limit.
   dispatch: (args: Record<string, unknown>, renders: boolean) => Promise<McpResult>,
-  // judge_result and keep_original, and what a free look told about a render still being made.
-  attempts?: { readonly run: (bare: string, args: Record<string, unknown>) => Promise<McpResult>; readonly saw: (bare: string, args: Record<string, unknown>, answer: string) => Promise<void> },
+  attempts?: {
+    readonly run: (bare: string, args: Record<string, unknown>) => Promise<McpResult>;
+    readonly look: (bare: string, args: Record<string, unknown>) => Promise<McpResult>;
+    readonly repository?: boolean;
+  },
 ): McpRegistry {
   const synthetic = copilotDispatchTool(server, product);
-  const own = attempts === undefined ? [] : attemptTools(server);
+  const own = attempts === undefined ? [] : attemptTools(server, attempts.repository === true);
   const hasServer = (): boolean => view.tools.some((t) => t.server === server);
   // The free tools that look and organise pass; everything that spends goes through the room.
   const passes = (t: McpTool): boolean => t.server !== server || DIRECT_APP_TOOLS.has(t.bareName);
@@ -144,11 +154,7 @@ export function throughCopilot(
       const hidden = view.tools.find((t) => t.name === toolName && !passes(t));
       if (hidden !== undefined) return Promise.reject(new Error(`unknown MCP tool: ${toolName}; use ${synthetic.name}`));
       const looked = attempts === undefined ? undefined : view.tools.find((t) => t.name === toolName && t.server === server);
-      if (looked === undefined) return view.call(toolName, args);
-      return view.call(toolName, args).then(async (r) => {
-        await attempts?.saw(looked.bareName, args, r.text);
-        return r;
-      });
+      return looked !== undefined && attempts !== undefined ? attempts.look(looked.bareName, args) : view.call(toolName, args);
     },
     retryFailed: (opts) => view.retryFailed(opts),
     visibleTo: (owner) => throughCopilot(view.visibleTo(owner), server, product, dispatch, attempts),

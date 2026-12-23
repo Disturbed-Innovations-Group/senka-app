@@ -11,6 +11,7 @@
  */
 
 import { SingleShipState, type SingleShipBuild } from './single-ship-state.ts';
+import { exportRepositoryMedia, mediaRepositoryName } from './repo-media.ts';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { createSecureServer as createHttp2SecureServer } from 'node:http2';
@@ -31,7 +32,7 @@ import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
 import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
 import { githubRepoFromRemote, matchesGithubRef, parseGithubRef, sessionsForRef } from './github-ref.ts';
 import { foldedOf, parseQuery, searchRecords, stemHit, type SessionHits } from './session-search.ts';
-import { SearchIndex, sessionsMatched, syncSessions, useful } from './search-index.ts';
+import { SearchIndex, sessionsMatched, syncSessions } from './search-index.ts';
 import { termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
 import { VoiceJobs } from './voice-jobs.ts';
@@ -179,6 +180,7 @@ import { projectKnowledgeRoute } from './project-knowledge-routes.ts';
 import { knowledgePrompt, knowledgeStorageExists, knowledgeStore } from './project-knowledge.ts';
 import { mergeRoute } from './merge-routes.ts';
 import { credentialRoute as credentialRoutes } from './credential-routes.ts';
+import { ConnectApp } from './connect-app.ts';
 import { transferRoute } from './transfer-routes.ts';
 import { unhandledRejectionHandler, appendUnhandled, recentUnhandled, unhandledProblem, dailyPushDue, markDailyPush, UNHANDLED_FILE } from './unhandled.ts';
 import { StartupClock } from './startup-clock.ts';
@@ -1238,6 +1240,7 @@ export class Daemon {
   private readonly cards: CardStore;
   /** The one thing here that holds key VALUES. See src/keys.ts. */
   private readonly keys: KeyStore;
+  private readonly appConnection = new ConnectApp();
   /** Team sign-in and usage reporting. See src/cloud.ts. */
   private readonly cloud: Cloud;
   /** The team's published skills, mirrored to disk. See src/team-skills.ts. */
@@ -3518,7 +3521,7 @@ export class Daemon {
     const bindings = await this.loadCopilotDispatchBindings();
     const previous = bindings[sessionId];
     // This session's own folder, copied with a slip: the right id is known here, so it is used (copilot-scope.ts slipOf).
-    const projectId = given !== undefined && previous !== undefined && slipOf(given, previous.projectId) ? previous.projectId : given;
+    const projectId = given === undefined || (previous !== undefined && slipOf(given, previous.projectId)) ? previous?.projectId : given;
     let guard: RoomGuard | undefined;
     let waiting: { turnId: string; threadId: string; projectId: string; at: string } | undefined;
     if (!prep && (generator === 'image' || generator === 'video')) {
@@ -3745,6 +3748,7 @@ export class Daemon {
     route?: {
       readonly sessionId: string;
       readonly copilot: boolean;
+      readonly workDir?: () => string;
       /** A team member the app verified (Stvorio copilot-team-host.ts) in its chat: works on the owner's app server like the owner (owner, 2026-12-03). */
       readonly appMember?: boolean;
       readonly ownerTexts?: readonly string[];
@@ -3769,18 +3773,41 @@ export class Daemon {
     if (route?.copilot !== false || names === undefined || names.mcpServer === '') return filed;
     const title = name || session || route.sessionId;
     const look = (bare: string, args: Record<string, unknown>): Promise<McpResult> => filed.call(`mcp__${names.mcpServer}__${bare}`, args);
-    return throughCopilot(filed, names.mcpServer, names.product, (args, renders) =>
-      this.dispatchToCopilot(route.sessionId, title, args, route.attachments ?? [], renders, route.ownerTexts, { look, ...(route.owner !== undefined ? { owner: route.owner } : {}) }), {
-      run: (bare, args) => this.attemptTool(route.sessionId, title, bare, args),
-      saw: async (bare, args, answer) => {
+    const repoWork = route.workDir;
+    return throughCopilot(filed, names.mcpServer, names.product, async (args, renders) => {
+      if (args['repository_asset'] === true && args['project_id'] === undefined) {
+        if (repoWork === undefined) throw new Error('This session has no work folder for a repository asset.');
+        const folder = await mediaRepositoryName(repoWork());
+        const answer = await look('create_folder', { folder });
+        const result = JSON.parse(answer.text) as { folder_id?: unknown };
+        if (typeof result.folder_id !== 'string' || result.folder_id === '') throw new Error(`${names.product} did not return the repository folder.`);
+        args = { ...args, project_id: result.folder_id };
+      }
+      return this.dispatchToCopilot(route.sessionId, title, args, route.attachments ?? [], renders, route.ownerTexts, { look, ...(route.owner !== undefined ? { owner: route.owner } : {}) });
+    }, {
+      repository: repoWork !== undefined,
+      run: async (bare, args) => {
+        if (bare !== 'export_result' || repoWork === undefined) return this.attemptTool(route.sessionId, title, bare, args);
+        if (typeof args['path'] !== 'string') throw new Error('Give a repository-relative asset path.');
+        const target = targetOf(await this.renderBooks.read(route.sessionId), args);
+        const result = await exportRepositoryMedia(names.product, repoWork(), args['path'], target, args['attempt']);
+        return { text: `Saved ${result.file} and its provenance at ${result.provenance}.`, images: [] };
+      },
+      look: async (bare, args) => {
+        if ((bare === 'list_canvas' || bare === 'get_generator_state') && !args['project_id']) {
+          const home = (await this.loadCopilotDispatchBindings())[route.sessionId]?.projectId;
+          if (home !== undefined) args = { ...args, project_id: home };
+        }
+        const result = await look(bare, args);
         const id = args['job_id'];
         try {
-          if (bare === 'check_job' && typeof id === 'string') await this.renderBooks.edit(route.sessionId, (b) => noteJob(b, id, answer));
-          if (bare === 'list_canvas') await this.renderBooks.edit(route.sessionId, (b) => noteCanvas(b, answer));
+          if (bare === 'check_job' && typeof id === 'string') await this.renderBooks.edit(route.sessionId, (b) => noteJob(b, id, result.text));
+          if (bare === 'list_canvas') await this.renderBooks.edit(route.sessionId, (b) => noteCanvas(b, result.text, typeof args['project_id'] === 'string' ? args['project_id'] : undefined));
         } catch (e) {
           // A free look still answers; the next render reads the same book and refuses with the reason.
           console.error(`session ${route.sessionId}: the attempts were not updated after ${bare} -- ${String(e)}`);
         }
+        return result;
       },
     });
   }
@@ -5856,6 +5883,7 @@ export class Daemon {
       const mcpRoute = {
         sessionId,
         copilot: kind === 'copilot',
+        workDir: () => this.workRoots.get(sessionId) ?? snap.workDir,
         // actorUserId comes only from the app, after it checked the person is an accepted member of the team this Senka serves.
         appMember: kind === 'copilot' && notOwner,
         ownerTexts,
@@ -5872,12 +5900,15 @@ export class Daemon {
         ? withFolder(turnMcp, appServer, ownFolder, (id) => ownerTurn || ownerNamedPlace(id))
         : turnMcp;
       // A request from Senka's door: every paid call is counted against what the person asked for.
-      const mcp = inFolder !== null && kind === 'copilot' && actor?.guard !== undefined && appServer !== '' ? withAttempts(inFolder, appServer, actor.guard) : inFolder;
+      const mcp = inFolder !== null && kind === 'copilot' && actor?.guard !== undefined && appServer !== ''
+        ? withAttempts(inFolder, appServer, { ...actor.guard, ...(ownFolder !== undefined ? { projectId: ownFolder } : {}) })
+        : inFolder;
       if (kind === undefined && fixRound === undefined && isConfused(text)) system = `${system}\n\n${confusedNote(text)}`;
       // The owner's ordinary session that works with the app -- bound to a room, used an app tool before, or the
       // message names the product: it is told what the app is and holds every free tool its door lets through.
+      const wantsMedia = /\b(?:generi[šs]i|napravi|renderuj|generate|create|make|render)\b[^.!?\r\n]{0,180}\b(?:slik[auo]|fotografij[auo]|video|vizual|image|photo|illustration|clip)\b/iu.test(text);
       const appTalk = kind !== 'copilot' && ownerTurn && appServer !== '' &&
-        (copilotWork || appUsed || namesProduct(text, this.opts.copilotBridge?.names.product));
+        (copilotWork || appUsed || wantsMedia || namesProduct(text, this.opts.copilotBridge?.names.product));
       const appBare = appTalk && mcp !== null ? mcp.tools.filter((t) => t.server === appServer).map((t) => t.bareName) : [];
       if (appBare.length > 0) system = `${system}\n\n${appMap(appServer, this.opts.copilotBridge?.names.product ?? 'the app', appBare)}`;
       prep.mark('mcp');
@@ -12867,10 +12898,10 @@ export class Daemon {
    * A key saved after startup reaches the MCP server at once; the bridge reads
    * it on the next start, so `bridge: false` with a key means "restart".
    */
-  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; keySource: 'store' | 'env' | null; bridge: boolean } {
+  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; keySource: 'store' | 'env' | null; bridge: boolean } {
     const sealed = s.keyName === '' ? undefined : this.opts.mcpEnv?.[s.keyName];
     const keySource = s.keyName === '' ? null : (keySourceFor(s.keyName) ?? (sealed !== undefined && sealed.trim() !== '' ? 'env' : null));
-    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), keySource, bridge: this.opts.copilotBridge !== undefined };
+    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), canConnect: s.connect !== undefined, keySource, bridge: this.opts.copilotBridge !== undefined };
   }
 
   /** The Copilot turn being answered, if any (CopilotBridge `inflight`). */
@@ -16364,6 +16395,30 @@ This request comes from the person's Senka session, where they asked for the res
       return;
     }
 
+    if (path === '/api/connect-app') {
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method !== 'POST') return this.json(res, 405, { error: 'POST only' });
+      if (!isOwner(actor, this.people)) return this.json(res, 403, { error: 'Only the owner can connect an app' });
+      const setup = this.opts.copilotSetup;
+      if (setup?.connect === undefined || setup.keyName === '') return this.json(res, 404, { error: 'App connection is not configured' });
+      const body = await this.body(req);
+      if (body['action'] === 'start') {
+        if (this.copilotSetupStatus(setup).keySource !== null) return this.json(res, 409, { error: 'This computer already has a key for the app' });
+        return this.json(res, 200, this.appConnection.start(setup.connect.page));
+      }
+      if (body['action'] !== 'poll') return this.json(res, 400, { error: 'Unknown connection action' });
+      try {
+        const state = await this.appConnection.poll(setup.connect.mcpUrl, async (key) => {
+          if (this.copilotSetupStatus(setup).keySource !== null) throw new Error('A key was already saved during this connection.');
+          useKnownSecrets([key]);
+          await this.keys.set(setup.keyName, key);
+        });
+        return this.json(res, 200, { state });
+      } catch (e) {
+        return this.json(res, 502, { error: e instanceof Error ? e.message : 'Could not check the connection' });
+      }
+    }
+
     // Accounts, the key store and the provider overlay (credential-routes.ts).
     // The local owner authority check above already covered credential routes.
     if (
@@ -16873,8 +16928,9 @@ This request comes from the person's Senka session, where they asked for the res
           const named = rows.map((row) => ({ id: row.id, title: row.title }));
           const unread = await syncSessions(index, named, (id) => this.store.stamp(id), (id) => this.store.conversation(id));
           if (unread > 0) console.error(`search: ${unread} session(s) unreadable, their hits are left out`);
-          const found = sessionsMatched(index, named, stems).filter((f) => f.parts.length > 0);
-          const asked = useful(stems).map((t) => t.stem);
+          const result = sessionsMatched(index, named, stems);
+          const found = result.found.filter((f) => f.parts.length > 0);
+          const asked = result.asked.map((t) => t.stem);
           const sessions = await mapLimited(found.slice(0, cap), 8, async (f): Promise<SessionHits> => {
             const items = foldedOf((await this.store.conversation(f.row.id).catch(() => null)) ?? []);
             const top = f.parts.slice(0, 3).flatMap((p) => {
