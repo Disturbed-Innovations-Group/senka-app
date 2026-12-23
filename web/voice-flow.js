@@ -20,6 +20,75 @@
  */
 export const MAX_FAILURES = 3;
 
+export function briefAnswer(job) {
+  const clean = value => speakableText(String(value).replace(/<!--[\s\S]*?-->/g, '')).replace(/https?:\/\/\S+/g, '').trim();
+  const report = clean(job.report);
+  const line = report.match(/(?:Šta sam promenila|Kako se rešava|What changed):\s*([^\n]+)/i)?.[1] ?? report.split('\n')[0];
+  return clean(job.task).slice(0, 85) + '. ' + line.slice(0, 230);
+}
+
+// No serialization. A call owns a handle, never a lookup that a late packet could reopen.
+export function privateTalks() {
+  const sessions = new Map();
+  function forget(id) {
+    const s = sessions.get(id);
+    if (!s) return;
+    s.rows.length = 0;
+    sessions.delete(id);
+  }
+  function open(id, epoch) {
+    const old = sessions.get(id);
+    if (old && old.epoch !== epoch) forget(id);
+    const s = sessions.get(id) ?? { rows: [], epoch };
+    sessions.set(id, s);
+    const key = {};
+    s.active = key;
+    let last = null;
+    function finish(interrupted = false) {
+      if (last && s.active === key) last.interrupted = interrupted;
+      last = null;
+    }
+    return {
+      write(role, text, turn, complete = false) {
+        if (s.active !== key || sessions.get(id) !== s || !text.trim()) return;
+        if (last?.role !== role || last.turn !== turn) {
+          finish(last?.role === 'assistant');
+          last = { role, turn, at: Date.now(), text, interrupted: !complete };
+          s.rows.push(last);
+        } else {
+          last.text = text;
+          last.interrupted = !complete;
+        }
+      },
+      finish,
+      close() {
+        last = null;
+        if (s.active === key) s.active = null;
+      },
+    };
+  }
+  function reconcile(rows) {
+    const ended = [];
+    for (const [id, s] of sessions) {
+      const row = rows.find(r => r.id === id);
+      if (!row || row.done || s.epoch !== row.lastClosed) {
+        forget(id);
+        ended.push(id);
+      }
+    }
+    return ended;
+  }
+  function recent(id, query = '') {
+    const rows = sessions.get(id)?.rows ?? [];
+    const index = rows.findLastIndex(r => r.role === 'user' && r.text.toLowerCase().includes(query.toLowerCase()) &&
+      !/^(jesi li|da li si|o čemu|šta smo|šta sam|šta si|what did|did you)\b/iu.test(r.text));
+    if (index < 0) return [];
+    return rows.slice(index, index + (rows[index + 1]?.role === 'assistant' ? 2 : 1)).map(r => ({ ...r }));
+  }
+  return { open, recent, reconcile, forget, has: id => sessions.has(id), clear: () => [...sessions.keys()].forEach(forget) };
+}
+
+
 /**
  * Decide what one finished listen leads to.
  *
@@ -113,6 +182,7 @@ export function gateSend({ pending, approved }) {
 export function isOwnersOrder(task, said) {
   const fold = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const heard = fold(said);
+  if (isStopWord(heard) || /^(?:jesi li|da li|sta je|gde je|did you|have you)\b/.test(heard.trim()) || /\?\s*$/.test(heard) || /\b(mozda|eventualno|ako|maybe|perhaps)\b/.test(heard)) return false;
   // shortcut: a word counts by its first five letters ("istrazi" / "istrazivanje"); upgrade if real orders are refused.
   const words = fold(task).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3);
   return words.length > 0 && words.filter((w) => heard.includes(w.slice(0, 5))).length * 2 >= words.length;

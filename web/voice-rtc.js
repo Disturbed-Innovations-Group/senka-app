@@ -59,6 +59,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
   let ownerTurn = 0;
   let saidDone = '';
   let saidPart = '';
+  let finalLine = null;
 
   /** Restart the silence clock: the owner spoke, tapped, a tool answered or the worker reported. */
   function touch() {
@@ -77,6 +78,8 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
   function shutdown(reason, kind) {
     if (ended) return;
     ended = true;
+    heard = saidDone = saidPart = '';
+    finalLine = null;
     clearTimeout(idleTimer);
     clearTimeout(answerTimer);
     clearInterval(meterTimer);
@@ -184,7 +187,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     try {
       msg = JSON.parse(ev.data);
     } catch (e) {
-      console.warn('live voice: unreadable message from Senka', e);
+      console.warn('live voice: unreadable message from Senka');
       return;
     }
     if (msg.senkaWarn) hooks.said(msg.senkaWarn);
@@ -229,6 +232,9 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
   }
 
   function transcript(t) {
+    if (ended || hushed) return;
+    if (typeof t.text === 'string' && finalLine?.role === t.role && finalLine.text === t.text) return;
+    finalLine = typeof t.text === 'string' ? t : null;
     if (t.role === 'user') {
       touch();
       unmute(); // the owner talking starts a new exchange: whatever a tap muted is over
@@ -244,7 +250,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
         if (heard.trim() === '') heard = t.text;
         hearing = false;
       } else heard += t.delta ?? '';
-      if (heard.trim() !== '') hooks.heard(heard.trim(), ownerTurn);
+      if (heard.trim() !== '') hooks.heard(heard.trim(), ownerTurn, !hearing);
       return;
     }
     if (muted) return;
@@ -314,6 +320,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
      */
     interrupt() {
       touch();
+      hooks.cut?.();
       muted = true;
       speaker.muted = true;
       if (speaking) {

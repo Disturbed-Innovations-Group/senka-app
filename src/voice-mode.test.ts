@@ -27,6 +27,51 @@ const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const flow = await import(pathToFileURL(join(WEB, 'voice-flow.js')).href);
 const { afterListen, stateLabel, speakableText, mouthFor, MAX_FAILURES } = flow;
 
+test('the private talk is scoped, in memory and never reopens after completion, deletion, interruption or failure', () => {
+  const book = flow.privateTalks();
+  const a = book.open('a');
+  a.write('user', 'Probna', 1);
+  a.write('user', 'Probna rečenica', 1, true);
+  a.write('user', 'Probna rečenica', 1, true);
+  a.write('assistant', 'Proveriću', 1);
+  a.close();
+  a.write('assistant', 'Zakasneli paket', 1);
+  assert.deepEqual(book.recent('a').map((r: any) => [r.role, r.text, r.interrupted]), [
+    ['user', 'Probna rečenica', false], ['assistant', 'Proveriću', true],
+  ]);
+  assert.equal(book.recent('a')[0].at <= book.recent('a')[1].at, true);
+  assert.deepEqual(book.recent('copy'), []);
+  const b = book.open('b');
+  b.write('user', 'Druga tema', 1);
+  b.finish();
+  const next = book.open('a');
+  next.write('user', 'Sutradan', 1);
+  assert.equal(book.recent('a', 'probna')[0].text, 'Probna rečenica');
+  assert.deepEqual(book.reconcile([{ id: 'a', done: true }, { id: 'b' }]), ['a']);
+  next.write('user', 'Late', 2);
+  assert.deepEqual(book.recent('a'), []);
+  assert.equal(book.recent('b')[0].text, 'Druga tema');
+  book.open('a').write('user', 'Test', 1);
+  book.reconcile([{ id: 'a', lastClosed: 'closed then reopened' }]);
+  assert.deepEqual(book.recent('a'), []);
+  assert.deepEqual(book.recent('b'), []);
+  for (const why of ['interrupted', 'error', 'pagehide']) {
+    const h = book.open(why);
+    h.write('user', 'Test', 1);
+    book.clear();
+    h.write('user', 'Late', 1);
+    assert.deepEqual(book.recent(why), []);
+  }
+});
+
+test('the spoken finding comes from the verified report, never its introductory question', () => {
+  const line = flow.briefAnswer({ task: 'Proveri DeepSeek', report: '1. **Šta se desilo:** U čemu je problem?\n4. **Šta sam promenila:** Vratila sam vezu. <!-- hidden -->' });
+  assert.equal(line, 'Proveri DeepSeek. Vratila sam vezu.');
+  for (const s of ['Možda proveri DeepSeek', 'Nemoj proveriti DeepSeek', 'Proveri DeepSeek?', 'Jesi li proverila DeepSeek']) {
+    assert.equal(flow.isOwnersOrder('Proveri DeepSeek', s), false);
+  }
+});
+
 test('silence keeps listening and is never counted as a failure', () => {
   const r = afterListen({ heardSpeech: false, transcript: null, error: null }, 2);
   assert.deepEqual(r, { action: 'relisten', failures: 2, note: '' });

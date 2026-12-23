@@ -107,6 +107,10 @@ function handle(m) {
       out({ id: m.id, result: {} });
       if (m.params.input[0].text.includes('CLOSED')) return out({ method: 'thread/realtime/closed', params: { reason: 'usage limit reached' } });
       if (m.params.input[0].text.includes('LIMIT')) return out({ method: 'thread/realtime/error', params: { message: 'You have hit your usage limit.' } });
+      if (m.params.input[0].text.includes('PRIVATE_FAILURE')) {
+        out({ method: 'error', params: { error: { message: 'Probna privatna rečenica' } } });
+        return out({ method: 'thread/realtime/error', params: { message: 'Probna privatna rečenica' } });
+      }
       if (m.params.input[0].text.includes('BROKEN')) {
         // Codex says one failure twice: the owner is told once.
         out({ method: 'turn/started', params: {} });
@@ -186,6 +190,7 @@ test('a talk on the subscription: who pays, what the mind is given, a tool call 
   assert.equal(first.apiKey, null, 'no API key reaches the process: only the ChatGPT sign-in can pay');
   assert.deepEqual(first.argv.slice(0, 3), ['app-server', '--disable', 'shell_tool'], 'Codex\'s own hands stay off');
   const start = got.find((m) => m.method === 'thread/start').params;
+  assert.equal(start.ephemeral, true);
   assert.equal(start.model, MIND_MODEL);
   assert.equal(start.approvalPolicy, 'never');
   assert.equal(start.sandbox, 'read-only');
@@ -233,6 +238,17 @@ test('a spent limit stops the voice and says so: before the talk, and in the mid
   closed.attach({ send: () => {}, end: (code, reason) => void closedEnds.push([code, reason]) }).fromClient(JSON.stringify({ tell: 'CLOSED' }));
   await until('the closed talk to end', () => closedEnds.length === 1);
   assert.equal(closedEnds[0]![0], 4000);
+});
+
+test('voice service errors cannot echo speech into warnings, disconnects or logs', async t => {
+  const lines: string[] = [];
+  for (const method of ['log', 'error'] as const) t.mock.method(console, method, (...args: unknown[]) => lines.push(args.join(' ')));
+  const talk = await talkOf(await fakeCodex('ok'));
+  const session = talk.attach({ send: text => lines.push(text), end: (code, reason) => lines.push(code + ' ' + reason) });
+  session.fromClient(JSON.stringify({ tell: 'PRIVATE_FAILURE' }));
+  await until('failure was reported', () => lines.some(s => s.startsWith('4002 ')));
+  assert.ok(lines.some(s => s.includes('senkaWarn')));
+  assert.doesNotMatch(lines.join(' '), /Probna privatna/);
 });
 
 test('a turn of the mind that fails is said to the owner once, and the talk goes on', async () => {
@@ -395,6 +411,7 @@ test('the panel: heard, said, tools, her states read from her sound, a tap that 
     from({ transcript: { role: 'user', delta: 'kuću' } });
     // The whole arrives worse than its pieces: the pieces stay.
     from({ transcript: { role: 'user', text: ' Nađi ku ću' } });
+    from({ transcript: { role: 'user', text: ' Nađi ku ću' } }); // duplicate final packet
     assert.deepEqual(seen.heard, [['Nađi', 1], ['Nađi kuću', 1], ['Nađi kuću', 1]]);
     from({ brain: 'started' });
     assert.equal(last(), 'thinking');
@@ -408,6 +425,7 @@ test('the panel: heard, said, tools, her states read from her sound, a tap that 
     await until('speaking', () => last() === 'speaking');
     from({ transcript: { role: 'assistant', delta: 'Našla ' } });
     from({ transcript: { role: 'assistant', text: 'Našla sam sliku.' } });
+    from({ transcript: { role: 'assistant', text: 'Otvaram je.' } });
     from({ transcript: { role: 'assistant', text: 'Otvaram je.' } });
     assert.deepEqual(seen.said, ['Našla', 'Našla sam sliku.', 'Našla sam sliku. Otvaram je.']);
     from({ brain: 'ended' });

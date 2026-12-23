@@ -242,6 +242,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
   /** OpenAI answered the offer: from here on it is a talk, and its length is kept. */
   let opened = false;
   let stderr = '';
+  let out = '';
   let threadId = '';
   let client: TalkClient | null = null;
   /** Events and the ending that came before the panel's socket did. */
@@ -293,6 +294,11 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
   const finish = (code: number, reason: string): void => {
     if (done) return;
     done = true;
+    held = [];
+    tells.length = 0;
+    calls.clear();
+    out = '';
+    if (opened) stderr = '';
     clearTimeout(unattached);
     for (const w of waiting.values()) w.reject(new Error(reason));
     waiting.clear();
@@ -302,7 +308,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     if (opened) {
       const seconds = Math.round((Date.now() - startedAt) / 1000);
       if (lastUsage !== null) lastUsage = { usedPercent: lastUsage.usedPercent, resetsAt: lastUsage.resetsAt, lastTalk: { seconds, usedBefore } };
-      console.log(`voice-chatgpt: the talk ended after ${seconds} s (${reason}); subscription window ${usedBefore ?? '?'}% -> ${lastUsage?.usedPercent ?? '?'}% used`);
+      console.log(`voice-chatgpt: the talk ended after ${seconds} s (code ${code}); subscription window ${usedBefore ?? '?'}% -> ${lastUsage?.usedPercent ?? '?'}% used`);
     }
     if (threadId !== '') write({ id: nextId++, method: 'thread/realtime/stop', params: { threadId } });
     // The stop gets a moment to reach OpenAI before the process is gone.
@@ -314,15 +320,16 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
   const warn = (why: unknown): void => {
     if (warned) return;
     warned = true;
-    emit({ senkaWarn: clip(`Senka nije uspela da odgovori: ${redact(String(why ?? 'nepoznata greška'))}`, 200) });
+    // A service error may quote a private line. Only known diagnoses can be repeated.
+    emit({ senkaWarn: why === 'the model is overloaded' ? 'Senka nije uspela da odgovori: the model is overloaded' : 'Nisam uspela da odgovorim. Pokušaj ponovo.' });
   };
 
   const tellNow = (text: string): void => {
     busy = true;
-    call('turn/start', { threadId, input: [{ type: 'text', text, text_elements: [] }] }).catch((e: Error) => {
+    call('turn/start', { threadId, input: [{ type: 'text', text, text_elements: [] }] }).catch(() => {
       if (done) return;
       busy = false;
-      console.error(`voice-chatgpt: a message for the voice was not taken -- ${redact(e.message)}`);
+      console.error('voice-chatgpt: a message for the voice was not taken');
       emit({ senkaWarn: 'Poruka za glas nije stigla; pitaj ponovo.' });
     });
   };
@@ -359,11 +366,11 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
         if (typeof p.text === 'string') emit({ transcript: { role: String(p.role), text: p.text } });
         break;
       case 'thread/realtime/error':
-        finish(isLimit(p) ? 4000 : 4002, isLimit(p) ? LIMIT_CLOSE : clip(`ChatGPT glas je prijavio grešku: ${redact(String(p.message ?? ''))}`, 110));
+        finish(isLimit(p) ? 4000 : 4002, isLimit(p) ? LIMIT_CLOSE : 'ChatGPT glas je prijavio grešku.');
         break;
       case 'thread/realtime/closed':
         if (isLimit({ message: p.reason })) finish(4000, LIMIT_CLOSE);
-        else finish(1000, clip(`ChatGPT je zatvorio razgovor (${String(p.reason ?? 'bez razloga')}).`, 110));
+        else finish(1000, 'ChatGPT je zatvorio razgovor.');
         break;
       case 'turn/started':
         busy = true;
@@ -383,7 +390,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
       case 'error':
         if (p.willRetry === true) break;
         if (isLimit(p.error)) return finish(4000, LIMIT_CLOSE);
-        console.error(`voice-chatgpt: ${redact(String(p.error?.message ?? 'error'))}`);
+        console.error('voice-chatgpt: voice turn failed');
         warn(p.error?.message);
         break;
       case 'account/rateLimits/updated': {
@@ -396,8 +403,8 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     }
   };
 
-  let out = '';
   child.stdout.on('data', (d: Buffer) => {
+    if (done) return;
     out += d.toString();
     let i: number;
     while ((i = out.indexOf('\n')) >= 0) {
@@ -406,12 +413,12 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
       if (!line.startsWith('{')) continue;
       try {
         onMessage(JSON.parse(line) as Parameters<typeof onMessage>[0]);
-      } catch (e) {
-        console.error(`voice-chatgpt: a line from Codex could not be handled -- ${redact((e as Error).message)}`);
+      } catch {
+        console.error('voice-chatgpt: a line from Codex could not be handled');
       }
     }
   });
-  child.stderr.on('data', (d: Buffer) => (stderr = (stderr + d.toString()).slice(-2000)));
+  child.stderr.on('data', (d: Buffer) => { if (!opened && !done) stderr = (stderr + d.toString()).slice(-2000); });
   child.on('error', (e) => finish(1011, clip(`Codex nije mogao da se pokrene: ${String(e)}`, 110)));
   child.on('exit', (code) => finish(1011, `Codex se ugasio (${String(code)}) usred razgovora.`));
 
@@ -465,6 +472,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     const sdp = await answered;
     onNoSdp = null;
     opened = true;
+    stderr = '';
     // The one line that says who pays: the sign-in kind, the plan and the window. Never a token, never the address.
     console.log(`voice-chatgpt: a talk is open on the ChatGPT subscription (sign-in chatgpt, plan ${String(account.planType ?? '?')}, ${usedBefore ?? '?'}% of the window used), mind ${MIND_MODEL}`);
 

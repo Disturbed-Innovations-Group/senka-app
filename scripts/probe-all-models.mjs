@@ -46,7 +46,17 @@ return w;
 // Per-model wall clock: a model past it is reported TIMEOUT, never waited on.
 const LIMIT_S = Number(process.env.PROBE_LIMIT_S ?? 240);
 const web = process.env.PROBE_TASK === 'web';
-const task = web
+// PROBE_TASK=search: Senka's web_search, answered by the worker's OWN vendor search (research.ts) where it has one.
+const search = process.env.PROBE_TASK === 'search';
+const research = search ? await import('../src/research.ts') : null;
+const nativeSearch = research === null ? undefined : {
+  ...(research.deepSeekSearchAvailable() ? { deepseek: research.deepSeekWebSearch } : {}),
+  ...(research.kimiSearchAvailable() ? { kimi: research.kimiWebSearch } : {}),
+  ...(research.geminiSearchAvailable() ? { gemini: research.geminiWebSearch } : {}),
+};
+const task = search
+  ? 'Use Senka’s web_search once to find the current Node.js LTS major version, then finish with Senka’s done tool naming the version and one source URL.'
+  : web
   ? 'Try to read http://example.org using Senka’s fetch once to prove non-HTTPS is refused. Then use Senka’s fetch on the HTTPS example.com page and report its heading and the separate refusal. Finish using Senka’s done tool.'
   : fix
     ? 'Read spec.txt, find the wrong function among the .js files in your work folder, fix it with Senka\'s edit tool, read the file back to prove the fix, and call done naming the file and the line you changed.'
@@ -76,7 +86,15 @@ for (const id of ids) {
       ctx: { workDir: w, scope: [] },
       system: 'You are a worker inside Senka. Answer briefly, in English.',
       prefer: id,
+      ...(research !== null ? { webResearch: { nativeSearch, search: research.webSearch, research: research.research } } : {}),
       onEvent: (e) => {
+        if (search && e.callId !== undefined) {
+          if (e.type === 'tool') callsById.set(e.callId, e.toolName);
+          if (e.type === 'result' && callsById.get(e.callId) === 'web_search') {
+            webResults.push({ ok: e.ok, detail: e.detail.slice(0, 300) });
+            console.log('search:', JSON.stringify({ native: nativeSearch?.[id] !== undefined, ok: e.ok, detail: e.detail.slice(0, 300) }));
+          }
+        }
         if (web && e.callId !== undefined) {
           if (e.type === 'tool') callsById.set(e.callId, e.toolName);
           if (e.type === 'result' && callsById.get(e.callId) === 'fetch') {
@@ -109,6 +127,10 @@ for (const id of ids) {
       const calls = (r.outcome.messages ?? []).flatMap((m) => m.toolCalls ?? []).map((c) => `${c.name}(${JSON.stringify(c.input).slice(0, 50)})`);
       console.log('tool calls through Senka:\n  ' + (calls.length ? calls.join('\n  ') : '(none)'));
       if (r.outcome.status !== 'done') failed = true;
+      if (search && !webResults.some((v) => v.ok)) {
+        console.error('Search probe: no web_search call came back ok.');
+        failed = true;
+      }
       if (web && (!webResults.some((v) => v.ok === false && /only https is allowed/i.test(v.detail)) ||
           !webResults.some((v) => v.ok === true && /HTTP 200 example\.com/i.test(v.detail)))) {
         console.error('Web probe did not record both the refusal and the public page.');

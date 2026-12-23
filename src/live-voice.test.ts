@@ -38,7 +38,7 @@ test('the setup asks for audio, both transcriptions, both tools, on the measured
   assert.deepEqual(s['generationConfig'], { responseModalities: ['AUDIO'] });
   assert.ok(s['inputAudioTranscription'] && s['outputAudioTranscription'], 'both transcriptions on: the strip shows them');
   const names = s['tools'][0].functionDeclarations.map((f: { name: string }) => f.name);
-  assert.deepEqual(names, ['senka_list_sessions', 'senka_status', 'propose_task', 'propose_stop', 'send_to_senka', 'find', 'vault_read', 'go_to_sleep']);
+  assert.deepEqual(names, ['senka_list_sessions', 'recall_private', 'senka_status', 'propose_task', 'propose_stop', 'send_to_senka', 'find', 'vault_read', 'go_to_sleep']);
   // The rules and the tools are about 3700 tokens: a 4000-token window kept next to nothing of the talk (measured 2026-12-19).
   assert.deepEqual(s['contextWindowCompression'], { triggerTokens: '16000', slidingWindow: { targetTokens: '8000' } });
 });
@@ -82,7 +82,7 @@ test('the voice does what it is told: it sleeps by a tool, reads the vault befor
   assert.match(voice, /if \(name\.startsWith\('screen_'\) && name !== 'screen_receipt'\) \{\s*toldSinceOwner = true;/);
   assert.match(voice, /name === 'vault_read'\) \{\s*toldSinceOwner = true;/);
   assert.match(voice, /ownerTurn = turn;\s*voiceSpokeSinceOwner = false;\s*toldSinceOwner = false;/);
-  assert.equal([...voice.matchAll(/toldSinceOwner = true;/g)].length, 5, 'the screen, the vault, a check, another session and this session: every text that is not the owner');
+  assert.equal([...voice.matchAll(/toldSinceOwner = true;/g)].length, 7, 'the screen, vault, check, two sessions, local recall and job results cannot authorize work');
 });
 
 test('the voice\'s eyes and hands are Senka\'s own MCP tools, and the instruction names the open session (owner, 2026-10-22)', () => {
@@ -265,33 +265,30 @@ test('one second of microphone blocks resamples to one second of PCM', () => {
   }
 });
 
-test('voice waits for the send response and keeps the typed draft on refusal', async () => {
-  const [app, voice] = await Promise.all(['app.js', 'voice.js'].map((f) => readFile(join(WEB, f), 'utf8')));
-  const send = app!.slice(app!.indexOf('  async function send(plan'), app!.indexOf('  /**\n   * Send the message as a Multi mode'));
-  const fromVoice = voice!.slice(voice!.indexOf('  async function sendFromVoice('), voice!.indexOf('  // ---------------------------------------------------------------- chain of command'));
-  let reject!: (e: Error) => void;
-  const trace: string[] = [];
-  const input = { value: 'typed draft' };
+test('voice waits for a confirmed receipt and checks the same job on a lost response', async () => {
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  const submit = voice.slice(voice.indexOf('  async function sendFromVoice('), voice.indexOf('  function releaseJobs('));
+  let reject!: () => void;
+  const calls: any[] = [];
   const context = {
-    input, stopBtn: { hidden: false },
-    state: { busy: true, sessionId: 'current' },
-    modelSel: {}, modelIdSel: {}, effortSel: {},
-    turn: (_role: string, _name: string, text: string) => { trace.push(text); return { remove() {} }; },
-    pinLog() {}, working() {}, refreshStatus() {},
-    host: { api: () => new Promise((_resolve, fail) => { reject = fail; }) },
+    sourceSession: 'first', callId: 'call', ownerTurn: 1, crypto, sessionsSeen: new Map(), knownJobs: [], sentOrders: new Map(),
+    jobRequest: async (body: any) => {
+      calls.push(body);
+      if (body.op === 'poll') return { jobs: [{ key: calls[0].key, session: 'first' }] };
+      return new Promise((_resolve, fail) => { reject = () => fail(new Error('connection gone')); });
+    },
   };
-  const sendTask = runInNewContext(
-    send + fromVoice + '\nconst root = { senkaSendVoiceTask: (text) => send(false, text) }; sendFromVoice;',
-    context,
-  ) as (text: string) => Promise<string>;
+  const send = runInNewContext(submit + '\nsendFromVoice;', context) as (task: object) => Promise<string>;
+  const task = { task: 'Proveri', session: 'current' };
   let replied = false;
-  const result = sendTask('spoken task').then((reply) => { replied = true; return reply; });
+  const answer = send(task).then(line => { replied = true; return line; });
+  const duplicate = send(task);
   await Promise.resolve();
   assert.equal(replied, false);
-  reject(Object.assign(new Error('mock refusal'), { status: 503 }));
-  assert.match(await result, /^failed:/);
-  assert.equal(input.value, 'typed draft');
-  assert.ok(trace.some((line) => line.includes('mock refusal')));
+  reject();
+  assert.match(await answer, /^ACCEPTED/);
+  assert.equal(await duplicate, await answer);
+  assert.deepEqual(calls.map(c => c.op), ['submit', 'poll']);
 });
 
 test('cancelled speech does not start the browser fallback on an HTTP error', async () => {
@@ -315,9 +312,7 @@ test('the panel wires live voice: STATIC serves both files, voice.js opens live 
   const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
   assert.match(voice, /function start\([^)]*\)[\s\S]*?startLive\(\)/, 'voice mode tries live first');
   assert.match(voice, /engine = 'classic';\s*\n\s*void listen\(`Live voice unavailable/, 'and says so when it falls back');
-  // Voice confirmation waits for the panel's send result.
-  assert.match(voice, /const sent = await root\.senkaSendVoiceTask\?\.\(text\);/);
-  assert.match(voice, /failed: the message was NOT sent/);
+  assert.match(voice, /failed: no confirmed receipt/);
   // Every way a live session ends releases it in one place.
   assert.match(live, /if \(msg\.goAway\) \{[\s\S]*?shutdown\(/, 'goAway ends the session, not just the strip');
   // Silence ends a paid session: two minutes, reset by the owner speaking,

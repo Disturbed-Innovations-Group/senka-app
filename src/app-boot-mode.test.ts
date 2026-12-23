@@ -35,6 +35,7 @@ async function boot(opts: { safeUp: boolean; taskStatus: number }) {
       res.emit('end');
     });
   };
+  const shown: any[] = [], windows: EventEmitter[] = [];
   const fakeHttp = {
     get: (url: string, _o: unknown, cb: (res: EventEmitter) => void) => {
       const req = Object.assign(new EventEmitter(), { destroy() {} });
@@ -43,6 +44,12 @@ async function boot(opts: { safeUp: boolean; taskStatus: number }) {
     },
   };
   const fakeElectron = {
+    Notification: class extends EventEmitter {
+      static isSupported() { return true; }
+      constructor(options: unknown) { super(); shown.push(options); windows.push(this); }
+      show() {}
+      close() {}
+    },
     app: { commandLine: { appendSwitch: () => {} }, requestSingleInstanceLock: () => true, whenReady: () => new Promise(() => {}), on: () => {}, quit: () => {}, getPath: () => '' },
     ipcMain: { on: () => {} },
     dialog: { showErrorBox: () => {}, showMessageBox: async () => ({ response: 1 }) },
@@ -72,8 +79,31 @@ async function boot(opts: { safeUp: boolean; taskStatus: number }) {
   const t = ctx['__t'] as { showing: string; setPage(p: unknown): void; setWin(w: unknown): void };
   t.setPage({ webContents: { loadURL: async (u: string) => void loads.push(u) } });
   t.setWin({});
-  return { ctx, t, loads, tasks, html: ctx['offlineHtml'] as (s: string, n?: string) => string, startBoot: ctx['startBoot'] as () => Promise<void> };
+  return { ctx, t, loads, tasks, shown, windows, html: ctx['offlineHtml'] as (s: string, n?: string) => string, startBoot: ctx['startBoot'] as () => Promise<void> };
 }
+
+test('a voice result is silent even with the window focused, and only a shown notice is acknowledged', async () => {
+  for (const focused of [true, false]) {
+    const { ctx, t, shown, windows } = await boot({ safeUp: false, taskStatus: 1 });
+    const sent: any[] = [];
+    t.setWin({ isFocused: () => focused, flashFrame: () => assert.fail('silent') });
+    ctx['mock'] = { shown, sent, windows };
+    await vm.runInContext(`
+      getJson = async () => ({ ok: true, notices: [], voice: [{ session: "work", key: "sample" }] });
+      http.request = () => ({ on() {}, end(body) { mock.sent.push(JSON.parse(body)); } });
+      askDaemon()
+    `, ctx);
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0].silent, true);
+    assert.equal(shown[0].body, 'Glasovni zadatak je završen.');
+    assert.equal(sent.length, 0);
+    windows[0]!.emit('show');
+    await vm.runInContext('askDaemon()', ctx);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].op, 'notified');
+    assert.equal(shown.length, 1);
+  }
+});
 
 test('a panel reload also loads the corner from the same daemon, except during recovery', async () => {
   const { ctx, loads } = await boot({ safeUp: false, taskStatus: 1 });

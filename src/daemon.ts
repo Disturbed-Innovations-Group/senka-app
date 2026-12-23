@@ -34,6 +34,7 @@ import { foldedOf, parseQuery, searchRecords, stemHit, type SessionHits } from '
 import { SearchIndex, sessionsMatched, syncSessions, useful } from './search-index.ts';
 import { termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
+import { VoiceJobs } from './voice-jobs.ts';
 import { Store, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
@@ -209,7 +210,7 @@ import {
   TRANSCRIPTION_KEY_NAMES,
   voiceUnavailableWhy,
 } from './voice.ts';
-import { deepSeekSearchAvailable, deepSeekWebSearch, DEEPSEEK_SEARCH_MODEL, webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
+import { deepSeekSearchAvailable, deepSeekWebSearch, DEEPSEEK_SEARCH_MODEL, kimiSearchAvailable, kimiWebSearch, geminiSearchAvailable, geminiWebSearch, webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
 import { voiceOutStatus, speakUnavailableWhy } from './tts.ts';
 import { liveKey } from './live-voice.ts';
 import { codexCommand, liveVoiceProvider } from './voice-chatgpt.ts';
@@ -1228,6 +1229,7 @@ export class Daemon {
    */
   private router: Router;
   private readonly store: Store;
+  private readonly voiceJobs: VoiceJobs;
   /** What each file held before a worker wrote it -- the rewind history (checkpoints.ts). */
   private readonly checkpoints: Checkpoints;
   /** Each person's own tags and bookmarks (personal.ts); never in the shared session rows. */
@@ -1712,6 +1714,7 @@ export class Daemon {
     this.memoryRoutes = new MemoryRoutes(this.memoryStore);
     // A rail-visible change makes the next status read wait for it; a running
     // turn's other records only refresh the snapshot in the background.
+    this.voiceJobs = new VoiceJobs(opts.stateRoot);
     this.store = new Store(opts.stateRoot, (kind, id) => {
       // A deletion is filtered out of the rail at once, live, whatever the
       // snapshot is doing: rebuilding the rows can take seconds when git is slow.
@@ -5079,6 +5082,7 @@ export class Daemon {
     text: string,
     by: string | undefined,
     images: readonly { id: string; mime: string; bytes: number; name?: string }[] | undefined,
+    voiceOrder?: string,
   ): Promise<void> {
     const at = new Date().toISOString();
     const pics = images !== undefined && images.length > 0 ? images : undefined;
@@ -5099,6 +5103,7 @@ export class Daemon {
         at,
         text,
         midTurn: true,
+        ...(voiceOrder ? { voiceOrder } : {}),
         ...(by !== undefined ? { by } : {}),
         ...(pics !== undefined ? { images: pics } : {}),
       });
@@ -5287,6 +5292,7 @@ export class Daemon {
      * again. The session's own plan switch (the `mode` record) is not touched.
      */
     planOnce?: boolean,
+    voiceOrder?: string,
   ): Promise<void> {
     /** A person asked for the reviewer on this turn (`/review`): in a creative session the only way it runs. */
     let reviewAsked = false;
@@ -5330,7 +5336,7 @@ export class Daemon {
       // fix round, a commit, a flush) still needs a free session.
       // Not a Plan message: joined to a running turn it would lose its mode.
       if (this.turns.has(sessionId) && fixRound === undefined && kind === undefined && klassFloor === undefined && queuedAts === undefined && planOnce !== true) {
-        await this.enqueue(sessionId, text, by, images);
+        await this.enqueue(sessionId, text, by, images, voiceOrder);
         return;
       }
       throw new Error('this session is already running a turn');
@@ -5466,6 +5472,7 @@ export class Daemon {
           t: 'user',
           at: userAt,
           text,
+          ...(voiceOrder ? { voiceOrder } : {}),
           ...(execution !== null ? { approvedPlanAt: execution.at } : {}),
           ...(by !== undefined ? { by } : {}),
           ...(images !== undefined && images.length > 0 ? { images } : {}),
@@ -7396,6 +7403,7 @@ export class Daemon {
           ...(u?.model !== undefined && u.model !== '' ? { model: u.model } : {}),
           status: result.outcome.status,
           report: reportOut,
+          ...(voiceOrder ? { voiceOrder: true } : {}),
           plan: result.outcome.plan ?? null,
           apps: result.outcome.apps ?? [],
           media,
@@ -8611,7 +8619,12 @@ export class Daemon {
     void this.track(async () => {
       await this.bg.settled(sessionId);
       let deferred = false;
-      await this.notifyNews(sessionId, 'done', ready.report, () => {
+      const voice = this.turnCompletionStatus(sessionId, ready) === 'ready' && completion.ready === ready &&
+        await this.voiceJobs.completed(sessionId, this.store, ready.began).catch(() => {
+          console.error('voice: could not verify completion');
+          return true;
+        });
+      if (!voice) await this.notifyNews(sessionId, 'done', ready.report, () => {
         if (this.turnCompletions.get(sessionId) !== completion || completion.ready !== ready) return false;
         const status = this.turnCompletionStatus(sessionId, ready);
         deferred = completion.active > 0 || status === 'wait';
@@ -10554,7 +10567,9 @@ export class Daemon {
   private webResearchFor(sessionId: string): LoopOptions['webResearch'] {
     const generic = webResearchUnavailableWhy() === null;
     const deepseek = deepSeekSearchAvailable();
-    if (!generic && !deepseek) return undefined;
+    const kimi = kimiSearchAvailable();
+    const gemini = geminiSearchAvailable();
+    if (!generic && !deepseek && !kimi && !gemini) return undefined;
     this.searchBudgets.set(sessionId, new SessionBudget());
     const budget = this.searchBudgets.get(sessionId) as SessionBudget;
     // Key-billed Gemini usage (research/voice/tts) is not on any
@@ -10583,12 +10598,25 @@ export class Daemon {
     };
     return {
       ...(!generic ? { generic: false as const } : {}),
-      ...(deepseek ? { deepseekSearch: async (query: string, max?: number) => {
-        budget.spend();
-        const r = await deepSeekWebSearch(query, max);
-        charge(r.usage, undefined, true);
-        return r;
-      } } : {}),
+      // Each worker's own vendor search, under the same budget and ledger as the generic one.
+      nativeSearch: {
+        ...(deepseek ? { deepseek: async (query: string, max?: number) => {
+          budget.spend();
+          const r = await deepSeekWebSearch(query, max);
+          charge(r.usage, undefined, true);
+          return r;
+        } } : {}),
+        ...(kimi ? { kimi: async (query: string, max?: number) => {
+          budget.spend();
+          return kimiWebSearch(query, max);
+        } } : {}),
+        ...(gemini ? { gemini: async (query: string, max?: number) => {
+          budget.spend();
+          const r = await geminiWebSearch(query, max);
+          charge(r.usage);
+          return r;
+        } } : {}),
+      },
       search: async (query: string, max?: number) => {
         budget.spend();
         const r = await webSearch(query, max);
@@ -11336,6 +11364,7 @@ export class Daemon {
       if (held.sessionId === id) this.proposals.delete(pid);
     }
     const removed = await this.store.remove(id);
+    if (removed) await this.voiceJobs.forget(id);
     this.parentOf.delete(id);
     // Linked sessions stay (session-links.ts); only the link and this session's own card go.
     this.linkOf.delete(id);
@@ -16422,7 +16451,8 @@ This request comes from the person's Senka session, where they asked for the res
       const since = url.searchParams.get('since');
       const sent = this.push.sentSince(0);
       const notices = since === null || !/^\d{1,16}$/.test(since) ? [] : sent.filter((m) => m.at > Number(since));
-      return this.json(res, 200, { ok: true, mark: sent.at(-1)?.at ?? 0, notices, chat: this.opts.chat ?? null });
+      const voice = isLoopback(remote) ? await this.voiceJobs.notices().catch(() => []) : [];
+      return this.json(res, 200, { ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null });
     }
 
     if (path === '/api/update' && req.method === 'POST') {
@@ -17244,6 +17274,22 @@ This request comes from the person's Senka session, where they asked for the res
           };
         }),
       });
+    }
+
+    if (path === '/api/voice/jobs' && req.method === 'POST') {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!isOwner(actor, this.people) || !(isLoopback(remote) || isThisMachine(remote, await this.statusReachable()))) {
+        return this.json(res, 403, { error: 'voice work belongs to this computer' });
+      }
+      const b = await this.body(req);
+      try {
+        const answer = b['op'] === 'submit'
+          ? await this.voiceJobs.submit(b, this.store, (p, body) => routeInProcess((q, s) => this.handle(q, s), req, 'POST', p, body))
+          : await this.voiceJobs.update(b, this.store, id => this.busy.has(id) || this.turnCompletions.has(id));
+        return this.json(res, 200, answer);
+      } catch {
+        return this.json(res, 409, { error: 'Could not verify voice work. Check the session before sending again.' });
+      }
     }
 
     // Pasted images, dictation and read-aloud (media-routes.ts).
@@ -18760,6 +18806,10 @@ This request comes from the person's Senka session, where they asked for the res
         // (runTurn `planOnce`). It starts a turn of its own or it is refused --
         // joined to a running turn, kept for a restart or read as the answer to
         // waiting models it would lose the mode, and the worker could write.
+        const voiceOrder = typeof b['voiceOrder'] === 'string' && /^[a-f0-9-]{36}$/.test(b['voiceOrder']) ? b['voiceOrder'] : undefined;
+        if (voiceOrder && (!target || target.done || this.restartSince !== null || this.consensusWaiting.has(id))) {
+          return this.json(res, 409, { error: 'voice task cannot start now' });
+        }
         const planOnce = b['plan'] === true;
         if (planOnce) {
           const why = this.busy.has(id)
@@ -18868,6 +18918,7 @@ This request comes from the person's Senka session, where they asked for the res
           preferredModel,
           preferredEffort,
           planOnce,
+          voiceOrder,
         );
         if (detach) {
           // A failure after the answer has no reply left to carry it. Before
@@ -19050,6 +19101,7 @@ This request comes from the person's Senka session, where they asked for the res
             done: b['done'],
             ...(actor !== 'owner' ? { by: actor } : {}),
           });
+          if (b['done']) await this.voiceJobs.forget(sid);
           this.broadcast(sid, { type: 'done', done: b['done'] });
         }
         return this.json(res, 200, { ok: true, done: b['done'], also });

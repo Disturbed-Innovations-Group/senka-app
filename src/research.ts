@@ -502,6 +502,65 @@ export async function deepSeekWebSearch(query: string, max = 5): Promise<WebSear
   };
 }
 
+export function kimiSearchAvailable(): boolean {
+  return mayUseKey('web-research') && lookupKey('KIMI_CODING_API_KEY') !== null;
+}
+
+/**
+ * Kimi Code's own WebSearch service (kimi-code 2.3.1 MoonshotWebSearchProvider:
+ * POST <coding base>/search, { text_query }), on the Kimi For Coding key and
+ * plan -- measured 2026-12-23: HTTP 200 with `search_results`. No token count
+ * comes back, so nothing is charged: it is part of the subscription.
+ */
+export async function kimiWebSearch(query: string, max = 5): Promise<WebSearchResult> {
+  const key = mayUseKey('web-research') ? lookupKey('KIMI_CODING_API_KEY') : null;
+  if (key === null) throw new WebResearchUnavailable('no-key', 'Kimi web search is unavailable');
+  const q = query.trim();
+  if (q === '' || q.length > 2_000 || !Number.isInteger(max) || max < 1 || max > 10) {
+    throw new WebResearchUnavailable('rejected', 'Give a search query of 1–2,000 characters and at most 10 sources');
+  }
+  const res = await fetch('https://api.kimi.com/coding/v1/search', {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ text_query: q }),
+  }).catch(() => { throw new WebResearchUnavailable('transport', 'Kimi web search request failed'); });
+  if (!res.ok) throw new WebResearchUnavailable('rejected', `Kimi web search returned HTTP ${res.status}`);
+  const payload = await res.json().catch(() => null) as { search_results?: unknown } | null;
+  if (!Array.isArray(payload?.search_results)) throw new WebResearchUnavailable('rejected', 'Kimi returned no valid web search result');
+  const sources = new Map<string, SearchSource>();
+  const snippets: string[] = [];
+  for (const item of payload.search_results as unknown[]) {
+    if (item === null || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.url !== 'string' || r.url.length > 2048 || !URL.canParse(r.url)) continue;
+    const url = new URL(r.url);
+    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || isPrivateHost(url.hostname) || sources.has(url.href)) continue;
+    if (sources.size >= max) break;
+    const title = typeof r.title === 'string' && r.title.trim() !== '' ? r.title.slice(0, 300) : url.hostname;
+    sources.set(url.href, { url: url.href, title });
+    const text = typeof r.snippet === 'string' && r.snippet.trim() !== '' ? r.snippet : typeof r.content === 'string' ? r.content : '';
+    if (text.trim() !== '') snippets.push(`[${title}](${url.href}): ${text.trim().slice(0, 1_500)}`);
+  }
+  return {
+    answer: sources.size === 0 ? 'No public HTTPS sources found.' : snippets.join('\n\n').slice(0, 8_000),
+    sources: [...sources.values()],
+    grounded: sources.size > 0,
+    queries: [q],
+    backend: 'kimi',
+  };
+}
+
+/** Gemini's own Google Search grounding, first for a Gemini worker (not after Perplexity, as for the others). */
+export function geminiWebSearch(query: string, max = 5): Promise<WebSearchResult> {
+  return geminiBackend.search(query, Math.max(1, Math.min(max, 10)));
+}
+
+export function geminiSearchAvailable(): boolean {
+  return geminiBackend.available();
+}
+
 // ------------------------------------------------------------------ budget
 
 /**

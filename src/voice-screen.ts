@@ -50,7 +50,7 @@ export const SCREEN_TOOLS = {
     tool('screen_point', 'Draw a ring around a spot to SHOW the owner where to click, without clicking.', { ...xy, screen }, ['x', 'y']),
     tool(
       'screen_check',
-      'Have Senka read the screen and judge, against the owner\'s own words, whether what they asked for is REALLY there. Call it before you say anything was done. It answers CONFIRMED or NOT CONFIRMED, with the reason. You may add what must be true.',
+      'Check the actual screen. Name the address, title or text to verify. Call before reporting any action. With private speech, report only the exact observations verified locally. Never claim the whole job succeeded without CONFIRMED.',
       {
         address: { type: 'STRING', description: 'What the page address must contain, e.g. "youtube.com/watch"' },
         title: { type: 'STRING', description: 'What the title of the window in front must contain' },
@@ -65,7 +65,7 @@ export const SCREEN_RULES: readonly string[] = [
   'A web page is opened with screen_open and its full address: faster and surer than clicking. A search on a site is usually an address too (its results page). Use the mouse and the keyboard for what an address cannot do.',
   'x and y are never pixels: 0 to 1000 across and down the latest picture. Prefer the name of a control, or a part of it, to x and y.',
   'Every tool answer ends with what Windows itself reads on the screen after the step: the window in front, the page address, where the keyboard is. That reading is the truth; what you meant to happen is not. When it does not show what you wanted, the step did not work: look, and try another way.',
-  'Before you tell the owner that anything was done, call screen_check. Say it is done ONLY after it answers CONFIRMED, and say only what it confirmed. When it answers NOT CONFIRMED, do what is missing and check again; if it still fails after two more tries, tell the owner plainly that you did not manage and what is on the screen. Never say a thing was done because you sent a click or a key.',
+  'Before you tell the owner that anything was done, call screen_check. Say it is done ONLY after it answers CONFIRMED, and say only what it confirmed. When it answers OBSERVED, report only the verified facts and do not repeat the action. When it answers NOT CONFIRMED, do what is missing and check again; if it still fails after two more tries, tell the owner plainly that you did not manage and what is on the screen. Never say a thing was done because you sent a click or a key.',
   'A message that starts with [CHECK] is Senka\'s own reading of the screen, sent because you stopped without a check. Believe it over your memory: go on with the job if you can, otherwise tell the owner in one sentence what is really on the screen and that the job is not finished.',
   'A longer job, or one that a program connection does better than the mouse, goes to the worker with propose_task.',
   'When the owner asks where something is or how to do it, show it with screen_point instead of doing it.',
@@ -364,7 +364,10 @@ export async function voiceScreen(name: string, input: Record<string, unknown>, 
     if (why.length > 0) return { confirmed: false, why: why.join(' '), note: '', f, judged: false };
     // Without the judge nothing is confirmed against the owner's words: what the voice named is its own idea of done.
     if (asked.trim() !== '') return { confirmed: false, why: `${stated ? 'What you named is there, but the' : 'The'} independent check against the owner's words could not be asked now, so it is NOT known whether the job is done. Check again; if it still cannot be asked, tell the owner what is on the screen and that it could not be verified.`, note: '', f, judged: false };
-    return { confirmed: false, why: 'The owner’s words were not available, so I could not verify the job against their request.', note: '', f, judged: false };
+    // A private conversation supplies no transcript. Report only the observation Windows verified.
+    return { confirmed: false, why: stated
+      ? 'The named conditions are visible. Only those observations were verified locally, not the entire private request.'
+      : 'The request is private. Give the address, title or visible text to check locally.', note: seenLine(f), f, judged: false };
   };
   const measured = (f: Facts | null): string => (f === null ? '' : ` Measured: window "${clip(f.title, 120)}"${f.address !== null ? `, address ${clip(f.address, 200)}` : ''}.`);
 
@@ -376,7 +379,9 @@ export async function voiceScreen(name: string, input: Record<string, unknown>, 
       ok: true,
       job: { ...job },
       seen: v.note !== '' ? v.note : seenLine(v.f),
-      content: v.confirmed
+      content: !v.judged && v.note !== '' && asked.trim() === ''
+        ? `OBSERVED. ${v.why}${measured(v.f)} Report only these facts. Do not repeat the action.`
+        : v.confirmed
         ? `CONFIRMED${v.judged ? ` by an independent reading of the screen against the owner's words: ${v.why}` : ' for what you named only; the independent check could not be asked, so say exactly what was measured and no more.'}${measured(v.f)} Tell the owner only this.`
         : `NOT CONFIRMED. ${v.why}${measured(v.f)} It is NOT done: do what is missing and check again, or tell the owner plainly that you did not manage and what is on the screen now.`,
     };

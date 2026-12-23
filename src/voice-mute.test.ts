@@ -176,9 +176,16 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
     }
     close(): void { this.closed = true; this.readyState = 3; }
   });
+  const bodies: string[] = [];
   const orders: { name: string; arguments: { session: string; text: string } }[] = [];
   define('fetch', async (url: string, init?: { body?: string }) => {
+    bodies.push(init?.body ?? '');
     const json = (body: object) => ({ ok: true, status: 200, json: async () => body });
+    if (url === '/api/voice/jobs') {
+      const r = JSON.parse(init!.body!);
+      if (r.op === 'submit') orders.push({ name: 'voice', arguments: { session: r.target, text: r.task } });
+      return json({ ok: true, session: 'source', jobs: [] });
+    }
     if (url === '/mcp') {
       orders.push(JSON.parse(init!.body!).params);
       return json({ result: { structuredContent: { session: 'source' } } });
@@ -194,7 +201,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   const { mount } = await import(pathToFileURL(join(WEB, 'voice.js')).href);
   const parts = new Map<string, El>();
   const part = (sel: string): El => parts.get(sel) ?? parts.set(sel, new El()).get(sel)!;
-  const root = { senkaSessionId: 'source', querySelector: (sel: string) => (sel.startsWith('[data-approval]') ? null : part(sel)) };
+  const root = { senkaSessionId: 'source', senkaVoiceSession: async (id: string) => ({ id }), querySelector: (sel: string) => (sel.startsWith('[data-approval]') ? null : part(sel)) };
   part('[data-act="stop"]').hidden = true;
   mount(root, { token: 'auth' });
 
@@ -229,7 +236,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   root.senkaSessionId = 'elsewhere';
   part('[data-act="voice-send"]').click();
   await until('approved order sent to its source', () => orders.length === 1);
-  assert.deepEqual(orders, [{ name: 'senka_send', arguments: { session: 'source', text: 'Drugi nalog' } }]);
+  assert.deepEqual(orders, [{ name: 'voice', arguments: { session: 'source', text: 'Drugi nalog' } }]);
   muteBtn.click();
   await pressed(true);
   assert.equal(part('[data-act="voice-mute"]').textContent, 'microphone off');
@@ -253,6 +260,11 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   voiceBtn.click();
   await until('the second talk', () => corner.dataset.state === 'listening' && mics.length === 1);
   const ws = sockets[1]!;
+  gemini[1]!({ serverContent: { inputTranscription: { text: 'Privatna rečenica' }, outputTranscription: { text: 'Privatan odgovor' }, turnComplete: true } });
+  gemini[1]!({ toolCall: { functionCalls: [{ id: 'read', name: 'recall_private', args: {} }] } });
+  await until('private reply', () => ws.sent.some(m => m.toolResponse?.functionResponses[0]?.id === 'read'));
+  assert.match(part('[data-voice-detail]').textContent, /Privatna rečenica.+Privatan odgovor/);
+  assert.doesNotMatch(JSON.stringify([ws.sent, bodies, [...storage]]), /Privatna rečenica|Privatan odgovor/);
   const speak = () => mics[0]!.port.onmessage?.({ data: new Float32Array(3200).fill(0.5) });
   speak();
   assert.ok(ws.sent.some((m) => m.realtimeInput?.audio?.data));

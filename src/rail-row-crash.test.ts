@@ -265,6 +265,21 @@ test('clicking the done mark hides the row only after the daemon confirms', asyn
   assert.equal(posts[0]?.path, '/api/session/bbbbbbbb-2/done');
 });
 
+test('declining the private transcript warning keeps the parent and child open', async () => {
+  const env = defaultEnv();
+  const child = { id: 'voice-child', title: 'Blender', at: at(7), parent: 'main' };
+  env.root = { senkaHasTalk: (id: string) => id === child.id, senkaForgetTalk: () => assert.fail('discarded') };
+  let warning = '';
+  let posted = false;
+  env.host = { confirm: (s: string) => { warning = s; return false; }, api: () => { posted = true; } };
+  const box = await renderWith([{ id: 'main', title: 'Kuća', at: at(9) }, child], env);
+  const mark = rows(box)[0]?.children.find(c => c.className.startsWith('fo-row-done'));
+  assert.ok(mark);
+  await (mark.onclick as (ev: unknown) => Promise<void>)({ preventDefault() {}, stopPropagation() {} });
+  assert.match(warning, /Kuća\nBlender/);
+  assert.equal(posted, false);
+});
+
 test('a save the daemon refuses keeps the row and says so on the button', async () => {
   const finished = { id: 'bbbbbbbb-2', title: 'finish me', at: at(8) };
   const env = defaultEnv();
@@ -343,6 +358,8 @@ test('a session that never paused keeps its plain icon', async () => {
  */
 function defaultEnv() {
   const env: Record<string, unknown> = {
+    root: {},
+    tr: (en: string) => en,
     document: { createElement: (t: string) => new FakeEl(t) },
     localStorage: { getItem: () => null, setItem: () => {} },
     key: (name: string) => `fo:test:${name}`,
@@ -383,6 +400,7 @@ async function renderWith(sessions: Row[], env: ReturnType<typeof defaultEnv>): 
     `${lift(src, 'shortCount')}
 ${lift(src, 'filterSessions')}
 ${lift(src, 'stateIcon')}
+async ${lift(src, 'confirmTalkEnd')}
 ${lift(src, 'renderSessions')}
 ` +
     'renderSessions(); return $("[data-sessions]");';

@@ -178,7 +178,7 @@ test('native DeepSeek search and page fetch use Senka and invalid calls never re
       prefer: 'deepseek',
       webResearch: {
         generic: false,
-        deepseekSearch: deepSeekWebSearch,
+        nativeSearch: { deepseek: deepSeekWebSearch },
         search: () => assert.fail('other search backend'),
         research: () => assert.fail('other research backend'),
       },

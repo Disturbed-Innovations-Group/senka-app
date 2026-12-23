@@ -153,6 +153,7 @@ export type Record_ =
     }
   | {
       readonly t: 'user';
+      readonly voiceOrder?: string;
       readonly at: string;
       readonly text: string;
       /**
@@ -1559,7 +1560,10 @@ export class Store {
       const delivery = [...snap.records].reverse().find((r) => r.t === 'branch-state');
       if (snap.parent !== undefined && adoptionHolds(snap.records)) adopted.add(snap.id);
       const copied = snap.records.findLast((r) => r.t === 'copied');
+      // A tab can miss both closing and reopening a session between two polls.
+      const lastClosed = snap.records.findLast(r => r.t === 'done' && r.done)?.at;
       out.push({
+        ...(lastClosed ? { lastClosed } : {}),
         ...ownershipFacts(snap),
         id: snap.id,
         title: snap.title,
@@ -1680,6 +1684,7 @@ export interface SessionListing {
   readonly firstMessage?: string;
   /** Finished and tucked out of the active list (server-side, per daemon). */
   readonly done?: boolean;
+  readonly lastClosed?: string;
   /** The rail colour label. */
   readonly color?: string;
   /** The newest outcome, unless a newer user message has started a turn since. */

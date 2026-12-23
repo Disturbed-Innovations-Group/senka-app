@@ -876,7 +876,8 @@ export interface LoopOptions {
    */
   readonly webResearch?: {
     readonly search: (query: string, max?: number) => Promise<WebSearchResult>;
-    readonly deepseekSearch?: (query: string, max?: number) => Promise<WebSearchResult>;
+    /** The worker's own vendor search (DeepSeek, Kimi, Gemini), by provider id: answers its `web_search` instead of the generic backends. */
+    readonly nativeSearch?: Readonly<Record<string, (query: string, max?: number) => Promise<WebSearchResult>>>;
     readonly generic?: false;
     readonly research: (question: string, depth?: number) => Promise<ResearchResult>;
   };
@@ -1957,7 +1958,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   ...(opts.scratch !== undefined ? [SCRATCH_TOOL] : []),
     ...(opts.roomReview !== undefined ? [ROOM_REVIEW_TOOL] : []),
     ...(opts.webResearch !== undefined && opts.webResearch.generic !== false ? [RESEARCH_TOOL] : []),
-    ...(opts.webResearch !== undefined && (opts.webResearch.generic !== false || (opts.provider.id === 'deepseek' && opts.webResearch.deepseekSearch !== undefined)) ? [WEB_SEARCH_TOOL] : []),
+    ...(opts.webResearch !== undefined && (opts.webResearch.generic !== false || opts.webResearch.nativeSearch?.[opts.provider.id] !== undefined) ? [WEB_SEARCH_TOOL] : []),
     ...(opts.pages !== undefined ? PAGE_TOOLS : []),
     ...(opts.skills !== undefined ? [skillTool(opts.skills, skillCatalogueWords(opts.history, opts.task))] : []),
     ...(opts.createSkill !== undefined ? [CREATE_SKILL_TOOL] : []),
@@ -3232,7 +3233,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       if (call.name === WEB_SEARCH_TOOL.name) {
         let text: string;
         let ok = false;
-        const nativeSearch = opts.provider.id === 'deepseek' ? opts.webResearch?.deepseekSearch : undefined;
+        const nativeSearch = opts.webResearch?.nativeSearch?.[opts.provider.id];
         const search = nativeSearch ?? (opts.webResearch?.generic === false ? undefined : opts.webResearch?.search);
         const query = call.input['query'];
         const max = call.input['max'];

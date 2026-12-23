@@ -162,6 +162,14 @@ test('done is the judge\'s verdict on the owner\'s own words, however weak a con
   assert.equal((await voiceScreen('screen_check', { address: 'youtube.com/watch' }, 'named-late', 0, ASKED, deps([page(HOME), page(WATCH)]))).job?.confirmed, true);
 });
 
+test('a private screen check measures the stated fact locally and never sends a transcript to the judge', async () => {
+  const d = deps([page(WATCH)], [], () => assert.fail('private request was forwarded'));
+  const r = await voiceScreen('screen_check', { address: 'youtube.com/watch' }, 'local', 1, '', d);
+  assert.match(r.content ?? '', /^OBSERVED.+named conditions are visible.+Do not repeat the action/);
+  assert.equal(r.job?.confirmed, false);
+  assert.match(r.seen ?? '', /youtube\.com/);
+});
+
 test('a judge that cannot be asked is said, never passed off as a full check', async () => {
   const silent = (): null => null;
   const named = await voiceScreen('screen_check', { address: 'results' }, 'nojudge', 0, ASKED, deps([page(RESULTS)], [], silent));

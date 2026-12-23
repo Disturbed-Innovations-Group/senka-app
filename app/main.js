@@ -1259,7 +1259,7 @@ function setUnread(count) {
  */
 const notices = new Map();
 
-function notify({ tag, title, body, silent = false, onClick }) {
+function notify({ tag, title, body, silent = false, onClick, onShown }) {
   if (!Notification.isSupported()) return;
   notices.get(tag)?.close();
   notices.delete(tag);
@@ -1274,8 +1274,9 @@ function notify({ tag, title, body, silent = false, onClick }) {
     notices.delete(tag);
     onClick();
   });
+  if (onShown) n.once('show', onShown);
   n.show();
-  if (win !== null && !win.isFocused()) win.flashFrame(true);
+  if (!silent && win !== null && !win.isFocused()) win.flashFrame(true);
 }
 
 /** Ids of the chat's notifications already shown: one row of its ledger is one notification, however often it is handed over. */
@@ -1367,6 +1368,25 @@ async function askDaemon() {
   if (r === null || r.ok !== true || win === null) return;
   if (chat === null && r.chat && typeof r.chat.url === 'string' && Array.isArray(r.chat.readRequests)) createChat(r.chat);
   noticeMark = Number(r.mark) || 0;
+  for (const item of r.voice ?? []) {
+    const tag = 'voice-' + item.key;
+    if (notices.has(tag)) continue;
+    notify({
+      tag, title: 'Senka', silent: true, body: 'Glasovni zadatak je završen.',
+      onClick: () => { showWindow(); openInPage('/?session=' + encodeURIComponent(item.session)); },
+      onShown: () => {
+        const url = loopback() + '/api/voice/jobs';
+        const req = (url.startsWith('https:') ? https : http).request(url, {
+          method: 'POST', rejectUnauthorized: false, headers: { 'content-type': 'application/json' },
+        }, res => {
+          res.resume();
+          if (res.statusCode !== 200) console.warn('Senka: voice notification not confirmed');
+        });
+        req.on('error', () => console.warn('Senka: voice notification not confirmed'));
+        req.end(JSON.stringify({ op: 'notified', key: item.key }));
+      },
+    });
+  }
   if (!Array.isArray(r.notices) || win.isFocused()) return;
   for (const n of r.notices) {
     if (typeof n?.title !== 'string') continue;

@@ -25,6 +25,7 @@ import {
   useSealedKeys,
   webResearchBackends,
   PERPLEXITY_LANGUAGE_RULE,
+  kimiWebSearch,
 } from './research.ts';
 import { decide } from './policy.ts';
 
@@ -564,3 +565,29 @@ test('research(): a sub-query Gemini answered after Perplexity failed is labelle
       assert.ok(r.usage !== undefined);
     }),
   ));
+
+test('Kimi native search: the coding key in the header, public https sources only, bad input never sent', async (t) => {
+  const saved = process.env['KIMI_CODING_API_KEY'];
+  process.env['KIMI_CODING_API_KEY'] = 'kimi-test-key';
+  t.after(() => { if (saved === undefined) delete process.env['KIMI_CODING_API_KEY']; else process.env['KIMI_CODING_API_KEY'] = saved; });
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return Response.json({ search_results: [
+      { title: 'Release', url: 'https://nodejs.org/en/about/releases', snippet: 'Node 26 is LTS' },
+      { title: 'Local', url: 'https://127.0.0.1/x', snippet: 'private' },
+      { title: 'Plain', url: 'http://example.com/', snippet: 'not https' },
+    ] });
+  });
+  await assert.rejects(kimiWebSearch('   '), /1–2,000 characters/);
+  assert.equal(calls.length, 0);
+  const r = await kimiWebSearch('node lts', 5);
+  assert.equal(calls[0]?.url, 'https://api.kimi.com/coding/v1/search');
+  assert.equal((calls[0]?.init?.headers as Record<string, string>).authorization, 'Bearer kimi-test-key');
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { text_query: 'node lts' });
+  assert.deepEqual(r.sources.map((s) => s.url), ['https://nodejs.org/en/about/releases']);
+  assert.equal(r.grounded, true);
+  assert.equal(r.backend, 'kimi');
+  assert.match(r.answer, /Node 26 is LTS/);
+  assert.doesNotMatch(r.answer, /kimi-test-key/);
+});

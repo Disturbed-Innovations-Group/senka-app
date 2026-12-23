@@ -273,6 +273,18 @@ test('daemon: link by route, the rail marks main and linked, the card by hand, a
     const restored = await post(`/session/${main}/card`, { op: 'restore', expectedMain: main, version: 1, expectedVersion: 2 });
     assert.equal((restored.body['card'] as { version: number; lines: unknown[] }).lines.length, 1);
 
+    // A spoken correction to a linked session follows the same route, once. It does not relink the group.
+    const order = { op: 'submit', key: crypto.randomUUID(), source: main, target: kitchen, task: 'Proveri mere kuhinje' };
+    for (let i = 0; i < 2; i++) assert.equal((await post('/voice/jobs', order)).body['session'], kitchen);
+    while ((daemon as unknown as { busy: Set<string> }).busy.has(kitchen)) {
+      if (Date.now() > end) throw new Error('the linked voice order never finished');
+      await new Promise(r => setTimeout(r, 50));
+    }
+    const target = await store.load(kitchen);
+    assert.equal(target?.linkedTo, main);
+    assert.equal(target?.records.filter(r => r.t === 'user' && r.voiceOrder === order.key).length, 1);
+    assert.equal((await store.load(main))?.records.some(r => r.t === 'user' && r.voiceOrder === order.key), false);
+
     // Unlink one; then delete the main: the other linked session stays, as an ordinary one.
     assert.equal((await post(`/session/${kitchen}/link`, { main: '' })).status, 200);
     assert.equal((await row(kitchen)).linkedTo, undefined);

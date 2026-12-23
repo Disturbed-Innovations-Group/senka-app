@@ -243,6 +243,8 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   let idleTimer = null;
   /** Set once: by close(), by a failure while opening, or by shutdown(). */
   let ended = false;
+  let heard = '';
+  let said = '';
 
   /** Restart the silence clock: the owner spoke, tapped, or the worker reported. */
   function touch() {
@@ -261,6 +263,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   function shutdown(reason) {
     if (ended) return;
     ended = true;
+    heard = said = '';
     clearTimeout(watchdog);
     clearTimeout(idleTimer);
     flushPlayback();
@@ -378,8 +381,6 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   // ArrayBuffer, decoded synchronously: a Blob needs an awaited .text(), and
   // awaiting per message lets audio chunks finish decoding out of order.
   ws.binaryType = 'arraybuffer';
-  let heard = '';
-  let said = '';
   /** Her turn ended since her last word: the next one starts after a space ("te.Video" was two answers, measured). */
   let saidTurnOver = false;
   let ownerTurn = 0;
@@ -434,8 +435,9 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       return;
     }
     const sc = msg.serverContent;
-    if (!sc) return;
+    if (!sc || hushed) return;
     if (sc.interrupted) {
+      hooks.cut?.();
       // The owner spoke over the answer. Gemini has already dropped the rest
       // of that turn; only what is queued here must stop. No mute: muting on
       // the server's word risked silencing the NEXT answer if no turnComplete
@@ -555,6 +557,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     /** Stop talking now (a tap on the circle): the rest of this turn is not played. */
     interrupt() {
       touch();
+      hooks.cut?.();
       flushPlayback();
       muted = true;
       hooks.state('listening');
@@ -578,7 +581,7 @@ function parse(data) {
     const raw = typeof data === 'string' ? data : utf8.decode(data);
     return JSON.parse(raw);
   } catch (e) {
-    console.warn('live voice: unreadable message from Gemini', e);
+    console.warn('live voice: unreadable message from Gemini');
     return null;
   }
 }

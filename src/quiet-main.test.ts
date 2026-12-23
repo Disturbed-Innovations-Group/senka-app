@@ -99,6 +99,7 @@ async function refresh(status: unknown, stateOverride: Record<string, unknown> |
     recoveries: new Map(),
   }, ['providerLogin', 'providerRecovery', 'providerWhy', 'recoveryControls', 'renderSystem', 'sysRow'].map((name) => lift(src, name)).join('\n') + '\nreturn renderSystem;') as (value: unknown) => void;
   await evaluate({
+    root: {},
     host: { api: async () => typeof status === 'function' ? status() : status },
     state: stateOverride ?? { sessionId: null, busy: false, sessions: [], running: new Set() },
     turn: (...a: unknown[]) => void turns.push(a),

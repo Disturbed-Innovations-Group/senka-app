@@ -123,13 +123,13 @@ test('the panel wires the hands as described: /mcp tools/call, the gate before t
   const live = await readFile(join(WEB, 'voice-live.js'), 'utf8');
   // One door for everything but the open conversation: Senka's own MCP server.
   assert.match(voice, /fetch\('\/mcp', \{[\s\S]{0,400}?method: 'tools\/call', params: \{ name, arguments: args \}/);
-  // The gate answers first; what an approved proposal becomes is planAction's, not this file's.
-  assert.match(voice, /if \(!gate\.ok\) return gate\.why;\s*\n\s*const action = planAction\(pendingTask, root\.senkaSessionId \?\? null\);/);
+  // The approval gate must precede both the durable task and the stop.
+  assert.match(voice, /if \(!gate\.ok\) return gate\.why;\s*clearPending\(\);\s*if \(proposal\.kind === 'task'\) return sendFromVoice\(proposal\);\s*const action = planAction\(proposal, sourceSession\);/);
   // A session the voice names must have been listed; a stop needs one seen running.
   assert.match(voice, /session !== 'current' && session !== 'new' && !sessionsSeen\.has\(session\)/);
   assert.match(voice, /if \(seen\.state !== 'running'\) return `failed:/);
   // A turn the voice sent elsewhere is reported when it ends, even one that ends between two polls.
-  assert.match(voice, /awaiting\.add\(id\);/);
+  assert.match(voice, /jobRequest\(\{ op: 'submit', key, source: sourceSession/);
   assert.match(voice, /awaiting\.has\(r\.id\) \|\| sessionsSeen\.get\(r\.id\)\?\.state === 'running'/);
   assert.match(voice, /\[SENKA\] Another session's turn ended\./);
   // voice-live.js only forwards: every tool but the two gated ones reaches voice.js through one hook.

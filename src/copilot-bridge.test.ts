@@ -463,6 +463,16 @@ test('the bridge is NOT idle while a claim request is in flight; stopClaiming ke
   assert.equal(f.posts.at(-1)?.['action'], 'heartbeat');
 });
 
+test('a spoken image order carries only the approved task into the Stvorio brief, without private lines or an unreadable reference', () => {
+  const request = { mode: 'refine', userMessage: 'Pripremi varijantu kuće', refineContext: { model: 'nb3' } };
+  const work = { ...TURN, request, transcript: 'Privatni deo razgovora' };
+  const refs = confirmAttached([{ id: 'house', name: 'image-to-review' }], new Set<string>());
+  const brief = copilotMessage(work, false, { product: 'Stvorio', mcpServer: 'stvorio' }, { images: refs.names, problems: refs.problems });
+  assert.match(brief, /Pripremi varijantu kuće/);
+  assert.match(brief, /you could NOT see the image/);
+  assert.doesNotMatch(brief, /Privatni deo razgovora/);
+});
+
 test('copilotMessage carries the state, the message, and history only on a new session', () => {
   const first = copilotMessage(TURN, true, { product: 'Stvorio', mcpServer: 'stvorio' });
   assert.match(first, /image generator/);
