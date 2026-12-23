@@ -75,6 +75,23 @@ async function boot(opts: { safeUp: boolean; taskStatus: number }) {
   return { ctx, t, loads, tasks, html: ctx['offlineHtml'] as (s: string, n?: string) => string, startBoot: ctx['startBoot'] as () => Promise<void> };
 }
 
+test('a panel reload also loads the corner from the same daemon, except during recovery', async () => {
+  const { ctx, loads } = await boot({ safeUp: false, taskStatus: 1 });
+  vm.runInContext(`
+    page.webContents.executeJavaScript = async () => {};
+    figure = { isDestroyed: () => false, webContents: page.webContents };
+    pageLoaded();
+    showing = 'offline';
+    pageLoaded();
+    showing = 'senka';
+    origin = 'http://127.0.0.1:7788';
+    pageLoaded();
+  `, ctx);
+  assert.deepEqual(loads.map(url => new URL(url).origin + new URL(url).pathname), [
+    'http://127.0.0.1:7777/figure.html', 'http://127.0.0.1:7788/figure.html',
+  ]);
+});
+
 test('the offline screen offers the boot mode only once the daemon is really down', async () => {
   const { html } = await boot({ safeUp: true, taskStatus: 0 });
   assert.doesNotMatch(html('starting'), /id="boot"/, 'a slow start shows no button');

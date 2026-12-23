@@ -79,6 +79,7 @@ const asked = new URLSearchParams(location.search);
 window.senkaLook(asked.get('look'));
 
 /** The word under her, beside the light. */
+const DOING_EN = { idle: 'asleep', listening: 'listening', thinking: 'thinking', speaking: 'speaking', working: 'working', waiting: 'waiting', error: 'error' };
 const DOING = { idle: 'spava', listening: 'sluša', thinking: 'razmišlja', speaking: 'govori', working: 'radi', waiting: 'čeka te', error: 'ne radi' };
 const nap = document.getElementById('nap');
 
@@ -90,13 +91,16 @@ muteBtn.addEventListener('click', (e) => {
   channel.postMessage({ mute: 'toggle' });
 });
 
-function show(state, text, who = '', muted = false) {
+function show(state, text, who = '', muted = false, mic = '', jobs = 0, lang = 'sr') {
   corner.dataset.state = state;
   corner.dataset.muted = String(muted);
   muteBtn.setAttribute('aria-pressed', String(muted));
-  muteBtn.setAttribute('aria-label', muted ? 'Uključi zvuk Senki' : 'Utišaj Senku');
-  const doing = DOING[state] ?? state;
-  nap.textContent = !muted ? doing : state === 'listening' ? 'utišana' : `${doing} · utišana`;
+  const sr = lang === 'sr';
+  muteBtn.title = sr ? (muted ? 'Uključi mikrofon i govor' : 'Isključi mikrofon i govor')
+    : (muted ? 'Enable microphone and speech' : 'Mute microphone and speech');
+  muteBtn.setAttribute('aria-label', muteBtn.title);
+  const doing = (sr ? DOING : DOING_EN)[state] ?? state;
+  nap.textContent = (muted ? mic || 'mikrofon isključen' : state === 'idle' && mic ? mic : doing) + (sr ? ' · poslovi ' : ' · jobs ') + jobs;
   last = { text, who };
   if (noteTimer === null) line(text, who);
   // Asleep keeps its eyes shut; waking opens them at once, not at the next blink.
@@ -123,10 +127,11 @@ if (shell) {
   });
 }
 
+channel.postMessage({ ready: true });
 channel.onmessage = (e) => {
   const msg = e.data ?? {};
   if (typeof msg.note === 'string') window.senkaNote(msg.note, msg.tone);
-  if (typeof msg.state === 'string') show(msg.state, typeof msg.text === 'string' ? msg.text : '', msg.who, msg.muted === true);
+  if (typeof msg.state === 'string') show(msg.state, typeof msg.text === 'string' ? msg.text : '', msg.who, msg.muted === true, msg.mic, msg.jobs, msg.lang);
   if (typeof msg.speaking === 'boolean' && msg.speaking !== speaking) {
     speaking = msg.speaking;
     if (speaking) startChatter();

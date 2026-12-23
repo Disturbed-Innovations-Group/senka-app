@@ -84,6 +84,12 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
       channels.push(this);
     }
   });
+  const storage = new Map<string, string>();
+  define('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
   define('window', g);
   define('MutationObserver', class { observe(): void {} });
   define('addEventListener', () => {});
@@ -170,8 +176,13 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
     }
     close(): void { this.closed = true; this.readyState = 3; }
   });
+  const orders: { name: string; arguments: { session: string; text: string } }[] = [];
   define('fetch', async (url: string, init?: { body?: string }) => {
     const json = (body: object) => ({ ok: true, status: 200, json: async () => body });
+    if (url === '/mcp') {
+      orders.push(JSON.parse(init!.body!).params);
+      return json({ result: { structuredContent: { session: 'source' } } });
+    }
     if (url === '/api/status') return json({ liveVoice: { available: true, engine }, sessions: [] });
     if (url !== '/api/voice/live') return { ok: false, status: 404, json: async () => ({}) };
     if (engine === 'google') return json({ token: 'g', url: '/api/voice/live/google', setup: {} });
@@ -183,7 +194,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   const { mount } = await import(pathToFileURL(join(WEB, 'voice.js')).href);
   const parts = new Map<string, El>();
   const part = (sel: string): El => parts.get(sel) ?? parts.set(sel, new El()).get(sel)!;
-  const root = { querySelector: (sel: string) => (sel.startsWith('[data-approval]') ? null : part(sel)) };
+  const root = { senkaSessionId: 'source', querySelector: (sel: string) => (sel.startsWith('[data-approval]') ? null : part(sel)) };
   part('[data-act="stop"]').hidden = true;
   mount(root, { token: 'auth' });
 
@@ -192,54 +203,115 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   const pressed = (on: boolean) => until(`the icon to show muted=${on}`, () => muteBtn.attrs['aria-pressed'] === String(on) && corner.dataset.muted === String(on));
   const voiceBtn = part('[data-act="voice-mode"]');
 
+  // An open meeting still has the microphone after dictation stops.
+  const capture = (root as any).senkaCapture;
+  const meeting = {}, dictation = {};
+  capture(meeting, true);
+  capture(dictation, true);
+  capture(dictation, false);
+  await until('microphone in use', () => byId('nap').textContent === 'mic active · jobs 0');
+  assert.equal(part('[data-act="voice-mute"]').textContent, 'mic active');
+  capture(meeting, false);
+  await until('microphone released', () => byId('nap').textContent === 'asleep · jobs 0');
+
   // ---- the ChatGPT voice (WebRTC)
   voiceBtn.click();
   await until('the talk to open', () => corner.dataset.state === 'listening');
+  // A late transcript from the first proposal must not approve its replacement.
+  const proposal = (id: string, task: string, direct: boolean) =>
+    gemini[0]!({ toolCall: { functionCalls: [{ id, name: 'propose_task', args: { task, direct } }] } });
+  proposal('one', 'Proveri DeepSeek', true);
+  proposal('two', 'Drugi nalog', false);
+  gemini[0]!({ transcript: { role: 'user', text: 'Proveri DeepSeek' } });
+  await until('old proposal answered', () => sockets[0]!.sent.some(m => m.toolResponse?.functionResponses[0]?.id === 'one'));
+  assert.match(part('[data-voice-pending-text]').textContent, /Drugi nalog/);
+  assert.deepEqual(orders, []);
+  root.senkaSessionId = 'elsewhere';
+  part('[data-act="voice-send"]').click();
+  await until('approved order sent to its source', () => orders.length === 1);
+  assert.deepEqual(orders, [{ name: 'senka_send', arguments: { session: 'source', text: 'Drugi nalog' } }]);
   muteBtn.click();
   await pressed(true);
+  assert.equal(part('[data-act="voice-mute"]').textContent, 'microphone off');
+  assert.match(byId('nap').textContent, /microphone off · jobs 0/);
   assert.equal(tracks[0]!.enabled, false, 'the microphone is closed');
   assert.equal(speakers[0]!.muted, true, 'she is not heard');
-  assert.equal(tracks[0]!.stopped, false);
-  assert.equal(peers[0]!.closed, false, 'the talk stays open');
-  assert.equal(sockets[0]!.closed, false);
+  assert.equal(tracks[0]!.stopped, true);
+  assert.equal(peers[0]!.closed, true);
+  assert.equal(sockets[0]!.closed, true);
+  assert.equal(corner.dataset.state, 'idle');
+  voiceBtn.click();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(tracks.length, 1, 'opening a talk cannot undo a mute');
+  assert.equal(storage.get('senka.voice.off'), '1');
   muteBtn.click();
   await pressed(false);
-  assert.equal(tracks[0]!.enabled, true);
-  assert.equal(speakers[0]!.muted, false);
+  assert.equal(storage.get('senka.voice.off'), '0');
 
-  // ---- the Google voice (PCM over a socket): muted when the talk ends, not muted when the next one starts
-  muteBtn.click();
-  await pressed(true);
-  part('[data-act="voice-end"]').click();
-  await until('asleep', () => corner.dataset.state === 'idle');
+  // The Google path must release the device too, even if its worklet is still sending samples.
   engine = 'google';
   voiceBtn.click();
   await until('the second talk', () => corner.dataset.state === 'listening' && mics.length === 1);
-  await pressed(false);
   const ws = sockets[1]!;
-  /** A loud room: a disabled track hands the graph silence (the MediaStreamTrack contract). */
-  const speak = (): Uint8Array => {
-    const from = ws.sent.length;
-    mics[0]!.port.onmessage!({ data: new Float32Array(3200).fill(tracks[1]!.enabled ? 0.5 : 0) });
-    const sent = ws.sent.slice(from).map((m) => m.realtimeInput?.audio?.data).filter(Boolean);
-    assert.equal(sent.length, 1, 'one block of sound went out');
-    return Buffer.from(sent[0], 'base64');
+  const speak = () => mics[0]!.port.onmessage?.({ data: new Float32Array(3200).fill(0.5) });
+  speak();
+  assert.ok(ws.sent.some((m) => m.realtimeInput?.audio?.data));
+  part('[data-act="voice-mute"]').click();
+  await pressed(true);
+  assert.equal(tracks[1]!.stopped, true);
+  assert.equal(ws.closed, true);
+  const sent = ws.sent.length;
+  speak();
+  gemini[1]!({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: Buffer.alloc(480, 1).toString('base64') } }] } } });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(played.length, 0);
+  assert.equal(ws.sent.length, sent);
+  assert.equal(corner.dataset.state, 'idle');
+  muteBtn.click();
+  await pressed(false);
+
+  let release!: () => void;
+  const open = g.navigator.mediaDevices.getUserMedia;
+  g.navigator.mediaDevices.getUserMedia = async () => {
+    const stream = await open();
+    await new Promise<void>(resolve => { release = resolve; });
+    return stream;
   };
-  assert.ok(speak().some((b) => b !== 0), 'unmuted, the room is heard');
+  voiceBtn.click();
+  await until('permission prompt', () => !!release);
   muteBtn.click();
   await pressed(true);
-  assert.equal(tracks[1]!.enabled, false);
-  assert.ok(speak().every((b) => b === 0), 'muted, the model gets silence and nothing of the room');
-  const out = gains[0]!;
-  assert.equal(out.gain.value, 0, 'she is not heard');
-  gemini[1]!({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: Buffer.alloc(480, 1).toString('base64') } }] } } });
-  await until('her sound to be queued', () => played.length === 1);
-  assert.equal(played[0]![0], out, 'her sound goes through the closed gain, never straight to the speakers');
-  assert.equal(played[0]!.some((to: any) => to?.speakers === true), false);
-  assert.equal(ws.closed, false, 'the talk stays open');
-  muteBtn.click();
-  await pressed(false);
-  assert.equal(out.gain.value, 1);
-  assert.ok(speak().some((b) => b !== 0));
-  part('[data-act="voice-end"]').click();
+  release();
+  await until('late microphone released', () => tracks[2]?.stopped === true);
+  assert.equal(corner.dataset.state, 'idle');
+  assert.equal(sockets.length, 2);
+
+  // Powering the panel back on does not grant microphone access.
+  g.navigator.mediaDevices.getUserMedia = open;
+  mount(root, { token: 'auth' });
+  assert.equal(part('[data-act="voice-mute"]').attrs['aria-pressed'], 'true');
+  assert.equal((root as any).senkaMicrophone().aborted, true);
+  voiceBtn.click();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(tracks.length, 3);
+
+  const { createWake } = await import(pathToFileURL(join(WEB, 'wake.js')).href);
+  let terminated = false;
+  define('Worker', class {
+    postMessage(): void {}
+    terminate(): void { terminated = true; }
+  });
+  define('AudioContext', class {
+    state = 'running';
+    async resume(): Promise<void> { await new Promise<void>(resolve => { release = resolve; }); }
+    async close(): Promise<void> {}
+  });
+  const wake = createWake({ status() {}, wake() { assert.fail('a muted wake'); } });
+  const opening = wake.arm();
+  await until('opening wake microphone', () => tracks.length === 4);
+  wake.disarm(true);
+  assert.ok(tracks[3]!.stopped && terminated, 'release before the browser finishes opening audio');
+  release();
+  await opening;
+  assert.equal(wake.armed, false);
 });

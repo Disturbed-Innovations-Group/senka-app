@@ -519,6 +519,7 @@ function branchVerdict(info, ctx) {
   if (has && b !== null && typeof b.line?.text === 'string' && b.line.text !== '') {
     state = {
       ...(state ?? { where: [b.branch ?? 'branch', ''] }),
+      ...(b.state === 'no-work' ? { path: null, where: [state?.where[0] ?? b.branch, ''] } : {}),
       open: { text: b.line.text, warn: b.line.warn === true },
     };
   }
@@ -1575,6 +1576,7 @@ export function mount(root, host) {
   // nothing outside can move the panel to another session through it.
   Object.defineProperty(root, 'senkaSessionId', { get: () => state.sessionId, configurable: true });
   root.senkaSendVoiceTask = (text) => send(false, text);
+  root.senkaTr = tr;
 
   root.innerHTML = `
     <div class="fo-shell" data-rail="closed">
@@ -2280,6 +2282,10 @@ export function mount(root, host) {
               whether it is shown.
             -->
             <button type="button" class="fo-voice-btn" data-act="voice-mode" title="Voice mode: talk with Senka" aria-label="Voice mode" aria-pressed="false" hidden></button>
+            <div class="fo-voice-privacy" data-voice-privacy hidden>
+              <button type="button" class="fo-btn" data-act="voice-mute" aria-pressed="true"></button>
+              <span data-voice-jobs aria-live="polite"></span>
+            </div>
 
             <!--
               Attach an image or a video. Paste carries only pictures -- a
@@ -8041,6 +8047,8 @@ export function mount(root, host) {
       p.className = 'fo-hint';
       p.textContent = searched && state.textSearch.pending
         ? tr('Searching what was said…', 'Tražim kroz razgovore…')
+        : searched && state.textSearch.failed
+          ? tr('Conversation search is unavailable. Press Enter to try again.', 'Pretraga razgovora trenutno nije dostupna. Pritisni Enter za novu probu.')
         : state.filterWord.trim() !== '' && state.filterRepo !== ''
           ? 'No sessions match that word in that folder.'
           : state.filterWord.trim() !== ''
@@ -8482,13 +8490,14 @@ export function mount(root, host) {
         const deliveryTone = deliveryLandedButRunning ? 'run' : delivery.state === 'live' ? 'ok'
           : delivery.state === 'on-main' || delivery.state === 'in-development' ? 'dev'
             : delivery.state === 'merging' ? 'run' : delivery.state === 'merge-stuck' ? 'bad' : 'warn';
-        d.className = `fo-row-merge fo-job-${deliveryTone}`;
+        d.className = delivery.state === 'no-work' ? 'fo-row-merge' : `fo-row-merge fo-job-${deliveryTone}`;
         const deliveredText = delivery.state === 'live' ? '✓ in production'
           : delivery.state === 'on-main' ? 'in main · not live'
             : delivery.state === 'in-development' ? 'in development'
               : delivery.state === 'merging' ? '… merging'
                 : delivery.state === 'unmeasured' ? 'not measured'
-                  : String(delivery.state).replaceAll('-', ' ');
+                  : delivery.state === 'no-work' ? tr('no changes to publish', 'nema izmena za objavu')
+                    : String(delivery.state).replaceAll('-', ' ');
         d.textContent = deliveryLandedButRunning ? `${deliveredText.replace(/^✓ /, '')} · still running` : deliveredText;
         // The part a narrow rail hides (app.css .fo-row-checked): beside it the session's name had no room at all.
         const more = document.createElement('span');
@@ -11329,6 +11338,7 @@ export function mount(root, host) {
         // branch badge re-reads the same measurement.
         drawBranchState(e);
         void refreshBranch();
+        void refreshStatus();
         return;
       case 'merge-job':
         // A merge of this session moved a step: the list and the branch bar
@@ -12776,6 +12786,13 @@ export function mount(root, host) {
     const row = production ? log.querySelector('[data-prod-line]') : null;
     const el = turn('outcome', asked ? 'question for you' : label, text, `${status}${asked ? ' fo-ask' : ''}`, null, null, false, row);
     if (production) el.dataset.prodLine = '';
+    if (production && status === 'merge-landed') {
+      const scope = document.createElement('p');
+      scope.className = 'fo-hint';
+      scope.dataset.shipScope = '';
+      showShipScope(scope);
+      el.append(scope);
+    }
     if (isEnvelope && typeof copilotShots === 'function') copilotShots(el);
     // Guarded: the answer tests run drawAnswer() alone, without the window.
     if ((status === 'done' || asked) && typeof attachAskForm === 'function') attachAskForm(el, report);
@@ -15157,8 +15174,10 @@ export function mount(root, host) {
     recorder.stop();
   });
   async function toggleMic() {
+    const signal = root.senkaMicrophone?.();
+    if (!signal || signal.aborted) return;
     if (recorder !== null) {
-      recorder.stop();
+      if (recorder.state !== 'inactive') recorder.stop();
       return;
     }
 
@@ -15186,30 +15205,51 @@ export function mount(root, host) {
       return;
     }
 
+    const release = () => {
+      for (const t of stream.getTracks()) t.stop();
+      root.senkaCapture?.(stream, false);
+    };
+    if (signal.aborted || recorder !== null) return release();
+    const stopMic = () => {
+      if (recorder?.stream === stream && recorder.state !== 'inactive') recorder.stop();
+      release();
+    };
     const chunks = [];
     micCancelled = false;
-    recorder = new MediaRecorder(stream);
+    try {
+      recorder = new MediaRecorder(stream);
+      recorder.start();
+    } catch (e) {
+      recorder = null;
+      release();
+      turn('trace', '', `microphone: ${String(e)}`, 'fo-err');
+      return;
+    }
+    signal.addEventListener('abort', stopMic, { once: true });
+    root.senkaCapture?.(stream, true);
     micBtn.classList.add('fo-rec');
     recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
     recorder.onstop = async () => {
+      signal.removeEventListener('abort', stopMic);
       micBtn.classList.remove('fo-rec');
-      for (const t of stream.getTracks()) t.stop();
+      if (!signal.aborted) release();
       const type = recorder.mimeType || 'audio/webm';
       recorder = null;
-      if (micCancelled) { micCancelled = false; return; }
+      if (signal.aborted || micCancelled) { micCancelled = false; return; }
       const blob = new Blob(chunks, { type });
       try {
-        const r = await host.api('/api/transcribe', { method: 'POST', headers: { 'content-type': type }, body: blob, raw: true });
+        const r = await host.api('/api/transcribe', { method: 'POST', headers: { 'content-type': type }, body: blob, raw: true, signal });
+        if (signal.aborted) return;
         input.value = input.value === '' ? r.text : `${input.value} ${r.text}`;
         grow();
         input.focus();
       } catch (e) {
+        if (signal.aborted) return;
         // Named rather than silent: inserting nothing looks like the microphone
         // failed, and the user cannot tell which.
         turn('trace', '', `transcription: ${String(e)}`, 'fo-err');
       }
     };
-    recorder.start();
   }
 
   // ------------------------------------------------------------------ wiring
@@ -15965,8 +16005,16 @@ export function mount(root, host) {
     shipBtn.disabled = !v.ship.enabled;
     shipBtn.title = v.ship.reason;
 
+    const scope = log.querySelector('[data-ship-scope]');
+    if (scope !== null) showShipScope(scope);
     renderLiveNext(v.next, v.state);
     renderContext();
+  }
+
+  function showShipScope(scope) {
+    scope.textContent = state.branchInfo?.state === 'committed'
+      ? tr('Previous version published. Newer changes have yet to reach the integration branch.', 'Objavljena je prethodna verzija. Novije izmene još čekaju spajanje.')
+      : tr('Confirmation for the version published at the time.', 'Potvrda za verziju objavljenu u tom trenutku.');
   }
 
   /**
@@ -18792,7 +18840,7 @@ export function mount(root, host) {
       request.hits = new Map(result.sessions.map((x) => [x.id, x]));
     } catch (err) {
       if (state.textSearch !== request) return;
-      request.hits = new Map();
+      request.failed = true;
       turn('trace', '', `${tr('Conversation search failed', 'Pretraga razgovora nije uspela')}: ${String(err?.message ?? err)}`, 'fo-err');
     }
     request.pending = false;
@@ -19312,7 +19360,11 @@ export function mount(root, host) {
           // The account's balance (plan-usage.ts refreshDeepSeek): DeepSeek's own word on whether a call can be paid.
           const bal = r.balance;
           if (bal && Number.isFinite(bal.total)) {
-            spent.textContent = (bal.available ? 'Balance ' : 'Balance unavailable for new requests: ') + bal.total.toFixed(2) + ' ' + bal.currency + ' · ' + spent.textContent;
+            const amount = bal.total.toFixed(2) + ' ' + bal.currency;
+            const balance = bal.stale === true
+              ? tr('Last known balance ', 'Poslednje poznato stanje ') + amount + ' (' + new Date(bal.seenAt).toLocaleString() + ')'
+              : (bal.available ? tr('Balance ', 'Stanje ') : tr('Balance unavailable for new requests: ', 'Stanje ne pokriva nove zahteve: ')) + amount;
+            spent.textContent = balance + ' · ' + spent.textContent;
           }
           row.append(spent);
         } else if (!(r.windows || []).length) {

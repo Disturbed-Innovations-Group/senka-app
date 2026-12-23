@@ -30,7 +30,7 @@ async function cleanAfterFailure(dir: string, head: string): Promise<string | nu
   return `HEAD restore exited ${reset.code}; CHERRY_PICK_HEAD ${picking.code === 0 ? 'still exists' : 'is gone'}; status: ${status.text || '(clean)'}`;
 }
 
-type PackageRow = Pick<WaitingMerge, 'branch' | 'merge' | 'tip' | 'at' | 'carries'>;
+type PackageRow = Pick<WaitingMerge, 'branch' | 'merge' | 'tip' | 'at' | 'carries' | 'multipleLandings'>;
 
 export interface ShipOnlyPackagePlan {
   readonly selected: string;
@@ -126,7 +126,7 @@ export async function applyShipOnlyPackage(
     const commits = await ownCommits(dir, production, row, waiting);
     if (commits === null) return { ok: false, error: `could not list ${row.branch}'s own commits` };
     if (commits.length === 0) return { ok: false, error: `${row.branch} has no own commit that production lacks` };
-    const applied = await applyShipOnly(dir, commits, row.merge);
+    const applied = await applyShipOnly(dir, commits, row.multipleLandings === true ? null : row.merge);
     if (!applied.ok) return { ok: false, error: `${row.branch} still cannot be applied: ${applied.error}` };
   }
   return { ok: true, plan: { selected: selected.branch, branches: [...rows.map((r) => r.branch), selected.branch] } };

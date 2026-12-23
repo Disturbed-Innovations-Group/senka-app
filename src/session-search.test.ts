@@ -197,6 +197,21 @@ test('the route searches the rail\'s rows: a removed session is in neither', asy
     const search = (q: string, scope: Record<string, string> = {}) =>
       fetch(`http://127.0.0.1:${port}/api/sessions/search?${new URLSearchParams({ q, ...scope })}`);
     type Results = { sessions: { id: string; top: { snippet: string }[] }[]; scanned: number; truncated: boolean };
+    // Hold the real first listing beyond the snapshot's essential wait, then release it.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const listing = Reflect.get(daemon, 'statusSessionRows') as (...args: unknown[]) => Promise<unknown>;
+    Reflect.set(daemon, 'statusSessionRows', async (...args: unknown[]) => {
+      await held;
+      return listing.apply(daemon, args);
+    });
+    try {
+      const waiting = await search('flamingu');
+      assert.equal(waiting.status, 503);
+      assert.deepEqual(await waiting.json(), { error: 'The session list is not ready. Try searching again.' });
+    } finally {
+      release();
+    }
     const r = await search('flamingu');
     assert.equal(r.status, 200);
     const body = await r.json() as Results;

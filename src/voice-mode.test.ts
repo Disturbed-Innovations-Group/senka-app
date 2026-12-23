@@ -187,11 +187,11 @@ test('the icon follows the voice at once: asleep the moment the talk ends, a gre
   const js = await readFile(join(WEB, 'figure.js'), 'utf8');
   assert.match(html, /#corner:not\(\[data-state="idle"\]\) #nap \{ --on: #4fd38a;/, 'green while she is on');
   assert.match(html, /#corner:not\(\[data-state="idle"\]\) #nap::before \{[^}]*background: var\(--on\)/);
-  assert.match(js, /const doing = DOING\[state\] \?\? state;/);
+  assert.match(js, /const doing = \(sr \? DOING : DOING_EN\)\[state\] \?\? state;/);
   // The mute button: its word is said to the panel, and the icon says she is muted.
   assert.match(js, /channel\.postMessage\(\{ mute: 'toggle' \}\)/);
-  assert.match(voice, /if \(e\.data\?\.mute === 'toggle' && active\) setHushed\(!hushed\);/);
-  assert.match(html, /#corner\[data-state="idle"\] #mute \{ display: none; \}/);
+  assert.match(voice, /if \(e\.data\?\.mute === 'toggle'\) setHushed\(!hushed\);/);
+  assert.doesNotMatch(html, /#corner\[data-state="idle"\] #mute \{ display: none; \}/);
   for (const s of ['idle', 'listening', 'thinking', 'speaking', 'working', 'waiting', 'error']) assert.match(js, new RegExp(`${s}: '`), `${s} has its word`);
 });
 
@@ -238,7 +238,7 @@ test('the icon sleeps while idle and is awake otherwise, and its line says whose
   assert.match(html, /#bubble\[data-who="senka"\]::after/);
   assert.doesNotMatch(html, /#bubble\[data-who="owner"\]::after/);
   const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
-  assert.match(voice, /figure\.postMessage\(\{ state: now, text, who, muted \}\)/);
+  assert.match(voice, /figure\.postMessage\(\{ state: now, text, who, muted, mic, jobs, lang \}\)/);
   // A turn that ends while a step is on its way waits for the step: the verdict is never read mid-click.
   assert.match(voice, /if \(stepping > 0\) \{\s*turnEnded = \(\) => ended\(spoke\);\s*return;/);
   assert.match(voice, /if \(stepping === 0 && turnEnded !== null\) \{/);

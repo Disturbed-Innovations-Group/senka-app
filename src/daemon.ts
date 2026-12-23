@@ -829,7 +829,7 @@ export const PANEL_WARNING = /RULES NOT LOADED|VAULT MAP NOT LOADED|ROOM SKILLS?
 /** A row's repository lookup inside a status build; longer and the row goes without `repo` this time. */
 const STATUS_REPO_WAIT_MS = 1_500;
 
-export const RAIL_RECORDS: ReadonlySet<string> = new Set(['session', 'rename', 'done', 'color', 'link', 'outcome', 'moved', 'home', 'user', 'delete']);
+export const RAIL_RECORDS: ReadonlySet<string> = new Set(['session', 'rename', 'done', 'color', 'link', 'outcome', 'moved', 'home', 'user', 'delete', 'branch-state']);
 
 /**
  * Why a turn has no vault notes when the daemon has no vault path at all.
@@ -1541,6 +1541,8 @@ export class Daemon {
    */
   private readonly pageListMemo = new ShortMemo<Awaited<ReturnType<PageStore['list']>>>(4000);
   private readonly branchMemo = new ShortMemo<Awaited<ReturnType<Daemon['branchFacts']>>>(0);
+  private readonly branchShipped = new ShortMemo<ProductionTruth>(15_000);
+  private readonly branchShipJobs = new ShortMemo<Awaited<ReturnType<typeof shipItJobs>>>(15_000);
   private readonly branchWatcher = new BranchWatcher();
   private branchWatchBusy = false;
   private branchWatchTimer: ReturnType<typeof setInterval> | undefined;
@@ -8809,7 +8811,11 @@ export class Daemon {
     if (input['op'] === 'list') {
       const text = await readFile(file, 'utf8').catch((e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? null : Promise.reject(e)));
       if (text === null) return { ok: false, error: `there is no TODO list at ${file}` };
-      return { ok: true, text: listOpen(text.replace(/^﻿/, '').replace(/\r\n/g, '\n')) };
+      return { ok: true, text: listOpen(text.replace(/^﻿/, '').replace(/\r\n/g, '\n'), {
+        repo: str('repo'),
+        limit: typeof input['limit'] === 'number' ? input['limit'] : undefined,
+        offset: typeof input['offset'] === 'number' ? input['offset'] : undefined,
+      }) };
     }
     if (input['op'] === 'archive') {
       const keep = typeof input['keepDays'] === 'number' ? input['keepDays'] : 30;
@@ -14275,7 +14281,7 @@ This request comes from the person's Senka session, where they asked for the res
     if (commits === null) return { ok: false, error: `could not list the commits of ${b} -- nothing was shipped` };
     if (commits.length === 0) return { ok: false, error: `${b} has no commits of its own that production lacks -- nothing was shipped` };
     const slug = b.replace(/[^A-Za-z0-9._-]+/g, '-');
-    const name = `ship/only-${slug}-${row.tip.slice(0, 8)}`;
+    const name = `ship/only-${slug}-${row.tip.slice(0, 8)}${row.multipleLandings === true ? '-whole' : ''}`;
     const have = await run(['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]);
     if (have.code !== 0 && have.code !== 1) return { ok: false, error: `git could not read ${name} (exit ${have.code}): ${have.out} -- nothing was shipped` };
     if (have.code === 0 && packageBranches !== undefined) return { ok: false, error: `${name} already exists; refresh the Ship it card before approving a package -- nothing was shipped` };
@@ -14288,11 +14294,13 @@ This request comes from the person's Senka session, where they asked for the res
       if (add.code !== 0) return { ok: false, error: `could not make a scratch copy of ${plan.production}: ${add.out} -- nothing was shipped` };
       const inTmp = gitRunner(tmp);
       try {
-        const landings = plan.waiting.filter((w) => w.branch === b).length;
-        const applied = await applyShipOnly(tmp, commits, landings === 1 ? row.merge : null);
+        const applied = await applyShipOnly(tmp, commits, row.multipleLandings === true ? null : row.merge);
         if (!applied.ok) {
           const proposal = await applyShipOnlyPackage(tmp, plan.production, row, plan.waiting);
           if (!proposal.ok) {
+            if (row.multipleLandings === true) {
+              return { ok: false, error: `Could not apply all landings of ${b}: ${applied.error}; ${proposal.error} -- nothing was shipped` };
+            }
             // Not a stop: with no verified package the branch ships as a ticked branch, and its conflict heals through integration (ship-heal.ts).
             console.log(`ship only: ${name} could not be applied on ${plan.production} (${applied.error}; package check: ${proposal.error}); shipping it as a ticked branch`);
             asTicked = true;
@@ -15090,26 +15098,27 @@ This request comes from the person's Senka session, where they asked for the res
       const tracked: TrackedSession[] = [];
       for (const s of active) {
         if (this.turns.has(s.id)) continue;
-        const dir = s.workingIn ?? s.workDir;
-        if (dir === '' || !existsSync(dir)) continue;
-        const branch = await currentBranch(dir).catch(() => null);
-        if (branch === null) continue;
-        const head = branch === 'detached' ? await revParse(dir, 'HEAD').catch(() => null) : null;
-        let t = this.branchTargets.get(dir);
-        if (t === undefined) {
-          const target = (await integrationBranch(dir).catch(() => null)) ?? 'development';
-          const prod = await productionBranch(dir, target).catch(() => null);
-          t = { target, production: typeof prod === 'string' && prod !== 'none' && prod !== target ? prod : null };
-          this.branchTargets.set(dir, t);
+        for (const dir of new Set([s.workingIn ?? s.workDir, ...(s.repoWorktrees ?? [])])) {
+          if (dir === '' || !existsSync(dir)) continue;
+          const branch = await currentBranch(dir).catch(() => null);
+          if (branch === null) continue;
+          const head = branch === 'detached' ? await revParse(dir, 'HEAD').catch(() => null) : null;
+          let t = this.branchTargets.get(dir);
+          if (t === undefined) {
+            const target = (await integrationBranch(dir).catch(() => null)) ?? 'development';
+            const prod = await productionBranch(dir, target).catch(() => null);
+            t = { target, production: typeof prod === 'string' && prod !== 'none' && prod !== target ? prod : null };
+            this.branchTargets.set(dir, t);
+          }
+          tracked.push({ id: s.id, repoDir: dir, branch, ...t, ...(head === null ? {} : { head }) });
         }
-        tracked.push({ id: s.id, repoDir: dir, branch, ...t, ...(head === null ? {} : { head }) });
       }
       const changed = await this.branchWatcher.tick(tracked);
       // A site finishes deploying after the refs moved, and nothing in git says so: every active
       // session is asked again, oldest check first, which also keeps the rail's "checked at" true.
       const triedAt = (id: string) => Math.max(this.branchAttempted.get(id) ?? 0, Date.parse(this.branchChecked.get(id) ?? '') || 0);
       // Ordered by the last ATTEMPT, so a session that cannot be measured never holds the slots.
-      const due = tracked.map((s) => s.id).filter((id) => Date.now() - triedAt(id) > BRANCH_RECHECK_MS)
+      const due = [...new Set(tracked.map((s) => s.id))].filter((id) => Date.now() - triedAt(id) > BRANCH_RECHECK_MS)
         .sort((a, b) => triedAt(a) - triedAt(b)).slice(0, BRANCH_RECHECK_PER_TICK);
       for (const id of due) this.branchAttempted.set(id, Date.now());
       for (const id of new Set([...joined, ...changed, ...due])) {
@@ -15368,6 +15377,9 @@ This request comes from the person's Senka session, where they asked for the res
           dirtyBefore: owned.dirtyBefore === null ? null : Math.max(0, owned.dirtyBefore - ((loosePaths?.length ?? 0) - looseSplit.work.length)),
         };
     const lastMergeRow = last === null ? null : { state: 'landed', target, branch: last.branch, at: last.at };
+    // Zero commits ahead also describes merged work. Only the session branch's creation entry proves it never moved.
+    const noWork = ahead === 0 && ownedForState.dirty === 0 && branch === subtaskBranch(snap.id) &&
+      await this.branchUnchanged(where, branch);
 
     const factsForState: BranchFacts = {
       isRepo,
@@ -15376,6 +15388,7 @@ This request comes from the person's Senka session, where they asked for the res
       target,
       dirty: ownedForState.dirty,
       ahead,
+      noWork,
       inProduction: verifiedProduction,
       production,
       remoteVerified,
@@ -15388,7 +15401,11 @@ This request comes from the person's Senka session, where they asked for the res
       runningContainsHead: runningAncestor,
       shippedLive,
     };
-    const state = branchState(factsForState);
+    const multiRepo = snap.repos.filter((repo) => pathKey(repo.dir, where) !== pathKey(where, where));
+    const measured = branchState(factsForState);
+    const shipBlocked = multiRepo.length > 0 && !noWork && measured !== 'live' && measured !== 'on-main' &&
+      verifiedProduction !== true && await this.branchShipBlocked(snap.workDir, branch, headCommit);
+    const state = shipBlocked ? 'merge-stuck' : measured;
     const lineLang = panelLang(await this.replyLangOf(turnPerson(undefined, snap.records)));
     const line = stateLine(state, {
       lang: lineLang,
@@ -15397,6 +15414,7 @@ This request comes from the person's Senka session, where they asked for the res
       scratchCount,
       behindMain: typeof behindMain === 'number' && Number.isFinite(behindMain) ? behindMain : null,
       branchLabel: branch === null || branch === 'detached' ? null : branch,
+      stuckTarget: shipBlocked ? production : null,
       prodWhy: liveTruth?.kind === 'unknown' ? liveTruth.why : missingProductionPart !== '' ? missingProductionPart
         : otherRepo ? null : runtimeWhy(factsForState, lineLang),
     });
@@ -15408,44 +15426,53 @@ This request comes from the person's Senka session, where they asked for the res
     const jobsIn = (dir: string) => this.merges.list()
       .filter((j) => j.sessionId === snap.id && sameDir(j.where, dir))
       .sort((a, b) => a.at.localeCompare(b.at));
-    const otherRepos = await Promise.all(snap.repos.map(async (r): Promise<TaskRepo> => {
-      const [facts, dirty] = await Promise.all([measureBranchFacts(r.dir), dirtyCount(r.dir).catch(() => ({ error: 'git failed' }))]);
+    const otherRepos = await Promise.all(multiRepo.map(async (r): Promise<TaskRepo> => {
+      const [facts, dirty, head] = await Promise.all([
+        measureBranchFacts(r.dir), dirtyCount(r.dir).catch(() => ({ error: 'git failed' })),
+        revParse(r.dir, 'HEAD').catch(() => null),
+      ]);
       const jobs = jobsIn(r.dir);
       const lastJob = jobs.at(-1) ?? null;
-      const landed = jobs.filter((j) => j.state === 'merged').at(-1) ?? null;
-      const otherProd = facts.target === null ? null : await productionBranch(r.dir, facts.target).catch(() => null);
+      const untouched = jobs.length === 0 && facts.ahead === 0 && dirty === 0 && facts.branch === r.branch &&
+        await this.branchUnchanged(r.dir, r.branch);
+      const otherTarget = facts.target;
+      const otherProd = otherTarget === null ? null : await productionBranch(r.dir, otherTarget)
+        .catch((e: unknown) => ({ error: String(e) }));
       const prodName = typeof otherProd === 'string' && otherProd !== 'none' && otherProd !== facts.target ? otherProd : null;
-      // Local production branch: what a ship of that repository moves and pushes.
-      const head = facts.branch === 'detached' ? await revParse(r.dir, 'HEAD').catch(() => null) : null;
-      const tip = head ?? landed?.tip ?? null;
-      const shipped = tip !== null && prodName !== null
-        ? await holdsWork(r.dir, facts.target ?? 'development', tip, prodName).catch(() => null)
+      // A repository may have merged work through its own queue, with no Senka merge job.
+      const canMeasure = !untouched && (facts.ahead === 0 || facts.branch === 'detached');
+      const remote = canMeasure && prodName !== null ? await git(['remote'], r.dir).catch(() => null) : null;
+      const hasOrigin = remote?.code === 0 && remote.text.split(/\s+/).includes('origin');
+      const remoteVerified = remote?.code === 0 && prodName !== null &&
+        (!hasOrigin || await fetchProductionQuietly(git, r.dir, prodName));
+      const shipped = remoteVerified && head !== null && otherTarget !== null && prodName !== null
+        ? await holdsWork(r.dir, otherTarget, head, hasOrigin ? `origin/${prodName}` : prodName).catch(() => null)
         : null;
-      // On its production branch: live only by the rail's own measurement (sites, edge, migrations), read from its cache.
-      const truth = head !== null
-        ? shipped === true ? await this.productionOf((await repoRoot(r.dir).catch(() => null)) ?? r.dir, r.dir, facts.target ?? 'development', head) : undefined
-        : shipped === true && landed !== null && landed.tip !== '' ? this.productionTruth.get(landed, landed.tip) : undefined;
-      if (head === null && shipped === true && landed !== null && landed.tip !== '' && truth === undefined) this.productionTruth.refresh([{ job: landed, tip: landed.tip }]);
+      const truth = canMeasure && head !== null && otherTarget !== null && (shipped === true || otherProd === 'none')
+        ? await this.branchShipped.get(`${pathKey(r.repo, r.dir)}:${head}`, () => this.productionOf(r.repo, r.dir, otherTarget, head))
+        : undefined;
       const otherLive = truth === undefined || truth.kind === 'unknown' ? null : truth.kind === 'in' || truth.kind === 'none';
+      const shipBlocked = !untouched && shipped !== true && otherLive !== true && await this.branchShipBlocked(r.repo, facts.branch, head);
+      const stoppedJob = shipBlocked ? { state: 'needs-owner', target: prodName ?? facts.target } : lastJob;
       const otherState = branchState({
         isRepo: facts.notRepo !== true,
-        gitError: gitFailed(dirty) ? dirty.error : null,
+        gitError: gitFailed(dirty) ? dirty.error : otherProd !== null && gitFailed(otherProd) ? otherProd.error : null,
         branch: facts.branch,
         target: facts.target,
         dirty: typeof dirty === 'number' ? dirty : null,
         ahead: facts.ahead,
+        noWork: untouched,
         production: prodName,
         inProduction: shipped,
         remoteVerified: shipped !== null,
-        lastMerge: lastJob === null ? null : { state: lastJob.state, target: lastJob.target },
+        lastMerge: stoppedJob === null ? null : { state: stoppedJob.state, ...(stoppedJob.target === null ? {} : { target: stoppedJob.target }) },
         shippedLive: otherLive,
         headCommit: head,
       });
-      const untouched = jobs.length === 0 && facts.ahead === 0 && dirty === 0;
       return {
         label: basename(r.repo),
         state: otherState,
-        line: stateLine(otherState, { target: facts.target, production: prodName, lang: lineLang, stuckTarget: lastJob?.target ?? null, ...(truth?.kind === 'unknown' ? { prodWhy: truth.why } : truth?.kind === 'not-yet' && truth.missing !== undefined ? { prodWhy: truth.missing } : {}) }),
+        line: stateLine(otherState, { target: facts.target, production: prodName, lang: lineLang, stuckTarget: stoppedJob?.target ?? null, ...(truth?.kind === 'unknown' ? { prodWhy: truth.why } : truth?.kind === 'not-yet' && truth.missing !== undefined ? { prodWhy: truth.missing } : {}) }),
         untouched,
       };
     }));
@@ -15454,7 +15481,7 @@ This request comes from the person's Senka session, where they asked for the res
         label: basename(snap.workDir),
         state,
         line,
-        untouched: ahead === 0 && ownedForState.dirty === 0 && jobsIn(where).length === 0,
+        untouched: noWork,
       },
       ...otherRepos,
     ]);
@@ -15487,6 +15514,26 @@ This request comes from the person's Senka session, where they asked for the res
       headCommit,
       evidence,
     };
+  }
+
+  private async branchUnchanged(dir: string, branch: string): Promise<boolean> {
+    const last = await git(['reflog', 'show', '-1', '--format=%gs', `refs/heads/${branch}`], dir).catch(() => null);
+    return last?.code === 0 && last.text.startsWith('branch: Created from ');
+  }
+
+  private async branchShipBlocked(repo: string, branch: string | null, head: string | null): Promise<boolean> {
+    if (branch === null || branch === 'detached') return false;
+    try {
+      const queue = await this.queueFor({ workDir: repo });
+      if (queue === null) return false;
+      const jobs = await this.branchShipJobs.get(pathKey(queue.repoDir, repo), () => shipItJobs(queue));
+      const ref = head === null ? null : `ship/only-${branch.replace(/[^A-Za-z0-9._-]+/g, '-')}-${head.slice(0, 8)}`;
+      const last = jobs.findLast((job) => job.branches.some((name) => name === branch || (ref !== null && (name === ref || name === `${ref}-whole`))));
+      return last?.state === 'blocked' || last?.state === 'failed';
+    } catch (e) {
+      console.error(`branch state: the ship queue in ${repo} could not be read -- ${String(e)}`);
+      return false;
+    }
   }
 
   /**
@@ -16780,7 +16827,11 @@ This request comes from the person's Senka session, where they asked for the res
       const repo = repoKey(url.searchParams.get('repo') ?? '');
       const exclude = url.searchParams.get('exclude') === '1';
       this.statusSnapshot ??= this.createStatusSnapshot();
-      const visible = this.railVisible((await this.statusSnapshot.read()).sessions);
+      const listing = await this.statusSnapshot.read();
+      if (!listing.snapshot.loaded.includes('sessions')) {
+        return this.json(res, 503, { error: 'The session list is not ready. Try searching again.' });
+      }
+      const visible = this.railVisible(listing.sessions);
       const rows = repo === '' ? visible : visible.filter((row) => (repoKey(row.repo ?? row.workDir) === repo) !== exclude);
       const cap = 200;
       // Through the index (search-index.ts): any of the words, best fit first.

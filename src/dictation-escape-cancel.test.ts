@@ -21,25 +21,66 @@ async function harness() {
   const cls = new Set<string>();
   const micBtn = { classList: { add: (c: string) => cls.add(c), remove: (c: string) => cls.delete(c) } };
   const input = { value: 'abc', focus() {} };
+  const mute = new AbortController();
+  const active = new Set<unknown>();
+  const root = {
+    senkaMicrophone: () => mute.signal,
+    senkaCapture: (stream: unknown, open: boolean) => open ? active.add(stream) : active.delete(stream),
+  };
   const calls = { api: 0, trackStops: 0 };
   const host = { api: async () => { calls.api++; return { text: 'spoken' }; } };
   class FakeRecorder {
     state = 'inactive'; mimeType = 'audio/webm'; ondataavailable: unknown; onstop: (() => Promise<void>) | null = null;
+    readonly stream: unknown;
+    constructor(stream: unknown) { this.stream = stream; }
     start() { this.state = 'recording'; }
     stop() { this.state = 'inactive'; void this.onstop?.(); }
   }
   const nav = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { calls.trackStops++; } }] }) } };
-  const make = new Function('document', 'navigator', 'MediaRecorder', 'micBtn', 'input', 'host', 'grow', 'turn', 'location',
+  const make = new Function('root', 'document', 'navigator', 'MediaRecorder', 'micBtn', 'input', 'host', 'grow', 'turn', 'location',
     `${src.slice(a, b)}; return toggleMic;`);
-  const toggleMic = make(doc, nav, FakeRecorder, micBtn, input, host, () => {}, () => {}, {}) as () => Promise<void>;
+  const toggleMic = make(root, doc, nav, FakeRecorder, micBtn, input, host, () => {}, () => {}, {}) as () => Promise<void>;
   const press = (key: string) => {
     let prevented = false;
     handler({ key, preventDefault: () => { prevented = true; } });
     return prevented;
   };
   const tick = () => new Promise((r) => setTimeout(r, 5));
-  return { toggleMic, press, cls, input, calls, tick };
+  return { toggleMic, press, cls, input, calls, tick, mute, active };
 }
+
+test('mute releases a pending or active dictation and drops a late transcript', async () => {
+  for (const at of ['permission', 'recording', 'answer']) {
+    const h = await harness();
+    const pending = h.toggleMic();
+    if (at !== 'permission') {
+      await pending;
+      assert.equal(h.active.size, 1);
+    }
+    if (at === 'answer') void h.toggleMic();
+    h.mute.abort();
+    await pending;
+    await h.tick();
+    await h.toggleMic();
+    assert.equal(h.active.size, 0);
+    assert.equal(h.calls.trackStops, 1);
+    assert.equal(h.cls.has('fo-rec'), false);
+    assert.equal(h.calls.api, at === 'answer' ? 1 : 0);
+    assert.equal(h.input.value, 'abc');
+  }
+});
+
+test('two late microphone grants leave one dictation and release both devices', async () => {
+  const h = await harness();
+  await Promise.all([h.toggleMic(), h.toggleMic()]);
+  assert.equal(h.active.size, 1);
+  assert.equal(h.calls.trackStops, 1);
+  h.mute.abort();
+  await h.tick();
+  assert.equal(h.active.size, 0);
+  assert.equal(h.calls.trackStops, 2);
+  assert.equal(h.calls.api, 0);
+});
 
 test('Escape cancel: while recording it stops, turns the mic off and transcribes nothing', async () => {
   const h = await harness();

@@ -166,7 +166,7 @@ test('the panel wires the gate and the wake word as described', async () => {
   assert.match(voice, /let wakeOn = getStored\(WAKE_KEY\);/);
   assert.match(voice, /wakeBtn\.hidden = voiceBtn\.hidden \|\| !liveAllowed;/);
   assert.match(voice, /liveAllowed = status\?\.liveVoice\?\.available === true;/);
-  assert.match(voice, /if \(!wakeOn \|\| active \|\| !liveAllowed\) return;/);
+  assert.match(voice, /if \(hushed \|\| !wakeOn \|\| active \|\| !liveAllowed\) return;/);
   // The owner, with what the chosen voice runs on: Codex for the ChatGPT one, a Gemini key for Google's.
   assert.match(daemon, /liveVoice: \(\(engine\) => \(\{ engine, available: isOwner\(actor, this\.people\) && \(engine === 'chatgpt' \? codexCommand\(\) !== null : liveKey\(\) !== null\) \}\)\)\(liveVoiceProvider\(\)\),/);
   // Nothing in the listener itself can send audio anywhere.

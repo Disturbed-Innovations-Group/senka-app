@@ -81,6 +81,28 @@ test('"pogledaj to-do": only open entries, grouped by repository, with the next 
   assert.equal(out.includes('Sidro'), false);
 });
 
+test('a large TODO list can be filtered and read in consecutive bounded pages', () => {
+  const crowded = `## Otvoreno\n${Array.from({ length: 400 }, (_, i) => [
+    `### -${400 - i}. ${i % 2 === 0 ? 'Senka' : 'Other'}: prijava ${400 - i}`,
+    i % 2 === 0 ? '- **REPO:** C:/Work/Senka (development)' : '- **REPO:** Other',
+    '- **SLEDEĆI KORAK:** ' + 'proveriti čuvanje podataka '.repeat(50),
+    '- **status:** OTVORENO',
+  ].join('\n')).join('\n\n')}`;
+  const first = listOpen(crowded, { repo: 'SENKA', limit: 2 });
+  assert.match(first, /^200 open entries:/);
+  assert.match(first, /-400\./);
+  assert.match(first, /-398\./);
+  assert.doesNotMatch(first, /-399\.|^## Other/m);
+  assert.match(first, /Next offset: 2\./);
+
+  const next = listOpen(crowded, { repo: 'C:/work/Senka', limit: 2, offset: 2 });
+  assert.match(next, /-396\./);
+  assert.doesNotMatch(next, /-400\./);
+  const largest = listOpen(crowded, { repo: 'Senka', limit: 50 });
+  assert.ok(Buffer.byteLength(largest) < 13_000);
+  assert.match(largest, /Next offset: \d+/);
+});
+
 test('a problem worded again is caught (diacritics ignored); the same FILE only makes it related', () => {
   const again = findSimilar(LIST, 'Senka: merge testovi padaju — Nemas lock', 'x.ts');
   assert.deepEqual(again.similar.map((b) => b.number), [12]);

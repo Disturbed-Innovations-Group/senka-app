@@ -312,6 +312,40 @@ describe('policy for page tools', () => {
   });
 });
 
+describe('list_pages tool', () => {
+  it('keeps a large library readable and supports title and id lookup', async (t) => {
+    const store = new PageStore(join(await temp(), 'pages'));
+    const pages = Array.from({ length: 1_544 }, (_, index) => ({
+      id: `page-${index}`,
+      title: `Published page ${index} ${'račun '.repeat(20)}`,
+      token: 'fixture',
+      createdAt: new Date(1_800_000_000_000 - index * 1000).toISOString(),
+      updatedAt: new Date(1_800_000_000_000 - index * 1000).toISOString(),
+      createdBy: { actor: 'owner' },
+      versions: [{ n: 1, at: '2026-12-23', by: 'owner', bytes: 12, source: 'html' as const }],
+    }));
+    t.mock.method(store, 'list', async () => ({ pages, problems: [] }));
+    const tools = pageTools(store, owner, () => 'https://senka.test');
+    const list = async (input: Record<string, unknown>) => {
+      const out = await tools.run('list_pages', input);
+      assert.equal(out.ok, true);
+      assert.ok(Buffer.byteLength(out.text) < 20_000);
+      return JSON.parse(out.text) as { pages: { id: string }[]; total: number; matched: number; nextOffset: number | null };
+    };
+
+    const first = await list({});
+    assert.equal(first.total, 1_544);
+    assert.equal(first.matched, 1_544);
+    assert.equal(first.nextOffset, 30);
+    assert.equal(first.pages[0]?.id, 'page-0');
+    assert.equal((await list({ limit: 2, offset: first.nextOffset })).pages[0]?.id, 'page-30');
+    assert.deepEqual((await list({ query: 'PUBLISHED PAGE 1543' })).pages.map((page) => page.id), ['page-1543']);
+    const byId = await list({ query: 'page-1543' });
+    assert.deepEqual(byId.pages.map((page) => page.id), ['page-1543']);
+    assert.equal(byId.nextOffset, null);
+  });
+});
+
 describe('the agent loop', () => {
   it('offers the page tools only when supplied, and a publish from the model lands with its author', async () => {
     const { runAgentLoop } = await import('./agent-loop.ts');

@@ -153,8 +153,9 @@ export class LiveVoiceError extends Error {
 }
 
 /** Ask the daemon for a live talk (POST /api/voice/live). A refusal is a LiveVoiceError with the daemon's own reason. */
-export async function askLive(authToken, body) {
+export async function askLive(authToken, body, signal) {
   const res = await fetch('/api/voice/live', {
+    signal,
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(authToken ? { authorization: `Bearer ${authToken}` } : {}) },
     body: JSON.stringify(body),
@@ -223,7 +224,8 @@ export async function answerCalls(hooks, grant, calls) {
  *                                sentence for the owner
  */
 export async function openLive({ token: authToken, sessionId, hooks, greet = false, idleMs = IDLE_MS }) {
-  const grant = await askLive(authToken, sessionId ? { sessionId } : {});
+  const grant = await askLive(authToken, sessionId ? { sessionId } : {}, hooks.signal);
+  hooks.signal?.throwIfAborted();
   // The daemon says which voice runs. The ChatGPT one (voice-rtc.js) opens nothing of Google's, and
   // whatever stops it is final: the talk is never moved to another voice behind the owner's back.
   if (grant.engine === 'chatgpt') {
@@ -331,10 +333,16 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     meter?.stop();
   }
 
+  hooks.signal?.throwIfAborted();
+  hooks.signal?.addEventListener('abort', () => shutdown(null), { once: true });
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    if (ended) {
+      for (const track of stream.getTracks()) track.stop();
+      hooks.signal.throwIfAborted();
+    }
   } catch (e) {
     throw failOpening(new LiveVoiceError('mic', `Microphone access was refused (${e?.name ?? e}).`));
   }
@@ -352,10 +360,12 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     // context left suspended plays nothing and captures nothing while the
     // strip says otherwise. Resumed, and checked.
     await Promise.all([outCtx.resume(), inCtx.resume()]);
+    hooks.signal?.throwIfAborted();
     if (outCtx.state !== 'running' || inCtx.state !== 'running') {
       throw new LiveVoiceError('audio', 'The browser is holding audio back. Tap the circle to start it.');
     }
     await inCtx.audioWorklet.addModule('/live-mic-worklet.js');
+    hooks.signal?.throwIfAborted();
   } catch (e) {
     throw failOpening(e instanceof LiveVoiceError ? e : new LiveVoiceError('audio', `Could not start audio (${e?.message ?? e}).`));
   }
@@ -390,6 +400,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
 
   try {
     await withTimeout(ready, 15_000, 'Gemini did not accept the session in time');
+    hooks.signal?.throwIfAborted();
   } catch (e) {
     throw failOpening(e);
   }
@@ -445,6 +456,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       if (heard === '') ownerTurn++;
       heard += sc.inputTranscription.text;
       hooks.heard(heard.trim(), ownerTurn);
+      if (ended) return; // A spoken mute may close the call in the middle of this packet.
     }
     for (const p of sc.modelTurn?.parts ?? []) {
       if (p.inlineData?.data && /^audio\//.test(p.inlineData.mimeType ?? 'audio/pcm')) {
@@ -494,6 +506,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     const flushAt = Math.round((IN_RATE * SEND_MS) / 1000);
     const resampleMic = streamResampler(inCtx.sampleRate, IN_RATE);
     node.port.onmessage = (ev) => {
+      if (ended) return;
       clearTimeout(watchdog);
       const block = resampleMic(ev.data);
       let sum = 0;

@@ -63,13 +63,13 @@
   #corner:not([data-state="idle"]) #nap::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--on); box-shadow: 0 0 6px var(--on); }
   #corner[data-state="waiting"] #nap, #corner[data-state="error"] #nap { --on: var(--c); }
 
-  /* Mute, only while she is on: she goes on working, hears nothing and says nothing. */
+  /* Mute is always available: she goes on working, hears nothing and says nothing. */
   #mute { position: absolute; left: 4px; bottom: 20px; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: 1px solid #574c40; background: rgb(24 21 19 / .94); color: #f3e6cf; cursor: pointer; display: grid; place-items: center; }
   #mute svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
   #mute .slash { display: none; }
   #mute[aria-pressed="true"] { background: #ff6464; border-color: #ff6464; color: #2a0d0d; }
   #mute[aria-pressed="true"] .slash { display: inline; }
-  #corner[data-state="idle"] #mute { display: none; }
+  #corner[data-muted="true"] #nap { color: #ffbdbd; border-color: #a24d4d; padding-inline: 4px; }
   #corner:not([data-state="idle"])[data-muted="true"] #nap { --on: #ff6464; }
 
   @media (prefers-reduced-motion: reduce) {

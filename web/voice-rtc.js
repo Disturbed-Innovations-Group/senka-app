@@ -84,6 +84,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     for (const t of stream?.getTracks() ?? []) t.stop();
     pc?.close();
     if (speaker !== null) {
+      speaker.muted = true;
       speaker.pause();
       speaker.srcObject = null;
     }
@@ -111,10 +112,16 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
   }
 
   // The microphone first: no talk is opened on the subscription for an owner who cannot be heard.
+  hooks.signal?.throwIfAborted();
+  hooks.signal?.addEventListener('abort', () => shutdown(null), { once: true });
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    if (ended) {
+      for (const track of stream.getTracks()) track.stop();
+      hooks.signal.throwIfAborted();
+    }
   } catch (e) {
     throw failOpening(new LiveVoiceError('mic', `Microphone access was refused (${e?.name ?? e}).`));
   }
@@ -125,6 +132,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     ctx = new AudioContext();
     // Created after awaits, when the click may no longer count as a gesture (as voice-live.js): resumed, and checked.
     await ctx.resume();
+    hooks.signal?.throwIfAborted();
     if (ctx.state !== 'running') throw new LiveVoiceError('audio', 'The browser is holding audio back. Tap the circle to start it.');
     micMeter = ctx.createAnalyser();
     voiceMeter = ctx.createAnalyser();
@@ -147,13 +155,15 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     pc.createDataChannel('oai-events');
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc);
+    hooks.signal?.throwIfAborted();
   } catch (e) {
     throw failOpening(e instanceof LiveVoiceError ? e : new LiveVoiceError('audio', `Could not start audio (${e?.message ?? e}).`));
   }
 
   let grant;
   try {
-    grant = await askLive(authToken, { ...(sessionId ? { sessionId } : {}), sdp: pc.localDescription.sdp });
+    grant = await askLive(authToken, { ...(sessionId ? { sessionId } : {}), sdp: pc.localDescription.sdp }, hooks.signal);
+    hooks.signal?.throwIfAborted();
     if (typeof grant.sdp !== 'string' || typeof grant.token !== 'string') throw new LiveVoiceError('rejected', 'Senka answered without a talk.');
   } catch (e) {
     throw failOpening(e);
@@ -185,8 +195,11 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
 
   try {
     await withTimeout(Promise.race([lost, new Promise((resolve) => (ws.onopen = resolve))]), 10_000, 'Senka did not open the talk in time');
+    hooks.signal?.throwIfAborted();
     await pc.setRemoteDescription({ type: 'answer', sdp: grant.sdp });
+    hooks.signal?.throwIfAborted();
     await withTimeout(Promise.race([lost, connected(pc)]), 15_000, 'the sound connection to OpenAI did not open in time');
+    hooks.signal?.throwIfAborted();
   } catch (e) {
     throw failOpening(e instanceof LiveVoiceError ? e : new LiveVoiceError('socket', `Could not connect the sound (${e?.message ?? e}).`));
   }

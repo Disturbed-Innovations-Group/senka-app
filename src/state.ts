@@ -1578,6 +1578,7 @@ export class Store {
         // The worktree it moved into, when it did: the folder a merge handed in
         // from a shell names (session-merge.ts attributeShellMerges).
         ...(snap.movedTo !== undefined ? { workingIn: snap.movedTo.dir } : {}),
+        ...(snap.repos.length > 0 ? { repoWorktrees: snap.repos.map((repo) => repo.dir) } : {}),
         ...(first?.t === 'user' ? { firstMessage: first.text } : {}),
         ...(lastOutcome !== undefined ? { lastOutcome } : {}),
         ...(lastOutcome?.status === 'blocked' && newestApproval !== undefined && !newestApproval.granted
@@ -1675,6 +1676,7 @@ export interface SessionListing {
   readonly delivery?: { readonly at: string; readonly state: string; readonly text: string; readonly partial: boolean; readonly evidence?: DeliveryEvidence; readonly inheritedFrom?: string };
   /** The worktree the session moved into, when it moved; absent: it works in `workDir`. */
   readonly workingIn?: string;
+  readonly repoWorktrees?: readonly string[];
   readonly firstMessage?: string;
   /** Finished and tucked out of the active list (server-side, per daemon). */
   readonly done?: boolean;

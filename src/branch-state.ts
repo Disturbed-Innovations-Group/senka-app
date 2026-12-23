@@ -16,6 +16,8 @@
 export type BranchState =
   /** git ne odgovara / folder nije repo / izmeravanje nije uspelo */
   | 'unmeasured'
+  /** Sesijska grana je i dalje na početnom commitu i nema izmena. */
+  | 'no-work'
   /** grana više ne postoji, a rad nije pronađen ni u development-u ni u main-u */
   | 'gone'
   /** ima izmena koje auto-commit nije uspeo da svrsta */
@@ -43,6 +45,7 @@ export interface BranchFacts {
   readonly target?: string | null;
   readonly dirty?: number | null;
   readonly ahead?: number | null;
+  readonly noWork?: boolean;
   readonly inProduction?: boolean | null;
   /** origin/<production> was fetched and compared; null/false is not verified. */
   readonly remoteVerified?: boolean | null;
@@ -94,6 +97,7 @@ export function branchState(f: BranchFacts): BranchState {
   if (stuck) return 'merge-stuck';
 
   if (typeof f.dirty === 'number' && f.dirty > 0) return 'uncommitted';
+  if (f.noWork === true) return 'no-work';
 
   if (onTarget) {
     if (production !== null && f.inProduction === true) return 'on-main';
@@ -151,6 +155,7 @@ const ORDER: readonly BranchState[] = [
   'merging',
   'in-development',
   'on-main',
+  'no-work',
   'live',
 ];
 
@@ -233,6 +238,8 @@ export function stateLine(state: BranchState, ctx: {
     switch (state) {
       case 'unmeasured':
         return { text: 'Branch state not measured — git did not answer.', warn: true };
+      case 'no-work':
+        return { text: `This session has no changes to publish.${scratch}${behind}`, warn: false };
       case 'gone':
         return { text: `Branch ${ctx.branchLabel ?? 'this one'} was deleted, and its work was found neither in ${target} nor in ${prod}.`, warn: true };
       case 'uncommitted':
@@ -257,6 +264,8 @@ export function stateLine(state: BranchState, ctx: {
   switch (state) {
     case 'unmeasured':
       return { text: 'Stanje grane nije izmereno — git nije odgovorio.', warn: true };
+    case 'no-work':
+      return { text: `Ova sesija nema izmena za objavu.${scratch}${behind}`, warn: false };
     case 'gone':
       return { text: `Grana ${ctx.branchLabel ?? 'ova'} je obrisana, a njen rad nije pronađen ni u ${target} ni u ${prod}-u.`, warn: true };
     case 'uncommitted':
@@ -303,6 +312,7 @@ export function stateTone(state: BranchState): 'live' | 'ready' | 'run' | 'warn'
     case 'merge-stuck':
     case 'gone':
       return 'warn';
+    case 'no-work':
     case 'unmeasured':
       return 'unknown';
   }

@@ -129,6 +129,7 @@ export function createWake(hooks) {
 
   /** The one live capture, owned by the arm that built it: { stream, ctx, watch }. */
   let capture = null;
+  let opening = null;
   let armed = false;
   let armSeq = 0;
 
@@ -206,7 +207,7 @@ export function createWake(hooks) {
   }
 
   async function arm() {
-    if (armed) return;
+    if (armed || opening) return;
     const seq = ++armSeq;
     errorsInARow = 0;
     ensureWorker();
@@ -226,11 +227,12 @@ export function createWake(hooks) {
       for (const t of stream.getTracks()) t.stop();
     };
     if (seq !== armSeq) return stopStream();
+    opening = stopStream;
     let ctx;
     try {
       ctx = new AudioContext();
       await ctx.resume().catch(() => {});
-      if (ctx.state !== 'running') {
+      if (seq !== armSeq || ctx.state !== 'running') {
         // No gesture yet on this page load (armed from a saved setting):
         // the browser keeps audio off until the owner clicks anywhere.
         stopStream();
@@ -244,6 +246,8 @@ export function createWake(hooks) {
       void ctx?.close().catch(() => {});
       if (seq === armSeq) hooks.status('error', `Could not start the microphone (${e?.message ?? e}).`);
       return;
+    } finally {
+      if (opening === stopStream) opening = null;
     }
     if (seq !== armSeq) {
       stopStream();
@@ -343,8 +347,11 @@ export function createWake(hooks) {
   }
 
   /** Stop listening and release the microphone. A loaded model is kept for the next arm. */
-  function disarm() {
+  function disarm(muted = false) {
     armSeq++;
+    opening?.();
+    opening = null;
+    if (muted) dropWorker();
     armed = false;
     busy = false;
     if (capture !== null) {

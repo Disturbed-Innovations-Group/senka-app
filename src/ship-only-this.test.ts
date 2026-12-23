@@ -34,7 +34,7 @@ test('the route skips the carries refusal for only, and the daemon cherry-picks 
   assert.match(daemon, /const commits = await ownCommits\(root, plan\.production, row, plan\.waiting\);/);
   assert.match(helper, /'rev-list', '--reverse', '--no-merges', '--cherry-pick', '--right-only', `\$\{production\}\.\.\.\$\{row\.tip\}`/);
   // One landing's delta is all of a session's work only when it landed once (2026-11-16).
-  assert.match(daemon, /applyShipOnly\(tmp, commits, landings === 1 \? row\.merge : null\)/);
+  assert.match(daemon, /applyShipOnly\(tmp, commits, row\.multipleLandings === true \? null : row\.merge\)/);
   assert.match(helper, /'cherry-pick', '-x', commit/);
   assert.match(helper, /`\$\{resolvedMerge\}\^1`, resolvedMerge/);
   assert.match(daemon, /healPromotion: async \(job, runNow\) => \{[\s\S]{0,1800}this\.queueBackmerge\(job, integration\)/, 'a blocked ship merges production back through the same function');

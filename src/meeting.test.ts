@@ -37,6 +37,48 @@ test('audio is appended to one webm before anything is transcribed, and segments
   assert.deepEqual(await readdir(join(d, base)), [], 'a transcribed segment file is removed');
 });
 
+test('mute ignores late text, keeps the recording and does not retry transcription at finish', async () => {
+  const d = await dir();
+  const mute = new AbortController();
+  let calls = 0;
+  const m = new Meetings(async (_audio, _mime, signal) => {
+    calls++;
+    assert.equal(signal, mute.signal);
+    mute.abort();
+    return { text: 'zakasneli tekst' };
+  });
+  const { id } = await m.start(d, 's1', 'mic', at);
+  const bytes = Buffer.from('test');
+  await m.appendAudio(id, 's1', bytes);
+  const part = await m.addSegment(id, 's1', 0, 0, 'audio/webm', bytes, mute.signal);
+  assert.equal(part.text, null);
+  const result = await m.finish(id, 's1', false);
+  assert.equal(calls, 1);
+  assert.equal(result.missing, 1);
+  assert.doesNotMatch(await readFile(result.transcript, 'utf8'), /zakasneli tekst/);
+  assert.deepEqual(await readFile(result.audio), bytes);
+});
+
+test('mute during finish cancels a retry without losing the summary or starting the next retry', async () => {
+  const d = await dir();
+  let calls = 0;
+  let cancelled = false;
+  const m = new Meetings(async (_audio, _mime, signal) => {
+    if (++calls <= 2) throw new Error('offline');
+    m.mute(id, 's1');
+    cancelled = signal?.aborted === true;
+    return { text: 'late' };
+  });
+  const { id } = await m.start(d, 's1', 'mic', at);
+  for (const i of [0, 1]) await m.addSegment(id, 's1', i, i, 'audio/webm', Buffer.from('test'));
+  assert.throws(() => m.mute(id, 'other'), /no such recording/);
+  const done = await m.finish(id, 's1');
+  assert.equal(calls, 3);
+  assert.equal(cancelled, true);
+  assert.equal(done.missing, 2);
+  assert.match(done.task, /sažetak/);
+});
+
 test('two recordings started together keep separate audio and transcripts', async () => {
   const d = await dir();
   const meetings = new Meetings(async (audio) => ({ text: audio.toString() }));

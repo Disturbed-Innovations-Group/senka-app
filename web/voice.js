@@ -184,10 +184,11 @@ function speakInBrowser(text, onEnd) {
 }
 
 /** Speak through the daemon's /api/speak, falling back to the browser voice on any failure. */
-async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
+async function speakOnServer(host, text, onEnd, isCancelled = () => false, signal) {
   let res;
   try {
     res = await fetch('/api/speak', {
+      signal,
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -250,7 +251,14 @@ async function speakOnServer(host, text, onEnd, isCancelled = () => false) {
     return playback;
   }
   try {
-    await audio.play();
+    const stop = () => playback.stop();
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      await audio.play();
+    } finally {
+      signal?.removeEventListener('abort', stop);
+    }
+    if (isCancelled()) return playback;
     figure?.postMessage({ speaking: true });
     stopMouth = measureMouth(audio);
   } catch (e) {
@@ -340,6 +348,8 @@ export function mount(root, host) {
   let live = null;
   /** Bumped by every start/end, so a live session that opens after End is closed, not used. */
   let liveSeq = 0;
+  // A different session opening on screen must not redirect a pending voice order.
+  let sourceSession = null;
   /** The worker's last finished answer, for the voice's senka_status tool. */
   let lastReport = '';
   /**
@@ -370,7 +380,23 @@ export function mount(root, host) {
   let handsKey = null;
   let screenJob = null;
   /** The mute button on her icon (figure.js): no ear and no voice, while the talk and the work go on. */
-  let hushed = false;
+  const muteBtn = root.querySelector('[data-act="voice-mute"]');
+  const jobsEl = root.querySelector('[data-voice-jobs]');
+  const muteKey = 'senka.voice.off';
+  function readMute() {
+    try {
+      const value = localStorage.getItem(muteKey);
+      return value !== null && value !== '0';
+    } catch { return true; }
+  }
+  let hushed = readMute();
+  let microphone = new AbortController();
+  if (hushed) microphone.abort();
+  root.senkaMicrophone = () => microphone.signal;
+  const privacy = root.querySelector('[data-voice-privacy]');
+  if (privacy) privacy.hidden = false;
+  let call;
+  let jobs = 0;
   let handsBusy = false;
   let receiptTimer = null;
   /** [CHECK]s told since the owner last spoke: two at most, so a voice that never checks cannot loop. */
@@ -502,6 +528,8 @@ export function mount(root, host) {
         (r) => r.id !== current && r.state !== 'running' && (awaiting.has(r.id) || sessionsSeen.get(r.id)?.state === 'running'),
       );
       noteSessions(rows);
+      jobs = rows.filter(r => r.state === 'running').length;
+      tellFigure();
       if (live !== null && active && engine === 'live') {
         // Said in the console, not lost: a report the voice never got would
         // leave the owner waiting for a session that is already done.
@@ -549,7 +577,28 @@ export function mount(root, host) {
   // does not keep it awake (owner, 2026-12-19: a click ended the talk and the
   // icon stayed awake, so it read as "she will not go to sleep").
   let told = '';
+  const tr = root.senkaTr ?? ((en) => en);
+  // Dictation and a meeting can hold the microphone while the voice itself sleeps.
+  const captures = new Set();
+  root.senkaCapture = (stream, open) => {
+    if (open) captures.add(stream);
+    else captures.delete(stream);
+    tellFigure();
+  };
   function tellFigure() {
+    const lang = tr('en', 'sr');
+    const mic = hushed ? tr('microphone off', 'mikrofon isključen')
+      : captures.size ? tr('mic active', 'mikrofon aktivan')
+      : active && state !== 'error' ? tr('listening', 'sluša')
+      : wake?.armed ? tr('waiting for name', 'čeka ime') : tr('asleep', 'spava');
+    if (muteBtn) {
+      if (muteBtn.textContent !== mic) muteBtn.textContent = mic;
+      muteBtn.title = hushed ? tr('Enable microphone and speech', 'Uključi mikrofon i govor') : tr('Mute microphone and speech', 'Isključi mikrofon i govor');
+      muteBtn.setAttribute('aria-label', muteBtn.title + ' · ' + mic);
+      muteBtn.setAttribute('aria-pressed', String(hushed));
+    }
+    const count = tr('Jobs ', 'Poslovi ') + jobs;
+    if (jobsEl && jobsEl.textContent !== count) jobsEl.textContent = count;
     if (figure === null) return;
     const asking = root.querySelector('[data-approval] button:not(:disabled)') !== null;
     const busy = stopBtn !== null && !stopBtn.hidden;
@@ -560,36 +609,54 @@ export function mount(root, host) {
     // Whose words the line is: the strip writes them as "You: ..." and "Senka: ...".
     const who = waiting ? '' : detail.startsWith('You: ') ? 'owner' : detail.startsWith('Senka: ') ? 'senka' : '';
     const text = who === '' ? detail : detail.slice(detail.indexOf(': ') + 2);
-    const muted = active && hushed;
-    const line = `${now}|${muted}|${who}|${text}`;
+    const muted = hushed;
+    const line = `${jobs}|${mic}|${now}|${muted}|${who}|${text}`;
     if (line === told) return;
     told = line;
-    figure.postMessage({ state: now, text, who, muted });
+    figure.postMessage({ state: now, text, who, muted, mic, jobs, lang });
   }
-  if (figure !== null) setInterval(tellFigure, 1000);
+  setInterval(tellFigure, 1000);
 
-  function setHushed(on) {
-    hushed = on;
-    live?.mute(on);
-    // The slower loop has no session to hold: its microphone and its speech are stopped, and it listens again after.
-    if (engine === 'classic') {
-      if (on) {
-        cancelSpeech?.();
-        stopRecording({ cancel: true });
-        setState('listening');
-      } else void listen();
+  function setHushed(on, save = true) {
+    if (save) {
+      try {
+        localStorage.setItem(muteKey, on ? '1' : '0');
+        on = readMute();
+      } catch {
+        on = true;
+        figure?.postMessage({ note: tr('Could not save microphone state.', 'Ne mogu da sačuvam stanje mikrofona.'), tone: 'bad' });
+      }
     }
+    hushed = on;
+    if (on) {
+      microphone.abort();
+      wake?.disarm(true);
+      live?.mute(true);
+      end();
+      window.speechSynthesis?.cancel();
+    } else {
+      if (microphone.signal.aborted) microphone = new AbortController();
+      if (wakeOn && !active) void armWake();
+    }
+    renderWake(wake?.armed ? 'armed' : 'off');
     tellFigure();
   }
+  muteBtn?.addEventListener('click', () => setHushed(!hushed));
+  addEventListener('storage', (e) => {
+    if (e.key === muteKey || e.key === null) setHushed(e.newValue === null || readMute(), false);
+  });
   if (figure !== null) {
     figure.onmessage = (e) => {
-      if (e.data?.mute === 'toggle' && active) setHushed(!hushed);
+      if (e.data?.mute === 'toggle') setHushed(!hushed);
+      if (e.data?.ready) { told = ''; tellFigure(); }
     };
   }
+  tellFigure();
 
   // A click on the icon, or the hotkey (app/main.js): start talking, or stop.
   addEventListener('senka-talk', () => {
     if (active) endBtn.click();
+    else if (hushed) tellFigure();
     else if (voiceBtn.hidden) figure?.postMessage({ state: 'error', text: liveEngine === 'chatgpt' ? 'Glas nije dostupan. Proveri da li je Codex na ovom računaru prijavljen ChatGPT nalogom.' : 'Glas nije dostupan. Proveri Google ključ u Settings.' });
     else voiceBtn.click();
   });
@@ -617,11 +684,6 @@ export function mount(root, host) {
       stopPlayback();
     };
     cancelSpeech = cancel;
-    if (hushed) {
-      // Said nowhere: the turn still ends as if it had been.
-      setTimeout(() => !finished && onDone(), 0);
-      return;
-    }
     const onEnd = (problem) => {
       if (finished) return; // cancelled: whoever cancelled already moved on
       finished = true;
@@ -629,9 +691,13 @@ export function mount(root, host) {
       if (cancelSpeech === cancel) cancelSpeech = null;
       onDone(problem);
     };
+    if (hushed) {
+      setTimeout(onEnd, 0);
+      return;
+    }
     void (async () => {
       const playback = serverAvailable
-        ? await speakOnServer(host, text, onEnd, () => finished)
+        ? await speakOnServer(host, text, onEnd, () => finished, microphone.signal)
         : speakInBrowser(text, onEnd);
       // Cancelled while /api/speak was still fetching: the clip arrived after
       // the person had moved on, so it must not start talking over them.
@@ -793,7 +859,7 @@ export function mount(root, host) {
           method: 'POST',
           headers: { 'content-type': type, ...(host.token ? { authorization: `Bearer ${host.token}` } : {}) },
           body: new Blob(chunks, { type }),
-          signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
+          signal: AbortSignal.any([microphone.signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
@@ -810,7 +876,8 @@ export function mount(root, host) {
 
     const decision = afterListen({ heardSpeech: vad.heardSpeech, transcript, error }, failures);
     failures = decision.failures;
-    if (decision.action === 'submit') submitAsMessage(transcript.trim());
+    if (decision.action === 'submit' && /^isklju[čc]i (?:mi )?mikrofon[.!]?$/iu.test(transcript.trim())) setHushed(true);
+    else if (decision.action === 'submit') submitAsMessage(transcript.trim());
     else if (decision.action === 'relisten') void listen(decision.note);
     else setState('error', decision.note);
   }
@@ -879,6 +946,7 @@ export function mount(root, host) {
   window.addEventListener('senka:outcome', (ev) => {
     const e = ev.detail ?? {};
     const text = typeof e.report === 'string' ? e.report : '';
+    if (active && engine === 'live' && sourceSession !== null && sourceSession !== (root.senkaSessionId ?? null)) return;
     if (text.trim() !== '') lastReport = text;
     if (active && engine === 'live') {
       if (text.trim() === '') return;
@@ -984,13 +1052,14 @@ export function mount(root, host) {
     }
     const repo = String(args?.repo ?? '').trim();
     propose({ kind: 'task', task: text, session, ...(session === 'new' && repo !== '' ? { repo } : {}) });
+    const proposal = pendingTask;
     // A plain order of the owner (owner, 2026-12-19: "što joj kažem da radi, to mora da radi"): sent now,
     // through the same gate and the same door as a proposal the owner said "pošalji" to.
     if (args?.direct === true && !toldSinceOwner) {
-      // The order must be the owner's own words as heard; their transcript can lag the call it caused.
-      const ordered = () => isOwnersOrder(text, [...ownerSaid.values()].join(' '));
+      const ordered = () => !toldSinceOwner && isOwnersOrder(text, ownerSaid.get(ownerTurn));
       const deadline = Date.now() + GO_LAG_MS;
-      while (!ordered() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      while (pendingTask === proposal && !ordered() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      if (pendingTask !== proposal) return 'Proposal cancelled.';
       if (ordered()) {
         approved = true;
         return sendApproved();
@@ -1022,8 +1091,13 @@ export function mount(root, host) {
    * call to Senka's own MCP server. No orchestration lives here.
    */
   async function sendApproved() {
+    const proposal = pendingTask;
     const deadline = Date.now() + GO_LAG_MS;
-    while (pendingTask !== null && !approved && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    while (pendingTask !== null && pendingTask === proposal && !approved && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    if (pendingTask !== proposal) return 'Proposal cancelled.';
+    if (pendingTask?.session === 'current' && sourceSession !== (root.senkaSessionId ?? null)) {
+      pendingTask = { ...pendingTask, session: sourceSession ?? 'new' };
+    }
     const gate = gateSend({ pending: pendingTask, approved });
     if (!gate.ok) return gate.why;
     const action = planAction(pendingTask, root.senkaSessionId ?? null);
@@ -1142,13 +1216,15 @@ export function mount(root, host) {
       handsKey = hands;
       handsBusy = true;
       tellFigure();
+      const seq = liveSeq;
       stepping++;
       let r;
       try {
         r = await askScreen(name, args ?? {});
+        if (seq !== liveSeq) return 'Voice mode was ended.';
         if (r.ok === true && r.job) screenJob = r.job;
       } finally {
-        stepping--;
+        if (seq === liveSeq) stepping--;
         // A turn that ended while this step was on its way is taken now, whatever became of the step.
         if (stepping === 0 && turnEnded !== null) {
           const late = turnEnded;
@@ -1180,11 +1256,11 @@ export function mount(root, host) {
       if (!r.ok) return `failed: ${r.error}`;
       const rows = Array.isArray(r.result.sessions) ? r.result.sessions : [];
       noteSessions(rows);
-      return listText(rows, root.senkaSessionId ?? null);
+      return listText(rows, sourceSession);
     }
     if (name === 'senka_status') {
       const asked = String(args?.session ?? '').trim();
-      const current = root.senkaSessionId ?? null;
+      const current = sourceSession;
       const id = asked !== '' && asked !== 'current' ? asked : current;
       // A fresh panel has no session yet: the only worker it knows is the one behind the stop button.
       if (id === null) return workerStatus();
@@ -1210,7 +1286,9 @@ export function mount(root, host) {
    * (its session gone) is kept for the next poll too, never dropped.
    */
   async function tellFinished(row) {
+    const seq = liveSeq;
     const r = await mcpCall('senka_status', { session: row.id, lines: 3 });
+    if (seq !== liveSeq) return;
     if (r.ok && r.result.state === 'running') return;
     const what = r.ok ? statusText(r.result, false) : `The session "${row.title}" is now ${row.state}.`;
     toldSinceOwner = true;
@@ -1224,7 +1302,10 @@ export function mount(root, host) {
 
   /** Try live first; on any refusal fall back to the classic loop, saying why. */
   async function startLive() {
+    if (hushed) return;
     const seq = ++liveSeq;
+    call?.abort();
+    call = new AbortController();
     // A new session has no memory of an earlier proposal or approval, and
     // numbers the owner's utterances from 1 again.
     clearPending();
@@ -1240,15 +1321,17 @@ export function mount(root, host) {
     napReady = false;
     lastVerdict = null;
     turnEnded = null;
+    stepping = 0;
     ownerSaid.clear();
     setState('thinking', 'Connecting…');
     try {
       const session = await openLive({
         token: host.token,
-        sessionId: root.senkaSessionId ?? null,
+        sessionId: sourceSession,
         greet: fromWake,
         idleMs: fromWake ? WAKE_IDLE_MS : undefined,
         hooks: {
+          signal: call.signal,
           state: (s, detail) => {
             if (seq !== liveSeq) return;
             // She was told to sleep and has said goodnight: the talk ends here.
@@ -1261,6 +1344,7 @@ export function mount(root, host) {
           },
           heard: (t, turn) => {
             if (seq !== liveSeq) return;
+            if (/^\s*isklju[čc]i (?:mi )?mikrofon[.!]?\s*$/iu.test(t)) return setHushed(true);
             detailEl.textContent = `You: ${t}`;
             detailEl.hidden = false;
             if (typeof turn === 'number' && turn !== ownerTurn) {
@@ -1389,11 +1473,13 @@ export function mount(root, host) {
   }
 
   function start(byName = false) {
+    if (hushed) return;
     // One microphone at a time: the wake listener lets go before voice mode opens its own.
     wake?.disarm();
+    if (sourceSession !== (root.senkaSessionId ?? null)) lastReport = '';
+    sourceSession = root.senkaSessionId ?? null;
     fromWake = byName;
     active = true;
-    hushed = false;
     failures = 0;
     engine = 'classic';
     clearPending();
@@ -1404,8 +1490,8 @@ export function mount(root, host) {
 
   function end() {
     active = false;
-    hushed = false;
     liveSeq++;
+    call?.abort();
     live?.close();
     live = null;
     engine = 'classic';
@@ -1438,8 +1524,9 @@ export function mount(root, host) {
   sendBtn.addEventListener('click', async () => {
     if (pendingTask === null) return;
     approved = true;
+    const seq = liveSeq;
     const result = await sendApproved();
-    live?.tell(`[OWNER] tapped Send on screen. Result: ${result}`);
+    if (seq === liveSeq) live?.tell(`[OWNER] tapped Send on screen. Result: ${result}`);
   });
   cancelBtn.addEventListener('click', () => {
     if (pendingTask === null) return;
@@ -1451,7 +1538,11 @@ export function mount(root, host) {
 
   function renderWake(status = '', detail = '') {
     wakeBtn.dataset.on = wakeOn ? 'yes' : 'no';
-    voiceBtn.dataset.wake = wakeOn && !active ? status || 'armed' : 'off';
+    voiceBtn.dataset.wake = !hushed && wakeOn && !active ? status || 'armed' : 'off';
+    if (hushed) {
+      wakeBtn.title = tr('Microphone off. Wake word paused.', 'Mikrofon je isključen. Buđenje imenom je zaustavljeno.');
+      return;
+    }
     const why = detail !== '' ? ` — ${detail}` : '';
     wakeBtn.title = wakeOn
       ? `Listening on this computer for "Senka"${why}. Nothing is sent anywhere until the name is heard.`
@@ -1459,11 +1550,11 @@ export function mount(root, host) {
   }
 
   async function armWake() {
-    if (!wakeOn || active || !liveAllowed) return;
+    if (hushed || !wakeOn || active || !liveAllowed) return;
     wakeNeedsClick = false;
     wake ??= createWake({
       wake: () => {
-        if (!wakeOn || active) return;
+        if (hushed || !wakeOn || active) return;
         // Senka's own voice reading an answer aloud says her name often;
         // that must not wake her.
         if (cancelSpeech !== null) return;
@@ -1500,6 +1591,7 @@ export function mount(root, host) {
       gain.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
       osc.connect(gain).connect(ctx.destination);
+      microphone.signal.addEventListener('abort', () => osc.stop(), { once: true });
       osc.start();
       osc.stop(ctx.currentTime + 0.3);
       osc.onended = () => void ctx.close();

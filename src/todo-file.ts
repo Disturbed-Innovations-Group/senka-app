@@ -259,17 +259,43 @@ const repoName = (b: TodoBlock): string => (b.repo.split(/[\s(,]/)[0] ?? '').tri
  * telling open from closed by itself (measured 2026-10-10: the owner's list
  * has open entries closed by hand in place, and old `## ` sections between).
  */
-export function listOpen(text: string): string {
+export function listOpen(text: string, options: { repo?: string; limit?: number | undefined; offset?: number | undefined } = {}): string {
   const open = parseTodo(text).filter((b) => !b.closed && !b.anchor);
   if (open.length === 0) return 'The TODO list has no open entries.';
-  const byRepo = new Map<string, TodoBlock[]>();
-  // "Senka (C:\...)" and "senka" are one repository.
-  for (const b of open) byRepo.set(repoName(b).toLowerCase(), [...(byRepo.get(repoName(b).toLowerCase()) ?? []), b]);
-  const parts: string[] = [`${open.length} open entr${open.length === 1 ? 'y' : 'ies'}:`];
-  for (const blocks of [...byRepo.values()].sort((a, b) => b.length - a.length)) {
-    parts.push('', `## ${repoName(blocks[0]!)} (${blocks.length})`);
-    for (const b of blocks) parts.push(`- -${b.number}. ${b.heading}${b.next !== '' ? `\n  next: ${b.next}` : ''}`);
+  const key = (repo: string) => repo.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const repo = key(options.repo ?? '');
+  const repoBase = repo.split('/').at(-1);
+  const matches = repo === '' ? open : open.filter((b) =>
+    b.repo.split(/\s+[+/]\s+/).some((part) => {
+      const recorded = key(part.replace(/\s*\(.*$/, ''));
+      return recorded === repo || recorded.split('/').at(-1) === repoBase;
+    }),
+  );
+  const limit = typeof options.limit === 'number' && Number.isSafeInteger(options.limit) && options.limit > 0 ? Math.min(options.limit, 50) : 20;
+  const offset = typeof options.offset === 'number' && Number.isSafeInteger(options.offset) && options.offset >= 0 ? options.offset : 0;
+  const byRepo = new Map<string, { label: string; entries: string[] }>();
+  const clip = (value: string, max: number) => value.length > max ? value.slice(0, max - 1) + '…' : value;
+  let count = 0;
+  let bytes = 0;
+  for (const b of matches.slice(offset, offset + limit)) {
+    const label = clip(repoName(b), 100);
+    const name = label.toLowerCase();
+    const entry = `- -${b.number}. ${clip(b.heading, 180)}${b.next !== '' ? `\n  next: ${clip(b.next, 240)}` : ''}`;
+    const size = Buffer.byteLength(entry + label) + 20;
+    if (bytes + size > 12_000) break;
+    bytes += size;
+    count++;
+    const group = byRepo.get(name) ?? { label, entries: [] };
+    group.entries.push(entry);
+    byRepo.set(name, group);
   }
+  const parts: string[] = [`${matches.length} open entr${matches.length === 1 ? 'y' : 'ies'}:`];
+  if (repo !== '') parts.push(`Repository filter: ${clip(options.repo ?? '', 100)} (${open.length} open across all repositories)`);
+  for (const { label, entries } of [...byRepo.values()].sort((a, b) => b.entries.length - a.entries.length)) {
+    parts.push('', `## ${label} (${entries.length})`, ...entries);
+  }
+  if (offset + count < matches.length) parts.push('', `Showing ${count} of ${matches.length}. Next offset: ${offset + count}.`);
+  else if (count === 0) parts.push('No entries on this page.');
   return parts.join('\n');
 }
 

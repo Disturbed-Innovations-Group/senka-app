@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gitBin } from './git-bin.ts';
 import { applyShipOnly, applyShipOnlyPackage } from './ship-only.ts';
+import { waitingForShip, type WaitingMerge } from './worktree.ts';
+import { Daemon } from './daemon.ts';
 
 function command(dir: string, ...args: string[]): string {
   return execFileSync(gitBin(), args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -161,6 +163,39 @@ test('when both paths conflict the exact file is named and every Git operation i
   assert.deepEqual(result.conflicts, [r.file]);
   assert.match(result.error, new RegExp(r.file.replace(/[.*+?^$\{\}()|[\]\\]/g, '\\$&')));
   await clean(t, r.dir, 'double conflict');
+});
+
+test('selective ship refuses to publish only the last of three landings when the first conflicts', async (t) => {
+  const r = await resolvedFixture(t);
+  for (const n of [2, 3]) {
+    command(r.dir, 'checkout', 'feature');
+    const file = `part-${n}.txt`;
+    await writeFile(join(r.dir, file), `part ${n}\n`, 'utf8');
+    command(r.dir, 'add', '--', file);
+    command(r.dir, 'commit', '-m', `part ${n}`);
+    command(r.dir, 'checkout', 'development');
+    command(r.dir, 'merge', '--no-ff', 'feature', '-m', "Merge branch 'feature'");
+  }
+  command(r.dir, 'checkout', 'main');
+  await writeFile(join(r.dir, r.file), 'main\n', 'utf8');
+  command(r.dir, 'add', '--', r.file);
+  command(r.dir, 'commit', '-m', 'production moved');
+  const head = command(r.dir, 'rev-parse', 'HEAD');
+
+  const waiting = (await waitingForShip(r.dir, 'main', 'development'))?.waiting ?? [];
+  assert.equal(waiting.length, 1, 'the sheet shows one row');
+  assert.equal(waiting[0]?.multipleLandings, true);
+  const daemon = new Daemon({ port: 0, stateRoot: join(r.dir, '.git', 'senka-proof'), providers: [], system: 'test' });
+  const internal = daemon as unknown as {
+    shipOnlyRef(dir: string, branches: string[], plan: { production: string; waiting: readonly WaitingMerge[] }):
+      Promise<{ ok: boolean; error?: string }>;
+  };
+  const result = await internal.shipOnlyRef(r.dir, ['feature'], { production: 'main', waiting });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /all landings of feature: .*nothing was shipped/);
+  assert.equal(command(r.dir, 'rev-parse', 'main'), head);
+  assert.equal(command(r.dir, 'for-each-ref', 'refs/heads/ship/'), '');
+  await clean(t, r.dir, 'no partial promotion');
 });
 
 test('a session that landed more than once gets no one-merge fallback: the conflict is said, not a partial ship', async (t) => {

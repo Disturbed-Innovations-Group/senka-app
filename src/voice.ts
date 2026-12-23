@@ -144,7 +144,7 @@ export function voiceUnavailableWhy(): string | null {
  * wrong type makes the service reject a perfectly good recording with an error
  * that reads like a bad key.
  */
-export async function transcribe(audio: Buffer, mimeType: string): Promise<TranscriptionResult> {
+export async function transcribe(audio: Buffer, mimeType: string, signal?: AbortSignal): Promise<TranscriptionResult> {
   // Its own reason, not "no key": adding a Gemini key would not help, and a
   // message telling the owner there is none sends him to fix the wrong thing.
   if (!mayUseKey('voice')) {
@@ -190,6 +190,7 @@ export async function transcribe(audio: Buffer, mimeType: string): Promise<Trans
 
   // Only the own key is counted (the team's server pays with its own). The most
   // it can cost is taken first: a low-bitrate recording and a full answer.
+  signal?.throwIfAborted();
   let reserved = 0;
   if (keyName !== null) {
     try {
@@ -206,6 +207,7 @@ export async function transcribe(audio: Buffer, mimeType: string): Promise<Trans
       url,
       {
         method: 'POST',
+        ...(signal ? { signal } : {}),
         headers: { 'content-type': 'application/json', ...auth },
         body: JSON.stringify({
           contents: [

@@ -99,7 +99,7 @@ export class StatusSnapshot<T extends object> {
   /** The generation the last FINISHED build started at. */
   private completedGeneration = -1;
 
-  async read(): Promise<T & { snapshot: { ageMs: number; building: boolean; parts: Record<string, 'fresh' | 'stale' | 'pending'> } }> {
+  async read(): Promise<T & { snapshot: { ageMs: number; building: boolean; parts: Record<string, 'fresh' | 'stale' | 'pending'>; loaded: readonly (keyof T)[] } }> {
     const first = this.first;
     this.first = false;
     this.start();
@@ -136,7 +136,8 @@ export class StatusSnapshot<T extends object> {
       parts[String(key)] = part.failed ? 'stale' : part.at === 0 ? 'pending'
         : part.generation !== this.generation || now - part.at >= STATUS_SNAPSHOT_TTL_MS ? 'stale' : 'fresh';
     }
-    return { ...this.values, snapshot: { ageMs, building: this.build !== undefined || [...this.parts.values()].some((p) => p.flight !== undefined), parts } };
+    const loaded = [...this.parts].filter(([, part]) => part.at !== 0).map(([key]) => key);
+    return { ...this.values, snapshot: { ageMs, building: this.build !== undefined || [...this.parts.values()].some((p) => p.flight !== undefined), parts, loaded } };
   }
 
   /** Wait for `work` or the deadline, whichever is first; a short sleep when there is nothing to wait on. */

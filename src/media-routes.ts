@@ -129,6 +129,14 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
     return true;
   }
 
+  // Muting cancels the browser request, including any transcription it is waiting for.
+  function untilDisconnected(): AbortSignal {
+    const controller = new AbortController();
+    if (res.destroyed) controller.abort();
+    else res.once('close', () => controller.abort());
+    return controller.signal;
+  }
+
   if (path === '/api/transcribe' && req.method === 'POST') {
     const audio = await readCapped(req, AUDIO_BODY_MAX);
     if (audio === null) {
@@ -137,7 +145,7 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
     }
     const mime = req.headers['content-type'] ?? 'audio/webm';
     try {
-      const r = await transcribe(audio, mime);
+      const r = await transcribe(audio, mime, untilDisconnected());
       d.json(res, 200, r);
     } catch (e) {
       const reason = e instanceof TranscriptionUnavailable ? e.reason : 'transport';
@@ -475,12 +483,17 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
           const mime = String(req.headers['content-type'] ?? 'audio/webm');
           const seq = Number(url.searchParams.get('seq'));
           const at = Number(url.searchParams.get('at'));
-          d.json(res, 200, await d.meetings.addSegment(id, sid, seq, at, mime, bytes));
+          d.json(res, 200, await d.meetings.addSegment(id, sid, seq, at, mime, bytes, untilDisconnected()));
         }
         return true;
       }
+      if (op === 'mute') {
+        d.meetings.mute(id, sid);
+        d.json(res, 200, { ok: true });
+        return true;
+      }
       if (op === 'finish') {
-        d.json(res, 200, await d.meetings.finish(id, sid));
+        d.json(res, 200, await d.meetings.finish(id, sid, body['muted'] !== true, untilDisconnected()));
         return true;
       }
       if (op === 'discard') {

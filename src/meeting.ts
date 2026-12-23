@@ -24,7 +24,7 @@ export const MAX_ACTIVE_SEC = 2 * 60 * 60;
 /** A disk guard far above 2 h of opus (~30-60 MB/h measured for webm voice). */
 export const MAX_AUDIO_BYTES = 400 * 1024 * 1024;
 
-export type Transcribe = (audio: Buffer, mime: string) => Promise<{ readonly text: string }>;
+export type Transcribe = (audio: Buffer, mime: string, signal?: AbortSignal) => Promise<{ readonly text: string }>;
 
 interface Segment {
   readonly atSec: number;
@@ -44,6 +44,7 @@ interface Meeting {
   /** Set by discard: a transcription still in flight must not write the files back. */
   gone: boolean;
   readonly segments: Map<number, Segment>;
+  readonly mute: AbortController;
   /** Writes to one meeting run in order: slices arrive faster than a disk can be trusted to. */
   chain: Promise<unknown>;
 }
@@ -96,6 +97,7 @@ export class Meetings {
       done: false,
       gone: false,
       segments: new Map(),
+      mute: new AbortController(),
       chain: Promise.resolve(),
     };
     await this.writeTranscript(m);
@@ -110,6 +112,10 @@ export class Meetings {
       throw new MeetingError(404, 'no such recording here (Senka may have restarted; what reached the disk is kept)');
     }
     return m;
+  }
+
+  mute(id: string, sessionId: string): void {
+    this.get(id, sessionId).mute.abort();
   }
 
   private serial<T>(m: Meeting, job: () => Promise<T>): Promise<T> {
@@ -147,7 +153,7 @@ export class Meetings {
    * removed only after a transcript was written; a failure keeps it for the
    * retry in `finish`, and the transcript says the gap out loud.
    */
-  async addSegment(id: string, sessionId: string, seq: number, atSec: number, mime: string, bytes: Buffer): Promise<{ text: string | null }> {
+  async addSegment(id: string, sessionId: string, seq: number, atSec: number, mime: string, bytes: Buffer, signal?: AbortSignal): Promise<{ text: string | null }> {
     const m = this.get(id, sessionId);
     if (!Number.isInteger(seq) || seq < 0 || seq > 9999) throw new MeetingError(400, 'bad segment number');
     if (!Number.isFinite(atSec) || atSec < 0 || atSec >= MAX_ACTIVE_SEC) throw new MeetingError(409, 'past the 2 h limit of one recording');
@@ -158,17 +164,19 @@ export class Meetings {
     const seg: Segment = { atSec, mime, text: null };
     m.segments.set(seq, seg);
     await this.serial(m, () => this.writeTranscript(m));
-    return { text: await this.fill(m, seq, seg, bytes) };
+    return { text: await this.fill(m, seq, seg, bytes, signal) };
   }
 
-  private async fill(m: Meeting, seq: number, seg: Segment, bytes: Buffer): Promise<string | null> {
+  private async fill(m: Meeting, seq: number, seg: Segment, bytes: Buffer, signal?: AbortSignal): Promise<string | null> {
+    if (signal?.aborted) return null;
     let text: string;
     try {
-      text = maskSecrets((await this.transcribe(bytes, seg.mime)).text);
+      text = maskSecrets((await this.transcribe(bytes, seg.mime, signal)).text);
     } catch (e) {
       console.error(`meeting ${m.base}: segment ${seq} not transcribed, audio kept: ${(e as Error).message}`);
       return null;
     }
+    if (signal?.aborted) return null;
     seg.text = text;
     if (m.gone) return text;
     await this.serial(m, () => this.writeTranscript(m));
@@ -198,15 +206,17 @@ export class Meetings {
    * Close the recording, retry each untranscribed segment once, and return the
    * task for the session's worker. No model is called here beyond those retries.
    */
-  async finish(id: string, sessionId: string): Promise<{ task: string; transcript: string; audio: string; missing: number }> {
+  async finish(id: string, sessionId: string, retry = true, signal?: AbortSignal): Promise<{ task: string; transcript: string; audio: string; missing: number }> {
     const m = this.get(id, sessionId);
+    signal = signal ? AbortSignal.any([m.mute.signal, signal]) : m.mute.signal;
     await this.serial(m, async () => {
       m.done = true;
     });
     for (const [seq, seg] of m.segments) {
+      if (!retry || signal?.aborted) break;
       if (seg.text !== null) continue;
       const bytes = await readFile(this.segFile(m, seq)).catch(() => null);
-      if (bytes !== null) await this.fill(m, seq, seg, bytes);
+      if (bytes !== null) await this.fill(m, seq, seg, bytes, signal);
     }
     const missing = [...m.segments.values()].filter((s) => s.text === null).length;
     this.open.delete(m.id);

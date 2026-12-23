@@ -22,6 +22,7 @@ import { BranchWatcher } from './branch-watch.ts';
 import { revParse } from './merge-resolve.ts';
 import { currentBranch, git as ask, headFromFiles } from './worktree.ts';
 import { Daemon } from './daemon.ts';
+import { Store } from './state.ts';
 import type { Provider, Turn } from './providers.ts';
 
 const root = () => mkdtemp(join(tmpdir(), 'senka-where-'));
@@ -160,6 +161,95 @@ test('a session reports its branch, read fresh rather than remembered', async ()
       'feat/something',
       'the second read sees the new branch',
     );
+  } finally {
+    await close();
+  }
+});
+
+test('an unchanged session branch has no work to publish, including after main moves', async () => {
+  const work = await repo();
+  assert.equal(await git(['switch', '-c', 'development'], work), 0);
+  await writeFile(join(work, 'a.txt'), 'integration work', 'utf8');
+  assert.equal(await git(['commit', '-qam', 'integration work'], work), 0);
+  const stateRoot = await root();
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [], system: 's', mqScriptPath: join(stateRoot, 'mq.ps1') });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+  const watch = () => (Reflect.get(daemon, 'branchWatchTick') as () => Promise<void>).call(daemon);
+  try {
+    const { id } = await post<{ id: string }>(`${base}/api/session`, { title: 'read-only session', workDir: work, scope: [] });
+    assert.equal(await git(['switch', '-c', `wip/session-${id.slice(0, 8)}`], work), 0);
+    await watch();
+    const rail = async () => {
+      const status = await get<{ sessions: { id: string; delivery?: { state: string; text: string } }[] }>(`${base}/api/status`);
+      return status.sessions.find((session) => session.id === id)?.delivery;
+    };
+    assert.equal((await rail())?.state, 'no-work');
+    assert.match((await rail())?.text ?? '', /no changes to publish|nema izmena za objavu/i);
+    assert.equal(await git(['switch', 'main'], work), 0);
+    assert.equal(await git(['commit', '--allow-empty', '-qm', 'unrelated production update'], work), 0);
+    assert.equal(await git(['switch', '-'], work), 0);
+    await watch();
+    const measured = await rail();
+    assert.equal(measured?.state, 'no-work');
+    assert.match(measured?.text ?? '', /1 commits behind|1 commitova iza/);
+
+    await writeFile(join(work, 'a.txt'), 'session work', 'utf8');
+    assert.equal(await git(['commit', '-qam', 'session work'], work), 0);
+    assert.equal((await get<{ state: string }>(`${base}/api/session/${id}/branch`)).state, 'committed');
+  } finally {
+    await close();
+  }
+});
+
+test('a live primary repo cannot hide a blocked ship in a second repo with landed work', async () => {
+  const main = await repo();
+  const secondary = await repo();
+  const setup = async (dir: string, deployed: boolean) => {
+    assert.equal(await git(['branch', 'development'], dir), 0);
+    assert.equal(await git(['switch', '-c', 'session-work'], dir), 0);
+    await writeFile(join(dir, 'a.txt'), 'session work', 'utf8');
+    assert.equal(await git(['commit', '-qam', 'session work'], dir), 0);
+    assert.equal(await git(['branch', '-f', 'development', 'HEAD'], dir), 0);
+    if (deployed) assert.equal(await git(['branch', '-f', 'main', 'HEAD'], dir), 0);
+  };
+  await Promise.all([setup(main, true), setup(secondary, false)]);
+  const queue = { repoDir: secondary, scriptPath: join(secondary, 'jobq.ps1') };
+  const jobs = join(secondary, '.git', 'merge-orchestrator', 'jobs');
+  await mkdir(jobs, { recursive: true });
+  await writeFile(join(jobs, '0417-ship-it.json'), JSON.stringify({
+    jobId: '0417-ship-it', type: 'ship-it', state: 'blocked', branch: 'session-work',
+  }), 'utf8');
+  const stateRoot = await root();
+  const store = new Store(stateRoot);
+  const id = await store.create('two repositories', main, []);
+  await store.append(id, { t: 'repo', at: new Date().toISOString(), repo: secondary, dir: secondary, branch: 'session-work' });
+  const daemon = new Daemon({ port: 0, stateRoot, providers: [], system: 's', jobq: queue, mqScriptPath: join(stateRoot, 'mq.ps1') });
+  const { port, close } = await daemon.start();
+  const base = `http://127.0.0.1:${port}`;
+  const watch = () => (Reflect.get(daemon, 'branchWatchTick') as () => Promise<void>).call(daemon);
+  try {
+    const bar = () => get<{ state: string; partial: boolean; line: { text: string } }>(`${base}/api/session/${id}/branch`);
+    const before = await bar();
+    assert.equal(before.state, 'merge-stuck');
+    assert.equal(before.partial, true);
+    assert.match(before.line.text, /Ship it (to main|ka main-u) (stopped|je stao)/);
+    assert.match(before.line.text, /Live in production|Živo u produkciji/);
+    const railAfterWatch = async (expected: string) => {
+      const deadline = Date.now() + 30_000;
+      let delivery: { state: string; partial: boolean } | undefined;
+      do {
+        await watch();
+        const status = await get<{ sessions: { id: string; delivery?: typeof delivery }[] }>(`${base}/api/status`);
+        delivery = status.sessions.find((session) => session.id === id)?.delivery;
+        if (delivery?.state === expected) return delivery;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      } while (Date.now() < deadline);
+      assert.fail(`the rail did not reach ${expected}: ${JSON.stringify(delivery)}`);
+    };
+    assert.equal((await railAfterWatch('merge-stuck')).partial, true);
+    assert.equal(await git(['branch', '-f', 'main', 'HEAD'], secondary), 0);
+    assert.equal((await railAfterWatch('live')).partial, false);
   } finally {
     await close();
   }

@@ -1078,8 +1078,15 @@ export const PAGE_DESIGN_TOOL: ToolDefinition = {
 
 export const LIST_PAGES_TOOL: ToolDefinition = {
   name: 'list_pages',
-  description: 'List the published pages: id, title, latest version, who published, when, and the share link.',
-  parameters: { type: 'object', properties: {} },
+  description: 'List published pages newest first, with the total and matching counts. Search by title or id, and pass nextOffset as offset to continue. Default 30 rows.',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string' },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      offset: { type: 'integer', minimum: 0 },
+    },
+  },
 };
 
 export const PAGE_DATA_TOOL: ToolDefinition = {
@@ -1311,16 +1318,39 @@ export function pageTools(store: PageStore, who: Publisher, base: () => string |
         }
         if (name === 'list_pages') {
           const { pages, problems } = await store.list();
-          const rows = pages.filter((m) => m.chat === undefined).map((m) => ({
-            id: m.id,
-            title: m.title,
-            version: Math.max(0, ...m.versions.map((v) => v.n)),
-            updatedAt: m.updatedAt,
-            by: m.versions[m.versions.length - 1]?.by ?? m.createdBy.actor,
-            link: link(sharePath(m)),
-            ...(m.online !== undefined ? { onlineUrl: m.online.url } : {}),
-          }));
-          return { ok: problems.length === 0, text: JSON.stringify({ pages: rows, ...(problems.length > 0 ? { unreadable: problems } : {}) }) };
+          const published = pages.filter((page) => page.chat === undefined);
+          const query = typeof input['query'] === 'string' ? input['query'].trim().toLowerCase() : '';
+          const matches = published.filter((page) => page.id.includes(query) || page.title.toLowerCase().includes(query));
+          const limit = typeof input['limit'] === 'number' && Number.isSafeInteger(input['limit']) && input['limit'] > 0 ? Math.min(input['limit'], 100) : 30;
+          const offset = typeof input['offset'] === 'number' && Number.isSafeInteger(input['offset']) && input['offset'] >= 0 ? input['offset'] : 0;
+          const rows = [];
+          let bytes = 0;
+          for (const m of matches.slice(offset, offset + limit)) {
+            const row = {
+              id: m.id,
+              title: m.title,
+              version: Math.max(0, ...m.versions.map((v) => v.n)),
+              updatedAt: m.updatedAt,
+              by: m.versions[m.versions.length - 1]?.by ?? m.createdBy.actor,
+              link: link(sharePath(m)),
+              ...(m.online !== undefined ? { onlineUrl: m.online.url } : {}),
+            };
+            const size = Buffer.byteLength(JSON.stringify(row)) + 1;
+            if (rows.length > 0 && bytes + size > 15_000) break;
+            bytes += size;
+            rows.push(row);
+          }
+          const next = offset + rows.length;
+          return {
+            ok: problems.length === 0,
+            text: JSON.stringify({
+              pages: rows,
+              total: published.length,
+              matched: matches.length,
+              nextOffset: next < matches.length ? next : null,
+              ...(problems.length > 0 ? { unreadableCount: problems.length, unreadable: problems.slice(0, 5).map((problem) => problem.slice(0, 150)) } : {}),
+            }),
+          };
         }
         if (name === 'page_data') {
           const id = typeof input['id'] === 'string' ? input['id'] : '';

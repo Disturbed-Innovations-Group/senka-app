@@ -341,6 +341,7 @@ export interface DeepSeekBalance {
   readonly currency: string;
   readonly total: number;
   readonly seenAt: number;
+  readonly stale?: true;
 }
 
 /** `GET /user/balance` (api-docs.deepseek.com, 2026-12-22): { is_available, balance_infos: [{ currency, total_balance }] }. Null for any other shape. */
@@ -456,6 +457,7 @@ export class PlanUsage {
       if (b === null) throw new Error('unrecognised balance shape');
       this.deepseek = b;
     } catch (e) {
+      if (this.deepseek !== null) this.deepseek = { ...this.deepseek, stale: true };
       console.error(`plan-usage: deepseek balance not read: ${e instanceof Error ? e.message : String(e)}`);
     }
   }

@@ -597,7 +597,7 @@ function createWindow(offline = false) {
   });
 
   // The page is told about the chat column again after every load of its own.
-  wc.on('did-finish-load', tellPage);
+  wc.on('did-finish-load', pageLoaded);
 
   // The title is ours: "Senka · <version> · <date>" -- the version is the one
   // thing a colleague is asked for. A window of views takes no title from a
@@ -1063,6 +1063,11 @@ function layout() {
   page.setBounds({ x: 0, y: 0, width: width - column, height });
   // One pixel of the window's own colour stays between the two as the divider.
   if (column > 0) chat.view.setBounds({ x: width - column + 1, y: 0, width: column - 1, height });
+}
+
+function pageLoaded() {
+  tellPage();
+  if (showing === 'senka') loadFigure();
 }
 
 /**

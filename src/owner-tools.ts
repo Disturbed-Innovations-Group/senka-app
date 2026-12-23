@@ -130,7 +130,7 @@ export const TODO_TOOL: ToolDefinition = {
   name: 'todo',
   description:
     "The owner's global TODO list. The system writes it -- never edit the list yourself. " +
-    'op "list": the open entries grouped by repository -- use it when the owner says "pogledaj to-do" / "to-do". ' +
+    'op "list": open entries grouped by repository, optionally filtered by repo name or path. Default 20 entries. Pass the next offset to see more. ' +
     'op "add": a problem you are deliberately NOT fixing now; every field in Serbian latinica, technical terms in English. Fields: ' +
     'title ("<Repo>: <problem>"), repo (and branch if it matters), where (file:line, table, function), what ' +
     '(MEASURED, not assumed), why (the real reason it is deferred), next (the first concrete step), proof (how ' +
@@ -145,6 +145,8 @@ export const TODO_TOOL: ToolDefinition = {
       op: { type: 'string', enum: ['list', 'add', 'close', 'renumber', 'archive'] },
       force: { type: 'boolean' },
       keepDays: { type: 'number' },
+      limit: { type: 'integer', minimum: 1, maximum: 50 },
+      offset: { type: 'integer', minimum: 0 },
       title: { type: 'string' },
       repo: { type: 'string' },
       where: { type: 'string' },

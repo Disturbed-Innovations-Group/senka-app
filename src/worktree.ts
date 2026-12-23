@@ -751,6 +751,8 @@ export interface WaitingMerge {
   readonly subject: string;
   /** When it landed, ISO. */
   readonly at: string;
+  /** More than one first-parent merge names this branch in the unshipped range. */
+  readonly multipleLandings?: true;
   /**
    * The OTHER waiting branches this one would drag along.
    *
@@ -1013,14 +1015,18 @@ export async function waitingForShip(
   if (sameTree.code !== 1) return null;
 
   const rows: Omit<WaitingMerge, 'carries'>[] = [];
+  const mergeLines = r.text.split('\n').filter((line) => line.trim() !== '').map((line) => line.split('\0'));
+  const landings = new Map<string, number>();
+  for (const [, , , subject] of mergeLines) {
+    const branch = /^Merge branch '([^']+)'/.exec(subject ?? '')?.[1];
+    if (branch !== undefined) landings.set(branch, (landings.get(branch) ?? 0) + 1);
+  }
   const seen = new Set<string>();
   const newestTip = new Map<string, string>();
   let skippedMerges = 0;
   // Newest first, as git lists them -- so the first row seen for a branch is
   // the one kept.
-  for (const line of r.text.split('\n')) {
-    if (line.trim() === '') continue;
-    const [merge, parents, at, subject] = line.split('\0');
+  for (const [merge, parents, at, subject] of mergeLines) {
     if (merge === undefined || parents === undefined || at === undefined || subject === undefined) {
       skippedMerges++;
       continue;
@@ -1060,7 +1066,7 @@ export async function waitingForShip(
     if (shipped.code === 1 && (await contributionInProduction(dir, prod, merge))) continue;
 
     seen.add(branch);
-    rows.push({ branch, merge, tip, subject, at, unverified: shipped.code !== 1 });
+    rows.push({ branch, merge, tip, subject, at, unverified: shipped.code !== 1, ...((landings.get(branch) ?? 0) > 1 ? { multipleLandings: true } : {}) });
   }
 
   // Which other waiting rows each tip would drag along. A failed check is

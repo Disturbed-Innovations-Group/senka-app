@@ -219,5 +219,7 @@ test('DeepSeek balance: its own word on whether a call can be paid, and a failed
   await u.refreshDeepSeek('k', answer({ is_available: true, balance_infos: [{ currency: 'USD', total_balance: '12.50' }] }), 1_000_000);
   assert.deepEqual(u.deepseekBalance, { available: true, currency: 'USD', total: 12.5, seenAt: 1_000_000 });
   await u.refreshDeepSeek('k', answer({}, false), 2_000_000);
-  assert.equal(u.deepseekBalance?.total, 12.5);
+  assert.deepEqual(u.deepseekBalance, { available: true, currency: 'USD', total: 12.5, seenAt: 1_000_000, stale: true });
+  await u.refreshDeepSeek('k', answer({ is_available: false, balance_infos: [{ currency: 'USD', total_balance: '0' }] }), 3_000_000);
+  assert.deepEqual(u.deepseekBalance, { available: false, currency: 'USD', total: 0, seenAt: 3_000_000 });
 });
