@@ -58,7 +58,7 @@ test('the list is read off KNOWN_PROVIDERS, nothing invented: the claude, codex 
   }
   assert.deepEqual(new Set(HUB_MODEL_IDS), expected);
   // As measured on 2026-11-18 in providers.ts; a change there shows here by name.
-  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon-medium', 'gemini-4-carbon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
+  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-6', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon-medium', 'gemini-4-carbon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
   assert.equal(new Set(HUB_MODEL_IDS).size, HUB_MODEL_IDS.length, 'no id twice');
   assert.deepEqual(HUB_MODELS.map((m) => m.cli), ['claude', 'claude', 'claude', 'codex', 'codex', 'agy', 'agy', 'key', 'key', 'key', 'key', 'key']);
   assert.equal(hubCliOf('gemini-4-carbon-high'), 'agy', 'Gemini runs on the hub since 2026-12-01 (agy)');
@@ -80,14 +80,14 @@ test('decideKeyCall: the owner\'s tick decides; seats do not apply; a model is o
 const base: HubPolicy = { teamId: 't', userId: 'u', role: 'member', serverAccess: 'seats', seats: [], models: null, version: 3, budgetWeekPct: null, budget5hPct: null, reservePct: null };
 
 test('decideRun: none refuses with the plan\'s words', () => {
-  assert.deepEqual(decideRun({ ...base, serverAccess: 'none' }, 'claude', 'claude-sonnet-5-5'), { ok: false, error: HUB_OFF_MESSAGE });
+  assert.deepEqual(decideRun({ ...base, serverAccess: 'none' }, 'claude', 'claude-sonnet-5-6'), { ok: false, error: HUB_OFF_MESSAGE });
 });
 
 test('decideRun: the grant is the provider -- any Claude id stored allows every Claude model, a GPT model is refused by name', () => {
   // An old policy that named only Sonnet stands for "Claude": Opus, which it never named, runs too.
-  const p = { ...base, models: ['claude-sonnet-5-5'] };
+  const p = { ...base, models: ['claude-sonnet-5-6'] };
   assert.deepEqual(decideRun(p, 'claude', 'claude-opus-5-5'), { ok: true });
-  assert.deepEqual(decideRun(p, 'claude', 'claude-sonnet-5-5'), { ok: true });
+  assert.deepEqual(decideRun(p, 'claude', 'claude-sonnet-5-6'), { ok: true });
   const gpt = decideRun(p, 'codex', 'gpt-6.3-astra');
   assert.equal(gpt.ok, false);
   assert.match((gpt as { error: string }).error, /gpt-6.3-astra/);
@@ -97,7 +97,7 @@ test('decideRun: the grant is the provider -- any Claude id stored allows every 
 });
 
 test('every policy keeps at least the models it allowed before (per-model check -> per-provider check)', () => {
-  const subsets = [['claude-sonnet-5-5'], ['claude-opus-5-5', 'gpt-6.2-sol'], ['k3'], ['deepseek-v4-pro', 'gemini-3.5-transcribe'], [...HUB_MODEL_IDS]];
+  const subsets = [['claude-sonnet-5-6'], ['claude-opus-5-5', 'gpt-6.2-sol'], ['k3'], ['deepseek-v4-pro', 'gemini-3.5-transcribe'], [...HUB_MODEL_IDS]];
   for (const models of subsets) {
     for (const m of HUB_MODELS) {
       const p = { ...base, models };
@@ -124,11 +124,11 @@ test('decideRun: seats restrict the provider; a disabled seat does not count', (
 });
 
 test('parseHubPolicy: the my_hub_policy row reads; any other shape is null (fail closed)', () => {
-  const row = { team_id: 't', user_id: 'u', role: 'member', server_access: 'seats', seats: [], models: ['claude-sonnet-5-5'], version: '4' };
-  assert.deepEqual(parseHubPolicy(row), { teamId: 't', userId: 'u', role: 'member', serverAccess: 'seats', seats: [], models: ['claude-sonnet-5-5'], version: 4, budgetWeekPct: null, budget5hPct: null, reservePct: null });
+  const row = { team_id: 't', user_id: 'u', role: 'member', server_access: 'seats', seats: [], models: ['claude-sonnet-5-6'], version: '4' };
+  assert.deepEqual(parseHubPolicy(row), { teamId: 't', userId: 'u', role: 'member', serverAccess: 'seats', seats: [], models: ['claude-sonnet-5-6'], version: 4, budgetWeekPct: null, budget5hPct: null, reservePct: null });
   assert.deepEqual(parseHubPolicy({ ...row, budget_week_pct: '20.00', budget_5h_pct: 5, reserve_pct: 30 }), { ...parseHubPolicy(row)!, budgetWeekPct: 20, budget5hPct: 5, reservePct: 30 });
   assert.equal(parseHubPolicy({ ...row, budget_week_pct: 0 }), null, 'a budget out of range is unreadable, not "no limit"');
-  for (const bad of [null, 'x', [], { ...row, server_access: 'all' }, { ...row, models: 'claude-sonnet-5-5' }, { ...row, seats: [{ id: 'nope', provider: 'claude' }] }, { ...row, version: 'x' }, { ...row, team_id: undefined }]) {
+  for (const bad of [null, 'x', [], { ...row, server_access: 'all' }, { ...row, models: 'claude-sonnet-5-6' }, { ...row, seats: [{ id: 'nope', provider: 'claude' }] }, { ...row, version: 'x' }, { ...row, team_id: undefined }]) {
     assert.equal(parseHubPolicy(bad), null, JSON.stringify(bad));
   }
 });
@@ -138,7 +138,7 @@ test('checkPolicyInput: refuses an unknown model and an empty pick', () => {
   assert.match(String(checkPolicyInput({ access: 'seats', models: ['claude-opus-9'] })), /unknown model id: claude-opus-9/);
   assert.match(String(checkPolicyInput({ access: 'seats', models: [] })), /at least one model/);
   assert.deepEqual(checkPolicyInput({ access: 'none', models: [] }), { access: 'none', seats: [], models: null, budgetWeekPct: null, budget5hPct: null });
-  assert.deepEqual(checkPolicyInput({ access: 'seats', models: ['claude-sonnet-5-5'] }), { access: 'seats', seats: [], models: ['claude-sonnet-5-5'], budgetWeekPct: null, budget5hPct: null });
+  assert.deepEqual(checkPolicyInput({ access: 'seats', models: ['claude-sonnet-5-6'] }), { access: 'seats', seats: [], models: ['claude-sonnet-5-6'], budgetWeekPct: null, budget5hPct: null });
   assert.deepEqual(checkPolicyInput({ access: 'seats', models: ['k3'], budgetWeekPct: 20, budget5hPct: '' }), { access: 'seats', seats: [], models: ['k3'], budgetWeekPct: 20, budget5hPct: null });
   assert.match(String(checkPolicyInput({ access: 'seats', models: ['k3'], budgetWeekPct: 150 })), /percentage/);
 });

@@ -93,7 +93,7 @@ async function setup(opts: { policyTtlMs?: number; cloudInConfig?: boolean } = {
   cloud.rows.set(OWNER, { role: 'owner', server_access: 'seats', models: null, version: 1 });
   cloud.rows.set(ADMIN, { role: 'admin', server_access: 'none', models: null, version: 0 });
   // The member as the owner left them: Sonnet and Opus ticked.
-  cloud.rows.set(MEMBER, { role: 'member', server_access: 'seats', models: ['claude-sonnet-5-5', 'claude-opus-5-5'], version: 1 });
+  cloud.rows.set(MEMBER, { role: 'member', server_access: 'seats', models: ['claude-sonnet-5-6', 'claude-opus-5-5'], version: 1 });
   const hub = await startHub({
     port: 0,
     host: '127.0.0.1',
@@ -153,7 +153,7 @@ test('owner unticks Claude: the hub refuses that member\'s Opus and Sonnet runs 
     const opus = await run(s.base, member, 'claude-opus-5-5');
     assert.deepEqual([opus.status, opus.json['why']], [403, 'revoked']);
     assert.match(String(opus.json['error']), /claude-opus-5-5 is not allowed/);
-    const sonnet = await run(s.base, member, 'claude-sonnet-5-5');
+    const sonnet = await run(s.base, member, 'claude-sonnet-5-6');
     assert.equal(sonnet.status, 403, 'every Claude model goes with the provider');
   } finally {
     await s.hub.close();
@@ -186,9 +186,9 @@ test('server models off (none) -> 403 with the plan\'s words; an admin whose row
   const s = await setup();
   try {
     s.cloud.set(MEMBER, 'none', null);
-    const r = await run(s.base, s.cloud.signIn(MEMBER), 'claude-sonnet-5-5');
+    const r = await run(s.base, s.cloud.signIn(MEMBER), 'claude-sonnet-5-6');
     assert.deepEqual([r.status, r.json['error']], [403, HUB_OFF_MESSAGE]);
-    const admin = await run(s.base, s.cloud.signIn(ADMIN), 'claude-sonnet-5-5');
+    const admin = await run(s.base, s.cloud.signIn(ADMIN), 'claude-sonnet-5-6');
     assert.deepEqual([admin.status, admin.json['error']], [403, HUB_OFF_MESSAGE], 'an admin is not exempt: the admin row says none');
   } finally {
     await s.hub.close();
@@ -211,15 +211,15 @@ test('the owner\'s backfilled row (models null) runs every listed model, and not
 test('refusals: no token, a bad token, someone on another team, a Cloud token on a hub with no team -- and hub.json tokens still work', async () => {
   const s = await setup();
   try {
-    assert.equal((await run(s.base, '', 'claude-sonnet-5-5')).status, 401);
+    assert.equal((await run(s.base, '', 'claude-sonnet-5-6')).status, 401);
     const forged = jwt(MEMBER);
-    const bad = await run(s.base, forged, 'claude-sonnet-5-5');
+    const bad = await run(s.base, forged, 'claude-sonnet-5-6');
     assert.equal(bad.status, 401, 'a token the cloud does not know');
-    const outsider = await run(s.base, s.cloud.signIn(OUTSIDER), 'claude-sonnet-5-5');
+    const outsider = await run(s.base, s.cloud.signIn(OUTSIDER), 'claude-sonnet-5-6');
     assert.deepEqual([outsider.status, outsider.json['error']], [403, 'you are not on the team this hub belongs to']);
     const expired = jwt(MEMBER, -10);
     s.cloud.holders.set(expired, MEMBER);
-    assert.equal((await run(s.base, expired, 'claude-sonnet-5-5')).status, 401, 'an expired token is refused before asking');
+    assert.equal((await run(s.base, expired, 'claude-sonnet-5-6')).status, 401, 'an expired token is refused before asking');
     const owner = await run(s.base, 'tok-owner', 'claude-opus-5-5');
     assert.equal(owner.status, 200, 'the owner\'s hub.json token: no policy applies');
   } finally {
@@ -228,7 +228,7 @@ test('refusals: no token, a bad token, someone on another team, a Cloud token on
 
   const noTeam = await setup({ cloudInConfig: false });
   try {
-    const r = await run(noTeam.base, noTeam.cloud.signIn(OWNER), 'claude-sonnet-5-5');
+    const r = await run(noTeam.base, noTeam.cloud.signIn(OWNER), 'claude-sonnet-5-6');
     assert.equal(r.status, 403, 'without "cloud" in hub.json a Cloud token is not accepted at all');
     assert.equal(noTeam.cloud.calls.user, 0, 'and the cloud is not even asked');
   } finally {
@@ -274,20 +274,20 @@ test('FAIL CLOSED: Senka Cloud down -> new runs refused (503) once the cache is 
   const s = await setup({ policyTtlMs: 50 });
   try {
     const member = s.cloud.signIn(MEMBER);
-    const started = await run(s.base, member, 'claude-sonnet-5-5');
+    const started = await run(s.base, member, 'claude-sonnet-5-6');
     assert.equal(started.status, 200);
     const id = String(started.json['id']);
     s.cloud.state.down = true;
     await new Promise((r) => setTimeout(r, 80));
     // The identity is still cached (60 s): it is the POLICY that cannot be read.
-    const fresh = await run(s.base, member, 'claude-sonnet-5-5');
+    const fresh = await run(s.base, member, 'claude-sonnet-5-6');
     assert.equal(fresh.status, 503, JSON.stringify(fresh.json));
     assert.match(String(fresh.json['error']), /could not read your server access/);
     const poll = await call(s.base, `/hub/run/${id}/events?wait=0`, member);
     assert.equal(poll.status, 200);
     assert.equal(poll.json['exited'], false, 'live work is not ended because the cloud did not answer');
     // A brand-new sign-in while the cloud is down cannot even be identified.
-    const unknown = await run(s.base, s.cloud.signIn(OWNER), 'claude-sonnet-5-5');
+    const unknown = await run(s.base, s.cloud.signIn(OWNER), 'claude-sonnet-5-6');
     assert.equal(unknown.status, 503);
   } finally {
     await s.hub.close();

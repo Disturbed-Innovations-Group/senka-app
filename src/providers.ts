@@ -1625,7 +1625,7 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
     // Haiku removed 2026-09-24 -- no small model does any work here, and the
     // CLI's own background Haiku is redirected (cli-provider.ts childEnv).
     tiers: {
-      standard: 'claude-sonnet-5-5',
+      standard: 'claude-sonnet-5-6',
       hard: 'claude-opus-5-5',
       frontier: 'claude-fable-5-2',
     },

@@ -104,7 +104,7 @@ async function call(base: string, path: string, token: string, body?: unknown): 
 
 /** Start, feed and read a run to its end: its stdout and exit code. */
 async function wholeRun(base: string, token: string): Promise<{ status: number; error?: string; stdout?: string; code?: number | null }> {
-  const started = await call(base, '/hub/run', token, { mode: 'live', model: 'claude-sonnet-5-5', system: 's', tools: [{ name: 'read', description: 'r', inputSchema: { type: 'object' } }] });
+  const started = await call(base, '/hub/run', token, { mode: 'live', model: 'claude-sonnet-5-6', system: 's', tools: [{ name: 'read', description: 'r', inputSchema: { type: 'object' } }] });
   if (started.status !== 200) return { status: started.status, error: String(started.json['error']) };
   const id = String(started.json['id']);
   await call(base, `/hub/run/${id}/stdin`, token, { data: '{"type":"user"}\n', end: true });

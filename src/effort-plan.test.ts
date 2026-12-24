@@ -83,7 +83,7 @@ test('the plan rung is the standard model at high; frontier is xhigh', () => {
   assert.deepEqual(rungFor('hard'), { tier: 'hard', effort: 'high' });
   assert.deepEqual(rungFor('standard', { planShaped: true }), CLASS_PLAN.standard, 'only a hard class takes the plan rung');
   const t = tuningFor(claude, 'hard', rungFor('hard', { planShaped: true }))!;
-  assert.equal(t.model, 'claude-sonnet-5-5');
+  assert.equal(t.model, 'claude-sonnet-5-6');
   assert.equal(t.effort, 'high');
   const f = tuningFor(claude, 'frontier')!;
   assert.equal(f.model, 'claude-fable-5-2');

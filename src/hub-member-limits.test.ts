@@ -34,7 +34,7 @@ function jwt(sub: string): string {
 
 test("a member with server access 'seats' and no seat listed may run Claude on the hub", () => {
   const p: HubPolicy = { teamId: TEAM, userId: MEMBER, role: 'member', serverAccess: 'seats', seats: [], models: null, version: 1, budgetWeekPct: null, budget5hPct: null, reservePct: null };
-  const d = decideRun(p, 'claude', 'claude-sonnet-5-5');
+  const d = decideRun(p, 'claude', 'claude-sonnet-5-6');
   console.log(`decideRun(member, seats: []) -> ${JSON.stringify(d)}`);
   assert.deepEqual(d, { ok: true }, 'an empty seat list is no restriction, not a refusal');
 });

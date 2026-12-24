@@ -244,13 +244,13 @@ describe("a colleague in the owner's Stvorio team joins the Senka team on Stvori
       assert.equal(seen.body['hubUrl'], `http://127.0.0.1:${hub.port}`, JSON.stringify(seen.body));
       assert.equal((seen.body['mine'] as { serverAccess: string }).serverAccess, 'none');
 
-      assert.equal(await run('claude-sonnet-5-5'), 403, 'before approval');
-      const self = await api(colleague, '/api/cloud/hub/policies', { userId: colleagueId, access: 'seats', models: ['claude-sonnet-5-5'] });
+      assert.equal(await run('claude-sonnet-5-6'), 403, 'before approval');
+      const self = await api(colleague, '/api/cloud/hub/policies', { userId: colleagueId, access: 'seats', models: ['claude-sonnet-5-6'] });
       assert.equal(self.status, 403, JSON.stringify(self.body));
       // The owner ticks Sonnet; their Senka tells the same hub (its address also came from the cloud).
-      const ticked = await api(owner, '/api/cloud/hub/policies', { userId: colleagueId, access: 'seats', models: ['claude-sonnet-5-5'] });
+      const ticked = await api(owner, '/api/cloud/hub/policies', { userId: colleagueId, access: 'seats', models: ['claude-sonnet-5-6'] });
       assert.deepEqual([ticked.status, ticked.body['notified']], [200, true], JSON.stringify(ticked.body));
-      assert.equal(await run('claude-sonnet-5-5'), 200, 'after approval');
+      assert.equal(await run('claude-sonnet-5-6'), 200, 'after approval');
       assert.equal(await run('claude-opus-5-5'), 403, 'only what the owner ticked');
     } finally {
       await hub.close();

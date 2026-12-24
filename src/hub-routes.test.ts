@@ -72,7 +72,7 @@ test('a member POST -> 403 with the database\'s words, and the hub is not told a
 test('D2: an admin POST -> 403, nothing written, the hub is not told; the same POST as owner -> 200', async () => {
   let hubCalls = 0;
   const fetchFn = (async () => { hubCalls++; return new Response('{"ok":true}'); }) as unknown as typeof fetch;
-  const body = { userId: OTHER, access: 'seats', seats: [], models: ['claude-sonnet-5-5'] };
+  const body = { userId: OTHER, access: 'seats', seats: [], models: ['claude-sonnet-5-6'] };
   const admin = stub('admin');
   const r = await post(deps(admin.cloud, { url: 'http://hub' }, fetchFn), body);
   assert.equal(r?.status, 403);
@@ -90,9 +90,9 @@ test('an owner POST -> 200 with the new version; the hub is told with the owner\
     return new Response('{"ok":true}', { status: 200 });
   }) as unknown as typeof fetch;
   const { cloud, writes } = stub('owner');
-  const r = await post(deps(cloud, { url: 'http://hub' }, fetchFn), { userId: OTHER, access: 'seats', seats: [], models: ['claude-sonnet-5-5'] });
+  const r = await post(deps(cloud, { url: 'http://hub' }, fetchFn), { userId: OTHER, access: 'seats', seats: [], models: ['claude-sonnet-5-6'] });
   assert.deepEqual([r?.status, r?.body['version'], r?.body['notified']], [200, 2, true]);
-  assert.deepEqual(writes, [[OTHER, 'seats', [], ['claude-sonnet-5-5'], { week: null, fiveHour: null }]]);
+  assert.deepEqual(writes, [[OTHER, 'seats', [], ['claude-sonnet-5-6'], { week: null, fiveHour: null }]]);
   assert.deepEqual(seen, [{ url: 'http://hub/hub/policy-changed', auth: 'Bearer jwt-of-the-owner', body: JSON.stringify({ team: TEAM, userId: OTHER }) }]);
 });
 

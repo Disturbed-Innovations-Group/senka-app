@@ -71,6 +71,7 @@ export const CLAUDE_CATALOGUE: readonly string[] = [
   'claude-fable-5',
   'claude-opus-5-5',
   'claude-opus-5',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-sonnet-5',
 ];

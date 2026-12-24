@@ -710,7 +710,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     probedMark = signIn.mark;
     startProbe = null;
     const bin = commandCandidate('claude', env);
-    const model = KNOWN_PROVIDERS.find((p) => p.id === 'claude')?.tiers?.standard ?? 'claude-sonnet-5-5';
+    const model = KNOWN_PROVIDERS.find((p) => p.id === 'claude')?.tiers?.standard ?? 'claude-sonnet-5-6';
     let verdict: { at: string; ok: boolean; why?: string };
     if (bin === null) {
       verdict = { at: new Date().toISOString(), ok: false, why: 'the claude CLI is not installed on the hub' };

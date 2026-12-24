@@ -244,8 +244,8 @@ test('every class, at every vendor, resolves to a model that is not small', () =
 test('light and standard are the SAME model at Claude, told apart only by effort', () => {
   const light = tuningFor(cfg('claude'), 'light');
   const standard = tuningFor(cfg('claude'), 'standard');
-  assert.equal(light?.model, 'claude-sonnet-5-5');
-  assert.equal(standard?.model, 'claude-sonnet-5-5');
+  assert.equal(light?.model, 'claude-sonnet-5-6');
+  assert.equal(standard?.model, 'claude-sonnet-5-6');
   assert.equal(light?.effort, 'low');
   assert.equal(standard?.effort, 'medium');
   assert.equal(tuningFor(cfg('claude'), 'hard')?.model, 'claude-opus-5-5');

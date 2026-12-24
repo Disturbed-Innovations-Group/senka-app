@@ -191,7 +191,7 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
     const before = await rowOf(memberA.id);
     const self = await set(memberA, memberA.id, 'seats', null);
     assert.equal(code(self), '42501', `member self-grant answered ${self.status} ${message(self)}`);
-    const other = await set(memberA, memberB.id, 'seats', ['claude-sonnet-5-5']);
+    const other = await set(memberA, memberB.id, 'seats', ['claude-sonnet-5-6']);
     assert.equal(code(other), '42501');
     const ownerChange = await set(memberA, owner.id, 'none', null);
     assert.equal(code(ownerChange), '42501');
@@ -216,7 +216,7 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
     assert.equal(code(x), '42501');
     assert.deepEqual(await all(owner), before, 'no row moved');
     // Nor by invite: a starting policy other than none is the owner's too.
-    const invite = (as: Person) => rpc('create_invite', { p_team: team, p_role: 'member', p_access: 'seats', p_seats: [], p_models: ['claude-sonnet-5-5'] }, as.token);
+    const invite = (as: Person) => rpc('create_invite', { p_team: team, p_role: 'member', p_access: 'seats', p_seats: [], p_models: ['claude-sonnet-5-6'] }, as.token);
     const byAdmin = await invite(admin);
     assert.equal(code(byAdmin), '42501', `admin invite with access answered ${byAdmin.status} ${message(byAdmin)}`);
     const byOwner = await invite(owner);
@@ -224,21 +224,21 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
   });
 
   it('the owner changes a member: ok, and every change raises the version by one', async () => {
-    const first = await set(owner, memberA.id, 'seats', ['claude-sonnet-5-5', 'claude-opus-5-5']);
+    const first = await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6', 'claude-opus-5-5']);
     assert.deepEqual([first.status, first.body], [200, 1], message(first));
     const r1 = await rowOf(memberA.id);
-    assert.deepEqual([r1.server_access, r1.models, Number(r1.version)], ['seats', ['claude-opus-5-5', 'claude-sonnet-5-5'], 1]);
-    const second = await set(owner, memberA.id, 'seats', ['claude-sonnet-5-5']);
+    assert.deepEqual([r1.server_access, r1.models, Number(r1.version)], ['seats', ['claude-opus-5-5', 'claude-sonnet-5-6'], 1]);
+    const second = await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6']);
     assert.deepEqual([second.status, second.body], [200, 2]);
     const r2 = await rowOf(memberA.id);
-    assert.deepEqual([r2.models, Number(r2.version)], [['claude-sonnet-5-5'], 2]);
+    assert.deepEqual([r2.models, Number(r2.version)], [['claude-sonnet-5-6'], 2]);
     // The owner may change anyone's row, an admin's too.
     assert.equal((await set(owner, admin.id, 'seats', ['gpt-6.2-sol'])).status, 200);
     assert.equal((await set(owner, admin2.id, 'seats', null)).status, 200);
   });
 
   it('unknown model ids, an empty pick, a bad access word and a seat of no team are refused (22023)', async () => {
-    const unknown = await set(owner, memberB.id, 'seats', ['claude-sonnet-5-5', 'claude-opus-9']);
+    const unknown = await set(owner, memberB.id, 'seats', ['claude-sonnet-5-6', 'claude-opus-9']);
     assert.equal(code(unknown), '22023');
     assert.match(message(unknown), /unknown model id: claude-opus-9/);
     assert.equal(code(await set(owner, memberB.id, 'seats', [])), '22023');
@@ -255,7 +255,7 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
   it('member A cannot see member B\'s policy: not by table, not by my_hub_policy, not by team_hub_policies', async () => {
     await set(owner, memberB.id, 'seats', ['gpt-6.3-astra']);
     const table = await rest(`/rest/v1/hub_policies?team_id=eq.${team}&select=user_id,models`, { method: 'GET', bearer: memberA.token });
-    assert.deepEqual(table.body, [{ user_id: memberA.id, models: ['claude-sonnet-5-5'] }], 'A reads only A');
+    assert.deepEqual(table.body, [{ user_id: memberA.id, models: ['claude-sonnet-5-6'] }], 'A reads only A');
     const listAll = await rpc('team_hub_policies', { p_team: team }, memberA.token);
     assert.equal(code(listAll), '42501');
     const seats = await rpc('team_hub_seats', { p_team: team }, memberA.token);
@@ -334,15 +334,15 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
     };
     const run = (token: string, model: string) => call('/hub/run', token, { mode: 'live', model, system: 's', tools: TOOLS });
     try {
-      assert.equal((await set(owner, memberA.id, 'seats', ['claude-sonnet-5-5', 'claude-opus-5-5'])).status, 200);
+      assert.equal((await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6', 'claude-opus-5-5'])).status, 200);
       const live = await run(memberA.token, 'claude-opus-5-5');
       assert.equal(live.status, 200, `Opus while ticked: ${JSON.stringify(live.json)}`);
       const id = String(live.json['id']);
-      assert.equal((await run(memberB.token, 'claude-sonnet-5-5')).status, 403, 'member B has only Astra');
-      assert.equal((await run(outsider.token, 'claude-sonnet-5-5')).status, 403, 'not on the team');
+      assert.equal((await run(memberB.token, 'claude-sonnet-5-6')).status, 403, 'member B has only Astra');
+      assert.equal((await run(outsider.token, 'claude-sonnet-5-6')).status, 403, 'not on the team');
 
       // The owner unticks Opus, and their Senka tells the hub with the owner's own sign-in.
-      assert.equal((await set(owner, memberA.id, 'seats', ['claude-sonnet-5-5'])).status, 200);
+      assert.equal((await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6'])).status, 200);
       const asMember = await call('/hub/policy-changed', memberA.token, { team, userId: memberA.id });
       assert.equal(asMember.status, 403, 'a member cannot send the signal');
       const asAdmin = await call('/hub/policy-changed', admin.token, { team, userId: memberA.id });
@@ -360,7 +360,7 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
       const opus = await run(memberA.token, 'claude-opus-5-5');
       assert.equal(opus.status, 403);
       assert.match(String(opus.json['error']), /claude-opus-5-5/);
-      const sonnet = await run(memberA.token, 'claude-sonnet-5-5');
+      const sonnet = await run(memberA.token, 'claude-sonnet-5-6');
       assert.equal(sonnet.status, 200, `Sonnet: ${JSON.stringify(sonnet.json)}`);
       const ownerRun = await run(owner.token, 'claude-fable-5-2');
       assert.equal(ownerRun.status, 200, 'the owner keeps every model');
@@ -379,7 +379,7 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
     const rows = await all(memberA);
     const newOwner = rows.find((r) => r.user_id === memberA.id);
     // memberA already had a row (Sonnet only): theirs to keep, not overwritten.
-    assert.deepEqual([newOwner?.role, newOwner?.server_access, newOwner?.models], ['owner', 'seats', ['claude-sonnet-5-5']]);
+    assert.deepEqual([newOwner?.role, newOwner?.server_access, newOwner?.models], ['owner', 'seats', ['claude-sonnet-5-6']]);
     const oldOwner = rows.find((r) => r.user_id === owner.id);
     assert.deepEqual([oldOwner?.role, oldOwner?.server_access], ['admin', 'seats'], 'the old owner keeps their row as an admin');
   });

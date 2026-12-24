@@ -61,7 +61,7 @@ Five workers, all live on this machine (measured 2026-10-02 from `/api/status`):
 
 | Worker | Reached through | Model |
 |---|---|---|
-| Claude | the owner's subscription, via the Claude CLI | `claude-opus-5-5` (Sonnet 5.5 / Fable 5.1 by class) |
+| Claude | the owner's subscription, via the Claude CLI | `claude-opus-5-5` (Sonnet 5.6 / Fable 5.2 by class) |
 | GPT | the owner's ChatGPT subscription, via the Codex CLI | `gpt-5.6-sol` |
 | Gemini | Google AI Pro, via agy | `gemini-3.8-flash-high` |
 | Kimi | prepaid coding key, HTTP tool loop | `k3` |
