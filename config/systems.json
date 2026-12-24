@@ -172,7 +172,8 @@
         "transfer-routes",
         "secret-learn",
         "secret-learn-child",
-        "accounts"
+        "accounts",
+        "local-signin"
       ],
       "rute": [
         "keys",

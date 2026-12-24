@@ -46,3 +46,11 @@ test('header alert click: System tab active, code field visible and focused afte
   assert.ok(controls.includes(flow.codeInput), 'the field is among the System row controls (visible with the tab)');
   assert.equal(doc.activeElement, flow.codeInput, 'the field has focus after the sign-in page was opened');
 });
+
+test('the code field is never appended outside the System row (it is one node: appending moves it)', () => {
+  // 2026-12-24, live 1d211210: the Subscription card appended the same field after the System row, so it
+  // left the System card and sat last in the Subscription line, 14 px wide and past the window's edge.
+  const calls = src.match(/\.append\(\.\.\.recoveryControls\(pr\)[^;]*;/g) ?? [];
+  assert.ok(calls.length > 0, 'the Subscription card still adds recovery buttons');
+  for (const c of calls) assert.match(c, /\.filter\(\(c\) => c\.className !== 'fo-sys-code'\)/, `unfiltered: ${c}`);
+});

@@ -6,6 +6,7 @@ import { serveWorker } from './worker-rpc.ts';
 import { commandCandidate, cliUnavailableWhy } from './cli-command.ts';
 import { runQuiet, codexVerdict, agyVerdict, childEnv, agyEnv, loginChecks } from './cli-provider.ts';
 import { prepareAgyHome } from './agy.ts';
+import { claudeVerdict } from './local-signin.ts';
 import { parseAgyModels } from './models.ts';
 import type { AvailabilityInput, CheckResult } from './availability-service.ts';
 
@@ -26,8 +27,14 @@ serveWorker(parentPort, async (raw) => {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'unavailable', why: cliUnavailableWhy(input.kind, env) } satisfies CheckResult;
     return { state: 'unknown', why: `executable discovery did not answer: ${String(e)}` } satisfies CheckResult;
   }
-  // Claude signs in on its own; Kimi's and DeepSeek's keys come from Senka (kimi-live.ts, dsh-live.ts): installed is ready.
-  if (input.kind === 'claude' || input.kind === 'kimi' || input.kind === 'dsh' || (bin.fake && workerData?.testCheckFake !== true)) return { state: 'ready', why: '', command: bin } satisfies CheckResult;
+  // Kimi's and DeepSeek's keys come from Senka (kimi-live.ts, dsh-live.ts): installed is ready.
+  if (input.kind === 'kimi' || input.kind === 'dsh' || (bin.fake && workerData?.testCheckFake !== true)) return { state: 'ready', why: '', command: bin } satisfies CheckResult;
+  if (input.kind === 'claude') {
+    // Its own sign-in, asked in the step's environment, so a signed-out Claude offers "connect" before a turn fails (local-signin.ts).
+    const r = await runQuiet(bin.cmd, [...bin.pre, 'auth', 'status'], childEnv('claude-check', env), Number(workerData?.testCheckTimeoutMs ?? loginChecks.codexTimeoutMs));
+    const v = claudeVerdict(r);
+    return { state: v.ok ? 'ready' : v.transient ? 'unknown' : 'unavailable', why: v.why, command: bin } satisfies CheckResult;
+  }
   let checkEnv = childEnv('gpt-5.6-sol', env);
   if (input.kind === 'agy') {
     try { prepareAgyHome(home); }

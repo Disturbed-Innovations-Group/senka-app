@@ -3565,7 +3565,18 @@ export function mount(root, host) {
     syncModelIdLabel();
     savePick();
   };
-  modelSel.onchange = () => void refreshModelIds().then(() => {
+  modelSel.onchange = () => {
+    // A model this computer could use once its own subscription is signed in: choosing it starts that sign-in (local-signin.ts).
+    const pr = (state.status?.all ?? []).find((p) => p.id === modelSel.value);
+    const fix = pr && pr.state !== 'ready' ? providerRecovery(pr) : null;
+    if (fix) {
+      modelSel.value = '';
+      void beginRecovery(pr, fix);
+      return;
+    }
+    pickModel();
+  };
+  const pickModel = () => void refreshModelIds().then(() => {
     syncModelIdLabel();
     savePick();
   });
@@ -5486,7 +5497,60 @@ export function mount(root, host) {
     else window.open(r.link, '_blank', 'noopener,noreferrer');
   }
 
+  /**
+   * This computer's own subscription, signed in inside the app (local-signin.ts):
+   * the vendor's page opens, the person types codex's code there or pastes
+   * claude's code here, and the model answering confirms it. Never the team server.
+   */
+  async function localSignIn(flow, pr, account) {
+    const connect = (body) => host.api(`/api/accounts/${encodeURIComponent(account)}/connect`, { method: 'POST', body: JSON.stringify(body) })
+      .catch((e) => ({ ok: false, error: String(e?.message || e) }));
+    flow.local = { account, connect };
+    flow.needsCode = false;
+    flow.detail = 'Starting the sign-in…';
+    redrawRecovery();
+    const r = await connect({ step: 'start' });
+    if (recoveries.get(pr.id) !== flow) return;
+    if (r?.ok !== true || typeof r.link !== 'string') {
+      flow.detail = `${r?.error || 'The sign-in could not start'}.`;
+      return;
+    }
+    flow.needsCode = r.needsCode === true;
+    // The link is said too: a page opened by the app may not come to the front, or open at all.
+    flow.detail = r.code ? `On the page that opened (${r.link}), sign in and enter this code: ${r.code}` : `Sign in on the page that opened (${r.link}), then paste the code it shows here.`;
+    if (sysCard.dataset['tab'] !== 'sys') $('[data-side-tab="sys"]').click();
+    redrawRecovery();
+    flow.codeInput?.scrollIntoView({ block: 'center' });
+    flow.codeInput?.focus();
+    if (host.openExternal) await host.openExternal(r.link);
+    else window.open(r.link, '_blank', 'noopener,noreferrer');
+    const tick = async () => {
+      if (recoveries.get(pr.id) !== flow || flow.confirmed) return;
+      const s = await connect({ step: 'state' });
+      if (s?.state === 'done') {
+        flow.needsCode = false;
+        flow.codeInput = null;
+        await verifyRecovery(flow).catch(() => {});
+      } else if (s?.state === 'waiting') setTimeout(tick, 3000);
+      else {
+        flow.needsCode = false;
+        flow.detail = `The sign-in did not finish: ${s?.why || s?.error || 'no reason given'}. Press the button to start again.`;
+        redrawRecovery();
+      }
+    };
+    setTimeout(tick, 3000);
+  }
+
+  async function sendLocalCode(flow) {
+    if (flow.checking) return;
+    const r = await flow.local.connect({ step: 'code', code: flow.codeInput?.value ?? '' });
+    flow.detail = r?.ok === true ? 'Finishing the sign-in…' : `The code was not taken: ${r?.error || 'no reason given'}`;
+    if (r?.ok === true) { flow.needsCode = false; flow.codeInput = null; }
+    redrawRecovery();
+  }
+
   async function sendHubCode(flow, pr) {
+    if (flow.local) return sendLocalCode(flow);
     if (flow.checking) return;
     flow.checking = true;
     flow.detail = 'Giving the code to the team server…';
@@ -5526,6 +5590,8 @@ export function mount(root, host) {
         await hubSignIn(flow, pr, 'token');
       } else if (action.account === 'hub') {
         flow.detail = hubByHand(pr, flow.place);
+      } else if (action.account === 'codex' || action.account === 'claude-code') {
+        await localSignIn(flow, pr, action.account);
       } else {
         let returned = false, opened = false;
         const focus = () => { returned = true; if (opened) onReturn(); };
@@ -6245,9 +6311,12 @@ export function mount(root, host) {
     for (const p of s.all ?? []) {
       const o = document.createElement('option');
       o.value = p.id;
-      o.textContent = p.state === 'ready' ? p.label : `${p.label} — ${providerWhy(p)}`;
+      // Not ready, but its own sign-in would fix it: offered, and choosing it starts that sign-in (modelSel.onchange).
+      const fix = p.state === 'ready' ? null : providerRecovery(p);
+      const connect = fix?.account === 'codex' || fix?.account === 'claude-code';
+      o.textContent = p.state === 'ready' ? p.label : connect ? `${p.label} — connect your subscription` : `${p.label} — ${providerWhy(p)}`;
       if (p.state !== 'ready' && p.why) o.title = p.why;
-      o.disabled = p.state !== 'ready';
+      o.disabled = p.state !== 'ready' && !connect;
       modelSel.append(o);
     }
     const kept = (s.all ?? []).find((p) => p.id === keep);
@@ -19350,7 +19419,8 @@ export function mount(root, host) {
         line.title = r.label + (s.none ? ': no reading -- ' + (r.note || 'none yet') : ': ' + (r.windows || []).map((w) => w.label + ' ' + (w.expired ? 'reset' : Math.round(w.usedPercent) + '%')).join(', '));
         if (lock) line.append(usageLockOverlay(lock));
         const pr = usageProvider(r);
-        if (pr) line.append(...recoveryControls(pr));
+        // The one code field stays in the System row: appended here too, it would be moved out of it (one node, TODO -736).
+        if (pr) line.append(...recoveryControls(pr).filter((c) => c.className !== 'fo-sys-code'));
         box.append(line);
       }
       return;
@@ -19433,7 +19503,7 @@ export function mount(root, host) {
         }
         if (lock) row.append(usageLockOverlay(lock));
         const pr = usageProvider(r);
-        if (pr) row.append(...recoveryControls(pr));
+        if (pr) row.append(...recoveryControls(pr).filter((c) => c.className !== 'fo-sys-code'));
         box.append(row);
       }
     }

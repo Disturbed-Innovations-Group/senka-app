@@ -16,6 +16,10 @@ import { KeyStoreUnavailable, type KeyStore } from './keys.ts';
 import { listModels } from './models.ts';
 import type { Registry } from './registry.ts';
 import type { Daemon } from './daemon.ts';
+import { LocalSignIns } from './local-signin.ts';
+
+/** One per daemon: a sign-in is a child process that outlives the request that started it. */
+const localSignIns = new LocalSignIns();
 
 export interface CredentialRouteDeps {
   readonly keys: KeyStore;
@@ -121,6 +125,35 @@ export async function credentialRoute(path: string, req: IncomingMessage, res: S
       const result = await d.hubSignIn(hubSign[1]!, await d.body(req));
       d.json(res, result.ok ? 200 : 409, result);
     }
+    return true;
+  }
+  /**
+   * This computer's own subscription sign-in, inside the app (local-signin.ts):
+   * `start` answers the vendor's link (and codex's code), `code` hands the code
+   * from claude's page to the CLI, `state` says whether it finished. Link and
+   * code go to the panel only -- not a log line, not a session record.
+   */
+  const connect = /^\/api\/accounts\/([a-z-]+)\/connect$/.exec(path);
+  if (connect) {
+    if (req.method !== 'POST') {
+      d.json(res, 405, { ok: false, error: 'POST only' });
+      return true;
+    }
+    const spec = accountCatalogue().find((s) => s.id === connect[1]);
+    const body = await d.body(req);
+    const step = body['step'];
+    if (spec === undefined || !existsSync(spec.bin)) d.json(res, 404, { ok: false, error: spec === undefined ? 'no such tool' : 'that tool is not installed on this machine' });
+    else if (step === 'start') {
+      const r = await localSignIns.start(spec);
+      d.json(res, r.ok ? 200 : 409, r);
+    } else if (step === 'code') {
+      const r = localSignIns.code(spec.id, String(body['code'] ?? ''));
+      d.json(res, r.ok ? 200 : 409, r);
+    } else if (step === 'state') d.json(res, 200, { ok: true, ...localSignIns.state(spec.id) });
+    else if (step === 'cancel') {
+      localSignIns.cancel(spec.id);
+      d.json(res, 200, { ok: true });
+    } else d.json(res, 400, { ok: false, error: 'step is start, code, state or cancel' });
     return true;
   }
   const signMatch = /^\/api\/accounts\/([a-z-]+)\/(sign-in|sign-out)$/.exec(path);
