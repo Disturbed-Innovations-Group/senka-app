@@ -16456,13 +16456,13 @@ This request comes from the person's Senka session, where they asked for the res
      */
     // Which Senka is running, and whether GitHub has a newer one. Anyone who may
     // talk to this daemon may ask; only its owner may install.
-    // The Media rail (owner, 2026-12-22): every made file of the sessions the rail shows.
+    // The Media rail: the made files of ONE session, the one asked for (owner, 2026-12-23:
+    // a session's Media never shows another session's files). No ?session= -> nothing.
     // shortcut: owner only -- a team member's own sessions are not told apart here yet.
     if (path === '/api/media-rail' && req.method === 'GET') {
-      if (!isOwner(actor, this.people)) return this.json(res, 200, { items: [] });
-      this.statusSnapshot ??= this.createStatusSnapshot();
-      const ids = new Set(this.railVisible((await this.statusSnapshot.read()).sessions).map((r) => r.id));
-      return this.json(res, 200, { items: await railMedia(join(this.opts.stateRoot, 'sessions'), (id) => ids.has(id)) });
+      const session = url.searchParams.get('session') ?? '';
+      if (!isOwner(actor, this.people) || session === '') return this.json(res, 200, { items: [] });
+      return this.json(res, 200, { items: await railMedia(join(this.opts.stateRoot, 'sessions'), (id) => id === session) });
     }
     if (path === '/api/version' && req.method === 'GET') {
       if (url.searchParams.get('check') === '1' && this.updatesOn() && isOwner(actor, this.people)) await this.refreshUpdate();

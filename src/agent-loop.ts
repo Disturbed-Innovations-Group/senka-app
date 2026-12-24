@@ -1565,6 +1565,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   let lastCallSignature: string | null = null;
   let repeatedCalls = 0;
   const REPEAT_LIMIT = 5;
+  /** The fifth repeat was answered with a warning instead of ending the run. */
+  let repeatWarned = false;
   /**
    * Repeats of a step that only waited on a still-running background process
    * (waitedOnLiveProcess). Not a repeat in the sense above: measured 2026-10-12,
@@ -2619,7 +2621,10 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
      * differs every turn even when nothing else does.
      */
     const signature = JSON.stringify(turn.toolCalls.map((c) => [c.name, c.input]));
-    if (signature === lastCallSignature && waitedOnLiveProcess(messages)) {
+    if (repeatWarned && signature === lastCallSignature) {
+      // Same call right after the warning: nothing the answers did since counts.
+      repeatedCalls = REPEAT_LIMIT + 1;
+    } else if (signature === lastCallSignature && waitedOnLiveProcess(messages)) {
       // Waiting again on a process that is still running is time passing, not
       // circling: its answer depends on the clock. Counted on its own, longer
       // budget so a wait on something that never ends still ends.
@@ -2671,10 +2676,25 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     } else {
       liveWaits = 0;
       movingRepeats = 0;
+      repeatWarned = false;
       lastCallSignature = signature;
       repeatedCalls = 1;
     }
-    if (repeatedCalls >= REPEAT_LIMIT) {
+    if (repeatedCalls === REPEAT_LIMIT) {
+      // One warning before the end (TODO -739, session 782585b5): a worker polling a
+      // merge that was moving was ended unwarned. The calls are not run; if the
+      // very same ones come again, the run ends below.
+      const note =
+        `NOT RUN: you asked for this same call ${repeatedCalls} times in a row and already have its answer above. ` +
+        `If you were waiting for something (a merge lands on its own), do not poll it: finish or call done. Make a different call, or this run ends.`;
+      repeatWarned = true;
+      for (const c of turn.toolCalls) {
+        emit({ type: 'result', provider: opts.provider.id, detail: note.slice(0, 300), callId: c.id, ok: false, full: note });
+        messages.push({ role: 'tool', content: note, toolCallId: c.id });
+      }
+      continue;
+    }
+    if (repeatedCalls > REPEAT_LIMIT) {
       const names = [...new Set(turn.toolCalls.map((c) => c.name))].join(', ');
       return {
         status: 'failed',

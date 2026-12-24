@@ -56,7 +56,7 @@ test('updating a legacy log replaces its newest measurement and preserves the ar
   assert.deepEqual(reports(await store.conversation(id)), [latest.report]);
 });
 
-test('the Media rail: made files of every session, newest first, once each, nothing hidden', async () => {
+test('the Media rail: one session\'s own made files only, newest first, once each', async () => {
   const { railMedia } = await import('./media-links.ts');
   const root = await mkdtemp(join(tmpdir(), 'senka-mrail-'));
   const store = new Store(root);
@@ -66,6 +66,21 @@ test('the Media rail: made files of every session, newest first, once each, noth
   await store.append(a, { t: 'outcome', at: '2026-12-22T10:00:00Z', provider: 'claude', status: 'done', report: 'x', media: [{ url: 'https://h/dl/1.png', kind: 'image' }, { url: 'https://h/p/page', kind: 'page' }] } as never);
   await store.append(b, { t: 'outcome', at: '2026-12-22T11:00:00Z', provider: 'claude', status: 'done', report: 'y', media: [{ url: 'https://h/dl/2.mp4', kind: 'video' }, { url: 'https://h/dl/1.png', kind: 'image' }] } as never);
   await store.append(c, { t: 'outcome', at: '2026-12-22T12:00:00Z', provider: 'claude', status: 'done', report: 'z', media: [{ url: 'https://h/dl/3.png', kind: 'image' }] } as never);
-  const items = await railMedia(join(root, 'sessions'), (id) => id !== c);
-  assert.deepEqual(items.map((m) => [m.url, m.session]), [['https://h/dl/2.mp4', b], ['https://h/dl/1.png', b]]);
+  const only = (s: string) => railMedia(join(root, 'sessions'), (id) => id === s);
+  assert.deepEqual((await only(a)).map((m) => [m.url, m.session]), [['https://h/dl/1.png', a]]);
+  assert.deepEqual((await only(b)).map((m) => [m.url, m.session]), [['https://h/dl/2.mp4', b], ['https://h/dl/1.png', b]]);
+  assert.deepEqual((await only(c)).map((m) => m.url), ['https://h/dl/3.png']);
+  assert.deepEqual(await only('../' + a), [], 'a path in the id reaches no log');
+});
+
+test('a file of session B is not reachable with session A\'s link or without a signature', async (t) => {
+  const { dlPath, dlResolve } = await import('./downloads.ts');
+  const root = await mkdtemp(join(tmpdir(), 'senka-dl-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fileA = join(root, '2026-12-23', 'a-aaaaaaaa', 'a.png');
+  const relB = '2026-12-23/b-bbbbbbbb/b.png';
+  const sigA = new URL('http://x' + dlPath('k', root, fileA)).searchParams.get('s') ?? '';
+  assert.equal(dlResolve('k', root, relB, sigA), null, "A's signature opens no file of B");
+  assert.equal(dlResolve('k', root, relB, ''), null, 'no signature opens nothing');
+  assert.equal(dlResolve('k', root, '2026-12-23/a-aaaaaaaa/a.png', sigA), fileA, "A's own link still opens A's file");
 });

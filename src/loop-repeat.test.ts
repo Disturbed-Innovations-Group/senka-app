@@ -228,7 +228,7 @@ test('the same scroll answered the same every time is still stuck, and ends', as
   const browser = fakeBrowser(() => 'wheel up 200 px; page 0 of 0\nNothing moved: the top is reached here');
   const out = await runAgentLoop({ ...base, ctx: await workspace(), provider: scroller(50), browser });
   assert.equal(out.status, 'failed');
-  assert.match(out.report, /same thing 5 times in a row \(browser_scroll\)/);
+  assert.match(out.report, /same thing 6 times in a row \(browser_scroll\)/);
   assert.ok(out.steps <= 6, `promptly, in ${out.steps} steps`);
 });
 
@@ -290,7 +290,7 @@ test('the same key answered the same every time is still stuck, and ends', async
   const browser = fakePressBrowser(() => 'pressed PageUp\nfocus: span[role=slider] "Rotate" value="360"; page scrolled 0');
   const out = await runAgentLoop({ ...base, ctx: await workspace(), provider: presser(50), browser });
   assert.equal(out.status, 'failed');
-  assert.match(out.report, /same thing 5 times in a row \(browser_press\)/);
+  assert.match(out.report, /same thing 6 times in a row \(browser_press\)/);
 });
 
 test('repeatMoved: only a moving tool, only the same calls, only a changed answer', () => {
@@ -445,7 +445,7 @@ test('polling a job that already finished is still the stuck repeat, and ends', 
   const mcp = jobs(() => SUCCEEDED);
   const out = await runAgentLoop({ ...base, ctx: await workspace(), provider: poller(50), mcp: mcp as never, jobPollPaceMs: 0 });
   assert.equal(out.status, 'failed');
-  assert.match(out.report, /same thing 5 times in a row \(mcp__stvorio__check_job\)/);
+  assert.match(out.report, /same thing 6 times in a row \(mcp__stvorio__check_job\)/);
 });
 
 test('a repeated poll of a running job is paced, so the budget lasts minutes, not seconds', async () => {
@@ -530,4 +530,37 @@ test('waiting forever on a live process or job still ends, on the live-wait budg
   const out = await runAgentLoop({ ...base, ctx: await workspace(), provider: poller(500), mcp: mcp as never, jobPollPaceMs: 0 });
   assert.equal(out.status, 'failed');
   assert.match(out.report, /waited on the same still-running background process 30 times in a row/);
+});
+
+test('the fifth identical call is warned, not run; a different call or done after it saves the run', async () => {
+  let n = 0;
+  const seen: string[] = [];
+  const provider: Provider = {
+    id: 'warned',
+    capabilities: ['write'],
+    async send(messages: readonly Message[]): Promise<Turn> {
+      n++;
+      const last = messages.filter((m) => m.role === 'tool').at(-1);
+      if (last !== undefined) seen.push(last.content);
+      if (n > 5) return { text: '', toolCalls: [{ id: 'cd', name: 'done', input: { report: 'finished' } }], stop: 'tools' };
+      return { text: '', toolCalls: [{ id: `c${n}`, name: 'write', input: { path: 'x.txt', content: 'x' } }], stop: 'tools' };
+    },
+  };
+  const out = await runAgentLoop({ ...base, ctx: await workspace(), provider });
+  assert.equal(out.status, 'done', out.report);
+  assert.match(seen.at(-1) ?? '', /^NOT RUN: you asked for this same call 5 times/);
+});
+
+test('repeating the same call after the warning still ends the run', async () => {
+  const provider: Provider = {
+    id: 'ignores',
+    capabilities: ['write'],
+    async send(): Promise<Turn> {
+      return { text: '', toolCalls: [{ id: `c${Math.random()}`, name: 'write', input: { path: 'x.txt', content: 'x' } }], stop: 'tools' };
+    },
+  };
+  const out = await runAgentLoop({ ...base, ctx: await workspace(), provider });
+  assert.equal(out.status, 'failed');
+  assert.match(out.report, /same thing/i);
+  assert.ok(out.steps <= 7, `in ${out.steps} steps`);
 });

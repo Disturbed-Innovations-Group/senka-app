@@ -2858,9 +2858,14 @@ export function mount(root, host) {
   let mediaRailItems = [];
   let mediaRailShown = RAIL_STEP;
   const mediaRailOpen = () => mediaRail !== null && mediaRail.classList.contains('open');
+  // Only the open session's own files (owner, 2026-12-23): the daemon filters by ?session=.
   async function refreshMediaRail() {
-    try {
-      const r = await host.api('/api/media-rail');
+    const sid = state.sessionId;
+    if (!sid) {
+      mediaRailItems = [];
+    } else try {
+      const r = await host.api('/api/media-rail?session=' + encodeURIComponent(sid));
+      if (state.sessionId !== sid) return; // switched while it was asked: the newer call paints
       mediaRailItems = mediaList(r.items);
     } catch (e) {
       console.warn('media rail lookup failed: ' + String(e?.message ?? e));
@@ -3011,6 +3016,8 @@ export function mount(root, host) {
     // Open Pages for a session that has pages, and again whenever one more arrives.
     if (pagesSeenSession !== state.sessionId) {
       pagesSeenSession = state.sessionId;
+      mediaRailItems = [];
+      void refreshMediaRail();
       setPlanTab(sorted.length > 0 ? 'pages' : 'plan');
     } else if (sorted.length > pagesSeenCount) setPlanTab('pages');
     pagesSeenCount = sorted.length;
