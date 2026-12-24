@@ -262,6 +262,106 @@ function senseProblems(film: BlockingFilm, seen: boolean): string[] {
   return out;
 }
 
+/** Longest a lifted object may have nothing under it: a running jump across a gap, not a figure left hanging in the air. */
+export const AIRBORNE_SECONDS = 1.5;
+const LIFT_M = 0.1;
+/** How far a base may be off the top it stands on, and how far apart two parts of one figure (a leg and the torso, an arm beside it) may be. */
+const STAND_M = 0.2;
+const REACH_M = 0.5;
+
+interface Placed {
+  readonly id: string;
+  readonly base: Vec3;
+  readonly top: number;
+  /** Horizontal distance from (x, y) to the object's footprint; 0 inside it. */
+  readonly off: (x: number, y: number) => number;
+}
+
+function placed(film: BlockingFilm, shot: BlockingShot, t: number): Placed[] {
+  const out: Placed[] = [];
+  for (const [id, track] of Object.entries(shot.objects)) {
+    const o = film.objects.find((x) => x.id === id);
+    const base = vecAt(track.keys, t, (k) => k.pos);
+    if (o === undefined || base === undefined) continue;
+    const a = ((numAt(track.keys, t, (k) => k.yaw_deg) ?? 0) * Math.PI) / 180;
+    const off = (x: number, y: number): number => {
+      const dx = x - base[0];
+      const dy = y - base[1];
+      if (o.shape === 'cylinder') return Math.max(0, Math.hypot(dx, dy) - o.radius_m);
+      const lx = Math.abs(dx * Math.cos(a) + dy * Math.sin(a)) - o.size_xyz_m[0] / 2;
+      const ly = Math.abs(-dx * Math.sin(a) + dy * Math.cos(a)) - o.size_xyz_m[1] / 2;
+      return Math.hypot(Math.max(0, lx), Math.max(0, ly));
+    };
+    out.push({ id, base, top: base[2] + heightOf(o), off });
+  }
+  return out;
+}
+
+/** p stands on q's top, or is a part held beside q (an arm at the torso). */
+const holds = (q: Placed, p: Placed): boolean => {
+  // Either footprint may hold the other's centre: a truck's body on its small wheels.
+  const near = Math.min(q.off(p.base[0], p.base[1]), p.off(q.base[0], q.base[1])) <= REACH_M;
+  return near && (Math.abs(q.top - p.base[2]) <= STAND_M || (q.base[2] - STAND_M <= p.base[2] && p.base[2] <= q.top + STAND_M));
+};
+
+/** The ids that rest on the ground at time t: on it, or held by something that is (a roof on its building, a figure on the roof). */
+function grounded(all: readonly Placed[]): Set<string> {
+  const on = new Set(all.filter((p) => p.base[2] <= LIFT_M).map((p) => p.id));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of all) {
+      if (on.has(p.id) || !all.some((q) => on.has(q.id) && q.id !== p.id && holds(q, p))) continue;
+      on.add(p.id);
+      grew = true;
+    }
+  }
+  return on;
+}
+
+/**
+ * What a model's film gets wrong about where things STAND: someone up on a roof
+ * the film never built, so the picture shows a figure in the air, or the place
+ * the timeline names (a roof, a building) with nothing tall enough to be it.
+ * A figure made of parts is named once, by its lowest part. Asked only of a
+ * written film; `words` is the timeline's text.
+ */
+export function standProblems(film: BlockingFilm, words = ''): string[] {
+  const out: string[] = [];
+  const step = 1 / film.film.fps;
+  for (const shot of film.shots) {
+    const open = new Map<string, { from: number; z: number }>();
+    const close = (id: string, to: number): void => {
+      const run = open.get(id);
+      open.delete(id);
+      if (run !== undefined && to - run.from > AIRBORNE_SECONDS + 1e-9 && out.length < MAX_PROBLEMS) {
+        out.push(`shot ${shot.id}: ${id} is ${run.z.toFixed(1)} m up with nothing under it from ${run.from.toFixed(1)} s to ${to.toFixed(1)} s; build what it stands on (an object whose top is at that height, listed in the shot) or bring it down`);
+      }
+    };
+    const n = frames(film, shot);
+    for (let i = 0; i <= n; i++) {
+      const t = Math.min(i * step, shot.seconds);
+      const all = placed(film, shot, t);
+      const on = grounded(all);
+      for (const p of all) {
+        // The lowest loose part speaks for the figure resting on it.
+        const root = !on.has(p.id) && !all.some((q) => q.id !== p.id && !on.has(q.id) && q.base[2] < p.base[2] - 1e-6 && holds(q, p));
+        if (root) {
+          const run = open.get(p.id);
+          if (run === undefined) open.set(p.id, { from: t, z: p.base[2] });
+          else run.z = Math.max(run.z, p.base[2]);
+        } else close(p.id, t);
+      }
+    }
+    for (const id of [...open.keys()]) close(id, shot.seconds);
+  }
+  // shortcut: a fixed word list (English and Serbian); a timeline in another language is not checked for its high places.
+  const high = /\b(rooftops?|roofs?|building|tower|krov\w*|zgrad\w*|neboder\w*|balkon\w*|teras\w*)/i.exec(words);
+  if (high !== null && !film.objects.some((o) => heightOf(o) >= 3)) {
+    out.push(`the timeline says "${high[0]}", but no object is 3 m tall or more; build it (a box the size of the real thing) and put the people on top of it`);
+  }
+  return out;
+}
+
 /**
  * Everything wrong with a film description, in words a model can act on; empty
  * means the film can be drawn. Shape first -- sense is only asked of a film

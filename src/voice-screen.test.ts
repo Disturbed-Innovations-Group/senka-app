@@ -63,6 +63,19 @@ test('a spot is 0-1000 across the picture, and the click goes to its pixel', asy
   assert.equal((await voiceScreen('screen_click', { x: 1200, y: 5 }, 'aim', 0, '', deps([page(HOME)]))).ok, false, 'a pixel is refused, not clicked somewhere');
 });
 
+test('a click or typing in Senka\'s own window is refused: a change inside Senka goes to the background', async () => {
+  const own = page(null, { title: 'Senka', focus: { type: 'Edit', name: 'Name', value: 'To-do list', editable: true } });
+  const calls: Record<string, unknown>[] = [];
+  const click = await voiceScreen('screen_click', { name: 'To-do list' }, 'own', 0, '', deps([own], calls));
+  assert.equal(click.ok, false);
+  assert.match(click.error ?? '', /Senka herself.*propose_task/);
+  assert.match((await voiceScreen('screen_type', { text: 'Lista obaveza Senka' }, 'own', 0, '', deps([own], calls))).error ?? '', /nothing was typed/);
+  assert.equal(calls.filter((c) => 'tool' in c).length, 0, 'the mouse and the keyboard were never moved');
+  assert.ok(SCREEN_RULES.some((r) => /inside Senka herself.*background, never with the mouse/.test(r)));
+  // Another window whose title only mentions her is still clicked.
+  assert.equal((await voiceScreen('screen_click', { name: 'Search' }, 'other', 0, '', deps([page(HOME, { title: 'Senka repo - GitHub - Google Chrome' })]))).ok, true);
+});
+
 test('a click by name carries no spot', async () => {
   const calls: Record<string, unknown>[] = [];
   await voiceScreen('screen_click', { name: 'Search', x: 5, y: 5 }, 'name', 0, '', deps([page(HOME)], calls));

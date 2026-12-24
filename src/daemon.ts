@@ -36,6 +36,7 @@ import { SearchIndex, sessionsMatched, syncSessions } from './search-index.ts';
 import { termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
 import { VoiceJobs } from './voice-jobs.ts';
+import { readTalk, talkFrom, validTalkId, writeTalk } from './voice-talks.ts';
 import { Store, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
@@ -267,7 +268,7 @@ import { followInOrder, describeFollow, sameDir } from './live-follow.ts';
 import { ensurePreview, loadPreviewSpecs, previewFor, probe as probePreview, stopPreview, type PreviewSpec } from './preview-serve.ts';
 import { addServer, readServerList, removeServer } from './server-list.ts';
 import { cliAvailability, type AvailabilityCheck } from './availability-service.ts';
-import { etaMinutes, placeJobs, replacedBy, repoName, stepOf, supersededIds, usualMergeMinutes } from './merge-progress.ts';
+import { etaMinutes, laneBadge, placeJobs, replacedBy, repoName, stepOf, supersededIds, usualMergeMinutes } from './merge-progress.ts';
 import { attributeShellMerges, branchGone, holdsWork, runningHolds, isLanded, isStopped, landedTip, measureBranch, measureProduction, MergeTruthCache, ProductionTruthCache, siteCommitReader, sessionLandedRows, sessionMergeRow, sessionMergeRows, sessionMergeView, stillStopped, truthSays, type ProductionTruth } from './session-merge.ts';
 import { heldBeforeQueued, heldByReview, mergeHold } from './review-gate.ts';
 import { sessionsWaitingToMerge } from './merge-waiting.ts';
@@ -17350,6 +17351,22 @@ This request comes from the person's Senka session, where they asked for the res
       }
     }
 
+    // The corner voice's transcript, kept beside its session on this computer (voice-talks.ts).
+    const kept = /^\/api\/voice\/talk\/([^/]+)$/.exec(path);
+    if (kept !== null && (req.method === 'GET' || req.method === 'PUT')) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!isOwner(actor, this.people) || !(isLoopback(remote) || isThisMachine(remote, await this.statusReachable()))) {
+        return this.json(res, 403, { error: 'the voice transcript stays on this computer' });
+      }
+      const id = decodeURIComponent(kept[1]!);
+      if (!validTalkId(id)) return this.json(res, 400, { error: 'not a session id' });
+      if (req.method === 'GET') return this.json(res, 200, { talk: await readTalk(this.opts.stateRoot, id) });
+      const talk = talkFrom(await this.body(req));
+      if (talk === null) return this.json(res, 400, { error: 'a talk is { epoch, rows }' });
+      await writeTalk(this.opts.stateRoot, id, talk);
+      return this.json(res, 200, { ok: true, rows: talk.rows.length });
+    }
+
     // Pasted images, dictation and read-aloud (media-routes.ts).
     if (
       await mediaRoute(path, req, res, url, actor, {
@@ -17398,8 +17415,10 @@ This request comes from the person's Senka session, where they asked for the res
         const superseded = supersededIds(all);
         const usual = new Map<string, number | null>();
         const phase = new Map<string, string | null>();
+        const integrationOf = new Map<string, string | null>();
         for (const j of shown) {
           if (!usual.has(j.repo)) usual.set(j.repo, await usualMergeMinutes(j.repo));
+          if (!integrationOf.has(j.repo)) integrationOf.set(j.repo, await integrationBranch(j.root).catch(() => null));
           if (j.state === 'merging' && !phase.has(j.repo)) {
             // A resolved copy lands under its own branch name (landedAs).
             const h = await readLockHolder(j.root).catch((e: unknown) => {
@@ -17424,6 +17443,7 @@ This request comes from the person's Senka session, where they asked for the res
             sessionId: j.sessionId, title: j.title, at: j.at, updatedAt: j.updatedAt,
             repoName: repoName(j),
             step: stepOf(j, phase.get(j.repo) ?? null),
+            badge: laneBadge(j, integrationOf.get(j.repo) ?? null),
             ...(j.startedAt !== undefined ? { startedAt: j.startedAt } : {}),
             ...(place !== undefined ? { position: place.position, ahead: place.ahead, etaMin: etaMinutes(place, u, runningElapsed.get(j.repo) ?? null) } : {}),
             usualMin: u,

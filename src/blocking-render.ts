@@ -129,6 +129,9 @@ async function clearRender(outDir: string): Promise<void> {
   }
 }
 
+/** The player page's first visit: a dev server compiles it then, measured at 24 s on a busy machine (to-do 735). */
+const PLAYER_LOAD_MS = 180_000;
+
 /** ffmpeg has this long to take a frame, and to finish a clip once the last frame is in; a stuck one is an error, never an endless wait. */
 const FFMPEG_STALL_MS = 120_000;
 
@@ -168,7 +171,7 @@ export async function renderFilm(film: BlockingFilm, o: RenderOptions): Promise<
     const browser = new BrowserInstance({ exe: found.exe, root: scratch, privateNetwork: () => local, blockedPorts: o.blockedPorts ?? (() => []) });
     try {
       await browser.launch();
-      await browser.open(o.playerUrl);
+      await browser.open(o.playerUrl, PLAYER_LOAD_MS);
       const loaded = await browser.value(`window.blockingPlayer.load(${JSON.stringify(film)})`, 60_000).catch((e: unknown) => {
         throw new Error(`the player at ${o.playerUrl} did not take the film: ${e instanceof Error ? e.message : String(e)}`);
       });

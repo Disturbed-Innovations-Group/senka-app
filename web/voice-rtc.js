@@ -51,6 +51,8 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
   let muted = false;
   /** The owner's mute (the button on her icon): she does not hear and is not heard, and the talk stays open. */
   let hushed = false;
+  /** The owner's microphone button: she does not hear, and still speaks and stays in the talk. */
+  let micOff = false;
   /** The mind behind the voice has a turn open (the daemon's `brain` events). */
   let thinking = false;
   /** The owner's utterance being heard, and its number (voice.js tells an order from the words before it by that). */
@@ -66,7 +68,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     clearTimeout(idleTimer);
     if (ended) return;
     idleTimer = setTimeout(() => {
-      if (hushed || hooks.keepAlive?.() === true) {
+      if (hushed || micOff || hooks.keepAlive?.() === true) {
         touch(); // the worker is still on it: waiting is not idling
         return;
       }
@@ -331,8 +333,14 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     },
     mute(on) {
       hushed = on;
-      for (const t of stream.getAudioTracks()) t.enabled = !on; // a disabled track sends silence
+      for (const t of stream.getAudioTracks()) t.enabled = !on && !micOff; // a disabled track sends silence
       if (speaker !== null) speaker.muted = on || muted;
+      touch();
+    },
+    /** The owner's microphone on or off; her voice and the talk are untouched. */
+    mic(on) {
+      micOff = !on;
+      for (const t of stream.getAudioTracks()) t.enabled = on && !hushed;
       touch();
     },
     close() {

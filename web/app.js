@@ -9522,6 +9522,14 @@ export function mount(root, host) {
         : typeof j.position === 'number' && run !== null ? `${Math.round(run)}m`
           : agoShort(j.updatedAt);
     head.append(mark, name);
+    if (j.badge) {
+      // Where it lands, left of the repository chip; blinks only while the job runs (laneBadge).
+      const badge = document.createElement('span');
+      badge.className = `fo-job-lane fo-job-lane-${j.badge.lane ?? 'none'}${j.badge.active ? ' fo-job-lane-live' : ''}`;
+      badge.textContent = j.badge.label;
+      badge.title = j.badge.active ? `${j.badge.label}: running now (${j.state})` : `${j.badge.label} (${j.state})`;
+      head.append(badge);
+    }
     if (j.repoName) {
       // Two repositories merge side by side, each with its own #1.
       const chip = document.createElement('span');
@@ -9541,7 +9549,11 @@ export function mount(root, host) {
       p.className = cls;
       p.textContent = text;
       row.append(p);
+      return p;
     };
+    // Which session this is, under the head so the head stays one line wide.
+    const session = j.sessionId && j.sessionId !== 'external' ? state.sessions.find((x) => x.id === j.sessionId) : undefined;
+    if (session?.title) line(session.title, 'fo-job-session').title = session.title;
     line(`${j.status} · ${j.branch} → ${j.target}`, 'fo-job-words');
     if (j.reason) line(j.reason, 'fo-job-reason');
     if (j.live) line(j.live, /NOT (moved|checked)/.test(j.live) ? 'fo-job-reason' : 'fo-job-sub');

@@ -28,13 +28,30 @@ export function briefAnswer(job) {
 }
 
 // No serialization. A call owns a handle, never a lookup that a late packet could reopen.
-export function privateTalks() {
+// `changed(id, epoch, rows)` is told after every change, so the panel can keep the talk in its
+// session on this computer (owner, 2026-12-23: after a restart she could not repeat the talk);
+// rows null means the talk was removed.
+export function privateTalks(changed = () => {}) {
   const sessions = new Map();
-  function forget(id) {
+  const tell = (id, s) => {
+    try { changed(id, s?.epoch, s ? s.rows.map(r => ({ ...r })) : null); } catch (e) { console.warn('voice: could not keep the talk', e); }
+  };
+  function forget(id, stored = true) {
     const s = sessions.get(id);
-    if (!s) return;
-    s.rows.length = 0;
-    sessions.delete(id);
+    if (s) {
+      s.rows.length = 0;
+      sessions.delete(id);
+    }
+    if (stored) tell(id, null);
+  }
+  /** Put back a talk kept from an earlier run, unless this run already holds one or the session was closed since. */
+  function restore(id, epoch, saved) {
+    if (sessions.has(id) || !saved || !Array.isArray(saved.rows) || (saved.epoch ?? null) !== (epoch ?? null)) return false;
+    const rows = saved.rows.filter(r => r && (r.role === 'user' || r.role === 'assistant') && typeof r.text === 'string' && r.text.trim() !== '')
+      .map(r => ({ role: r.role, turn: Number(r.turn) || 0, at: Number(r.at) || 0, text: r.text, interrupted: r.interrupted === true }));
+    if (!rows.length) return false;
+    sessions.set(id, { rows, epoch });
+    return true;
   }
   function open(id, epoch) {
     const old = sessions.get(id);
@@ -45,7 +62,10 @@ export function privateTalks() {
     s.active = key;
     let last = null;
     function finish(interrupted = false) {
-      if (last && s.active === key) last.interrupted = interrupted;
+      if (last && s.active === key) {
+        last.interrupted = interrupted;
+        tell(id, s);
+      }
       last = null;
     }
     return {
@@ -59,6 +79,7 @@ export function privateTalks() {
           last.text = text;
           last.interrupted = !complete;
         }
+        tell(id, s);
       },
       finish,
       close() {
@@ -72,20 +93,22 @@ export function privateTalks() {
     for (const [id, s] of sessions) {
       const row = rows.find(r => r.id === id);
       if (!row || row.done || s.epoch !== row.lastClosed) {
-        forget(id);
+        forget(id, row !== undefined); // a row missing from a short list is not a session that ended
         ended.push(id);
       }
     }
     return ended;
   }
+  /** With a topic: the last exchange about it. Without one: the last three exchanges, oldest first. */
   function recent(id, query = '') {
     const rows = sessions.get(id)?.rows ?? [];
-    const index = rows.findLastIndex(r => r.role === 'user' && r.text.toLowerCase().includes(query.toLowerCase()) &&
-      !/^(jesi li|da li si|o čemu|šta smo|šta sam|šta si|what did|did you)\b/iu.test(r.text));
-    if (index < 0) return [];
-    return rows.slice(index, index + (rows[index + 1]?.role === 'assistant' ? 2 : 1)).map(r => ({ ...r }));
+    const asked = r => r.role === 'user' && r.text.toLowerCase().includes(query.toLowerCase()) &&
+      !/^(jesi li|da li si|o čemu|šta smo|šta sam|šta si|ponovi|what did|did you)\b/iu.test(r.text);
+    const picked = [];
+    for (let i = rows.length - 1; i >= 0 && picked.length < (query ? 1 : 3); i--) if (asked(rows[i])) picked.unshift(i);
+    return picked.flatMap(i => rows.slice(i, i + (rows[i + 1]?.role === 'assistant' ? 2 : 1))).map(r => ({ ...r }));
   }
-  return { open, recent, reconcile, forget, has: id => sessions.has(id), clear: () => [...sessions.keys()].forEach(forget) };
+  return { open, restore, recent, reconcile, forget, has: id => sessions.has(id), clear: () => [...sessions.keys()].forEach(id => forget(id)) };
 }
 
 

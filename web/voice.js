@@ -343,7 +343,39 @@ export function mount(root, host) {
   let liveSeq = 0;
   // A different session opening on screen must not redirect a pending voice order.
   let sourceSession = null;
-  const talks = privateTalks();
+  // The talk is kept beside its session on this computer (src/voice-talks.ts), written a moment after each line.
+  const talkUrl = id => `/api/voice/talk/${encodeURIComponent(id)}`;
+  const auth = () => (host.token ? { authorization: `Bearer ${host.token}` } : {});
+  const unsaved = new Map();
+  let saveTimer = null;
+  function saveTalks(keepalive = false) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    for (const [id, kept] of unsaved) {
+      unsaved.delete(id);
+      fetch(talkUrl(id), { method: 'PUT', keepalive, headers: { 'content-type': 'application/json', ...auth() }, body: JSON.stringify(kept) })
+        // 403: not the owner on this computer -- the talk then lives only in this run, as before.
+        .then(r => { if (!r.ok && r.status !== 403) throw new Error(`HTTP ${r.status}`); })
+        .catch(e => {
+          console.warn('voice: the talk was not kept', e);
+          figure?.postMessage({ note: tr('Could not keep the conversation.', 'Nisam sačuvala razgovor.'), tone: 'bad' });
+        });
+    }
+  }
+  const talks = privateTalks((id, epoch, rows) => {
+    unsaved.set(id, { epoch: epoch ?? null, rows: rows ?? [] });
+    saveTimer ??= setTimeout(saveTalks, 400);
+  });
+  async function keptTalk(id) {
+    try {
+      const res = await fetch(talkUrl(id), { headers: auth() });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()).talk ?? null;
+    } catch (e) {
+      console.warn('voice: the kept talk could not be read', e);
+      return null;
+    }
+  }
   let talk = null;
   function releaseTalk() {
     releaseJobs();
@@ -353,19 +385,19 @@ export function mount(root, host) {
     clearPending();
   }
   root.senkaHasTalk = (id) => talks.has(id);
-  root.senkaForgetTalk = (id) => {
-    talks.forget(id);
+  root.senkaForgetTalk = (id, stored = true) => {
+    talks.forget(id, stored);
     if (sourceSession === id) {
       lastReport = '';
       if (active) end();
     }
   };
   root.senkaReconcileTalks = rows => {
-    for (const id of talks.reconcile(rows)) root.senkaForgetTalk(id);
+    for (const id of talks.reconcile(rows)) root.senkaForgetTalk(id, rows.some(r => r.id === id));
   };
   addEventListener('pagehide', () => {
-    talks.clear();
     if (active) end();
+    saveTalks(true);
   });
   function record(role, text, turn, complete) {
     try {
@@ -626,7 +658,7 @@ export function mount(root, host) {
       : wake?.armed ? tr('waiting for name', 'čeka ime') : tr('asleep', 'spava');
     if (muteBtn) {
       if (muteBtn.textContent !== mic) muteBtn.textContent = mic;
-      muteBtn.title = hushed ? tr('Enable microphone and speech', 'Uključi mikrofon i govor') : tr('Mute microphone and speech', 'Isključi mikrofon i govor');
+      muteBtn.title = hushed ? tr('Turn the microphone on', 'Uključi mikrofon') : tr('Turn the microphone off: Senka stays and still speaks', 'Isključi mikrofon: Senka ostaje i dalje govori');
       muteBtn.setAttribute('aria-label', muteBtn.title + ' · ' + mic);
       muteBtn.setAttribute('aria-pressed', String(hushed));
     }
@@ -660,15 +692,21 @@ export function mount(root, host) {
         figure?.postMessage({ note: tr('Could not save microphone state.', 'Ne mogu da sačuvam stanje mikrofona.'), tone: 'bad' });
       }
     }
+    if (hushed === on) {
+      tellFigure();
+      return;
+    }
     hushed = on;
+    // Owner, 2026-12-23: the button closes only her ear. The talk, her voice and the work go on; nothing ends.
     if (on) {
       microphone.abort();
       wake?.disarm(true);
-      live?.mute(true);
-      end();
-      window.speechSynthesis?.cancel();
+      live?.mic(false);
+      if (active && !live) stopRecording({ cancel: true });
     } else {
       if (microphone.signal.aborted) microphone = new AbortController();
+      live?.mic(true);
+      if (active && !live && engine === 'classic' && state !== 'thinking' && state !== 'speaking') void listen();
       if (wakeOn && !active) void armWake();
     }
     renderWake(wake?.armed ? 'armed' : 'off');
@@ -724,13 +762,9 @@ export function mount(root, host) {
       if (cancelSpeech === cancel) cancelSpeech = null;
       onDone(problem);
     };
-    if (hushed) {
-      setTimeout(onEnd, 0);
-      return;
-    }
     void (async () => {
       const playback = serverAvailable
-        ? await speakOnServer(host, text, onEnd, () => finished, microphone.signal)
+        ? await speakOnServer(host, text, onEnd, () => finished)
         : speakInBrowser(text, onEnd);
       // Cancelled while /api/speak was still fetching: the clip arrived after
       // the person had moved on, so it must not start talking over them.
@@ -1080,7 +1114,7 @@ export function mount(root, host) {
     // Do not pass a private line to the live model or the speech server.
     const previous = talks.recent(sourceSession);
     if (!previous.length) return;
-    const text = tr('Previous topic · ', 'Prethodna tema · ') + previous[0].text.slice(0, 140);
+    const text = tr('Previous topic · ', 'Prethodna tema · ') + previous.findLast(r => r.role === 'user').text.slice(0, 140);
     detailEl.textContent = text;
     detailEl.hidden = false;
   }
@@ -1091,7 +1125,7 @@ export function mount(root, host) {
     const words = lines.map(r => (r.role === 'user' ? tr('You said ', 'Rekao si ') : tr('I said ', 'Rekla sam ')) +
       r.text.slice(0, 140) + (r.interrupted ? tr(' (interrupted)', ' (prekinuto)') : '')).join('. ');
     const voice = window.speechSynthesis?.getVoices().find(v => v.localService && /^(sr|hr|bs)\b/i.test(v.lang));
-    if (voice && !hushed && live && !playingJob) {
+    if (voice && live && !playingJob) {
       live.interrupt();
       live.mute(true);
       playingJob = 'local';
@@ -1117,12 +1151,12 @@ export function mount(root, host) {
   }
 
   async function pollJobs() {
-    if (!callId || polling || playingJob || !active || hushed || (!live && engine === 'live')) return;
+    if (!callId || polling || playingJob || !active || (!live && engine === 'live')) return;
     const call = callId;
     polling = true;
     try {
       const { jobs } = await jobRequest({ op: 'poll', call });
-      if (callId !== call || !active || hushed || (!live && engine === 'live')) return;
+      if (callId !== call || !active || (!live && engine === 'live')) return;
       knownJobs = jobs;
       const job = jobs.find(j => j.deliver && !delivered.has(j.key));
       if (!job || state !== 'listening' || pendingTask || handsBusy) return;
@@ -1133,7 +1167,7 @@ export function mount(root, host) {
       else stopRecording({ cancel: true });
       setState('speaking', line);
       speak(line, problem => {
-        if (callId !== call || playingJob !== job.key || hushed) return;
+        if (callId !== call || playingJob !== job.key) return;
         playingJob = null;
         live?.mute(false);
         if (live) setState('listening', problem || '');
@@ -1461,7 +1495,6 @@ export function mount(root, host) {
 
   /** Try live first; on any refusal fall back to the classic loop, saying why. */
   async function startLive() {
-    if (hushed) return;
     const seq = ++liveSeq;
     call?.abort();
     call = new AbortController();
@@ -1488,12 +1521,18 @@ export function mount(root, host) {
       if (sourceSession !== null) {
         const row = await root.senkaVoiceSession(sourceSession);
         if (seq !== liveSeq || !active) return;
+        // A talk from an earlier run of Senka comes back from its session, so she can repeat it.
+        if (!talks.has(sourceSession)) {
+          const kept = await keptTalk(sourceSession);
+          if (seq !== liveSeq || !active) return;
+          talks.restore(sourceSession, row.lastClosed, kept);
+        }
         talk = talks.open(sourceSession, row.lastClosed);
       }
       callId = crypto.randomUUID();
     } catch {
       if (seq !== liveSeq || !active) return;
-      talks.forget(sourceSession);
+      talks.forget(sourceSession, false);
       setState('error', tr('Could not load the selected session.', 'Nisam mogla da učitam izabranu sesiju.'));
       return;
     }
@@ -1622,7 +1661,7 @@ export function mount(root, host) {
       engine = 'live';
       recap();
       void pollJobs();
-      if (hushed) session.mute(true); // pressed while it was connecting
+      if (hushed) session.mic(false); // pressed while it was connecting
       // The ChatGPT voice comes with what it used of the subscription; only Google's has a bill to read.
       if (session.plan !== undefined) showPlan(session.plan);
       else void showGoogleSpend(seq);

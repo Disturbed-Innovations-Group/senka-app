@@ -161,6 +161,20 @@ function firstStopOf(jobs: readonly MergeJob[], job: MergeJob): string {
   return since;
 }
 
+/**
+ * The badge left of the repository chip (owner's ask 2026-12-24): which lane the
+ * job lands in, read from its real target against the repository's integration
+ * branch, and `active` -- the badge blinks -- only while the job has not finished.
+ * Lane null (integration unreadable) shows a neutral "merge", never a guess.
+ */
+export function laneBadge(job: Pick<MergeJob, 'state' | 'target'>, integration: string | null): { lane: 'production' | 'development' | null; active: boolean; label: string } {
+  const lane = integration === null ? null : job.target === integration ? 'development' : 'production';
+  const active = !TERMINAL.has(job.state);
+  const stopped = job.state === 'failed' || job.state === 'needs-owner';
+  const label = lane === null ? 'merge' : stopped ? `${lane === 'production' ? 'prod' : 'dev'} · stopped` : `in ${lane}`;
+  return { lane, active, label };
+}
+
 /** The repository's folder name, for the row's chip ("stvorio-development", "senka"). */
 export function repoName(job: Pick<MergeJob, 'repo' | 'root'>): string {
   const r = job.repo.replace(/[\\/]+$/, '');

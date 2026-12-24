@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { MergeJob } from './merge-jobs.ts';
-import { etaMinutes, medianMergeMinutes, placeJobs, repoName, stepOf, supersededIds } from './merge-progress.ts';
+import { etaMinutes, laneBadge, medianMergeMinutes, placeJobs, repoName, stepOf, supersededIds } from './merge-progress.ts';
 
 const job = (id: string, repo: string, state: MergeJob['state'], at: string, branch = id, target = 'development'): MergeJob =>
   ({ id, repo, root: '', where: '', sessionId: 'external', title: id, branch, tip: '', target, state, words: '', at, updatedAt: at, attempt: 0 }) as MergeJob;
@@ -67,4 +67,18 @@ test('the estimate is what the running merge has left plus a usual merge per pla
 test('the repository chip is the main checkout folder name', () => {
   assert.equal(repoName({ repo: 'c:\\users\\a\\documents\\github\\stvorio-development\\.git', root: '' }), 'stvorio-development');
   assert.equal(repoName({ repo: 'C:/Users/a/senka/.git', root: 'C:/Users/a/senka' }), 'senka');
+});
+
+test('the lane badge reads the real target and blinks only while the job runs', () => {
+  const at = (state: MergeJob['state'], target: string) => laneBadge({ state, target }, 'development');
+  assert.deepEqual(at('merging', 'main'), { lane: 'production', active: true, label: 'in production' });
+  assert.deepEqual(at('queued', 'development'), { lane: 'development', active: true, label: 'in development' });
+  // Finished: the same lane, no longer blinking.
+  assert.deepEqual(at('merged', 'main'), { lane: 'production', active: false, label: 'in production' });
+  assert.deepEqual(at('already-merged', 'development'), { lane: 'development', active: false, label: 'in development' });
+  // Stopped: said, never "in production", and not blinking.
+  assert.deepEqual(at('failed', 'main'), { lane: 'production', active: false, label: 'prod · stopped' });
+  assert.deepEqual(at('needs-owner', 'development'), { lane: 'development', active: false, label: 'dev · stopped' });
+  // Integration branch unreadable: neutral, not a guess.
+  assert.deepEqual(laneBadge({ state: 'merging', target: 'main' }, null), { lane: null, active: true, label: 'merge' });
 });

@@ -58,10 +58,13 @@ after(async () => {
   for (const d of dirs) await rm(d, { recursive: true, force: true }).catch(() => {});
 });
 
-async function serve(html: string): Promise<string> {
+/** `delayMs` holds the answer back, like a dev server compiling the player on its first visit. */
+async function serve(html: string, delayMs = 0): Promise<string> {
   const s = createServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(html);
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(html);
+    }, delayMs);
   });
   servers.push(s);
   await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
@@ -103,6 +106,14 @@ test('a film longer than one part comes out as parts and their join, with the se
   assert.equal(r.seams[0]?.frame, 168);
   assert.ok((r.seams[0]?.psnr_before ?? 0) >= SEAM_PSNR_MIN && (r.seams[0]?.psnr_after ?? 0) >= SEAM_PSNR_MIN, JSON.stringify(r.seams));
   assert.equal(JSON.parse(await readFile(join(dir, 'render.json'), 'utf8')).frames, 240);
+});
+
+// A cold dev server (vite) answered the player's first visit after 24 s on a busy machine; the browser's own 25 s limit failed the render (to-do 735).
+test('a player page that answers slowly, like a cold dev server, still renders', { skip, timeout: 120_000 }, async () => {
+  const dir = await outDir();
+  const r = await renderFilm(FILM, { playerUrl: await serve(page(), 30_000), outDir: dir });
+  assert.equal(r.frames, 240);
+  assert.equal(await countFrames(r.film, dir), 240);
 });
 
 test('a player that draws an object away from the description fails the render and leaves no film', { skip }, async () => {

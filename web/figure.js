@@ -96,8 +96,8 @@ function show(state, text, who = '', muted = false, mic = '', jobs = 0, lang = '
   corner.dataset.muted = String(muted);
   muteBtn.setAttribute('aria-pressed', String(muted));
   const sr = lang === 'sr';
-  muteBtn.title = sr ? (muted ? 'Uključi mikrofon i govor' : 'Isključi mikrofon i govor')
-    : (muted ? 'Enable microphone and speech' : 'Mute microphone and speech');
+  muteBtn.title = sr ? (muted ? 'Uključi mikrofon' : 'Isključi mikrofon: Senka ostaje i dalje govori')
+    : (muted ? 'Turn the microphone on' : 'Turn the microphone off: Senka stays and still speaks');
   muteBtn.setAttribute('aria-label', muteBtn.title);
   const doing = (sr ? DOING : DOING_EN)[state] ?? state;
   nap.textContent = (muted ? mic || 'mikrofon isključen' : state === 'idle' && mic ? mic : doing) + (sr ? ' · poslovi ' : ' · jobs ') + jobs;

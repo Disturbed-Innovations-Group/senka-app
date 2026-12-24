@@ -140,8 +140,8 @@ test('the rail queue is its own scroller, one line per merge unless it needs a l
   assert.match(sheet, /\.fo-rail-queue-list \{ overflow-y: auto;/, 'and a longer queue scrolls inside itself');
   assert.match(
     sheet,
-    /\.fo-rail-queue \.fo-job:not\(\.fo-job-bad\):not\(\.fo-job-warn\) > :not\(\.fo-job-head\):not\(\.fo-job-x\):not\(\.fo-job-progress\) \{ display: none; \}/,
-    'a merge is its head line and its step track (2026-10-07) -- a failed or warned one keeps its reason and retry',
+    /\.fo-rail-queue \.fo-job:not\(\.fo-job-bad\):not\(\.fo-job-warn\) > :not\(\.fo-job-head\):not\(\.fo-job-x\):not\(\.fo-job-progress\):not\(\.fo-job-session\) \{ display: none; \}/,
+    'a merge is its head line, its step track and its session name (2026-12-24) -- a failed or warned one keeps its reason and retry',
   );
   assert.ok(!/fo-side-queue/.test(sheet), 'nothing is left of the panel queue');
 });

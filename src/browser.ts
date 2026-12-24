@@ -968,12 +968,13 @@ export class BrowserInstance {
 
   // ------------------------------------------------------------ tools
 
-  async open(url: string): Promise<string> {
+  /** `loadMs`: how long the page may take to answer and load; a caller drawing from a dev server gives it more. */
+  async open(url: string, loadMs = LOAD_TIMEOUT_MS): Promise<string> {
     const v = browserUrlVerdict(url, this.o.privateNetwork());
     if (!v.ok) throw new Error(v.reason);
     const cdp = this.need();
     const loadsBefore = this.loads;
-    const nav = (await cdp.send('Page.navigate', { url: v.url.href }, this.page, LOAD_TIMEOUT_MS + 5_000)) as {
+    const nav = (await cdp.send('Page.navigate', { url: v.url.href }, this.page, loadMs + 5_000)) as {
       loaderId?: string;
       errorText?: string;
     };
@@ -984,12 +985,12 @@ export class BrowserInstance {
     }
     let note = '';
     if (nav.loaderId !== undefined) {
-      const deadline = Date.now() + LOAD_TIMEOUT_MS;
+      const deadline = Date.now() + loadMs;
       while (this.loads === loadsBefore && Date.now() < deadline) {
         if (this.dead !== null) throw new Error(this.dead);
         await new Promise((r) => setTimeout(r, 50));
       }
-      if (this.loads === loadsBefore) note = `\nNOTE: the load event did not fire within ${LOAD_TIMEOUT_MS / 1000} s; the page may still be loading`;
+      if (this.loads === loadsBefore) note = `\nNOTE: the load event did not fire within ${loadMs / 1000} s; the page may still be loading`;
     }
     const at = await this.where();
     const status = nav.loaderId !== undefined ? this.docStatus.get(nav.loaderId) : undefined;

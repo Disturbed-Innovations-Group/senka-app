@@ -17,7 +17,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { filmProblems, type BlockingFilm } from './blocking-film.ts';
+import { AIRBORNE_SECONDS, filmProblems, standProblems, type BlockingFilm } from './blocking-film.ts';
 import type { Usage } from './cost.ts';
 import type { Attachment, Message, Provider } from './providers.ts';
 
@@ -92,6 +92,7 @@ HOW TO BLOCK (binding)
 - The set (buildings, walls, paths, trees, furniture) stands in the same place in every shot of that place. List all of it in each of those shots, also when the camera sees only a part of it.
 - Everyone and everything that moves in a shot must be seen in that shot, and its main subject must be in the picture in the first, the middle and the last frame.
 - The camera stays above the ground (z above 0.2) and never looks straight up or straight down.
+- A high place the timeline names (a roof, a building, a balcony, a bridge) is BUILT: a box of the real size whose top is where they stand, listed in every shot of that place. Who stands on it has pos z = its top (a 12 m building puts them at z 12). Nobody stands in the air: a lifted object needs something under it, except for a jump of at most ${AIRBORNE_SECONDS} s.
 - People walk at about 1.4 m/s and run at about 4 m/s; keep speeds plausible for the shot's length.
 
 Answer with the complete JSON object and nothing else: no explanation, no code fence.`;
@@ -162,7 +163,9 @@ export function filmFromAnswer(text: string, t: Timeline): { readonly film: Bloc
     if (got['id'] !== want.id) problems.push(`shot at index ${k}: the id must be ${JSON.stringify(want.id)}, the answer has ${JSON.stringify(got['id'])}`);
     else if (got['seconds'] !== want.seconds) problems.push(`shot ${want.id}: the timeline gives it ${want.seconds} s, the answer ${JSON.stringify(got['seconds'])} s`);
   }
-  return problems.length > 0 ? { problems } : { film: film as unknown as BlockingFilm };
+  if (problems.length > 0) return { problems };
+  const stand = standProblems(film as unknown as BlockingFilm, [t.about ?? '', ...t.shots.map((s) => s.text)].join(' '));
+  return stand.length > 0 ? { problems: stand } : { film: film as unknown as BlockingFilm };
 }
 
 export interface WriteAttempt {
@@ -293,6 +296,8 @@ export function filmWithShot(text: string, t: Timeline, film: BlockingFilm, shot
   const before = new Set(others.length > 0 ? judged(others) : []);
   problems.push(...judged([shot, ...others]).filter((x) => !before.has(x)));
   if (problems.length > 0) return { problems };
+  const stand = standProblems({ ...film, objects: all, shots: [shot] } as unknown as BlockingFilm, want.text);
+  if (stand.length > 0) return { problems: stand };
   const order = new Map(t.shots.map((s, k) => [s.id, k]));
   const shots = [...others, shot as unknown as BlockingFilm['shots'][number]].sort((x, y) => (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));
   const used = new Set(shots.flatMap((s) => Object.keys(s.objects)));

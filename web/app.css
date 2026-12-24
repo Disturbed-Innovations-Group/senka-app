@@ -1245,7 +1245,7 @@ body.fo-grabbing, body.fo-grabbing * { cursor:grabbing !important; }
 /* A height set by the splitter: the list fills it and scrolls inside it. */
 .fo-rail-queue[style*="height"] .fo-rail-queue-list { flex: 1; }
 .fo-rail-queue .fo-job { position: relative; padding: 4px; }
-.fo-rail-queue .fo-job:not(.fo-job-bad):not(.fo-job-warn) > :not(.fo-job-head):not(.fo-job-x):not(.fo-job-progress) { display: none; }
+.fo-rail-queue .fo-job:not(.fo-job-bad):not(.fo-job-warn) > :not(.fo-job-head):not(.fo-job-x):not(.fo-job-progress):not(.fo-job-session) { display: none; }
 
 /* The app's Copilot sessions: a folded tab between the session list and the
    merge queue. Closed it is one heading line; open, its own list scrolls
@@ -1392,6 +1392,23 @@ div.fo-copilot-group::before { content: none; }
 .fo-job-repo {
   flex: none; padding: 0 5px; border: 1px solid var(--fo-line); border-radius: 4px;
   font-size: 10px; line-height: 15px; color: var(--fo-dim); text-transform: lowercase;
+}
+
+/* Where the job lands, left of the repository chip; it blinks only while the
+   job runs. Amber dev, green prod -- the colours of the session list. */
+.fo-job-lane {
+  flex: none; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px;
+  font-size: 10px; line-height: 15px; white-space: nowrap; color: var(--fo-dim);
+}
+.fo-job-lane-development { color: var(--fo-warn); }
+.fo-job-lane-production { color: var(--fo-ok); }
+.fo-job-bad .fo-job-lane, .fo-job-warn .fo-job-lane { color: var(--fo-bad); }
+.fo-job-lane-live { animation: fo-step-pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .fo-job-lane-live { animation: none; font-weight: 600; } }
+/* The session's name under the head: one line, cut with an ellipsis. */
+.fo-job-session {
+  padding-left: calc(1.2em + 6px); font-size: var(--fo-font-xs); color: var(--fo-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
 /* The step track IS the progress bar: Waiting · Checking · Resolving · Merge

@@ -179,9 +179,16 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   });
   const bodies: string[] = [];
   const orders: { name: string; arguments: { session: string; text: string } }[] = [];
-  define('fetch', async (url: string, init?: { body?: string }) => {
-    bodies.push(init?.body ?? '');
+  const kept = new Map<string, any>();
+  define('fetch', async (url: string, init?: { body?: string; method?: string }) => {
     const json = (body: object) => ({ ok: true, status: 200, json: async () => body });
+    // The daemon on this computer keeps the talk beside its session (src/voice-talks.ts).
+    if (url.startsWith('/api/voice/talk/')) {
+      const id = decodeURIComponent(url.slice('/api/voice/talk/'.length));
+      if (init?.method === 'PUT') kept.set(id, JSON.parse(init.body!));
+      return json(init?.method === 'PUT' ? { ok: true } : { talk: kept.get(id) ?? null });
+    }
+    bodies.push(init?.body ?? '');
     if (url === '/api/voice/jobs') {
       const r = JSON.parse(init!.body!);
       if (r.op === 'submit') orders.push({ name: 'voice', arguments: { session: r.target, text: r.task } });
@@ -251,23 +258,29 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   part('[data-act="voice-send"]').click();
   await until('approved order sent to its source', () => orders.length === 1);
   assert.deepEqual(orders, [{ name: 'voice', arguments: { session: 'source', text: 'Drugi nalog' } }]);
-  muteBtn.click();
-  await pressed(true);
-  assert.equal(part('[data-act="voice-mute"]').textContent, 'microphone off');
-  assert.match(byId('nap').textContent, /microphone off · jobs 0/);
-  assert.equal(tracks[0]!.enabled, false, 'the microphone is closed');
-  assert.equal(speakers[0]!.muted, true, 'she is not heard');
-  assert.equal(tracks[0]!.stopped, true);
-  assert.equal(peers[0]!.closed, true);
-  assert.equal(sockets[0]!.closed, true);
-  assert.equal(corner.dataset.state, 'idle');
+  // Owner, 2026-12-23: the button closes only her ear -- she stays in the talk and still speaks, press after press.
+  for (let round = 0; round < 3; round++) {
+    muteBtn.click();
+    await pressed(true);
+    assert.equal(part('[data-act="voice-mute"]').textContent, 'microphone off');
+    assert.match(byId('nap').textContent, /microphone off · jobs 0/);
+    assert.equal(tracks[0]!.enabled, false, 'the microphone is closed');
+    assert.equal(speakers[0]!.muted, false, 'she is still heard');
+    assert.equal(tracks[0]!.stopped, false, 'the talk keeps its device');
+    assert.equal(peers[0]!.closed, false, 'the talk is not ended');
+    assert.equal(sockets[0]!.closed, false);
+    assert.equal(corner.dataset.state, 'listening', 'she is not asleep');
+    assert.equal(storage.get('senka.voice.off'), '1');
+    muteBtn.click();
+    await pressed(false);
+    assert.equal(tracks[0]!.enabled, true, 'the second press opens her ear again');
+    assert.equal(corner.dataset.state, 'listening');
+    assert.equal(storage.get('senka.voice.off'), '0');
+  }
+  assert.equal(tracks.length, 1, 'no second microphone was opened');
+  assert.equal(peers.length, 1, 'no second talk was opened');
   voiceBtn.click();
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(tracks.length, 1, 'opening a talk cannot undo a mute');
-  assert.equal(storage.get('senka.voice.off'), '1');
-  muteBtn.click();
-  await pressed(false);
-  assert.equal(storage.get('senka.voice.off'), '0');
+  await until('the talk to end', () => corner.dataset.state === 'idle' && peers[0]!.closed);
 
   // The Google path must release the device too, even if its worklet is still sending samples.
   engine = 'google';
@@ -278,23 +291,34 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   gemini[1]!({ toolCall: { functionCalls: [{ id: 'read', name: 'recall_private', args: {} }] } });
   await until('private reply', () => ws.sent.some(m => m.toolResponse?.functionResponses[0]?.id === 'read'));
   assert.match(part('[data-voice-detail]').textContent, /Privatna rečenica.+Privatan odgovor/);
+  // Kept only by the daemon on this computer: never sent to Google, never put in the browser's storage.
   assert.doesNotMatch(JSON.stringify([ws.sent, bodies, [...storage]]), /Privatna rečenica|Privatan odgovor/);
+  await until('the talk kept in its session', () => /Privatna rečenica.+Privatan odgovor/.test(JSON.stringify(kept.get('elsewhere'))));
+  assert.equal(storage.get('senka.voice.home'), undefined, 'a talk on an open session does not move the voice home');
   const speak = () => mics[0]!.port.onmessage?.({ data: new Float32Array(3200).fill(0.5) });
   speak();
   assert.ok(ws.sent.some((m) => m.realtimeInput?.audio?.data));
-  part('[data-act="voice-mute"]').click();
-  await pressed(true);
-  assert.equal(tracks[1]!.stopped, true);
-  assert.equal(ws.closed, true);
-  const sent = ws.sent.length;
-  speak();
-  gemini[1]!({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: Buffer.alloc(480, 1).toString('base64') } }] } } });
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(played.length, 0);
-  assert.equal(ws.sent.length, sent);
-  assert.equal(corner.dataset.state, 'idle');
-  muteBtn.click();
-  await pressed(false);
+  for (let round = 0; round < 2; round++) {
+    part('[data-act="voice-mute"]').click();
+    await pressed(true);
+    assert.equal(tracks[1]!.stopped, false);
+    assert.equal(tracks[1]!.enabled, false);
+    assert.equal(ws.closed, false, 'the Google talk stays open');
+    const sent = ws.sent.filter((m) => m.realtimeInput?.audio).length;
+    const heard = played.length;
+    speak();
+    gemini[1]!({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: Buffer.alloc(480, 1).toString('base64') } }] } } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(ws.sent.filter((m) => m.realtimeInput?.audio).length, sent, 'nothing of the room is sent while the microphone is off');
+    assert.equal(played.length, heard + 1, 'she still speaks');
+    assert.notEqual(corner.dataset.state, 'idle');
+    muteBtn.click();
+    await pressed(false);
+    speak();
+    assert.ok(ws.sent.filter((m) => m.realtimeInput?.audio).length > sent, 'the second press lets her hear again');
+  }
+  voiceBtn.click();
+  await until('the Google talk to end', () => corner.dataset.state === 'idle' && ws.closed);
 
   let release!: () => void;
   const open = g.navigator.mediaDevices.getUserMedia;
@@ -308,9 +332,12 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   muteBtn.click();
   await pressed(true);
   release();
-  await until('late microphone released', () => tracks[2]?.stopped === true);
-  assert.equal(corner.dataset.state, 'idle');
-  assert.equal(sockets.length, 2);
+  // Pressed while the talk was still opening: it opens with her ear already closed.
+  await until('late microphone opened closed', () => tracks[2] !== undefined && sockets.length === 3 && corner.dataset.state === 'listening');
+  await until('the late microphone muted', () => tracks[2]!.enabled === false);
+  assert.equal(tracks[2]!.stopped, false);
+  voiceBtn.click();
+  await until('late microphone released', () => tracks[2]?.stopped === true && corner.dataset.state === 'idle');
 
   g.navigator.mediaDevices.getUserMedia = open;
   // A cached rail missing the current session cannot end its conversation.

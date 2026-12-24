@@ -251,7 +251,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     clearTimeout(idleTimer);
     if (ended) return;
     idleTimer = setTimeout(() => {
-      if (hushed || hooks.keepAlive?.() === true) {
+      if (hushed || micOff || hooks.keepAlive?.() === true) {
         touch(); // the worker is still on it: waiting is not idling
         return;
       }
@@ -287,6 +287,8 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   let muted = false;
   /** The owner's mute (the button on her icon): she does not hear and is not heard. */
   let hushed = false;
+  /** The owner's microphone button: she does not hear, and still speaks and stays in the talk. */
+  let micOff = false;
   let out = null;
   let turnDone = false;
   /** Listens beside the speakers, never between them: the voice does not depend on it. */
@@ -510,6 +512,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     node.port.onmessage = (ev) => {
       if (ended) return;
       clearTimeout(watchdog);
+      if (micOff) return; // the owner's microphone is off: nothing of the room leaves this computer
       const block = resampleMic(ev.data);
       let sum = 0;
       for (let i = 0; i < ev.data.length; i++) sum += ev.data[i] * ev.data[i];
@@ -564,8 +567,14 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     },
     mute(on) {
       hushed = on;
-      for (const t of stream.getTracks()) t.enabled = !on; // a disabled track sends silence
+      for (const t of stream.getTracks()) t.enabled = !on && !micOff; // a disabled track sends silence
       out.gain.value = on ? 0 : 1;
+      touch();
+    },
+    /** The owner's microphone on or off; her voice and the talk are untouched. */
+    mic(on) {
+      micOff = !on;
+      for (const t of stream.getTracks()) t.enabled = on && !hushed;
       touch();
     },
     close() {
