@@ -204,6 +204,22 @@ function sourcesFrom(cand: GeminiCandidate | undefined): readonly SearchSource[]
   return out;
 }
 
+/**
+ * Google grounding hands back short-lived vertexaisearch redirect links, not the
+ * page itself (measured 2026-12-23: a 302 to the real address); a worker cited
+ * them as its source. Read the Location once, keep the redirect when that fails.
+ */
+export async function resolveGroundingRedirect(s: SearchSource, fetcher: typeof fetch = fetch): Promise<SearchSource> {
+  if (!s.url.startsWith('https://vertexaisearch.cloud.google.com/grounding-api-redirect/')) return s;
+  try {
+    const r = await fetcher(s.url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(3000) });
+    const to = r.headers.get('location');
+    return to !== null && to.startsWith('https://') ? { ...s, url: to } : s;
+  } catch {
+    return s;
+  }
+}
+
 const geminiBackend: SearchBackend = {
   id: 'gemini',
   available: () => webResearchKeyName() !== null,
@@ -235,7 +251,7 @@ const geminiBackend: SearchBackend = {
       throw new WebResearchUnavailable('rejected', `web search returned no answer: ${why}`);
     }
     const metadataPresent = cand?.groundingMetadata !== undefined;
-    const sources = sourcesFrom(cand).slice(0, Math.max(1, max));
+    const sources = await Promise.all(sourcesFrom(cand).slice(0, Math.max(1, max)).map((s) => resolveGroundingRedirect(s)));
     return {
       answer,
       sources,

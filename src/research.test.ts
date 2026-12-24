@@ -26,6 +26,7 @@ import {
   webResearchBackends,
   PERPLEXITY_LANGUAGE_RULE,
   kimiWebSearch,
+  resolveGroundingRedirect,
 } from './research.ts';
 import { decide } from './policy.ts';
 
@@ -590,4 +591,14 @@ test('Kimi native search: the coding key in the header, public https sources onl
   assert.equal(r.backend, 'kimi');
   assert.match(r.answer, /Node 26 is LTS/);
   assert.doesNotMatch(r.answer, /kimi-test-key/);
+});
+
+test('a Gemini grounding redirect is cited as the page it points at, or kept when that fails', async () => {
+  const redirect = { title: 'nodejs.org', url: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA1' };
+  const to = (location: string | null) => (async () => new Response(null, { status: 302, headers: location === null ? {} : { location } })) as typeof fetch;
+  assert.equal((await resolveGroundingRedirect(redirect, to('https://nodejs.org/en/about/previous-releases'))).url, 'https://nodejs.org/en/about/previous-releases');
+  assert.equal((await resolveGroundingRedirect(redirect, to(null))).url, redirect.url);
+  assert.equal((await resolveGroundingRedirect(redirect, (async () => { throw new Error('offline'); }) as typeof fetch)).url, redirect.url);
+  const plain = { title: 'x', url: 'https://example.com/' };
+  assert.equal(await resolveGroundingRedirect(plain, to('https://elsewhere.test/')), plain);
 });

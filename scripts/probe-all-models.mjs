@@ -131,7 +131,7 @@ for (const id of ids) {
       const rep = String(r.outcome.report ?? '');
       const correct = fix
         ? /return a \+ b/.test(await readFile(join(w, 'math.js'), 'utf8')) && /return a \* b/.test(await readFile(join(w, 'math.js'), 'utf8'))
-        : search ? webResults.some((v) => v.ok) && /\b\d{2}\b/.test(rep) && /https:\/\//.test(rep)
+        : search ? webResults.some((v) => v.ok) && /\bv?\d{2}\b/.test(rep) && /https:\/\//.test(rep)
         : web ? null : /4711/.test(rep);
       console.log('check:', JSON.stringify({ task: process.env.PROBE_TASK ?? 'read', correct }));
       if (search && !webResults.some((v) => v.ok)) {
