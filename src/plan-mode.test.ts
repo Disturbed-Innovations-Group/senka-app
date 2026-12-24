@@ -430,7 +430,8 @@ test('Plan for one message: the first message of a new session is answered read-
     await assert.rejects(() => readFile(join(work, 'result.txt'), 'utf8'), 'nothing was written');
     assert.match(told[0] ?? '', /PLAN MODE IS ON/, 'the worker was told before its first call');
     const first = (await get<SessionJson>(`${base}/api/session/${id}`)).records;
-    const refused = first.find((r) => r['t'] === 'result');
+    // Not the first result: a machine's shell-profile warning can be written before it.
+    const refused = first.find((r) => r['t'] === 'result' && r['ok'] === false);
     assert.match(JSON.stringify(refused ?? null), /plan mode/, 'the write was refused for the plan-mode reason');
     const planned = first.find((r) => r['t'] === 'outcome');
     assert.equal(planned?.['status'], 'done');

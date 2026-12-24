@@ -244,7 +244,7 @@ import { BlockingWorker, fetchPicture, putVideo } from './blocking-jobs.ts';
 import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn, type CopilotSetup } from './copilot-bridge.ts';
 import { PROMPT_PAGE_PREFIX, promptPageId, promptSend, refsFromTurn, versionsFromTurn } from './prompt-page.ts';
 import { COPILOT_WORK_ROOT, copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
-import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs } from './downloads.ts';
+import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs, sessionMediaKey, sessionMediaKeyOk } from './downloads.ts';
 import { CopilotSessionList, appCopilotSessions, type AppCopilotSession } from './copilot-sessions.ts';
 import { ROOM_MEDIA_PREFIX, planAppMirror, turnMedia, type TurnMedia } from './app-mirror.ts';
 import { answerMedia, mediaKind, moveLinks, openedMedia, railMedia, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
@@ -16461,7 +16461,9 @@ This request comes from the person's Senka session, where they asked for the res
     // shortcut: owner only -- a team member's own sessions are not told apart here yet.
     if (path === '/api/media-rail' && req.method === 'GET') {
       const session = url.searchParams.get('session') ?? '';
-      if (!isOwner(actor, this.people) || session === '') return this.json(res, 200, { items: [] });
+      // The key comes only with the open session (mediaKey below): another session's id alone is refused.
+      if (!sessionMediaKeyOk(this.opts.token ?? '', session, url.searchParams.get('key') ?? '')) return this.json(res, 403, { items: [], error: 'not this session\'s media' });
+      if (!isOwner(actor, this.people)) return this.json(res, 200, { items: [] });
       return this.json(res, 200, { items: await railMedia(join(this.opts.stateRoot, 'sessions'), (id) => id === session) });
     }
     if (path === '/api/version' && req.method === 'GET') {
@@ -18805,6 +18807,7 @@ This request comes from the person's Senka session, where they asked for the res
           approved: [...snap.approved],
           branch,
           cost: this.ledger.forSession(id),
+          mediaKey: sessionMediaKey(this.opts.token ?? '', id),
         });
       }
 

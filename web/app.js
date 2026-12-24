@@ -1317,6 +1317,7 @@ export function mount(root, host) {
       try { return localStorage.getItem(key('workspace-mode')) === 'creative' ? 'creative' : 'coding'; } catch { return 'coding'; }
     })(),
     sessionId: null,
+    mediaKey: null,
     sessions: [],
     doneWrites: new Map(),
     doneConfirmed: new Map(),
@@ -2859,10 +2860,11 @@ export function mount(root, host) {
   // Only the open session's own files (owner, 2026-12-23): the daemon filters by ?session=.
   async function refreshMediaRail() {
     const sid = state.sessionId;
-    if (!sid) {
+    const key = state.mediaKey;
+    if (!sid || !key) {
       mediaRailItems = [];
     } else try {
-      const r = await host.api('/api/media-rail?session=' + encodeURIComponent(sid));
+      const r = await host.api('/api/media-rail?session=' + encodeURIComponent(sid) + '&key=' + encodeURIComponent(key));
       if (state.sessionId !== sid) return; // switched while it was asked: the newer call paints
       mediaRailItems = mediaList(r.items);
     } catch (e) {
@@ -10018,6 +10020,7 @@ export function mount(root, host) {
     // The view being left is kept whole, for a quick way back.
     stashView();
     state.sessionId = id;
+    state.mediaKey = null; // the new session's own key comes with its snapshot
     renderBrowserBtn();
     // The previous session's branch facts must not be drawn under this one's
     // name while its own are fetched. working(false) below schedules that
@@ -10155,6 +10158,7 @@ export function mount(root, host) {
     if (seq !== openSeq) return;
     if (snap === null || typeof snap !== 'object') throw new Error('the daemon sent an empty session');
     loading.remove();
+    state.mediaKey = typeof snap.mediaKey === 'string' ? snap.mediaKey : null;
 
     // Page links are a convenience, not part of opening the conversation.
     // Look them up immediately but independently: listing published pages can

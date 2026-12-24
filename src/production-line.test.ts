@@ -84,3 +84,14 @@ test('a file of session B is not reachable with session A\'s link or without a s
   assert.equal(dlResolve('k', root, relB, ''), null, 'no signature opens nothing');
   assert.equal(dlResolve('k', root, '2026-12-23/a-aaaaaaaa/a.png', sigA), fileA, "A's own link still opens A's file");
 });
+
+test('the Media list of session B is refused with session A\'s key, with no key, and with B\'s id alone', async () => {
+  const { sessionMediaKey, sessionMediaKeyOk } = await import('./downloads.ts');
+  const secret = 'daemon-token';
+  const keyA = sessionMediaKey(secret, 'session-a');
+  assert.equal(sessionMediaKeyOk(secret, 'session-a', keyA), true);
+  assert.equal(sessionMediaKeyOk(secret, 'session-b', keyA), false);
+  assert.equal(sessionMediaKeyOk(secret, 'session-b', ''), false);
+  assert.equal(sessionMediaKeyOk(secret, '', sessionMediaKey(secret, '')), false);
+  assert.equal(sessionMediaKeyOk('other-token', 'session-a', keyA), false);
+});

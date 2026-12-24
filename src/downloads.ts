@@ -85,6 +85,17 @@ export function dlResolve(secret: string, root: string, rel: string, sig: string
   return file.startsWith(resolve(root) + sep) ? file : null;
 }
 
+/**
+ * The key a session's Media list is asked with: handed out only with that session (GET
+ * /api/session/:id), so a page that has session A open cannot list B by naming B's id.
+ */
+export const sessionMediaKey = (secret: string, sessionId: string): string => sign(secret, `media-rail:${sessionId}`);
+export function sessionMediaKeyOk(secret: string, sessionId: string, key: string): boolean {
+  const want = Buffer.from(sessionMediaKey(secret, sessionId));
+  const got = Buffer.from(key);
+  return sessionId !== '' && want.length === got.length && timingSafeEqual(want, got);
+}
+
 /** File times run on the kernel's coarse clock (a Linux tick, up to 10 ms; a Windows tick, 15.6 ms), so a file written just after `Date.now()` can carry an earlier time. */
 const COARSE_MS = 16;
 
