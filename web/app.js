@@ -5476,6 +5476,12 @@ export function mount(root, host) {
     flow.kind = kind;
     flow.needsCode = true;
     flow.detail = 'Sign in on the page that opened, then paste the code it shows here.';
+    // The code field lives in the System tab's row: show it and focus it, wherever the click came from (TODO -736).
+    if (sysCard.dataset['tab'] !== 'sys') $('[data-side-tab="sys"]').click();
+    redrawRecovery();
+    const field = flow.codeInput;
+    field?.scrollIntoView({ block: 'center' });
+    field?.focus();
     if (host.openExternal) await host.openExternal(r.link);
     else window.open(r.link, '_blank', 'noopener,noreferrer');
   }
