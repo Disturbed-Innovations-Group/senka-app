@@ -1988,7 +1988,25 @@ function productionWriteOrder(records: Record_[]): Record_[] {
 export function lastProductionLine(records: Record_[]): Record_[] {
   let last = -1;
   for (let i = records.length - 1; i >= 0 && last < 0; i--) if (isProductionLine(records[i]!)) last = i;
-  return last < 0 ? records : records.filter((r, i) => i === last || !isProductionLine(r));
+  // Before 2026-12-24 every hub refresh was its own line (seven in a row); its state now rides in the production line.
+  const legacyHub = (r: Record_) => r.t === 'outcome' && r.provider === 'merge' && r.status === 'merge-landed' && typeof r.report === 'string' && r.report.startsWith('Team hub refreshed onto');
+  return records.filter((r, i) => !legacyHub(r) && (last < 0 || i === last || !isProductionLine(r)));
+}
+
+/** The production line with the team hub's latest state at its end, replacing any it carried before. */
+export function withTeamHub(report: string, hub: string): string {
+  return `${report.replace(/\s*Team hub: [\s\S]*$/, '')} ${hub}`;
+}
+
+/** What hub-deploy.sh said, as one sentence: its own last line, never Docker's "legacy builder" warning. */
+export function teamHubSaid(code: number, out: string, target: string): string {
+  const docker = /legacy builder is deprecated|Install the buildx component|docs\.docker\.com\/go\/buildx/;
+  const lines = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '' && !docker.test(l));
+  if (code === 0) {
+    const own = lines.filter((l) => /^hub-(deploy|update):/.test(l)).at(-1) ?? lines.at(-1) ?? 'no output';
+    return `Team hub: refreshed onto ${target} -- ${own.slice(0, 300)}`;
+  }
+  return `Team hub: NOT refreshed (exit ${code}) -- ${lines.slice(-3).join(' | ').slice(0, 400) || 'no output'}`;
 }
 
 /** One several-model run in the log: from its `fanout` record to the run's last outcome. */

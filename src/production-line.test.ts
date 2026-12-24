@@ -56,6 +56,29 @@ test('updating a legacy log replaces its newest measurement and preserves the ar
   assert.deepEqual(reports(await store.conversation(id)), [latest.report]);
 });
 
+test('the team hub state rides in the one production line, without Docker\'s builder warning', async (t) => {
+  const { withTeamHub, teamHubSaid } = await import('./state.ts');
+  const docker = 'DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            Install the buildx component to build images with BuildKit:\n            https://docs.docker.com/go/buildx/';
+  const served = 'hub-update: now serving senka-hub:1d211210-claude2.1.354 (claude 2.1.354); the previous hub is kept stopped as senka-hub-prev';
+  const up = teamHubSaid(0, `hub-deploy: refs/heads/main = 1d211210\n${served}\n${docker}\n`, 'main');
+  assert.equal(up, `Team hub: refreshed onto main -- ${served}`);
+  const down = teamHubSaid(255, `${docker}\nssh: connect to host ovh-heavy port 22: Connection timed out\n`, 'main');
+  assert.equal(down, 'Team hub: NOT refreshed (exit 255) -- ssh: connect to host ovh-heavy port 22: Connection timed out');
+
+  const root = await mkdtemp(join(tmpdir(), 'senka-prodline-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  const id = await store.create('hub', tmpdir(), []);
+  const ship = 'Ship it succeeded -- main holds this work.';
+  // Before 2026-12-24 each refresh was its own line; those are no longer shown.
+  await store.append(id, { t: 'outcome', at: '2026-12-24T08:00:00Z', provider: 'merge', status: 'merge-landed', report: `Team hub refreshed onto main: ${docker}` });
+  for (const [i, hub] of ['Team hub: refreshing onto main.', down, up].entries()) {
+    await store.append(id, { t: 'outcome', at: `2026-12-24T09:0${i}:00Z`, provider: 'merge', status: 'merge-landed', report: withTeamHub(ship, hub) });
+  }
+  const shown = (await store.conversation(id))!.flatMap((r) => r.t === 'outcome' ? [r.report] : []);
+  assert.deepEqual(shown, [`${ship} ${up}`], 'one line, the newest hub state, no Docker warning');
+});
+
 test('the Media rail: one session\'s own made files only, newest first, once each', async () => {
   const { railMedia } = await import('./media-links.ts');
   const root = await mkdtemp(join(tmpdir(), 'senka-mrail-'));

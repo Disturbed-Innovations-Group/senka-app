@@ -37,7 +37,7 @@ import { termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
 import { VoiceJobs } from './voice-jobs.ts';
 import { readTalk, talkFrom, validTalkId, writeTalk } from './voice-talks.ts';
-import { Store, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
+import { Store, isProductionLine, withTeamHub, teamHubSaid, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
 import { askJudges, councilClass, highest, judgeContext, judgesSawRisk, judgeWaitFrom, JUDGE_IDS, JUDGE_QUORUM, JUDGE_WAIT_MS, NAMER_IDS, type JudgeVote } from './judges.ts';
@@ -1931,6 +1931,11 @@ export class Daemon {
    * unknown push is never here.
    */
   private readonly shippedJobs = new Map<string, string>();
+  /**
+   * The team hub's latest state per session (refreshHub), said at the end of its production line.
+   * shortcut: in memory, so a restart between a refresh and the next line drops it; persist it if that shows.
+   */
+  private readonly hubState = new Map<string, string>();
   /** Automatic retries after the target moved, per `${repo}|${branch}|${tip}`. */
   private readonly targetMovedRetries = new Map<string, number>();
 
@@ -2028,6 +2033,7 @@ export class Daemon {
     }
     const shipped = job.setup?.state === 'confirmed' || (job.state === 'merged' && this.shippedJobs.has(job.id));
     if (shipped) report += repairsSaid(job);
+    report = this.withHub(job.sessionId, status, report);
     const at = new Date().toISOString();
     try {
       await this.store.append(job.sessionId, { t: 'outcome', at, provider: 'merge', status, report });
@@ -2327,8 +2333,15 @@ export class Daemon {
     return last;
   }
 
+  /** A production line carries the team hub's state at its end; any other ending is left as it is. */
+  private withHub(id: string, status: string, report: string): string {
+    const hub = this.hubState.get(id);
+    return hub !== undefined && isProductionLine({ t: 'outcome', at: '', provider: 'merge', status, report }) ? withTeamHub(report, hub) : report;
+  }
+
   /** One ending written to a session and pushed to its open panels. */
   private async tellSession(id: string, status: string, report: string): Promise<boolean> {
+    report = this.withHub(id, status, report);
     try {
       const at = new Date().toISOString();
       await this.store.append(id, { t: 'outcome', at, provider: 'merge', status, report });
@@ -14515,12 +14528,21 @@ This request comes from the person's Senka session, where they asked for the res
    */
   private async refreshHub(job: MergeJob, dir: string): Promise<void> {
     const bash = findBash();
+    // The hub's state is said in the session's one production line, rewritten in place (owner, 2026-12-24: one line, not seven).
     const say = async (ok: boolean, text: string) => {
       console.log(`ship it: hub refresh after ${job.id}: ${text}`);
-      if (job.sessionId !== 'external') await this.tellSession(job.sessionId, ok ? 'merge-landed' : 'merge-failed', text);
+      if (job.sessionId !== 'external') {
+        this.hubState.set(job.sessionId, text);
+        const snap = await this.store.load(job.sessionId).catch(() => null);
+        const line = snap?.records.findLast(isProductionLine);
+        if (line?.t === 'outcome') await this.tellSession(job.sessionId, line.status, line.report);
+        // No production line yet: a success rides on the one still to come, a failure is never left unsaid.
+        else if (!ok) await this.tellSession(job.sessionId, 'merge-failed', text);
+      }
       if (!ok) await this.sendMergePush(`m-hub-${job.id.slice(0, 8)}`, 'Ship it: team hub NOT refreshed', text);
     };
-    if (bash === null) return void (await say(false, `the team hub was NOT refreshed: no bash on this computer to run scripts/hub-deploy.sh`));
+    if (job.sessionId !== 'external') this.hubState.set(job.sessionId, `Team hub: refreshing onto ${job.target}.`);
+    if (bash === null) return void (await say(false, teamHubSaid(-1, 'no bash on this computer to run scripts/hub-deploy.sh', job.target)));
     const r = await new Promise<{ code: number; out: string }>((done) => {
       const c = spawn(bash, ['scripts/hub-deploy.sh'], { cwd: dir, windowsHide: true, env: { ...process.env, HUB_REF: `refs/heads/${job.target}` } });
       let out = '';
@@ -14534,8 +14556,7 @@ This request comes from the person's Senka session, where they asked for the res
         done({ code: code ?? -1, out: out.trim() });
       });
     });
-    const last = r.out.split(/\r?\n/).filter((l) => l.trim() !== '').slice(-3).join(' | ').slice(0, 400);
-    await say(r.code === 0, r.code === 0 ? `Team hub refreshed onto ${job.target}: ${last}` : `the team hub was NOT refreshed (exit ${r.code}): ${last}`);
+    await say(r.code === 0, teamHubSaid(r.code, r.out, job.target));
   }
 
   /**
