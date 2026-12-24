@@ -27,14 +27,27 @@ async function harness() {
     senkaMicrophone: () => mute.signal,
     senkaCapture: (stream: unknown, open: boolean) => open ? active.add(stream) : active.delete(stream),
   };
-  const calls = { api: 0, trackStops: 0 };
-  const host = { api: async () => { calls.api++; return { text: 'spoken' }; } };
+  const calls = { api: 0, trackStops: 0, recordedBytes: 0 };
+  const host = {
+    api: async (path: string, request: { body: Blob }) => {
+      assert.equal(path, '/api/transcribe');
+      calls.api++;
+      calls.recordedBytes += request.body.size;
+      return { text: 'spoken' };
+    },
+  };
   class FakeRecorder {
-    state = 'inactive'; mimeType = 'audio/webm'; ondataavailable: unknown; onstop: (() => Promise<void>) | null = null;
+    state = 'inactive'; mimeType = 'audio/webm';
+    ondataavailable: ((ev: { data: Blob }) => void) | null = null;
+    onstop: (() => Promise<void>) | null = null;
     readonly stream: unknown;
     constructor(stream: unknown) { this.stream = stream; }
     start() { this.state = 'recording'; }
-    stop() { this.state = 'inactive'; void this.onstop?.(); }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob(['recorded audio']) });
+      void this.onstop?.();
+    }
   }
   const nav = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { calls.trackStops++; } }] }) } };
   const make = new Function('root', 'document', 'navigator', 'MediaRecorder', 'micBtn', 'input', 'host', 'grow', 'turn', 'location',
@@ -109,6 +122,7 @@ test('Escape cancel: a normal stop (click) still transcribes into the box', asyn
   await h.toggleMic();
   await h.tick();
   assert.equal(h.calls.api, 1);
+  assert.equal(h.calls.recordedBytes, 'recorded audio'.length);
   assert.equal(h.input.value, 'abc spoken');
 });
 

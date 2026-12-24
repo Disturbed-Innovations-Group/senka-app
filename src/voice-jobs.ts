@@ -7,7 +7,7 @@ import { isTurnNote, sessionState } from './session-state.ts';
 
 interface Receipt {
   key: string;
-  source: string;
+  source: string | null;
   session: string;
   at: string;
   ready?: string;
@@ -53,7 +53,7 @@ export class VoiceJobs {
           throw e;
         });
         const rows = JSON.parse(data);
-        if (!Array.isArray(rows) || !rows.every(r => validKey(r?.key) && validId(r.source) && validId(r.session) && typeof r.at === 'string')) throw new Error('invalid voice receipts');
+        if (!Array.isArray(rows) || !rows.every(r => validKey(r?.key) && (r.source === null || validId(r.source)) && validId(r.session) && typeof r.at === 'string')) throw new Error('invalid voice receipts');
         this.list = rows;
       }
       const next = this.list.map(r => ({ ...r }));
@@ -86,16 +86,19 @@ export class VoiceJobs {
   submit(b: Record<string, unknown>, store: Store, post: Post) {
     return this.change(async rows => {
       const { key, source, target, task, repo } = b;
-      if (!validKey(key) || !validId(source) || !validId(target) || typeof task !== 'string' || !task.trim() || task.trim().startsWith('/') ||
-          task.length > 12000 || (repo !== undefined && typeof repo !== 'string')) throw new Error('invalid order');
-      const origin = await store.load(source);
-      if (!origin || origin.done) throw new Error('source closed');
+      if (!validKey(key) || (source !== null && !validId(source)) || !validId(target) || typeof task !== 'string' ||
+          !task.trim() || task.trim().startsWith('/') || task.length > 12000 ||
+          (repo !== undefined && typeof repo !== 'string') || (source === null && b.child === true)) throw new Error('invalid order');
+      if (source !== null) {
+        const origin = await store.load(source);
+        if (!origin || origin.done) throw new Error('source closed');
+      }
       let row = rows.find(r => r.key === key);
       if (!row) {
         let session = target;
         if (target === 'new') {
           const opened = await post('/api/session', {
-            title: 'Glas', ...(repo ? { workDir: repo } : {}), ...(b.child === true ? { parent: source } : {}),
+            title: 'Glas', ...(repo ? { workDir: repo } : {}), ...(b.child === true && source !== null ? { parent: source } : {}),
             seedMessage: task, goal: task, doneWhen: 'The requested result was opened and verified.',
           });
           const id = (opened.body as { id?: unknown })?.id;

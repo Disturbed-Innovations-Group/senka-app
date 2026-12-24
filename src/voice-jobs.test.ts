@@ -43,6 +43,34 @@ test('missing receipt, interruption, a question and an incomplete plan never ann
   assert.equal(await readFile(join(root, 'voice-jobs.json'), 'utf8'), '[]');
 });
 
+test('unassigned voice work creates a session only for an accepted order and deduplicates retries', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-unassigned-voice-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  const jobs = new VoiceJobs(root);
+  const calls: string[] = [];
+  const key = randomUUID();
+  const order = { source: null, key, target: 'new', task: 'Proveri mikrofon' };
+  let created = '';
+  const post = async (path: string, body: unknown) => {
+    calls.push(path);
+    if (path === '/api/session') {
+      assert.equal((body as { seedMessage: string }).seedMessage, order.task);
+      created = await store.create('Voice work', root, []);
+      return { status: 200, body: { id: created } };
+    }
+    assert.equal(path, '/api/session/' + created + '/send');
+    await store.append(created, { t: 'user', at: 'test', text: order.task, voiceOrder: key });
+    return { status: 200, body: {} };
+  };
+  await assert.rejects(jobs.submit({ ...order, child: true }, store, post), /invalid order/);
+  assert.deepEqual(calls, []);
+  const first = await jobs.submit(order, store, post);
+  assert.ok(first.session);
+  assert.equal((await new VoiceJobs(root).submit(order, store, post)).session, first.session);
+  assert.equal(calls.length, 2);
+});
+
 test('ten accepted orders, dropped replies, duplicate requests and two reconnects for each result', async t => {
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-voice-orders-'));
   t.after(() => rm(stateRoot, { recursive: true, force: true }));

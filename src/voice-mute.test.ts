@@ -7,6 +7,7 @@
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -201,7 +202,20 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   const { mount } = await import(pathToFileURL(join(WEB, 'voice.js')).href);
   const parts = new Map<string, El>();
   const part = (sel: string): El => parts.get(sel) ?? parts.set(sel, new El()).get(sel)!;
-  const root = { senkaSessionId: 'source', senkaVoiceSession: async (id: string) => ({ id }), querySelector: (sel: string) => (sel.startsWith('[data-approval]') ? null : part(sel)) };
+  const root = { senkaSessionId: 'source' as string | null, querySelector: (sel: string) => (sel.startsWith('[data-approval]') ? null : part(sel)) };
+  const panelRequests: string[] = [];
+  const app = await readFile(join(WEB, 'app.js'), 'utf8');
+  const startLookup = app.indexOf('  root.senkaVoiceSession =');
+  const endLookup = app.indexOf('  async function confirmTalkEnd', startLookup);
+  assert.ok(startLookup >= 0 && endLookup > startLookup);
+  let rail = { sessions: [{ id: 'source' }, { id: 'elsewhere' }], snapshot: { parts: { sessions: 'fresh' } } };
+  const panelApi = async (url: string) => {
+    panelRequests.push(url);
+    if (url === '/api/status') return rail;
+    if (url === '/api/session') return { id: 'phantom' };
+    return assert.fail('unexpected request: ' + url);
+  };
+  new Function('root', 'host', 'refreshStatus', app.slice(startLookup, endLookup))(root, { api: panelApi }, () => {});
   part('[data-act="stop"]').hidden = true;
   mount(root, { token: 'auth' });
 
@@ -298,14 +312,46 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   assert.equal(corner.dataset.state, 'idle');
   assert.equal(sockets.length, 2);
 
-  // Powering the panel back on does not grant microphone access.
   g.navigator.mediaDevices.getUserMedia = open;
+  // A cached rail missing the current session cannot end its conversation.
+  muteBtn.click();
+  await pressed(false);
+  rail = { sessions: [], snapshot: { parts: { sessions: 'stale' } } };
+  voiceBtn.click();
+  await until('voice in a session absent from the cached rail', () => ['listening', 'error'].includes(corner.dataset.state ?? ''));
+  assert.equal(corner.dataset.state, 'listening');
+  assert.equal(JSON.parse(bodies.findLast(b => b.includes('sessionId'))!).sessionId, 'elsewhere');
+  voiceBtn.click();
+  await until('the selected call to end', () => corner.dataset.state === 'idle');
+
+  root.senkaSessionId = null;
+  for (let i = 0; i < 3; i++) {
+    voiceBtn.click();
+    await until('unassigned conversation', () => corner.dataset.state === 'listening');
+    assert.equal(root.senkaSessionId, null);
+    assert.equal(panelRequests.filter(url => url === '/api/session').length, 0);
+    if (i === 2) {
+      gemini.at(-1)!({ toolCall: { functionCalls: [{ id: 'unassigned', name: 'propose_task', args: { task: 'Proveri mikrofon' } }] } });
+      await until('unassigned task displayed', () => part('[data-voice-pending-text]').textContent.includes('Proveri mikrofon'));
+      assert.equal(orders.length, 1, 'proposing work creates nothing');
+      part('[data-act="voice-send"]').click();
+      await until('unassigned task explicitly submitted', () => orders.length === 2);
+      assert.deepEqual(orders.at(-1), { name: 'voice', arguments: { session: 'new', text: 'Proveri mikrofon' } });
+    }
+    voiceBtn.click();
+    await until('the unassigned call to end', () => corner.dataset.state === 'idle');
+  }
+
+  // Remounting with the microphone off respects the saved setting.
+  muteBtn.click();
+  await pressed(true);
+  const previousTracks = tracks.length;
   mount(root, { token: 'auth' });
   assert.equal(part('[data-act="voice-mute"]').attrs['aria-pressed'], 'true');
   assert.equal((root as any).senkaMicrophone().aborted, true);
   voiceBtn.click();
   await new Promise(resolve => setTimeout(resolve, 30));
-  assert.equal(tracks.length, 3);
+  assert.equal(tracks.length, previousTracks);
 
   const { createWake } = await import(pathToFileURL(join(WEB, 'wake.js')).href);
   let terminated = false;
@@ -320,9 +366,9 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   });
   const wake = createWake({ status() {}, wake() { assert.fail('a muted wake'); } });
   const opening = wake.arm();
-  await until('opening wake microphone', () => tracks.length === 4);
+  await until('opening wake microphone', () => tracks.length === previousTracks + 1);
   wake.disarm(true);
-  assert.ok(tracks[3]!.stopped && terminated, 'release before the browser finishes opening audio');
+  assert.ok(tracks.at(-1)!.stopped && terminated, 'release before the browser finishes opening audio');
   release();
   await opening;
   assert.equal(wake.armed, false);

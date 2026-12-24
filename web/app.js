@@ -1577,16 +1577,14 @@ export function mount(root, host) {
   Object.defineProperty(root, 'senkaSessionId', { get: () => state.sessionId, configurable: true });
   root.senkaTr = tr;
   root.senkaVoiceSession = async (id) => {
-    if (id === null) {
-      const opened = await host.api('/api/session', { method: 'POST', body: JSON.stringify({ title: 'Glas' }) });
-      if (!opened?.id) throw new Error('Glas');
-      void refreshStatus();
-      return { id: opened.id };
-    }
+    if (id === null) return null;
     const status = await host.api('/api/status');
-    root.senkaReconcileTalks(status.sessions);
     const row = status.sessions.find(r => r.id === id);
-    if (!row || row.done) throw new Error('Glas');
+    const snapshot = status.snapshot?.parts?.sessions;
+    // A stale rail can omit a session that the panel has just opened.
+    if (snapshot && snapshot !== 'fresh') return row ?? { id };
+    root.senkaReconcileTalks(status.sessions);
+    if (!row || row.done) throw new Error('Voice session closed');
     return row;
   };
   async function confirmTalkEnd(ids) {
@@ -6179,7 +6177,8 @@ export function mount(root, host) {
         return row;
       });
       state.sessions = reuse(state.sessions, rows, (x) => x.id);
-      root.senkaReconcileTalks?.(rows);
+      const snapshot = s.snapshot?.parts?.sessions;
+      if (!snapshot || snapshot === 'fresh') root.senkaReconcileTalks?.(rows);
     }
     state.running = new Set(s.running ?? []);
     if (typeof renderBrowserBtn === 'function') renderBrowserBtn();

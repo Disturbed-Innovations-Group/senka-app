@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { LIVE_TOOLS, systemText } from './live-voice.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -43,9 +44,77 @@ test('the name is found in what Whisper wrote for the clips that had it, and onl
   // Other spellings Whisper produces for the same name, and the vocative.
   for (const t of ['Šenka?', 'СЕНКА', 'Senko, reci']) assert.equal(wake.isWakeWord(t), true, t);
   // "senka" is also "shadow": its other forms are ordinary 3D talk, not a call.
-  for (const t of ['dodaj senke', 'bez senki', 'pomeri senku', 'Senkovic je tu', 'Sanka', 'sensor', '']) {
+  for (const t of ['dodaj senke', 'bez senki', 'pomeri senku', 'Senkovic je tu', 'Sanka', 'Sanko', 'Sinka', 'sensor', '']) {
     assert.equal(wake.isWakeWord(t), false, t);
   }
+});
+
+test('a phonetic check separates the fast greeting from similar spoken words', () => {
+  const calls = ['s e n k a', 'f e ð i s e n k a', 'f i ɾ s ɛ n k ɐ', 'f uei5 s iɛ5 n k a', 'x ɪ l s ɛ n k a', 'h ɛ j s e ŋ k o'];
+  for (const phones of calls) assert.equal(wake.isWakePronunciation(phones), true, phones);
+  const otherSpeech = [
+    's a n k a',
+    'f yː s a n ɡ a',
+    'x uei5 s i5 n k ɑ5',
+    'd o d a s e n k ɐ',
+    'd a n a s i s i n a n a z iː d o',
+    'j a s ɛ n k a',
+  ];
+  for (const phones of otherSpeech) assert.equal(wake.isWakePronunciation(phones), false, phones);
+});
+
+test('the speech worker verifies a merged greeting without retesting long clips or exact matches', async () => {
+  const source = await readFile(join(WEB, 'wake-worker.js'), 'utf8');
+  const tokens = ['<pad>', 'f', 'i', 'ɾ', 's', 'ɛ', 'n', 'k', 'ɐ'];
+  const frames = [0, 1, 1, 0, 2, 3, 4, 5, 6, 6, 0, 7, 8, 0];
+  const scores = Float32Array.from(frames.flatMap(best => tokens.map((_, id) => Number(id === best))));
+  const messages: { text?: string; phones?: string; armSeq?: number }[] = [];
+  const worker = {
+    onmessage: undefined as ((event: { data: object }) => Promise<void>) | undefined,
+    postMessage: (message: typeof messages[number]) => { messages.push(message); },
+  };
+  let transcript = 'Husinka!';
+  let phoneRuns = 0;
+  let transcriptions = 0;
+  const context = {
+    self: worker, navigator: { gpu: {} }, console, performance, IN_RATE: 16_000,
+    isWakeWord: wake.isWakeWord, isWakePronunciation: wake.isWakePronunciation,
+    fetch: async () => ({ ok: true, json: async () => Object.fromEntries(tokens.map((token, id) => [token, id])) }),
+    pipeline: async () => async () => {
+      transcriptions++;
+      return { text: transcript };
+    },
+    AutoFeatureExtractor: { from_pretrained: async () => (pcm: Float32Array) => pcm },
+    AutoModelForCTC: { from_pretrained: async () => Object.assign(
+      () => {
+        phoneRuns++;
+        return { logits: { dims: [1, frames.length, tokens.length], data: scores } };
+      },
+      { config: { pad_token_id: 0 } },
+    ) },
+  };
+  const workerCode = source.replace(/^import .*;$/gm, '');
+  runInNewContext(workerCode, context);
+  assert.ok(worker.onmessage);
+  await worker.onmessage({ data: { type: 'load' } });
+  await worker.onmessage({ data: { type: 'audio', armSeq: 7, pcm: new Float32Array(20_000) } });
+  const fast = messages.at(-1);
+  assert.equal(fast?.armSeq, 7);
+  assert.equal(fast?.text, 'Husinka!');
+  assert.equal(fast?.phones, 'f i ɾ s ɛ n k ɐ');
+  assert.equal(wake.isWakePronunciation(fast?.phones), true);
+
+  await worker.onmessage({ data: { type: 'audio', armSeq: 7, pcm: new Float32Array(40_000) } });
+  transcript = 'Senka!';
+  await worker.onmessage({ data: { type: 'audio', armSeq: 7, pcm: new Float32Array(20_000) } });
+  assert.equal(phoneRuns, 1);
+
+  runInNewContext(workerCode, { ...context, navigator: {} });
+  await worker.onmessage({ data: { type: 'load' } });
+  await worker.onmessage({ data: { type: 'audio', armSeq: 8, pcm: new Float32Array(20_000) } });
+  assert.equal(phoneRuns, 2);
+  assert.equal(transcriptions, 3, 'the CPU path skips Whisper when phonemes confirm the call');
+  assert.equal(wake.isWakePronunciation(messages.at(-1)?.phones), true);
 });
 
 test('the level gate checks short utterances and drops clicks and long talk', () => {
@@ -73,6 +142,82 @@ test('the level gate does not end an utterance on a dip inside the hysteresis ba
   // Between silence (0.012) and speech (0.02) for a long time: neither ends nor restarts.
   for (let i = 0; i < 100; i++) assert.ok(!['start', 'end', 'drop'].includes(seg.feed(0.015, (t += 20)) ?? ''));
   assert.equal(seg.speaking, true);
+});
+
+test('the microphone segments by samples and keeps the latest call while busy', async t => {
+  const audio: { armSeq: number; pcm: Float32Array }[] = [];
+  let worklet: { onmessage?: (e: { data: Float32Array }) => void } = {};
+  let reply: (message: object) => void = () => assert.fail('missing recognizer');
+  const stats: { runs: number; wakes: number }[] = [];
+  let wakes = 0;
+  let stops = 0;
+  let permissionRequests = 0;
+  const track = { stop: () => { stops++; } };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  const globals = {
+    navigator: { mediaDevices: { getUserMedia: async () => { permissionRequests++; return stream; } } },
+    AudioContext: class {
+      state = 'running';
+      sampleRate = 16_000;
+      audioWorklet = { addModule: async () => {} };
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {} }; }
+    },
+    AudioWorkletNode: class {
+      port = worklet = {};
+      connect() {}
+    },
+    Worker: class {
+      onmessage?: (ev: { data: object }) => void;
+      constructor() { reply = data => this.onmessage?.({ data }); }
+      postMessage(message: { type: string; armSeq: number; pcm: Float32Array }) {
+        if (message.type === 'audio') audio.push(message);
+      }
+    },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : Reflect.deleteProperty(globalThis, key));
+  }
+  const listener = wake.createWake({ wake: () => { wakes++; }, status() {}, stats: (s: typeof stats[number]) => stats.push(s) });
+  t.after(() => listener.disarm());
+  await Promise.all([listener.arm(), listener.arm()]);
+  reply({ type: 'ready', device: 'test' });
+  const utterance = (level: number) => {
+    // The main thread receives queued blocks in a burst, as after a busy frame.
+    for (const [count, rms] of [[15, 0], [20, level], [30, 0]] as const) {
+      for (let i = 0; i < count; i++) worklet.onmessage?.({ data: new Float32Array(320).fill(rms) });
+    }
+  };
+  utterance(0.05);
+  assert.equal(audio.length, 1, '400 ms of continuous audio reaches the recognizer even if callback timestamps coincide');
+  assert.equal(permissionRequests, 1);
+  utterance(0.06);
+  utterance(0.07);
+  assert.equal(audio.length, 1, 'only one recognition runs at a time');
+  reply({ type: 'result', armSeq: audio[0]!.armSeq, text: 'Sanka', ms: 2000 });
+  assert.equal(wakes, 0);
+  assert.equal(audio.length, 2, 'one utterance buffered while busy');
+  assert.ok(audio[1]!.pcm.some(x => Math.abs(x - 0.07) < 1e-5), 'the buffered utterance is the latest');
+  // Chrome decoded the fast greeting as one word. The phoneme pass preserved the name.
+  reply({ type: 'result', armSeq: audio[1]!.armSeq, text: 'Husinka!', phones: 'f i ɾ s ɛ n k ɐ', ms: 2000 });
+  utterance(0.05);
+  reply({ type: 'result', armSeq: audio[2]!.armSeq, text: 'Senka!', ms: 2000 });
+  assert.equal(wakes, 2);
+  assert.equal(stats.at(-1)?.runs, 3);
+
+  utterance(0.05);
+  const oldArm = audio.at(-1)!.armSeq;
+  listener.disarm();
+  await listener.arm();
+  utterance(0.05);
+  reply({ type: 'result', armSeq: oldArm, text: 'Senka!', ms: 2000 });
+  assert.equal(wakes, 2, 'a result from a previous arm cannot wake the new one');
+  assert.notEqual(audio.at(-1)!.armSeq, oldArm, 'the new arm keeps its pending audio');
+  listener.disarm();
+  assert.equal(stops, 2);
 });
 
 test('only a bare order sends; agreeing, or a request that contains a go verb, does not', () => {
@@ -166,7 +311,7 @@ test('the panel wires the gate and the wake word as described', async () => {
   assert.match(voice, /let wakeOn = getStored\(WAKE_KEY\);/);
   assert.match(voice, /wakeBtn\.hidden = voiceBtn\.hidden \|\| !liveAllowed;/);
   assert.match(voice, /liveAllowed = status\?\.liveVoice\?\.available === true;/);
-  assert.match(voice, /if \(hushed \|\| !wakeOn \|\| active \|\| !liveAllowed\) return;/);
+  assert.match(voice, /if \(hushed \|\| !wakeOn \|\| active \|\| !liveAllowed \|\| captures.size\) return;/);
   // The owner, with what the chosen voice runs on: Codex for the ChatGPT one, a Gemini key for Google's.
   assert.match(daemon, /liveVoice: \(\(engine\) => \(\{ engine, available: isOwner\(actor, this\.people\) && \(engine === 'chatgpt' \? codexCommand\(\) !== null : liveKey\(\) !== null\) \}\)\)\(liveVoiceProvider\(\)\),/);
   // Nothing in the listener itself can send audio anywhere.

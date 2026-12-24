@@ -345,7 +345,6 @@ export function mount(root, host) {
   let sourceSession = null;
   const talks = privateTalks();
   let talk = null;
-  let voiceHome = null;
   function releaseTalk() {
     releaseJobs();
     talk?.close();
@@ -356,7 +355,6 @@ export function mount(root, host) {
   root.senkaHasTalk = (id) => talks.has(id);
   root.senkaForgetTalk = (id) => {
     talks.forget(id);
-    if (voiceHome === id) voiceHome = null;
     if (sourceSession === id) {
       lastReport = '';
       if (active) end();
@@ -611,8 +609,13 @@ export function mount(root, host) {
   // Dictation and a meeting can hold the microphone while the voice itself sleeps.
   const captures = new Set();
   root.senkaCapture = (stream, open) => {
-    if (open) captures.add(stream);
-    else captures.delete(stream);
+    if (open) {
+      captures.add(stream);
+      wake?.disarm();
+      renderWake('off');
+    } else if (captures.delete(stream) && captures.size === 0) {
+      void armWake();
+    }
     tellFigure();
   };
   function tellFigure() {
@@ -962,7 +965,7 @@ export function mount(root, host) {
   window.addEventListener('senka:outcome', (ev) => {
     const e = ev.detail ?? {};
     const text = typeof e.report === 'string' ? e.report : '';
-    if (active && engine === 'live' && sourceSession !== null && sourceSession !== (root.senkaSessionId ?? null)) return;
+    if (active && engine === 'live' && sourceSession !== (root.senkaSessionId ?? null)) return;
     if (e.voiceOrder || knownJobs.some(j => j.session === root.senkaSessionId && j.state === 'running')) {
       void pollJobs();
       return;
@@ -1037,7 +1040,7 @@ export function mount(root, host) {
   }
 
   async function sendFromVoice(proposal) {
-    const target = proposal.session === 'current' ? sourceSession : proposal.session;
+    const target = proposal.session === 'current' ? sourceSession ?? 'new' : proposal.session;
     const call = callId;
     const signature = JSON.stringify([ownerTurn, target, proposal.task.trim().toLowerCase().replace(/[.!?]+$/, '')]);
     if (sentOrders.has(signature)) return sentOrders.get(signature);
@@ -1198,6 +1201,9 @@ export function mount(root, host) {
     const session = raw === '' ? 'current' : raw;
     if (session !== 'current' && session !== 'new' && !sessionsSeen.has(session)) {
       return `failed: no session with id ${session} is known. Call senka_list_sessions and use an id from it, "current" or "new".`;
+    }
+    if (session === 'new' && args?.child === true && sourceSession === null) {
+      return 'failed: a child needs a parent session. Ask the owner to open one or propose a standalone session.';
     }
     const repo = String(args?.repo ?? '').trim();
     propose({ kind: 'task', task: text, session, child: args?.child === true, ...(session === 'new' && repo !== '' ? { repo } : {}) });
@@ -1479,17 +1485,16 @@ export function mount(root, host) {
     engine = 'live';
     setState('thinking', 'Connecting…');
     try {
-      const row = await root.senkaVoiceSession(sourceSession ?? voiceHome);
-      if (seq !== liveSeq || !active) return;
-      if (!sourceSession) voiceHome = row.id;
-      sourceSession = row.id;
-      talk = talks.open(row.id, row.lastClosed);
+      if (sourceSession !== null) {
+        const row = await root.senkaVoiceSession(sourceSession);
+        if (seq !== liveSeq || !active) return;
+        talk = talks.open(sourceSession, row.lastClosed);
+      }
       callId = crypto.randomUUID();
     } catch {
       if (seq !== liveSeq || !active) return;
-      talks.forget(sourceSession ?? voiceHome);
-      if (!sourceSession) voiceHome = null;
-      setState('error', tr('Could not open the conversation.', 'Nisam mogla da otvorim razgovor.'));
+      talks.forget(sourceSession);
+      setState('error', tr('Could not load the selected session.', 'Nisam mogla da učitam izabranu sesiju.'));
       return;
     }
     try {
@@ -1729,11 +1734,11 @@ export function mount(root, host) {
   }
 
   async function armWake() {
-    if (hushed || !wakeOn || active || !liveAllowed) return;
+    if (hushed || !wakeOn || active || !liveAllowed || captures.size) return;
     wakeNeedsClick = false;
     wake ??= createWake({
       wake: () => {
-        if (hushed || !wakeOn || active) return;
+        if (hushed || !wakeOn || active || captures.size) return;
         // Senka's own voice reading an answer aloud says her name often;
         // that must not wake her.
         if (cancelSpeech !== null) return;
