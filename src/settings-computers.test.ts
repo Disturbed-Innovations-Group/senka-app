@@ -10,6 +10,7 @@ class Element {
   children: any[] = [];
   [key: string]: any;
   style = {};
+  value = '';
   constructor(tag: string, className = '', textContent = '') {
     this.tag = tag; this.className = className; this.textContent = textContent;
   }
@@ -17,6 +18,9 @@ class Element {
   replaceChildren(...items: any[]) { this.children = items; }
   setAttribute(key: string, value: string) { this[key] = value; }
   reportValidity() { return true; }
+  addEventListener(type: string, fn: () => Promise<void>) { this[type] = fn; }
+  focus() {}
+  get selectedOptions() { return this.children.filter(c => c.value === this.value); }
 }
 const el = (tag: string, cls?: string, text?: string) => new Element(tag, cls, text);
 // The computers are folds of the shared accordion (owner, 2026-11-26), so its helper comes along.
@@ -24,6 +28,41 @@ const foldAt = src.indexOf('function accordionFold(');
 const fold = src.slice(foldAt, src.indexOf('\n}\n', foldAt) + 2);
 const build = new Function('el', `${fold}\n${src.slice(start, end)}; return computersSection;`)(el);
 const all = (e: Element): Element[] => [e, ...e.children.filter(c => c instanceof Element).flatMap(all)];
+
+test('Memory keeps both delayed save errors across three projects in either order', async () => {
+  const from = src.indexOf('function memorySection(');
+  const memory = new Function('el', src.slice(from, src.indexOf('\n}', from) + 2) + '; return memorySection;')(el);
+  for (const order of [[0, 1], [1, 0]]) {
+    const reject: ((err: Error) => void)[] = [];
+    const entry = { id: 'note', name: 'Note', description: '', body: '', editable: true };
+    const box = memory({ api: async (url: string, init?: unknown) => {
+      if (init) return new Promise((_, fail) => reject.push(fail));
+      if (url.includes('/note?')) return { entry };
+      if (url.includes('scope=')) return { entries: [entry] };
+      return { scopes: ['Alpha', 'Beta', 'Gamma'].map(id => ({ id, label: id })), preferred: 'Alpha' };
+    } });
+    await box['fo-show-memory']();
+    const project = all(box).find(e => e.tag === 'select')!;
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+    for (const next of ['Beta', 'Gamma']) {
+      all(box).find(e => e.className === 'fo-memory-entry')!.onclick();
+      await tick();
+      all(box).find(e => e.textContent === 'Save')!.onclick();
+      project.value = next;
+      project.onchange();
+      await tick();
+    }
+    for (const i of order) {
+      reject[i]!(new Error('reason ' + i));
+      await tick();
+    }
+    const alert = all(box).find(e => e.role === 'alert')!;
+    assert.deepEqual(alert.children.map(c => c.textContent).sort(), [
+      'The change to “Note” in Alpha could not be saved. reason 0',
+      'The change to “Note” in Beta could not be saved. reason 1',
+    ]);
+  }
+});
 
 test('server concurrency and Linux memory render and save through the existing API', async () => {
   const payloads: any[] = [];

@@ -3954,8 +3954,8 @@ function memorySection(host, sessionId) {
   msg.setAttribute('role', 'status');
   const recoveryNotice = el('p', 'fo-set-note');
   recoveryNotice.setAttribute('role', 'status');
-  const writeError = el('p', 'fo-set-note fo-err');
-  writeError.setAttribute('role', 'alert');
+  const writeErrors = el('div');
+  writeErrors.setAttribute('role', 'alert');
   const connect = button('Enter owner token');
   connect.hidden = true;
   connect.onclick = () => host.requestAccessToken?.();
@@ -3973,7 +3973,7 @@ function memorySection(host, sessionId) {
   const dialogActions = el('div', 'fo-memory-actions');
   dialogActions.append(cancel, confirm);
   dialog.append(el('h3', 'fo-set-title', 'Archive memory'), question, dialogMessage, dialogActions);
-  box.append(filter, msg, recoveryNotice, writeError, connect, detail, list, dialog);
+  box.append(filter, msg, recoveryNotice, writeErrors, connect, detail, list, dialog);
 
   const base = '/api/memories';
   let entries = [];
@@ -4108,7 +4108,6 @@ function memorySection(host, sessionId) {
 
       async function save(method, path, values, success, control) {
         control.disabled = true;
-        writeError.textContent = '';
         try {
           await action(path, method, { version: entry.version, ...values });
           await finish(success);
@@ -4117,7 +4116,12 @@ function memorySection(host, sessionId) {
             notice.textContent = e.message;
             reload.hidden = e.status !== 409;
           } else {
-            writeError.textContent = 'The change to “' + entry.name + '” in ' + scopeName + ' could not be saved. ' + e.message;
+            const message = 'The change to “' + entry.name + '” in ' + scopeName + ' could not be saved. ' + e.message;
+            const error = el('p', 'fo-set-note fo-err', message);
+            const dismiss = button('Dismiss');
+            dismiss.onclick = () => error.remove();
+            error.append(dismiss);
+            writeErrors.append(error);
           }
         } finally {
           control.disabled = false;

@@ -22,6 +22,7 @@ import { usageFrom, type Usage } from './cost.ts';
 // because neither side calls the other while the modules are loading.
 import { cliProvider, type CliKind } from './cli-provider.ts';
 import { withKimiCli } from './kimi-live.ts';
+import { liveText } from './cli-live.ts';
 import { withDshHarness } from './dsh-live.ts';
 import { withCodexLive } from './codex-live.ts';
 import { withAgyLive } from './agy-live.ts';
@@ -880,6 +881,58 @@ export function redact(text: string): string {
 }
 
 async function post(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<unknown> {
+  return (await request(url, headers, body, signal)).json();
+}
+
+/**
+ * The same call streamed (`stream: true`), each answer piece passed to
+ * `onText` as it arrives; returns the body the plain call would have, so
+ * usage and reasoning are read the same way (Chat for Kimi and DeepSeek).
+ */
+export async function postStreamed(url: string, headers: Record<string, string>, body: Record<string, unknown>, onText: (text: string) => void, signal?: AbortSignal): Promise<unknown> {
+  const res = await request(url, headers, { ...body, stream: true, stream_options: { include_usage: true } }, signal);
+  let content = '';
+  let reasoning = '';
+  let finish: string | undefined;
+  let usage: unknown;
+  let rest = '';
+  const take = (line: string): void => {
+    if (!line.startsWith('data:')) return;
+    const data = line.slice(5).trim();
+    if (data === '' || data === '[DONE]') return;
+    let c: { usage?: unknown; choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }; finish_reason?: unknown; usage?: unknown }[] };
+    try {
+      c = JSON.parse(data) as typeof c;
+    } catch {
+      return;
+    }
+    const ch = c.choices?.[0];
+    // Kimi puts the usage in the last choice, DeepSeek beside the choices.
+    if (c.usage != null) usage = c.usage;
+    else if (ch?.usage != null) usage = ch.usage;
+    if (typeof ch?.finish_reason === 'string') finish = ch.finish_reason;
+    const r = ch?.delta?.reasoning_content ?? ch?.delta?.reasoning;
+    if (typeof r === 'string') reasoning += r;
+    if (typeof ch?.delta?.content === 'string' && ch.delta.content !== '') {
+      content += ch.delta.content;
+      onText(ch.delta.content);
+    }
+  };
+  const decoder = new TextDecoder();
+  for await (const chunk of res.body ?? []) {
+    rest += decoder.decode(chunk as Uint8Array, { stream: true });
+    const lines = rest.split('\n');
+    rest = lines.pop() ?? '';
+    for (const l of lines) take(l.trim());
+  }
+  take((rest + decoder.decode()).trim());
+  return {
+    choices: [{ message: { content, ...(reasoning !== '' ? { reasoning_content: reasoning } : {}) }, ...(finish !== undefined ? { finish_reason: finish } : {}) }],
+    ...(usage !== undefined ? { usage } : {}),
+  };
+}
+
+async function request(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<Response> {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
@@ -896,7 +949,7 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
       `${safeUrl(url)} -> ${res.status}${text === '' ? '' : `: ${redact(text.slice(0, 400))}`}`,
     );
   }
-  return res.json();
+  return res;
 }
 
 // ---------------------------------------------------------------- anthropic
@@ -1164,7 +1217,9 @@ function openAiProvider(cfg: ProviderConfig, model: string, effort: Effort | und
     async send(messages, tools, system, signal) {
       refuseSmall(cfg, model);
       const endpoint = await openAiEndpoint(cfg);
-      const json = (await post(
+      // Chat (cli-live.ts liveText) asks without tools and waits on every word: streamed.
+      const toChat = tools.length === 0 ? liveText.getStore() : undefined;
+      const json = (await (toChat !== undefined ? (u: string, h: Record<string, string>, b: Record<string, unknown>, s?: AbortSignal) => postStreamed(u, h, b, toChat, s) : post)(
         `${endpoint.base}/chat/completions`,
         { authorization: `Bearer ${endpoint.token}` },
         {

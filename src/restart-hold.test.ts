@@ -8,7 +8,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rename } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AUTO_COMMIT_BY, Daemon } from './daemon.ts';
@@ -176,7 +177,7 @@ async function boot(script: (n: number) => Turn | Promise<Turn>, noticeMs = 60_0
     return { status: r.status, waitingFor: ((r.body['waitingFor'] as string[] | undefined) ?? []).join(' | ') };
   };
   return {
-    id, exits, pushed, reach, post, procs, restart, daemon, stateRoot,
+    id, exits, pushed, reach, post, procs, restart, daemon, stateRoot, work,
     close: async () => {
       // close() removes the discovery file under the user's home -- the LIVE daemon's (background.test.ts).
       const home = process.env['USERPROFILE'];
@@ -305,6 +306,45 @@ test("a session waiting for the owner's answer keeps its process; tucking it awa
 
   assert.equal((await b.post(`/api/session/${b.id}/done`, { done: true })).status, 200);
   await until(() => b.exits.length === 1);
+});
+
+test('planned restart waits for the proof exit, even after green tests and a finished turn', NO_BASH, async (t) => {
+  const command = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/proof.ps1';
+  if (process.platform !== 'win32') {
+    // The Linux worker has no PowerShell: an exported bash function named `powershell` does what proof.ps1 below does.
+    // A PATH shim would not do: `bash -lc` reads /etc/profile, which resets PATH.
+    const fn = 'BASH_FUNC_powershell%%';
+    const before = process.env[fn];
+    process.env[fn] = '() { echo "129 passed"; : > ready; for i in $(seq 200); do [ -e release ] && exit 7; sleep 0.1; done; exit 8; }';
+    t.after(() => {
+      if (before === undefined) delete process.env[fn];
+      else process.env[fn] = before;
+    });
+  }
+  const b = await boot((n) => n === 1 ? one('bg_start', { command, name: 'proof' }) : one('done', { report: 'Gotovo.' }));
+  t.after(b.close);
+  await mkdir(join(b.work, 'scripts'));
+  await writeFile(join(b.work, 'scripts', 'proof.ps1'), `
+    Write-Output "129 passed"
+    New-Item -ItemType File -Path ready
+    for ($i = 0; $i -lt 200; $i++) {
+      if (Test-Path release) { exit 7 }
+      Start-Sleep -Milliseconds 100
+    }
+    exit 8
+  `);
+  await b.post(`/api/session/${b.id}/send`, { text: 'provera' });
+  await until(() => existsSync(join(b.work, 'ready')));
+  await settled(b.daemon);
+  const [proc] = await b.procs();
+  assert.equal(proc?.state, 'running');
+  assert.match((await b.restart()).waitingFor, /waiting for the proof exit code/);
+  await writeFile(join(b.work, 'release'), '');
+  await until(() => b.exits.length === 1);
+  const bg = (b.daemon as unknown as { bg: { list(): { id: string; state: string; exitCode: number | null }[] } }).bg;
+  const result = bg.list().find(p => p.id === proc!.id);
+  assert.equal(result?.state, 'exited');
+  assert.equal(result.exitCode, 7);
 });
 
 test('a process someone watches holds the restart even after its session finished', NO_BASH, async (t) => {

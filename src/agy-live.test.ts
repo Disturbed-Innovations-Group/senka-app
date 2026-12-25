@@ -81,3 +81,19 @@ test('the stream of a real agy 1.6.2 run: every model step carries its usage, be
   assert.deepEqual(sum, { inputTokens: 97042, outputTokens: 3433, cachedTokens: 69853, thinkingTokens: 2348 });
   assert.deepEqual(agyUsage({ input_tokens: 10, output_tokens: 4, thinking_tokens: 0, cache_read_tokens: 0 }), { inputTokens: 10, outputTokens: 4, cachedTokens: 0 });
 });
+
+test('Chat gets the Gemini answer piece by piece from agy stream-json, lines split anywhere', async () => {
+  const { agyChatLines } = await import('./cli-provider.ts');
+  const got: string[] = [];
+  const feed = agyChatLines((t) => got.push(t));
+  const lines = [
+    '{"step_update":{"step_index":1,"step_type":"agent_response","state":"ACTIVE","text_delta":"Dunav "}}',
+    '{"step_update":{"step_index":1,"step_type":"tool_call","text_delta":"not the answer"}}',
+    '{"step_update":{"step_index":1,"step_type":"agent_response","state":"ACTIVE","text_delta":"teče."}}',
+    '{"event":"result"}',
+    '',
+  ].join('\n');
+  feed(lines.slice(0, 40));
+  feed(lines.slice(40));
+  assert.deepEqual(got, ['Dunav ', 'teče.']);
+});

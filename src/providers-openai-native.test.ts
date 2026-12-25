@@ -145,3 +145,35 @@ test('reasoning_content goes back only on replayReasoning (Kimi, DeepSeek): ever
   assert.ok(!claude.includes('reasoning_content'));
   assert.match(claude, /"type":"tool_use","id":"call-7"/);
 });
+
+test('a streamed Chat answer is passed on piece by piece and read back like the plain call', async () => {
+  const { postStreamed } = await import('./providers.ts');
+  const sse = [
+    'data: {"choices":[{"delta":{"reasoning_content":"think "}}]}',
+    'data: {"choices":[{"delta":{"reasoning_content":"more"}}]}',
+    'data: {"choices":[{"delta":{"content":"Zdra"}}]}',
+    'data: {"choices":[{"delta":{"content":"vo"},"finish_reason":"stop","usage":{"prompt_tokens":9,"completion_tokens":4}}]}',
+    'data: [DONE]',
+    '',
+  ].join('\n');
+  const real = globalThis.fetch;
+  let sent: Record<string, unknown> = {};
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const bytes = new TextEncoder().encode(sse);
+    // Split mid-line, as the network does.
+    return new Response(new ReadableStream({ start: (c) => { c.enqueue(bytes.slice(0, 50)); c.enqueue(bytes.slice(50)); c.close(); } }));
+  }) as typeof fetch;
+  try {
+    const pieces: string[] = [];
+    const body = await postStreamed('https://example.invalid/chat/completions', {}, { model: 'm' }, (t) => pieces.push(t));
+    assert.deepEqual(pieces, ['Zdra', 'vo']);
+    assert.equal(sent['stream'], true);
+    assert.deepEqual(body, {
+      choices: [{ message: { content: 'Zdravo', reasoning_content: 'think more' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 9, completion_tokens: 4 },
+    });
+  } finally {
+    globalThis.fetch = real;
+  }
+});

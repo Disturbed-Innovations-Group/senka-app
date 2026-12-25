@@ -296,3 +296,19 @@ test('the loop asks Get-CrashRestart after the gate and pauses through its seam'
   assert.match(ps1, /^\$NewLaunchClock = \{ \[Diagnostics\.Stopwatch\]::StartNew\(\) \}$/m, 'the real clock is monotonic');
   assert.match(ps1, /^\$CrashPause = \{ param\(\[int\]\$Seconds\) Start-Sleep -Seconds \$Seconds \}$/m, 'the real pause sleeps');
 });
+
+test('-176: two bad merges in turn never become the version rolled back to -- it stays the last good one', { skip: !onWindows }, async () => {
+  // B and C both die: fast (code 1) and slow (two unhandled 75s past 90 s). Each launch rolls back to $last.
+  const body = [
+    '$rolled = $false; $last = $null; $after = $false; $streak = 0; $prev = $null; $log = @()',
+    "$runs = @(@{c='A';code=75;lived=3000;u=$false}, @{c='B';code=1;lived=30;u=$false}, @{c='A';code=75;lived=3000;u=$false}, @{c='C';code=75;lived=120;u=$true}, @{c='C';code=75;lived=120;u=$true}, @{c='A';code=75;lived=3000;u=$false}, @{c='B';code=1;lived=30;u=$false})",
+    'foreach ($r in $runs) {',
+    '  if ($r.u -and $r.c -eq $prev) { $streak++ } elseif ($r.u) { $streak = 1 } else { $streak = 0 }; $prev = $r.c',
+    '  $g = Get-HealthGate -Code $r.code -Lived $r.lived -Unhandled $r.u -AfterRestart $after -RolledBack $rolled -LastGood ([string]$last) -Current $r.c -UnhealthyStreak $streak',
+    '  $rolled = $g.RolledBack; if ($g.Promote) { $last = $r.c }; if ($g.Action -ne \'stop\') { $after = $true }',
+    '  $log += "$($r.c):$($g.Action):$last"',
+    '}',
+    '$log | ConvertTo-Json -Compress',
+  ].join('\n');
+  assert.deepEqual(await ps(body), ['A:restart:A', 'B:rollback:A', 'A:restart:A', 'C:restart:A', 'C:rollback:A', 'A:restart:A', 'B:rollback:A']);
+});

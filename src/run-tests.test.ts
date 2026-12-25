@@ -198,6 +198,7 @@ const PLATFORM_READ = new Map([
   ['src/secret-fence.test.ts', 'adds case and Git Bash spelling assertions on Windows, and makes a junction there (a symlink elsewhere), inside tests that run on both; nothing is gated'],
   ['src/repo-request.test.ts', 'adds the drive-letter and case spellings to the one-key test on Windows; every test runs on both'],
   ['src/app-boot-mode.test.ts', "hands main.js a stand-in process with platform 'win32' inside a vm; every test runs on both"],
+  ['src/restart-hold.test.ts', 'the proof-exit test stands in a bash function for PowerShell off Windows; every test runs on both'],
 ]);
 
 test('a remotely-run test file that mentions the platform has been read for a hidden Windows-only test', async () => {

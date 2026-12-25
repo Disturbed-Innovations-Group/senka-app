@@ -21,6 +21,7 @@ export interface Hit {
 export interface SessionHits {
   readonly id: string;
   readonly hits: number;
+  readonly capped?: boolean;
   readonly newest: string;
   readonly top: readonly Hit[];
 }

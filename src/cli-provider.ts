@@ -1779,6 +1779,24 @@ function chatLines(to: (text: string) => void): (chunk: string) => void {
   };
 }
 
+/** Chat's sink fed from agy's stream-json: the answer's `text_delta` pieces as they arrive. */
+export function agyChatLines(to: (text: string) => void): (chunk: string) => void {
+  let partial = '';
+  return (chunk) => {
+    const lines = (partial + chunk).split('\n');
+    partial = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.includes('"text_delta"')) continue;
+      try {
+        const s = (JSON.parse(line) as { step_update?: { step_type?: unknown; text_delta?: unknown } }).step_update;
+        if (s?.step_type === 'agent_response' && typeof s.text_delta === 'string' && s.text_delta !== '') to(s.text_delta);
+      } catch {
+        // Not a whole JSON line: nothing to pass on.
+      }
+    }
+  };
+}
+
 /** Spawn one CLI step, feed it `input`, and collect its output -- killing its whole tree on timeout. */
 function runChild(
   kind: CliKind,
@@ -2285,7 +2303,8 @@ async function stepAgy(
     const seen = { stdout: '' };
     let ran: { code: number | null; stdout: string; stderr: string };
     try {
-      ran = await runChild('agy', bin, args, scratch, env, agyInput(renderAgyPrompt(system, messages, media) + note), timeoutMs, signal, seen);
+      const toChat = liveText.getStore();
+      ran = await runChild('agy', bin, args, scratch, env, agyInput(renderAgyPrompt(system, messages, media) + note), timeoutMs, signal, seen, toChat === undefined ? undefined : agyChatLines(toChat));
     } finally {
       // agy's own copy of this conversation is never read again: removed now,
       // whatever the step's outcome -- a timeout and a Stop included, from the

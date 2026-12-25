@@ -8156,6 +8156,8 @@ export function mount(root, host) {
         ? tr('Searching what was said…', 'Tražim kroz razgovore…')
         : searched && state.textSearch.failed
           ? tr('Conversation search is unavailable. Press Enter to try again.', 'Pretraga razgovora trenutno nije dostupna. Pritisni Enter za novu probu.')
+        : searched && state.textSearch.truncated
+          ? tr('Search limit reached. Narrow your search.', 'Dostignuta je granica pretrage. Suzi pretragu.')
         : state.filterWord.trim() !== '' && state.filterRepo !== ''
           ? 'No sessions match that word in that folder.'
           : state.filterWord.trim() !== ''
@@ -8201,7 +8203,12 @@ export function mount(root, host) {
 
     // Said only when it applies. Without it the list simply stops at 40 and
     // looks complete, so a session that exists reads as one that does not.
-    if (shown.length > SESSION_ROWS) {
+    if (searched && state.textSearch.truncated) {
+      const hint = document.createElement('p');
+      hint.className = 'fo-hint';
+      hint.textContent = tr(`At least ${shown.length} sessions match. Narrow your search.`, `Broj pronađenih sesija je najmanje ${shown.length}. Suzi pretragu.`);
+      box.append(hint);
+    } else if (shown.length > SESSION_ROWS) {
       const more = document.createElement('p');
       more.className = 'fo-hint';
       more.textContent = `Showing ${SESSION_ROWS} of ${shown.length}. Narrow it with the box above.`;
@@ -8713,8 +8720,7 @@ export function mount(root, host) {
         const line = document.createElement('div');
         line.className = 'fo-row-said';
         if (Number.isInteger(result.hits) && result.hits > 0) {
-          const n = result.hits;
-          line.append(document.createTextNode(tr(`Matching messages: ${n} · `, `Pronađene poruke: ${n} · `)));
+          line.append(document.createTextNode(messageCount(result)));
         }
         let pos = 0;
         for (const [a, b] of said.mark) {
@@ -18930,6 +18936,13 @@ export function mount(root, host) {
     else scheduleTextSearch(true);
   };
 
+  function messageCount(result) {
+    const n = result.hits;
+    return result.capped
+      ? tr(`Matching messages: at least ${n} · `, `Pronađene poruke: najmanje ${n} · `)
+      : tr(`Matching messages: ${n} · `, `Pronađene poruke: ${n} · `);
+  }
+
   /**
    * The conversation search behind the find box (session-search.ts): asked
    * 350 ms after the last key, or at once on Enter. A redraw starts a
@@ -18964,6 +18977,7 @@ export function mount(root, host) {
       const result = await host.api(`/api/sessions/search?${query}`);
       if (state.textSearch !== request) return;
       request.hits = new Map(result.sessions.map((x) => [x.id, x]));
+      request.truncated = result.truncated;
     } catch (err) {
       if (state.textSearch !== request) return;
       request.failed = true;

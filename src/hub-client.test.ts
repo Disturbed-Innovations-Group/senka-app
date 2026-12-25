@@ -214,6 +214,37 @@ test('Stop on the computer ends the process on the hub, not only the wait here',
   }
 });
 
+test('a prompt refused after close reports the reason without writing to the ended stream', async (t) => {
+  let refuse!: () => void;
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/hub/run') res.end(JSON.stringify({ id: '00000000-0000-0000-0000-000000000001' }));
+    else if (req.url?.endsWith('/stdin')) {
+      req.resume();
+      refuse = () => {
+        res.statusCode = 409;
+        res.end(JSON.stringify({ error: 'already finished' }));
+      };
+    } else res.end(JSON.stringify({ events: [{ type: 'exit', seq: 1, code: 0 }] }));
+  }).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const errors = t.mock.method(console, 'error', () => {});
+  const child = await startHubRun({ url: `http://127.0.0.1:${address.port}`, token: 'test' },
+    { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS });
+  child.stdout.resume();
+  child.stderr.resume();
+  const closed = once(child, 'close');
+  child.stdin.end('question');
+  assert.equal((await closed)[0], 0);
+  await until(() => !!refuse, 5000, 'the delayed prompt');
+  refuse();
+  await until(() => errors.mock.calls.some(c => /409.*already finished/.test(String(c.arguments[0]))), 5000, 'the late refusal');
+  assert.equal(child.stderr.errored, null);
+});
+
 test('stopping the hub run closes a pending local tool request', async () => {
   const s = await setup([{ messages: [[{ name: 'read', input: { path: 'notes.txt' } }]] }]);
   let asked = false;

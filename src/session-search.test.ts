@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fold, parseQuery, searchRecords } from './session-search.ts';
 import type { Record_ } from './state.ts';
 import { Store } from './state.ts';
+import { SearchIndex } from './search-index.ts';
 
 const at = (n: number) => `2026-12-05T10:00:0${n}.000Z`;
 const recs = (list: unknown[]) => list as Record_[];
@@ -136,6 +137,15 @@ test('the rail shows a conversation hit only under its own rules, and draws the 
   assert.doesNotMatch(draw, /innerHTML/);
 });
 
+test('the panel marks a limited message count and shows an exact count for a complete search', async () => {
+  const src = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('  function messageCount(');
+  const count = new Function('tr', src.slice(from, src.indexOf('\n  }', from) + 4) + '; return messageCount;')(
+    (_en: string, sr: string) => sr);
+  assert.equal(count({ hits: 2, capped: true }), 'Pronađene poruke: najmanje 2 · ');
+  assert.equal(count({ hits: 2, capped: false }), 'Pronađene poruke: 2 · ');
+});
+
 test('the rail discards late answers after the conversation scope changes', async () => {
   const src = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
   const lift = (signature: string) => {
@@ -176,7 +186,7 @@ test('the rail discards late answers after the conversation scope changes', asyn
   assert.deepEqual([...state.textSearch!.hits], [['current', { id: 'current', hits: 2, top: [] }]]);
 });
 
-test('the route searches the rail\'s rows: a removed session is in neither', async () => {
+test('the route searches the rail\'s rows: a removed session is in neither', async (t) => {
   const { Daemon } = await import('./daemon.ts');
   const root = await mkdtemp(join(tmpdir(), 'senka-search-'));
   const daemon = new Daemon({ port: 0, stateRoot: root, providers: [], system: 'test system' });
@@ -196,7 +206,7 @@ test('the route searches the rail\'s rows: a removed session is in neither', asy
     }
     const search = (q: string, scope: Record<string, string> = {}) =>
       fetch(`http://127.0.0.1:${port}/api/sessions/search?${new URLSearchParams({ q, ...scope })}`);
-    type Results = { sessions: { id: string; top: { snippet: string }[] }[]; scanned: number; truncated: boolean };
+    type Results = { sessions: { id: string; capped?: boolean; top: { snippet: string }[] }[]; scanned: number; truncated: boolean };
     // Hold the real first listing beyond the snapshot's essential wait, then release it.
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -226,6 +236,16 @@ test('the route searches the rail\'s rows: a removed session is in neither', asy
     assert.deepEqual(scoped.sessions.map((s) => s.id), [kept]);
     assert.equal(scoped.scanned, 1);
     assert.equal(scoped.truncated, false);
+    const match = SearchIndex.prototype.matchSessions;
+    const limited = t.mock.method(SearchIndex.prototype, 'matchSessions', function (this: SearchIndex, ...args: Parameters<typeof match>) {
+      const hits = match.call(this, ...args);
+      return Array(args[2]).fill(hits[0]);
+    });
+    const partial = await (await search('flamingu', { repo })).json() as Results;
+    limited.mock.restore();
+    assert.equal(partial.truncated, true);
+    assert.equal(partial.sessions[0]?.capped, true);
+    assert.equal(scoped.sessions[0]?.capped, false);
     assert.match(scoped.sessions[0]!.top[0]!.snippet, /flamingu/);
     const excluded = await (await search('flamingu', { repo, exclude: '1' })).json() as Results;
     assert.equal(excluded.scanned, 201);

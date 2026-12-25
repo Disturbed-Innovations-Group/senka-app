@@ -280,6 +280,7 @@ import { lineEndingRewrite, lineEndingRewriteMessage } from './line-ending-rewri
 import { healPartialShip } from './ship-heal.ts';
 import { fixRedIntegration, mergeVerdicts, resolveConflict, RESOLVER_MAX_STEPS, resolverWorker, type ResolverDeps } from './merge-resolver.ts';
 import { findProof, proofFoundNoRoom, runProof } from './proof.ts';
+import { parseProofCommand } from './proof-reuse.ts';
 import { mergeWaitFile } from './proof-wait.ts';
 import { drovesScene, isPerson, parseCreativeCommand, parseReviewCommand, proposalNote, proposedBefore, REVIEW_TASK } from './creative.ts';
 import { applyProposal, type FileProposal, type ToolResult } from './tools.ts';
@@ -13483,7 +13484,10 @@ This request comes from the person's Senka session, where they asked for the res
     const free: string[] = [];
     for (const { rec, watched } of this.bg.running()) {
       const s = known.get(rec.sessionId);
-      const why = procHold({ title: title(rec.sessionId), running: this.busy.has(rec.sessionId), watched, tucked: s?.tucked ?? false, state: s?.state ?? null });
+      // A finished turn can leave its proof writing the final verdict. Keep the normal drain deadline.
+      const why = parseProofCommand(rec.command, rec.cwd) !== null
+        ? `session "${title(rec.sessionId)}" is waiting for the proof exit code`
+        : procHold({ title: title(rec.sessionId), running: this.busy.has(rec.sessionId), watched, tucked: s?.tucked ?? false, state: s?.state ?? null });
       const err = unread.get(rec.sessionId);
       if (why === null) free.push(rec.id);
       // The name is the worker's own words and goes to a lock screen: redacted like the command.
@@ -16962,9 +16966,9 @@ This request comes from the person's Senka session, where they asked for the res
               const hit = it === undefined ? null : stemHit(it, asked);
               return hit === null ? [] : [hit];
             });
-            return { id: f.row.id, hits: f.parts.length, newest: f.parts.reduce((a, p) => (p.at > a ? p.at : a), ''), top };
+            return { id: f.row.id, hits: f.parts.length, capped: result.capped, newest: f.parts.reduce((a, p) => (p.at > a ? p.at : a), ''), top };
           });
-          return this.json(res, 200, { word: url.searchParams.get('q'), sessions, scanned: rows.length, ms: Date.now() - started, truncated: found.length > cap });
+          return this.json(res, 200, { word: url.searchParams.get('q'), sessions, scanned: rows.length, ms: Date.now() - started, truncated: result.capped || found.length > cap });
         } catch (e) {
           console.error(`search: the index failed, every session is read instead -- ${String(e)}`);
         }

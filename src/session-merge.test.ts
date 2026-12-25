@@ -21,6 +21,7 @@ import type { MergeJob } from './merge-jobs.ts';
 import { supersededIds } from './merge-progress.ts';
 import { attributeShellMerges, holdsWork, runningHolds, landedTip, measureBranch, measureProduction, mergeOf, MergeTruthCache, ProductionTruthCache, siteCommitReader, sessionLandedRows, sessionMergeRow, sessionMergeRows, sessionMergeView, stillStopped, type MergeTruth, type ProductionTruth, type SiteCommit } from './session-merge.ts';
 import type { Site } from './repo-profile.ts';
+import { branchState, stateLine } from './branch-state.ts';
 import { Daemon } from './daemon.ts';
 import { Store } from './state.ts';
 import type { Provider } from './providers.ts';
@@ -183,6 +184,37 @@ test('landed work is measured against production: not yet, then in main after a 
   // A promotion INTO the production branch: that branch is production, no site = in it.
   assert.deepEqual(await measureProduction({ ...landed, target: 'main' }, tip), { kind: 'in', branch: 'main' });
   assert.equal((await measureProduction({ ...landed, root: join(r.dir, 'gone'), where: join(r.dir, 'gone') }, tip)).kind, 'unknown');
+});
+
+test('the panel waits for the public /senka build even after main has the page', async () => {
+  const r = await repo();
+  const old = String(r.g('rev-parse', 'main').stdout).trim();
+  const tip = await commitOn(r, 'feat/download', 'senka.html');
+  r.g('checkout', '-q', 'development');
+  r.g('merge', '-q', '--no-ff', '-m', 'download', 'feat/download');
+  r.g('checkout', '-q', 'main');
+  r.g('merge', '-q', '--no-ff', '-m', 'ship', 'development');
+  const current = String(r.g('rev-parse', 'main').stdout).trim();
+  const site: Site = { name: 'Stvorio', shipId: 'stvorio', paths: [], except: ['apps/review/'],
+    version: 'https://stvorio.test/build-info.json', netlifySiteId: null, deploy: null };
+  let served = old;
+  let now = 0;
+  const read = siteCommitReader(async () => null, async () =>
+    Response.json({ commit: served, dirty: false, mode: 'production' }), () => now);
+  const panel = async () => {
+    const truth = await measureProduction({ root: r.dir, where: r.dir, target: 'development' }, tip,
+      [site], read, [], null, async () => ['stvorio']);
+    const state = branchState({ branch: 'feat/download', target: 'development', ahead: 0, dirty: 0,
+      production: 'main', remoteVerified: true, inProduction: true, shippedLive: truth.kind === 'in' });
+    return stateLine(state, { prodWhy: truth.kind === 'not-yet' ? truth.missing ?? null : null });
+  };
+  const before = await panel();
+  assert.equal(before.warn, true);
+  assert.match(before.text, /Stvorio still serves a build/);
+  assert.doesNotMatch(before.text, /Živo u produkciji/);
+  served = current;
+  now += 30_001;
+  assert.deepEqual(await panel(), { text: 'Živo u produkciji.', warn: false });
 });
 
 // Owner, 2026-10-29: Gledao read "✓ in prod" at 10:15, gledao.com served it only at 10:21.

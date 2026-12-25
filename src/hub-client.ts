@@ -210,7 +210,7 @@ export class HubChild extends EventEmitter {
         request(this.target, `/hub/run/${this.id}/stdin`, { data: pending, end: true }).then(
           () => cb(),
           (e: unknown) => {
-            this.stderr.write(`\n[hub: the prompt did not reach the hub: ${(e as Error).message}]`);
+            this.diagnostic(`[hub: the prompt did not reach the hub: ${(e as Error).message}]`);
             void this.stop('the prompt did not arrive');
             cb();
           },
@@ -219,6 +219,12 @@ export class HubChild extends EventEmitter {
     });
     this.stdin.on('error', () => undefined);
     void this.pump();
+  }
+
+  // A request may fail after the run has already closed its streams.
+  private diagnostic(detail: string): void {
+    if (this.stderr.writableEnded || this.stderr.destroyed) console.error(detail);
+    else this.stderr.write(`\n${detail}`);
   }
 
   /** End the run on the hub. Never throws; the run ends there on its own anyway when nobody asks. */
@@ -344,8 +350,7 @@ export class HubChild extends EventEmitter {
         await appendFile(this.callsFile, `${JSON.stringify({ name, arguments: args, ...(failed ? { failed: true } : {}) })}\n`, 'utf8').catch((e: unknown) => {
           // It ran; only the bookkeeping failed -- the answer is then refused as unrecorded.
           const detail = `[hub: call ${call} (${name}) could not be recorded here: ${String(e)}]`;
-          if (this.stderr.writableEnded) console.error(detail);
-          else this.stderr.write(`\n${detail}`);
+          this.diagnostic(detail);
         });
       }
     }
