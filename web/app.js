@@ -12782,11 +12782,9 @@ export function mount(root, host) {
     }
   }
 
-  /**
-   * "Gde je rad" -- one measured line, written when the branch state changed
-   * (daemon.ts reportBranchState). Coloured by state; live is the light green.
-   */
+  /** Live and replay share one "Gde je rad" line per conversation, at the latest measurement. */
   function drawBranchState(r) {
+    log.querySelector('.fo-branch-state')?.remove();
     const el = document.createElement('div');
     el.className = 'fo-branch-state';
     el.dataset['state'] = String(r.state ?? '');
@@ -13698,14 +13696,31 @@ export function mount(root, host) {
       const model = document.createElement('div');
       model.textContent = `${tr('Model', 'Model')}: ${m.model || tr('not recorded', 'nije zabeležen')}`;
       const prompt = document.createElement('div');
+      prompt.className = 'fo-tile-prompt';
       prompt.textContent = `${tr('Description', 'Opis')}: ${m.prompt || m.title || tr('not recorded', 'nije zabeležen')}`;
+      // Two lines on the tile (owner, 2026-12-17); the whole text is on hover.
+      prompt.title = m.prompt || m.title || '';
       text.append(model, prompt);
+      const actions = document.createElement('div');
+      actions.className = 'fo-tile-actions';
+      if (m.prompt) {
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'fo-btn fo-tile-edit';
+        copy.textContent = tr('Copy prompt', 'Kopiraj prompt');
+        copy.onclick = async () => {
+          copy.textContent = (await copyText(m.prompt)) ? tr('Copied', 'Kopirano') : tr('Could not copy', 'Nije kopirano');
+          setTimeout(() => { copy.textContent = tr('Copy prompt', 'Kopiraj prompt'); }, 2000);
+        };
+        actions.append(copy);
+      }
       const edit = document.createElement('button');
       edit.type = 'button';
       edit.className = 'fo-btn fo-tile-edit';
       edit.textContent = tr('Change', 'Ispravi');
       edit.onclick = () => editMedia(m);
-      cap.append(text, edit);
+      actions.append(edit);
+      cap.append(text, actions);
       tile.append(frame, cap);
       grid.append(tile);
     });

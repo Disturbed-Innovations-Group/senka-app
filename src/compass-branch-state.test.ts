@@ -172,6 +172,31 @@ test('no session or no facts yet: no state, so the rows wait rather than guess',
   assert.equal(branchVerdict(null, on).state, null);
 });
 
+test('Gde je rad keeps only the latest measurement across turns, replay and live updates', async () => {
+  const app = await readFile(join(process.cwd(), 'web', 'app.js'), 'utf8');
+  const source = app.match(/  function drawBranchState\(r\) \{[\s\S]*?\n  \}/)?.[0];
+  assert.ok(source);
+  const rows: { className: string; textContent: string; dataset: Record<string, string> }[] = [];
+  const log = {
+    querySelector: (selector: string) => rows.find(row => '.' + row.className === selector),
+    append: (row: typeof rows[number]) => rows.push(row),
+  };
+  const document = {
+    createElement() {
+      const el = { className: '', textContent: '', dataset: {}, remove: () => rows.splice(rows.indexOf(el), 1) };
+      return el;
+    },
+  };
+  const draw = new Function('log', 'document', source + '\nreturn drawBranchState;')(log, document);
+  const dev = { state: 'in-development', text: 'In development', partial: true };
+  draw(dev);
+  rows.push({ className: 'fo-user', textContent: 'next message', dataset: {} });
+  draw(dev);
+  draw({ state: 'live', text: 'Live in production' });
+  assert.deepEqual(rows.map(row => row.textContent), ['next message', 'Gde je rad: Live in production']);
+  assert.deepEqual(rows[1]?.dataset, { state: 'live' });
+});
+
 test('the daemon sends the folder, and the turn row no longer says "ništa nije upisano"', async () => {
   const daemon = await readFile(join(process.cwd(), 'src', 'daemon.ts'), 'utf8');
   assert.match(daemon, /gitError: null,\r?\n\s+dir: where,\r?\n\s+worktree: linked,/);

@@ -92,6 +92,8 @@ HOW TO BLOCK (binding)
 - The set (buildings, walls, paths, trees, furniture) stands in the same place in every shot of that place. List all of it in each of those shots, also when the camera sees only a part of it.
 - Everyone and everything that moves in a shot must be seen in that shot, and its main subject must be in the picture in the first, the middle and the last frame.
 - The camera stays above the ground (z above 0.2) and never looks straight up or straight down.
+- The camera angle the timeline names is binding. "From above", "from a height", "bird's eye" is a camera high over the action looking steeply DOWN, 60 to 85 degrees below the horizon: its horizontal distance from look_at is at most half its height above it. A distant camera at the side is not from above.
+- A chase reads as a chase: the one who is chased runs ahead, alone, with a clear gap (4 m or more) to the pursuers, who run BEHIND along the same path, one a little behind the other, never abreast of the chased one. Put the camera where the picture shows that gap: from the side, or in front of the chased one and off the path, so that nobody covers anybody.
 - A high place the timeline names (a roof, a building, a balcony, a bridge) is BUILT: a box of the real size whose top is where they stand, listed in every shot of that place. Who stands on it has pos z = its top (a 12 m building puts them at z 12). Nobody stands in the air: a lifted object needs something under it, except for a jump of at most ${AIRBORNE_SECONDS} s.
 - People walk at about 1.4 m/s and run at about 4 m/s; keep speeds plausible for the shot's length.
 

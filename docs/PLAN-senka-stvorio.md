@@ -124,6 +124,33 @@ Izmereno na produkcijskoj bazi samo čitanjem i na lokalnoj probnoj bazi.
   mu se saldo ne menja; skidanje sa salda dokazuje prva proba. FLUX 3 Video je zato
   uključen u MCP katalog (TODO -374 zatvoren); na živi Stvorio stiže tek sa Ship it.
 
+## Odluke vlasnika 2026-12-25 i šta je po njima urađeno
+
+1. **Naplata odgovora Senke u cloudu:** tarifa se ne uvodi sada. Čeka se prvi pun dan
+   merenja posle objave, pa se tek onda predlaže (TODO -719). Merenje postoji: svaki
+   odgovor se sabira po `turn_id` u `senka_routing_metrics`; nijedna kolona, tabela ni
+   kod ne nose cenu za korisnika.
+2. **Zauzeta Senka na računaru:** zahtev koji stane u red iza drugog čeka 60 s da ga
+   Senka na računaru preuzme (ranije punih pet minuta). Posle toga ga stranica otkaže i
+   odgovara Senka u Stvoriju. Server broji preuzimanje (`queue_timeout`, a
+   `pickup_timeout` kad zahtev niko nije ni preuzeo) samo kad otkazivanje stvarno uspe:
+   ponovljeno otkazivanje ne nalazi ništa i ne broji ništa, a zahtev koji je u
+   međuvremenu završen vraća svoj odgovor umesto drugog. Stvorio commit 3f11e5ad,
+   migracija `20261225150000_senka_takeover_reasons.sql`.
+3. **Senka u uvodu:** poseban korak „Meet Senka“ odmah posle dobrodošlice, označen kao
+   preporučen, sa dugmetom „Skip for now“ (posle otvaranja stranice za instalaciju piše
+   „Continue“). Važi i za pozvane članove tima. Migracija
+   `20261225150100_onboarding_senka_step.sql` dozvoljava korak u `user_onboarding`.
+4. **Snimci Senkinih ekrana u Stvoriju:** prave se u vlasnikovom pregledaču, na pregledu
+   razvojne verzije, samo gledanjem. Uvodni korak se ne otvara pod vlasnikovim nalogom,
+   jer čarobnjak pri otvaranju upisuje u `user_onboarding`; snima se izdvojeno.
+5. **Dupli folderi na živom Stvoriju (TODO -768):** izmereno samo čitanjem 2026-12-25.
+   19 foldera u tri grupe (2, 6 i 11), svaka nastala unutar 0,2 s. U 44 tabele koje
+   pokazuju na folder postoje samo dva reda: po jedan neuspeo video (bez fajla) u svakom
+   od dva foldera prve grupe. Druge dve grupe (17 foldera) su potpuno prazne i pripadaju
+   nalogu drugog člana tima. Ništa nije spojeno, premešteno ni obrisano; odluka je
+   vlasnikova.
+
 ## Faza 6: razlike u ponudi
 
 Katalog produkcijskog Stvorija je pokazao 22 modela za slike, 13 od 16 modela za
