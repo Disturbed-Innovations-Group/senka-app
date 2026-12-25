@@ -1121,7 +1121,9 @@ body.fo-grabbing, body.fo-grabbing * { cursor:grabbing !important; }
 [data-folder-status] { color:var(--fo-bad); font-size:12px; }
 .fo-folder-dialog { width:min(26rem, 90vw); padding:20px; color:var(--fo-ink); background:var(--fo-panel); border:1px solid var(--fo-line-strong); border-radius:var(--fo-r-xl); box-shadow:var(--fo-float); font:13px/1.4 var(--fo-sans); }
 .fo-folder-dialog::backdrop { background:rgb(0 0 0 / .55); }
-.fo-main-senka-entry:not([hidden]) { display: block; width: 100%; margin-bottom: 8px; text-align: left; }
+.fo-rail-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; white-space: nowrap; }
+.fo-rail-main:not(:has(> :not([hidden]))) { display: none; }
+.fo-main-senka-entry:not([hidden]) { display: block; flex: 1; text-align: left; }
 [data-workspace-mode="creative"] .fo-main-senka-entry:not([hidden]) { display: none; }
 .fo-main-senka {
   box-sizing: border-box;
@@ -3189,7 +3191,7 @@ div.fo-copilot-group::before { content: none; }
  * the corner rather than leave a hole where the button would be.
  */
 .fo-voice-privacy:not([hidden]) {
-  display: flex; align-items: center; gap: 10px; margin: 2px 10px 0;
+  display: flex; align-items: center; gap: 6px; margin-left: auto;
   font-size: 12px; color: var(--fo-dim); font-variant-numeric: tabular-nums;
 }
 .fo-voice-privacy [data-act="voice-mute"] { display: inline-flex; gap: 6px; align-items: center; padding: 4px 8px; font-size: inherit; }

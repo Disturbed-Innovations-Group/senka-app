@@ -1862,7 +1862,14 @@ export function mount(root, host) {
             Both narrow the same list and combine: a word AND a folder.
           -->
           <div class="fo-rail-filter">
-            <button class="fo-btn fo-main-senka-entry" type="button" data-main-senka-entry hidden></button>
+            <!-- One row: Main Senka left, the voice's ear and the running work right (owner, 2026-12-25). -->
+            <div class="fo-rail-main">
+              <button class="fo-btn fo-main-senka-entry" type="button" data-main-senka-entry hidden></button>
+              <div class="fo-voice-privacy" data-voice-privacy hidden>
+                <button type="button" class="fo-btn" data-act="voice-mute" aria-pressed="true"></button>
+                <span data-voice-jobs aria-live="polite"></span>
+              </div>
+            </div>
             <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
                    name="senka-session-find" autocomplete="off"
                    placeholder="Find a session or a word in it" aria-label="Find a session by name or by what was said" />
@@ -2307,10 +2314,6 @@ export function mount(root, host) {
               whether it is shown.
             -->
             <button type="button" class="fo-voice-btn" data-act="voice-mode" title="Voice mode: talk with Senka" aria-label="Voice mode" aria-pressed="false" hidden></button>
-            <div class="fo-voice-privacy" data-voice-privacy hidden>
-              <button type="button" class="fo-btn" data-act="voice-mute" aria-pressed="true"></button>
-              <span data-voice-jobs aria-live="polite"></span>
-            </div>
 
             <!--
               Attach an image or a video. Paste carries only pictures -- a
