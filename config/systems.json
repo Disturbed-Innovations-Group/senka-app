@@ -16,6 +16,7 @@
         "session-title",
         "session-slim",
         "session-search",
+        "session-tags",
         "session-repo",
         "turn-summary",
         "turn-timing",
@@ -73,7 +74,8 @@
         "session-links"
       ],
       "paths": [
-        "config/chat.json"
+        "config/chat.json",
+        "scripts/session-tags.mjs"
       ],
       "belezi": [
         "sessions/",

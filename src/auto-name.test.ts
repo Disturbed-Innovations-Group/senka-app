@@ -175,11 +175,12 @@ async function session(namers: Provider[], opts: { selfName?: string; ownerName?
 }
 
 test('a session the worker never named gets the daemon\'s name and task, marked as a model\'s', async () => {
-  const kimi = vendor('kimi', 'TITLE: Panel sesija\nTASK: prikazati model i trajanje rada uz svaku sesiju');
+  const kimi = vendor('kimi', 'TITLE: Panel sesija\nTASK: prikazati model i trajanje rada uz svaku sesiju\nTAGS: sesije, prikaz, modeli');
   const renames = await session([kimi.provider]);
   assert.equal(renames.length, 1);
   assert.equal(renames[0]?.['title'], 'Panel sesija');
   assert.equal(renames[0]?.['task'], 'prikazati model i trajanje rada uz svaku sesiju');
+  assert.deepEqual(renames[0]?.['autoTags'], ['sesije', 'prikaz', 'modeli']);
   assert.equal(renames[0]?.['by'], 'model', 'never stored as the owner\'s name, so a worker or the pencil can still replace it');
 });
 

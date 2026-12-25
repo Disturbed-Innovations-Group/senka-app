@@ -6504,7 +6504,7 @@ export function mount(root, host) {
       if (!inRepo(s)) return false;
       if (w === '') return true;
       if (state.textSearch?.word === w && state.textSearch.hits?.has(s.id)) return true;
-      return matches(s.title || s.id, state.personal?.tags?.[s.id] ?? []);
+      return matches(s.title || s.id, [...(state.personal?.tags?.[s.id] ?? []), ...(s.autoTags ?? [])]);
     });
   }
 
@@ -6519,7 +6519,18 @@ export function mount(root, host) {
   function allTags() {
     const count = new Map();
     for (const list of Object.values(state.personal.tags)) for (const t of list) count.set(t, (count.get(t) ?? 0) + 1);
-    return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
+    // Keep the rail short. Every topic is searchable, even outside the most common suggestions.
+    const personal = new Set(count.keys());
+    let showDone = false;
+    try { showDone = localStorage.getItem(key('show-done')) === '1'; } catch {}
+    for (const s of state.sessions) {
+      if (s.done && s.id !== state.sessionId && !showDone) continue;
+      for (const t of s.autoTags ?? []) {
+        if (!state.personal.tags[s.id]?.includes(t)) count.set(t, (count.get(t) ?? 0) + 1);
+      }
+    }
+    const sorted = [...count.keys()].sort((a, b) => count.get(b) - count.get(a) || a.localeCompare(b));
+    return sorted.filter((t, i) => i < 8 || personal.has(t));
   }
 
   /** Puts `#tag` in the find box, or takes it out when it is already there. */
@@ -8143,8 +8154,8 @@ export function mount(root, host) {
     if (shown.length === 0 && mine.length > 0 && state.selectedFolder == null && githubRef === null && !searched) {
       const hadWord = state.filterWord.trim() !== '';
       const hadRepo = state.filterRepo !== '';
-      // A #tag word waits for the tags to load before it may be called stale.
-      if ((hadWord || hadRepo) && !(state.filterWord.includes('#') && state.personal?.loaded !== true)) {
+      // A combination of tags can legitimately have no matches.
+      if ((hadWord || hadRepo) && !state.filterWord.includes('#')) {
         state.filterWord = '';
         state.filterRepo = '';
         try { localStorage.setItem(key('session-filter-word'), ''); } catch {}

@@ -3206,7 +3206,7 @@ export class Daemon {
   }
 
   private async statusSessionRows(rows: Awaited<ReturnType<Store['list']>>) {
-    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, firstMessage, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
+    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, firstMessage, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
       // One row's repository lookup failing -- or hanging -- costs that row
       // its `repo` for this build, never the whole rail: the rows are what the
       // panel must not lose, the repository filter can catch up next refresh.
@@ -3221,7 +3221,7 @@ export class Daemon {
       const where = { ...(repo === undefined ? {} : { repo }), ...(copiedFrom === undefined ? {} : { copiedFrom }), ...(linkedTo === undefined ? {} : { linkedTo }) };
       try {
         const t = resolveTitleFrom(title, firstMessage);
-        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...where, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
+        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...where, autoTags, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
       } catch (e) {
         // Named by id and flagged, never dropped. A session missing from
         // the rail looks deleted; one named after its own id says what
@@ -9642,6 +9642,7 @@ export class Daemon {
         title: answer.title,
         by: 'model',
         ...(answer.task !== undefined ? { task: answer.task } : {}),
+        ...(answer.autoTags ? { autoTags: answer.autoTags } : {}),
       });
       stored = answer.task !== undefined ? { title: answer.title, task: answer.task } : { title: answer.title };
       // Which vendor named it, and what it cost: a bad name must be traceable,

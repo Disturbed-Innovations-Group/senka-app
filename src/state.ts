@@ -20,6 +20,7 @@ import { join, dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mapLimited } from './worktree.ts';
 import { renameWithRetry } from './owner-file.ts';
+import { sessionTags } from './session-tags.ts';
 import type { Message } from './providers.ts';
 import type { TaskClass } from './classify.ts';
 import type { SessionContract } from './session-contract.ts';
@@ -464,6 +465,7 @@ export type Record_ =
        * typing a name is not asked to type a second line.
        */
       readonly task?: string;
+      readonly autoTags?: readonly string[];
     }
   /**
    * Plan mode was turned on or off.
@@ -1567,6 +1569,7 @@ export class Store {
         ...ownershipFacts(snap),
         id: snap.id,
         title: snap.title,
+        autoTags: sessionTags(snap.records, snap.title, snap.task),
         at: head?.at ?? '',
         // The done flag rides the row, so the rail hides the same sessions on
         // every device without a per-browser localStorage copy.
@@ -1682,6 +1685,7 @@ export interface SessionListing {
   readonly workingIn?: string;
   readonly repoWorktrees?: readonly string[];
   readonly firstMessage?: string;
+  readonly autoTags?: readonly string[];
   /** Finished and tucked out of the active list (server-side, per daemon). */
   readonly done?: boolean;
   readonly lastClosed?: string;

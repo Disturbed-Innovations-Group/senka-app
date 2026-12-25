@@ -20,7 +20,7 @@ import { webResearchUnavailableWhy } from './research.ts';
 
 interface Status {
   mainSenka: boolean;
-  sessions: { id: string; title: string; state: string; usd: number; tokens?: number; repo?: string; contractDefined?: boolean }[];
+  sessions: { id: string; title: string; state: string; usd: number; tokens?: number; autoTags?: string[]; repo?: string; contractDefined?: boolean }[];
   storage: { sessions: number };
   knowledge: unknown;
   mcp: unknown;
@@ -129,9 +129,12 @@ test('warm HTTP status stays under 300 ms with a five-second repo read; old hand
     // `morningBrief` (2026-12-05): whether today's 08:00 brief is ready and where to open it.
     assert.deepEqual(Object.keys(next).sort(), [...Object.keys(before), 'snapshot', 'startup', 'mergeFolderTargets', 'version', 'liveVoice', 'openRequests', 'eventStreams', 'openByPath', 'lang', 'cloudNeedsSignIn', 'morningBrief', 'mainSenka'].sort());
     // `tokens` was added to each row after the pinned baseline (2026-10-01:
-    // the rail counts tokens, not dollars); everything else must match it.
-    for (const row of next.sessions) assert.equal(typeof row.tokens, 'number', 'each row carries its token count');
-    assert.deepEqual(next.sessions.map(({ tokens: _tokens, contractDefined: _contractDefined, ...rest }) => rest), before['sessions']);
+    // the rail counts tokens, not dollars). A session with no topic has no automatic tags.
+    for (const row of next.sessions) {
+      assert.equal(typeof row.tokens, 'number', 'each row carries its token count');
+      assert.deepEqual(row.autoTags, []);
+    }
+    assert.deepEqual(next.sessions.map(({ tokens: _tokens, autoTags: _tags, contractDefined: _contractDefined, ...rest }) => rest), before['sessions']);
     t.diagnostic(`five-second repo: old HTTP ${oldMs.toFixed(1)} ms; warm snapshot HTTP ${newMs.toFixed(1)} ms`);
   } finally {
     await new Promise<void>((resolve, reject) => old.close((e) => e ? reject(e) : resolve()));

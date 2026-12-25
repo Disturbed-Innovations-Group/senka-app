@@ -49,6 +49,8 @@ export const NAME_WAIT_MS = 15000;
  */
 export const AUTO_NAME_TRIES = 3;
 
+import { modelTags, vocabulary } from './session-tags.ts';
+
 const SYSTEM = 'You name work sessions for a person who keeps many open at once. Reply in the exact format asked and nothing else.';
 
 /**
@@ -69,13 +71,15 @@ export function namePrompt(request: string, lang?: ReplyLang): string {
     request.slice(0, 4000),
     '"""',
     '',
-    'Answer with exactly two lines and nothing else:',
+    'Answer with exactly three lines and nothing else:',
     'TITLE: <name>',
     'TASK: <task>',
+    `TAGS: <3-6 relevant comma-separated labels from this list only, no synonyms: ${vocabulary}>`,
   ].join('\n');
 }
 
 export interface ParsedName {
+  readonly autoTags?: readonly string[];
   readonly title: string;
   readonly task?: string;
 }
@@ -98,17 +102,20 @@ export function readName(text: string): ({ readonly ok: true } & ParsedName) | {
   const vt = validateTitle(title);
   if (!vt.ok) return { ok: false, why: vt.error };
 
+  const tags = modelTags(/^\s*\**TAGS\**\s*:(.*)$/im.exec(text)?.[1] ?? '');
+  const name = { ok: true, title: vt.title, ...(tags.length ? { autoTags: tags } : {}) } as const;
   const tasks = [...text.matchAll(/^[ \t]*\**[ \t]*TASK[ \t]*\**[ \t]*:(.*)$/gim)].map((m) => strip(m[1] ?? ''));
-  if (tasks.length !== 1 || tasks[0] === '<task>') return { ok: true, title: vt.title };
+  if (tasks.length !== 1 || tasks[0] === '<task>') return name;
   const vk = validateTask(tasks[0]);
-  return vk.ok && vk.task !== undefined ? { ok: true, title: vt.title, task: vk.task } : { ok: true, title: vt.title };
+  return vk.ok && vk.task !== undefined ? { ...name, task: vk.task } : name;
 }
 
 /** `readName` without the reason. */
 export function parseName(text: string): ParsedName | null {
   const r = readName(text);
   if (!r.ok) return null;
-  return r.task !== undefined ? { title: r.title, task: r.task } : { title: r.title };
+  const { ok, ...name } = r;
+  return name;
 }
 
 /** Has anyone -- the owner or a worker -- named this session yet? */
@@ -124,7 +131,7 @@ export function requestFor(records: readonly Record_[], current: string): string
 }
 
 export type NameAnswer =
-  | { readonly ok: true; readonly title: string; readonly task?: string; readonly id: string; readonly model: string; readonly usage?: Usage }
+  | { readonly ok: true; readonly title: string; readonly task?: string; readonly autoTags?: readonly string[]; readonly id: string; readonly model: string; readonly usage?: Usage }
   | { readonly ok: false; readonly error: string };
 
 /**
@@ -167,6 +174,7 @@ export async function askName(
           ok: true,
           title: r.title,
           ...(r.task !== undefined ? { task: r.task } : {}),
+          ...(r.autoTags ? { autoTags: r.autoTags } : {}),
           id: p.provider.id,
           model: turn.model ?? p.tuning.model,
           ...(turn.usage !== undefined ? { usage: turn.usage } : {}),
