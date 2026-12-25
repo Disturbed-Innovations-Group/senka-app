@@ -215,7 +215,20 @@ export function nextIsOwnersDecision(report: string): boolean {
  */
 export function awaitsOwner(report: string): boolean {
   // A question window (owner-tools.ts withQuestionForm) is waiting on him by construction.
-  return report.includes('<!-- senka:form ') || endsWithQuestion(report) || nextIsOwnersDecision(report);
+  return report.includes('<!-- senka:form ') || endsWithQuestion(report) || nextIsOwnersDecision(report) || lastLineWaitsForOwner(report);
+}
+
+/**
+ * The last prose line says it waits for the owner ("Čekam tvoju odluku: reci go ..."),
+ * with no question mark. Measured 2026-12-24: DeepSeek ended a to-do list this way.
+ * shortcut: Serbian/English phrases, last line only; widen if another wording shows up.
+ */
+const WAITS_FOR_OWNER = /\b[čc]ekam\s+(?:tebe|tvoj\w*|odgovor|odluku|go)\b|\breci\s+go\b|\b(?:waiting\s+(?:on|for)\s+your?|awaiting\s+your|say\s+go)\b/iu;
+
+function lastLineWaitsForOwner(report: string): boolean {
+  const lines = report.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
+  while (lines.length > 0 && COMPASS.test(lines[lines.length - 1] ?? '')) lines.pop();
+  return WAITS_FOR_OWNER.test(lines[lines.length - 1] ?? '');
 }
 
 /**

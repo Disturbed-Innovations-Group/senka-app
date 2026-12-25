@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sessionState, endsWithQuestion, stopKind, isTurnNote } from './session-state.ts';
+import { sessionState, endsWithQuestion, awaitsOwner, stopKind, isTurnNote } from './session-state.ts';
 import { Store } from './state.ts';
 
 const out = (status: string, report = 'ok') => ({ status, report });
@@ -164,4 +164,9 @@ test('every way work stops has one word, and work that goes on has none', () => 
   for (const s of ['done', 'merge-landed', null]) assert.equal(stop(s), undefined, String(s));
   for (const s of ['blocked', 'failed', 'all_unavailable']) assert.equal(stop(s, true), undefined, `${s}, running again`);
   assert.equal(isTurnNote('auto-commit-skipped') && isTurnNote('auto-merge-skipped') && !isTurnNote('fix-skipped') && !isTurnNote('blocked'), true);
+});
+
+test('a last line that says it waits for the owner counts as waiting, without a question mark', () => {
+  assert.equal(awaitsOwner('Lista je gore.\n\nČekam tvoju odluku: reci go i krećem redom.'), true);
+  assert.equal(awaitsOwner('Gotovo, sve je spojeno.'), false);
 });
