@@ -22,6 +22,9 @@ import { HUB_OFF_MESSAGE } from './hub-access.ts';
 import { HubAuth, looksLikeJwt } from './hub-auth.ts';
 import { addPerson, startHub, type Hub } from './hub.ts';
 import type { HubEvent } from './hub-protocol.ts';
+import { HubError } from './hub-client.ts';
+import { hubFailure } from './cli-provider.ts';
+import { modelRefused } from './providers.ts';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'test-fixtures', 'fake-claude-live.mjs');
 const TOOLS = [{ name: 'read', description: 'Read a file', inputSchema: { type: 'object', properties: { path: { type: 'string' } } } }];
@@ -203,6 +206,14 @@ test('the owner\'s backfilled row (models null) runs every listed model, and not
     const odd = await run(s.base, owner, 'claude-opus-4-1');
     assert.equal(odd.status, 403);
     assert.match(String(odd.json['error']), /not one the hub runs/);
+    // What the computer makes of it (TODO -772): a refused model, never "revoked by the team owner".
+    const refused = hubFailure(new HubError(403, `the hub refused (403): ${String(odd.json['error'])}`, String(odd.json['why'])));
+    assert.equal(refused.detail.kind, 'fatal', 'another model may take the turn');
+    assert.match(refused.message, /not one the hub runs/);
+    assert.doesNotMatch(refused.message, /revoked by the team owner/i);
+    assert.equal(modelRefused(refused.message), true, 'so a manual pick goes back to Auto (router.ts)');
+    // A policy's refusal with the same why still stops the turn.
+    assert.equal(hubFailure(new HubError(403, `the hub refused (403): ${HUB_OFF_MESSAGE}`, String(odd.json['why']))).detail.kind, 'revoked');
   } finally {
     await s.hub.close();
   }

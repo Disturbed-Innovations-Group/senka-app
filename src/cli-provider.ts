@@ -79,7 +79,9 @@ export function hubFailure(e: unknown, cli = 'claude'): ProviderFailure {
   if (e instanceof ProviderFailure) return e;
   const msg = `${cli} on the hub: ${e instanceof Error ? e.message : String(e)}`;
   // Before the sign-in case: a policy's 403 must stop the turn, not hand it on.
-  if (e instanceof HubError && e.why === HUB_WHY_REVOKED) return revoked(e.message);
+  // The hub sends a model it does not run with the same why (hub.ts decideRun): that is a refused
+  // model, not a revoked account -- another model may take the turn (TODO -772).
+  if (e instanceof HubError && e.why === HUB_WHY_REVOKED) return modelRefused(e.message) ? new ProviderFailure({ kind: 'fatal', message: msg }, msg) : revoked(e.message);
   // The hub's own CLI login is dead: a sign-in problem a person fixes on the hub, never a 15 s retry.
   if (e instanceof HubError && e.why === HUB_WHY_LOGIN) return new ProviderFailure({ kind: 'auth', reason: e.message.replace(/^the hub refused \(\d+\): /, '') }, msg);
   if (e instanceof HubError && (e.status === 401 || e.status === 403)) {
@@ -113,6 +115,7 @@ import {
   ProviderFailure,
   isSmallModel,
   isVideo,
+  modelRefused,
   type Attachment,
   type Effort,
   type Message,

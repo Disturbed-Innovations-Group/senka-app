@@ -77,6 +77,8 @@ export const PUBLIC_EXCLUDE: readonly string[] = [
   'config/previews.json',
   // A shortened copy of the owner's own general rules (personal; only his Senka reads it, knowledge.ts shortRulesFile).
   'config/senka-rules.md',
+  // The owner's own to-do work log (the System > TODO max playbook writes it): working material, not Senka's code.
+  'docs/todo-max.md',
 ];
 
 export const PUBLIC_COPY_CONFIG = 'config/public-copy.json';

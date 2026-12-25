@@ -110,9 +110,19 @@ Izmereno na produkcijskoj bazi samo čitanjem i na lokalnoj probnoj bazi.
   da objava ide samo kroz Ship it.
 - **Provera pre upisa u Stvoriju:** uz SENKA_PROOF_SCOPE=affected radi testove do kojih
   izmena dopire; red za spajanje i dalje radi ceo paket.
-- **FLUX 3 Video, Kling 3.0 Pro, Veo 3.1 Generate:** bez promene. FLUX 3 ostaje
-  zatvoren dok jedan plaćen probni posao na razvojnom Stvoriju ne bude pročitan nazad
-  (red posla i knjiga kredita); za to treba vlasnikova reč "na dev".
+- **Kling 3.0 Pro, Veo 3.1 Generate:** bez promene.
+- **FLUX 3 Video:** probni posao na razvojnom Stvoriju prošao je 2026-12-25 i pročitan
+  je nazad: posao d957db13-fbb9-4d56-bb9e-3c73f4d2b72d, red videa
+  c03b33c2-355b-4a12-bb9c-d91b57518d02 završen, fajl od 5 s sa zvukom sačuvan, jedno
+  terećenje od 45 kredita, saldo sa 22564 na 22519. Prvi pokušaj istog dana odbio je
+  dobavljač (nalog bez sredstava) i 45 kredita je vraćeno. Ta proba je išla putem kojim
+  radi sajt. Istog dana prošao je i jedan poziv generate_video kroz MCP na razvojnom
+  Stvoriju: MCP posao 5767abec-b7db-49ff-9264-af0be25e5be1, red videa
+  9d0fa7c3-e2d2-4fd2-9289-27a78bdfc67f završen (posao kod dobavljača
+  49e3081a-de3c-4c0a-b291-601bc7f7a4f5), fajl od 5 s sa zvukom sačuvan, jedno knjiženje
+  od 45 kredita sa oznakom porekla mcp. Nalog probnog ključa ima neograničen plan, pa
+  mu se saldo ne menja; skidanje sa salda dokazuje prva proba. FLUX 3 Video je zato
+  uključen u MCP katalog (TODO -374 zatvoren); na živi Stvorio stiže tek sa Ship it.
 
 ## Faza 6: razlike u ponudi
 
@@ -124,9 +134,13 @@ preko MCP-a. Spisak ne dokazuje da naplata i čuvanje rade za svaki alat.
   ključem radi Kling 3.0 Omni, sa sopstvenom proverom referenci i zvuka.
 - Veo 3.1 Generate nema uključen put u MCP katalogu. Direktna podrška traži
   proveru parametara, cene i izlaza za ovaj model.
-- FLUX 3 Video ostaje zatvoren dok probna predaja i završetak posla ne prođu u
-  razvojnom Stvoriju uz proveru reda posla i terećenja. Njegove komande za
-  poboljšanje nacrta i nastavak videa postoje na sajtu.
+- FLUX 3 Video: probna predaja i završetak posla prošli su u razvojnom Stvoriju
+  2026-12-25 uz proveru reda posla i terećenja (posao
+  d957db13-fbb9-4d56-bb9e-3c73f4d2b72d). Preko MCP-a je otvoren od 2026-12-25, pošto je
+  jedan poziv generate_video prošao istu proveru (MCP posao
+  5767abec-b7db-49ff-9264-af0be25e5be1, TODO -374 zatvoren): tekst ili kadrovi u
+  video, i nacrt u 720p. Njegove komande za poboljšanje nacrta i nastavak videa
+  postoje samo na sajtu.
 - Kling 4.5 Preview već ima odvojene komande za nacrt i završetak u istom folderu.
   Gemini Omni ima obradu i nastavak klipa na sajtu. Slaganje slojeva ostaje
   interakcija u video editoru, bez izložene MCP komande.

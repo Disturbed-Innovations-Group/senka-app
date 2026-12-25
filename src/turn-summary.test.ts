@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { deriveTurnSummary } from './turn-summary.ts';
+import { deriveTurnSummary, missesTodoPoint, pointsSummary } from './turn-summary.ts';
 
 test('the worker\'s URAĐENO line is the summary, whatever comes before it', () => {
   const report = [
@@ -107,4 +107,44 @@ test('nothing to summarise is null, never an empty string', () => {
   assert.equal(deriveTurnSummary(''), null);
   assert.equal(deriveTurnSummary(undefined), null);
   assert.equal(deriveTurnSummary('ROUTE: x\n📍 GDE SI: y\n```\ncode\n```'), null);
+});
+
+// TODO -777: the labels are held for sr and en only; in the other reply languages the worker translates them.
+test('six points in a language whose labels are not held here are read by their numbers', () => {
+  const de = [
+    '1. **Was passiert ist:** Die Zusammenfassung war leer.',
+    '2. **Was das Problem ist:** Die Punkte wurden nur auf Serbisch und Englisch erkannt.',
+    '3. **Warum es passiert ist:** Die Namen der Punkte stehen fest im Code.',
+    '4. **Was ich geändert habe:** Die Punkte werden jetzt an ihrer Nummer erkannt.',
+    '5. **Was als Nächstes kommt:** Es wartet auf das Zusammenführen.',
+    '6. **Probleme und To-do-Liste:** Keine.',
+    'Die Belege stehen auf der Sitzungsseite.',
+  ];
+  const ar = [
+    '1. **ما الذي حدث:** كان الملخص فارغا.',
+    '2. **ما المشكلة:** النقاط تقرأ بالصربية والإنجليزية فقط.',
+    '3. **لماذا حدث:** أسماء النقاط مكتوبة في الشيفرة.',
+    '4. **ما الذي غيرته:** تقرأ النقاط الآن بأرقامها.',
+    '5. **ما التالي:** ينتظر الدمج.',
+    '6. **المشاكل وقائمة المهام:** لا شيء.',
+    'الأدلة في صفحة الجلسة.',
+  ];
+  const deSaid = 'Die Punkte wurden nur auf Serbisch und Englisch erkannt. Es wartet auf das Zusammenführen.';
+  const arSaid = 'النقاط تقرأ بالصربية والإنجليزية فقط. ينتظر الدمج.';
+  assert.deepEqual(deriveTurnSummary(de.join('\n\n')), { text: deSaid, source: 'points' });
+  assert.deepEqual(deriveTurnSummary(ar.join('\n\n')), { text: arSaid, source: 'points' });
+  const ownDigits = ar.map((l) => l.replace(/^(\d)\./, (_, d: string) => `${'٠١٢٣٤٥٦'[Number(d)]}.`)).join('\n\n');
+  assert.deepEqual(deriveTurnSummary(ownDigits), { text: arSaid, source: 'points' }, 'numbered in Arabic digits');
+
+  // Point 6 is the sixth one, whatever it is called; without it the answer is sent back.
+  assert.equal(missesTodoPoint(de.join('\n\n')), false);
+  const five = [...de.slice(0, 5), de[6]].join('\n\n');
+  assert.equal(pointsSummary(five), deSaid, 'the closing line is not part of point 5');
+  assert.equal(missesTodoPoint(five), true);
+
+  // An ordinary numbered list is not the points: something before it, a gap, or a seventh item.
+  assert.equal(pointsSummary(`Hier sind die Schritte:\n\n${de.slice(0, 6).join('\n\n')}`), null);
+  assert.equal(pointsSummary([de[0], de[1], de[3], de[4], de[5]].join('\n\n')), null);
+  assert.equal(pointsSummary([...de.slice(0, 6), '7. **Noch etwas:** Mehr.'].join('\n\n')), null);
+  assert.equal(pointsSummary(de.slice(0, 4).join('\n\n')), null);
 });

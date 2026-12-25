@@ -85,6 +85,40 @@ const EVIDENCE_LINES = new Set([ANSWER_POINTS.sr.evidence, ANSWER_POINTS.en.evid
  * ticks are dropped, the words are not. Null when either point is missing.
  */
 export function pointsSummary(answer: string): string | null {
+  const labelled = labelledSummary(answer);
+  if (labelled !== null) return labelled;
+  const p = numberedPoints(answer);
+  return p === null || p[1] === '' || p[4] === '' ? null : `${p[1]} ${p[4]}`.replace(/\s+/g, ' ');
+}
+
+// ٠-٩: an Arabic answer may number its points in its own digits (as web/app.js renderPoints reads them).
+const NUMBERED = /^ {0,3}([\d٠-٩]+)[.)]\s+(?:\*\*|__)[^*\n]+?(?:\*\*|__):?\s*(.*)$/;
+
+/**
+ * The points of an answer in a language whose labels this file does not hold
+ * (the worker is told to translate them, TODO -777): read by position. Only the
+ * exact shape the instruction asks for counts -- "N. **label**" for 1..5 or 1..6,
+ * in order, the first one opening the answer, each ended by a blank line -- so
+ * an ordinary numbered list is never read as the points.
+ */
+function numberedPoints(answer: string): string[] | null {
+  const points: string[][] = [];
+  let open = false;
+  for (const raw of linesOf(answer)) {
+    const m = NUMBERED.exec(raw);
+    if (m !== null) {
+      const n = Number(m[1]!.replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))));
+      if (n !== points.length + 1) return null;
+      points.push([clean(m[2]!)]);
+      open = true;
+    } else if (raw.trim() === '') open = false;
+    else if (points.length === 0) return null;
+    else if (open) points[points.length - 1]!.push(clean(raw));
+  }
+  return points.length === 5 || points.length === 6 ? points.map((p) => p.join(' ').trim()) : null;
+}
+
+function labelledSummary(answer: string): string | null {
   const text: Partial<Record<PointKey, string[]>> = {};
   let current: PointKey | null = null;
   let fenced = false;
@@ -126,7 +160,8 @@ export function pointsSummary(answer: string): string | null {
  * an answer in the points without point 6 is sent back once (agent-loop.ts).
  */
 export function missesTodoPoint(answer: string): boolean {
-  if (pointsSummary(answer) === null) return false;
+  // Read by number: the sixth point is the to-do point, whatever its translated label says.
+  if (labelledSummary(answer) === null) return pointsSummary(answer) !== null && numberedPoints(answer)!.length < 6;
   const labels = [ANSWER_POINTS.sr.todo, ANSWER_POINTS.en.todo].map((l) => l.toLowerCase());
   return !linesOf(answer).some((raw) => {
     const bare = raw.replace(/^\s*\d+[.)]\s+/, '').replace(/\*\*|__/g, '').trim().toLowerCase();
