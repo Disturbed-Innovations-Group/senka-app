@@ -227,8 +227,9 @@ export function deriveTurnSummary(report: unknown, said: readonly string[] = [])
   const text = prose.join(' ');
   if (text === '') return null;
   // Two sentences. One ends at . ! ? … followed by a space and a capital, a
-  // digit or a quote -- so "e.g. this" or "v2.1 je" does not end it.
-  const sentences = text.split(/(?<=[.!?…])\s+(?=["„“(\p{Lu}\d])/u);
+  // digit or a quote -- so "e.g. this" or "v2.1 je" does not end it. A script
+  // without capitals (Arabic) starts a sentence with any of its letters (\p{Lo}).
+  const sentences = text.split(/(?<=[.!?…؟])\s+(?=["„“(\p{Lu}\p{Lo}\d])/u);
   // "Gotovo." opens a third of the answers measured 2026-10-02 and says
   // nothing the ISHOD row does not; it would spend one of the two sentences.
   // Only those words: a short opener can also be "Testovi padaju." -- the

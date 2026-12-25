@@ -109,6 +109,7 @@ const OPENING: Readonly<Record<string, string>> = {
   Turkish: 'Merhaba! Buradayım, söyle.',
   Russian: 'Привет! Я здесь, говори.',
   Ukrainian: 'Привіт! Я тут, кажи.',
+  Arabic: 'مرحباً! أنا هنا، أسمعك.',
 };
 /** Nothing for a person who chose no language: the talk then follows what it hears. */
 export function openingItems(language: string): { role: 'assistant'; text: string }[] {

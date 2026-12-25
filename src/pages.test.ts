@@ -81,10 +81,15 @@ describe('markdownToHtml', () => {
 
   it('renders lists, task lists, nested lists and ordered starts', () => {
     const h = markdownToHtml('- one\n- [x] done\n- [ ] open\n  - nested\n\n3. c\n4. d');
-    assert.match(h, /<ul>\n<li>one<\/li>/);
+    assert.match(h, /<ul dir="auto">\n<li>one<\/li>/);
     assert.match(h, /<li class="task"><input type="checkbox" disabled checked> done<\/li>/);
-    assert.match(h, /<li class="task"><input type="checkbox" disabled> open\n<ul>\n<li>nested<\/li>\n<\/ul><\/li>/);
-    assert.match(h, /<ol start="3">\n<li>c<\/li>\n<li>d<\/li>\n<\/ol>/);
+    assert.match(h, /<li class="task"><input type="checkbox" disabled> open\n<ul dir="auto">\n<li>nested<\/li>\n<\/ul><\/li>/);
+    assert.match(h, /<ol dir="auto" start="3">\n<li>c<\/li>\n<li>d<\/li>\n<\/ol>/);
+  });
+
+  it('Arabic passes through letter for letter, and its list takes its side from its own text', () => {
+    const h = markdownToHtml('## الخطة\n\n1. افتح الملف `app.js`\n2. **شغّل** الاختبارات');
+    assert.equal(h, '<h2>الخطة</h2>\n<ol dir="auto">\n<li>افتح الملف <code>app.js</code></li>\n<li><strong>شغّل</strong> الاختبارات</li>\n</ol>');
   });
 
   it('renders fenced code verbatim and escaped', () => {

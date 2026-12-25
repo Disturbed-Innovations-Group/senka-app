@@ -61,7 +61,7 @@ describe('who gets which language', () => {
 
   it('only known languages parse', () => {
     assert.deepEqual([...REPLY_LANGS].slice(0, 2), ['en', 'sr'], 'English first, then Serbian');
-    for (const id of ['en', 'sr', 'de', 'fr', 'es', 'it', 'pt', 'ru']) assert.equal(parseReplyLang(id), id);
+    for (const id of ['en', 'sr', 'de', 'fr', 'es', 'it', 'pt', 'ru', 'ar']) assert.equal(parseReplyLang(id), id);
     for (const bad of ['SR', 'DE', 'klingon', '', null, 1, undefined, {}]) assert.equal(parseReplyLang(bad), undefined);
   });
 
@@ -71,6 +71,8 @@ describe('who gets which language', () => {
     for (const o of REPLY_LANG_OPTIONS) assert.ok(o.label.trim() !== '', `${o.id} has a label`);
     assert.match(replyLanguageInstruction('de'), /^REPLY LANGUAGE: German\. .*is in German, /);
     assert.match(replyLanguageInstruction('ru'), /REPLY LANGUAGE: Russian\./);
+    assert.match(replyLanguageInstruction('ar'), /^REPLY LANGUAGE: Arabic\. .*is in Arabic, /);
+    assert.equal(REPLY_LANG_OPTIONS.find((o) => o.id === 'ar')?.label, 'العربية');
     for (const id of REPLY_LANGS) assert.doesNotMatch(replyLanguageInstruction(id), /undefined/);
   });
 

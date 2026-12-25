@@ -8,7 +8,7 @@
  * Senka does not serve), no session title anywhere.
  */
 
-import { esc, markdownToHtml } from './pages.ts';
+import { BIDI_STYLE, esc, markdownToHtml } from './pages.ts';
 import type { Record_ } from './state.ts';
 
 export const CHAT_SHARE_TITLE = 'Razgovor iz Senke';
@@ -18,7 +18,7 @@ const STYLE = `:root{color-scheme:light dark}body{margin:0;font:15px/1.6 "Segoe 
 main{max-width:760px;margin:0 auto;padding:24px 16px 64px}header{color:#6b665e;font-size:13px;border-bottom:1px solid #e5e0d6;padding-bottom:12px}
 h1.t{font-size:18px;margin:0 0 4px;color:#1f1d1a}section{margin-top:20px;overflow-wrap:anywhere}section.user{background:#efeae0;border-radius:10px;padding:4px 16px}
 .who{font-size:12px;color:#6b665e;margin-top:8px}pre{overflow-x:auto;padding:12px;background:#00000010;border-radius:8px}code{font-family:Consolas,monospace;font-size:13px}
-table{border-collapse:collapse;display:block;overflow-x:auto}th,td{border:1px solid #e5e0d6;padding:4px 8px}ul.steps{list-style:none;padding-left:0}
+table{border-collapse:collapse;display:block;overflow-x:auto}th,td{border:1px solid #e5e0d6;padding:4px 8px}ul.steps{list-style:none;padding-left:0}${BIDI_STYLE}
 @media (prefers-color-scheme:dark){body{background:#141312;color:#e9e4da}h1.t{color:#e9e4da}header,.who{color:#a39d92}header,th,td{border-color:#33302b}section.user{background:#23211d}pre{background:#ffffff10}}`;
 
 function section(r: Record_): string {

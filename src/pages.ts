@@ -318,7 +318,8 @@ function renderList(lines: readonly string[]): string {
     })
     .join('\n');
   const start = ordered ? Number.parseInt(first[2] ?? '1', 10) : 1;
-  return ordered ? `<ol${start !== 1 ? ` start="${start}"` : ''}>\n${body}\n</ol>` : `<ul>\n${body}\n</ul>`;
+  // dir="auto": an Arabic list puts its numbers and bullets on the right.
+  return ordered ? `<ol dir="auto"${start !== 1 ? ` start="${start}"` : ''}>\n${body}\n</ol>` : `<ul dir="auto">\n${body}\n</ul>`;
 }
 
 function blocks(lines: readonly string[]): string {
@@ -432,6 +433,13 @@ export function markdownToHtml(md: string): string {
   return blocks(md.replace(/\r\n?/g, '\n').split('\n'));
 }
 
+/**
+ * Right-to-left text (Arabic) in rendered Markdown: every paragraph reads from
+ * the side its own first letter says, so an Arabic page with code, paths and
+ * English names in it keeps those left-to-right. For every page markdownToHtml feeds.
+ */
+export const BIDI_STYLE = 'p,li,h1,h2,h3,h4,th,td,blockquote{unicode-bidi:plaintext}';
+
 const PAGE_STYLE = `
 :root { color-scheme: light dark; --ink: #1f1c17; --dim: #6e675c; --line: #dad5cc; --bg: #fbfaf8; --code: #f0eee9; --accent: #2e2a23; }
 @media (prefers-color-scheme: dark) { :root { --ink: #f2efe9; --dim: #a39e95; --line: rgb(255 255 255 / .14); --bg: #0b0a09; --code: #1a1917; --accent: #ece8dc; } }
@@ -443,7 +451,8 @@ code { background: var(--code); padding: 1px 5px; border-radius: 4px; font: 14px
 pre { background: var(--code); padding: 12px; border-radius: 6px; overflow-x: auto; } pre code { padding: 0; background: none; }
 blockquote { margin: 0; padding: 0 16px; border-left: 3px solid var(--line); color: var(--dim); }
 table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }
-th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: start; }
+${BIDI_STYLE}
 li.task { list-style: none; } hr { border: 0; border-top: 1px solid var(--line); margin: 24px 0; } img { max-width: 100%; }
 `;
 

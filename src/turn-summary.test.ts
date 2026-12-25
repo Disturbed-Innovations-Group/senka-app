@@ -93,6 +93,11 @@ test('a long run of whitespace does not stall the marker search', () => {
   assert.ok(Date.now() - t0 < 500);
 });
 
+test('Arabic has no capitals: its sentences still end at . and ؟, and the text comes back whole', () => {
+  const s = deriveTurnSummary('تم إصلاح الخطأ في الملف app.js. هل تريد دمج التغييرات؟ الجملة الثالثة لا تظهر.');
+  assert.equal(s?.text, 'تم إصلاح الخطأ في الملف app.js. هل تريد دمج التغييرات؟');
+});
+
 test('a long answer is capped at one glance', () => {
   const s = deriveTurnSummary(`${'reč '.repeat(200)}.`);
   assert.ok(s !== null && s.text.length <= 240 && s.text.endsWith('…'));

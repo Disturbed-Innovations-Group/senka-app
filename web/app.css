@@ -2076,8 +2076,13 @@ div.fo-copilot-group::before { content: none; }
 .fo-outcome.done .fo-points .fo-point-h, .fo-outcome.accepted .fo-points .fo-point-h,
 .fo-outcome.merge-landed .fo-points .fo-point-h { color: var(--fo-ok); }
 .fo-points .fo-point-b {
-  white-space: pre-wrap; padding-left: 12px;
-  border-left: 2px solid color-mix(in srgb, var(--fo-ok) 35%, transparent);
+  white-space: pre-wrap; padding-inline-start: 12px;
+  border-inline-start: 2px solid color-mix(in srgb, var(--fo-ok) 35%, transparent);
+}
+/* Right-to-left text (Arabic): each paragraph reads from the side its own
+   first letter says, so code, paths and English names in it stay left-to-right. */
+.fo-bubble, .fo-user-text, .fo-pinned-text, .fo-point-h, .fo-point-b, .fo-point-foot, .fo-answer-body {
+  unicode-bidi: plaintext; text-align: start;
 }
 .fo-points .fo-point-foot { margin-top: 1.4em; color: var(--fo-dim); font-size: var(--fo-font-sm); }
 
@@ -5239,7 +5244,7 @@ button.fo-resume.fo-state:focus-visible {
   line-height: 1.6;
 }
 .fo-points .fo-point + .fo-point { margin-top: 1.4em; }
-.fo-points .fo-point-b { border-left-color: var(--fo-line-strong); padding-left: 14px; }
+.fo-points .fo-point-b { border-inline-start-color: var(--fo-line-strong); padding-inline-start: 14px; }
 .fo-name { font: 600 calc(13px * var(--fo-text-scale, 1))/1 var(--fo-sans); }
 .fo-log > .fo-outcome .fo-who, .fo-log > .fo-assistant .fo-who {
   font: 400 calc(12px * var(--fo-text-scale, 1))/1 var(--fo-sans); color: var(--fo-faint);

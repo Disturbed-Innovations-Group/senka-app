@@ -16,7 +16,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { markdownToHtml } from './pages.ts';
+import { BIDI_STYLE, markdownToHtml } from './pages.ts';
 import type { Step } from './plan.ts';
 import type { ReplyLang } from './reply-lang.ts';
 import type { Record_ } from './state.ts';
@@ -213,8 +213,9 @@ h1{font-size:1.35rem;margin:0 0 4px}
 .plan h1,.plan h2,.plan h3{line-height:1.25}.plan h1{font-size:1.25rem}.plan h2{font-size:1.12rem;margin-top:24px}.plan h3{font-size:1rem}
 .plan code{background:var(--card);padding:1px 5px;border-radius:4px;font:14px ui-monospace,Consolas,monospace}
 .plan pre{background:var(--card);padding:12px;border-radius:8px;overflow-x:auto}.plan pre code{padding:0}
-.plan table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}.plan th,.plan td{border:1px solid var(--line);padding:6px 10px;text-align:left}
-.plan ol,.plan ul{padding-left:1.6em}.plan li{margin:6px 0}
+.plan table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}.plan th,.plan td{border:1px solid var(--line);padding:6px 10px;text-align:start}
+.plan ol,.plan ul{padding-inline-start:1.6em}.plan li{margin:6px 0}
+${BIDI_STYLE}
 .plan blockquote{margin:0;padding:0 14px;border-left:3px solid var(--line);color:var(--dim)}
 a.open{display:inline-block;margin-top:22px;padding:12px 18px;border-radius:10px;background:var(--run);color:#fff;text-decoration:none;font-weight:600}
 </style></head><body><main>
@@ -472,8 +473,9 @@ ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .report h1,.report h2,.report h3{line-height:1.25}.report h1{font-size:1.25rem}.report h2{font-size:1.12rem;margin-top:24px}.report h3{font-size:1rem}
 .report code{background:var(--card);padding:1px 5px;border-radius:4px;font:14px ui-monospace,Consolas,monospace}
 .report pre{background:var(--card);padding:12px;border-radius:8px;overflow-x:auto}.report pre code{padding:0}
-.report table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}.report th,.report td{border:1px solid var(--line);padding:6px 10px;text-align:left}
-.report ol{list-style:decimal;display:block;padding-left:1.6em}.report ol li{margin:6px 0}
+.report table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}.report th,.report td{border:1px solid var(--line);padding:6px 10px;text-align:start}
+.report ol{list-style:decimal;display:block;padding-inline-start:1.6em}.report ol li{margin:6px 0}
+${BIDI_STYLE},.t,.n{unicode-bidi:plaintext}
 .report blockquote{margin:0;padding:0 14px;border-left:3px solid var(--line);color:var(--dim)}
 h2.steps{font-size:1.05rem;margin:0 0 4px}
 .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:0 0 28px}.shots figure{margin:0;min-width:0}.shots img,.shots video{display:block;width:100%;border-radius:8px}.shots figcaption{font-size:.85rem;color:var(--dim);overflow-wrap:anywhere}

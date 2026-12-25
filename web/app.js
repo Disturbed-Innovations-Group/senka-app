@@ -1649,8 +1649,8 @@ export function mount(root, host) {
             and while there is one but nothing has been asked in it yet.
           -->
           <div class="fo-context" data-context hidden>
-            <span class="fo-context-title" data-context-title></span>
-            <span class="fo-context-task" data-context-task></span>
+            <span class="fo-context-title" data-context-title dir="auto"></span>
+            <span class="fo-context-task" data-context-task dir="auto"></span>
             <span class="fo-context-branch" data-context-branch hidden></span>
             <span class="fo-context-link" data-context-link hidden></span>
           </div>
@@ -2287,7 +2287,7 @@ export function mount(root, host) {
               window) and then scrolls -- see grow() and the max-height in
               app.css.
             -->
-            <textarea data-input rows="1" placeholder="Describe the task&hellip;"></textarea>
+            <textarea data-input rows="1" dir="auto" placeholder="Describe the task&hellip;"></textarea>
 
             <!--
               Dictation sits in the corner of the box you are writing in.
@@ -4938,7 +4938,8 @@ export function mount(root, host) {
   function renderPoints(node, text) {
     if (typeof text !== 'string') return false;
     const blocks = text.trim().split(/\n{2,}/);
-    const re = /^\s*\d+\.\s+\*\*([^*\n]+?)\*\*\s*([\s\S]*)$/;
+    // ٠-٩: an Arabic answer may number its points in its own digits.
+    const re = /^\s*[\d٠-٩]+\.\s+\*\*([^*\n]+?)\*\*\s*([\s\S]*)$/;
     const hits = blocks.filter((b) => re.test(b)).length;
     if (hits < 2) return false;
     node.classList.add('fo-points');
@@ -4958,6 +4959,7 @@ export function mount(root, host) {
         } else renderAnswerText(wrap, b.trim());
       } else {
         wrap.className = 'fo-point';
+        wrap.dir = 'auto'; // the point's bar follows its text to the right in Arabic
         const h = document.createElement('div');
         h.className = 'fo-point-h';
         h.textContent = m[1].trim().replace(/[:\s]+$/, '');
@@ -7292,6 +7294,7 @@ export function mount(root, host) {
       line.className = 'fo-row-line1';
       const name = document.createElement('span');
       name.textContent = s.title || 'New session';
+      name.dir = 'auto';
       const pill = document.createElement('span');
       pill.className = 'fo-row-generator';
       pill.textContent = labels[s.generator] || s.generator;
@@ -7510,6 +7513,7 @@ export function mount(root, host) {
       };
       const name = document.createElement('span');
       name.textContent = s.title || 'New session';
+      name.dir = 'auto';
       const pill = document.createElement('span');
       pill.className = 'fo-row-generator';
       pill.textContent = labels[s.generator] || s.generator;
@@ -8555,6 +8559,7 @@ export function mount(root, host) {
       const label = document.createElement('span');
       if (s.titleDerived) label.className = 'fo-derived';
       label.textContent = s.title || s.id.slice(0, 8);
+      label.dir = 'auto'; // an Arabic name reads from the right
       line1.append(label);
       // Linked sessions (session-links.ts): a main one says how many hang under it and what waits
       // for the owner; a linked one says when the main's card moved on since it last read it.

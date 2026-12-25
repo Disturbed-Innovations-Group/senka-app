@@ -84,6 +84,7 @@ const WEEKLY_TITLES: Record<ReplyLang, string> = {
   tr: 'Haftalık rapor',
   ru: 'Еженедельный отчёт',
   uk: 'Щотижневий звіт',
+  ar: 'التقرير الأسبوعي',
 };
 
 export function weeklyReportTitle(week: string, lang: ReplyLang): string {

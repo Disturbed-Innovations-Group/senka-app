@@ -42,6 +42,7 @@ const LANGS = [
   { id: 'tr', label: 'Türkçe', name: 'Turkish' },
   { id: 'ru', label: 'Русский', name: 'Russian' },
   { id: 'uk', label: 'Українська', name: 'Ukrainian' },
+  { id: 'ar', label: 'العربية', name: 'Arabic' },
 ] as const;
 
 export type ReplyLang = (typeof LANGS)[number]['id'];
