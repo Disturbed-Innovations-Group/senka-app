@@ -54,3 +54,18 @@ test('the code field is never appended outside the System row (it is one node: a
   assert.ok(calls.length > 0, 'the Subscription card still adds recovery buttons');
   for (const c of calls) assert.match(c, /\.filter\(\(c\) => c\.className !== 'fo-sys-code'\)/, `unfiltered: ${c}`);
 });
+
+test('after the code: "did not finish" only for a sign-in that really failed (TODO -764)', async () => {
+  const say = async (error: string): Promise<string> => {
+    const flow: any = { kind: 'token', codeInput: { value: 'AbC123' } };
+    const host = { api: async () => ({ ok: false, error }) };
+    const run = new Function('host', 'redrawRecovery', 'verifyRecovery', `${lift('sendHubCode', '  ')}\nreturn sendHubCode;`)(host, () => {}, async () => {});
+    await run(flow, { id: 'claude' });
+    return flow.detail;
+  };
+  const signedIn = await say('The sign-in finished on the team server, but Claude (subscription) there has not answered yet. Press Check now.');
+  assert.doesNotMatch(signedIn, /did not finish/);
+  assert.match(signedIn, /^The sign-in finished on the team server/);
+  assert.match(await say('the sign-in ended without giving a token -- start it again, or use the ordinary sign-in'), /^The sign-in did not finish: the sign-in ended without giving a token/);
+  assert.match(await say('the code was not accepted: that is not a sign-in code'), /^The sign-in did not finish: the code was not accepted/);
+});

@@ -87,6 +87,33 @@ ljudi. Izmerene brojke su na strani sesije i u Obsidian belešci projekta, ne ov
 - **Prekidač u panelu:** Senka je podrazumevano uključena samo nalogu za koji je
   pregledač video da ima svoju Senku (`senkaSwitch.ts`).
 
+## Stanje 2026-12-24: izmereno i šta još čeka
+
+Izmereno na produkcijskoj bazi samo čitanjem i na lokalnoj probnoj bazi.
+
+- **Razlozi prelaska na cloud:** tabela postoji na produkciji i prazna je. Od 22. do
+  24.12. nije bilo nijednog odgovora pomoćnika, pa nema šta da se uporedi sa ručnim
+  brojanjem. Zapis je sada jedan red po nalogu, generatoru, razlogu i satu sa brojačem
+  ponavljanja (najviše 7 x 12 x 24 reda dnevno po nalogu), a zbir brojača je broj
+  stvarnih pokušaja. Neuspeo upis beleži samo šifru greške baze ili "timeout".
+  Rok čuvanja nije određen i ništa se ne briše.
+- **Cena odgovora u cloudu:** 111 koraka sa cenom u 30 dana, poslednji 7.12. Približno
+  19 odgovora, medijana 4 koraka i 0,48 USD po odgovoru, 90. percentil 0,73 USD.
+  Terećenje kredita nije uvedeno: tarifu i mesto gde korisnik vidi cenu određuje
+  vlasnik. Zbir po odgovoru (turn_id) stiže na produkciju tek sa ovom isporukom.
+- **Dupli MCP folderi:** tri grupe sa istim imenom u jednom MCP eventu, 2, 6 i 11
+  foldera, nastale unutar 0,2 s. U prvoj grupi dva videa jednog posla leže u dva
+  foldera. Traženje i pravljenje foldera sada idu u jednoj transakciji iza brave
+  (mcp_ensure_folder). Postojeći folderi nisu dirani; spajanje ili brisanje čeka
+  vlasnikovu reč.
+- **Pitanje o objavi:** kartica takvog pitanja kaže da odgovor ništa ne objavljuje i
+  da objava ide samo kroz Ship it.
+- **Provera pre upisa u Stvoriju:** uz SENKA_PROOF_SCOPE=affected radi testove do kojih
+  izmena dopire; red za spajanje i dalje radi ceo paket.
+- **FLUX 3 Video, Kling 3.0 Pro, Veo 3.1 Generate:** bez promene. FLUX 3 ostaje
+  zatvoren dok jedan plaćen probni posao na razvojnom Stvoriju ne bude pročitan nazad
+  (red posla i knjiga kredita); za to treba vlasnikova reč "na dev".
+
 ## Faza 6: razlike u ponudi
 
 Katalog produkcijskog Stvorija je pokazao 22 modela za slike, 13 od 16 modela za

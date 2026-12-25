@@ -5564,7 +5564,8 @@ export function mount(root, host) {
     flow.checking = false;
     if (r?.ok !== true) {
       // The link is spent or the code was wrong: the first button gives a new one.
-      flow.detail = `The sign-in did not finish: ${r?.error || 'no reason given'}`;
+      // Signed in on the server but not yet confirmed by an answer is not a failed sign-in: said as it is.
+      flow.detail = /^The sign-in finished/.test(r?.error ?? '') ? r.error : `The sign-in did not finish: ${r?.error || 'no reason given'}`;
       flow.otherKind = flow.kind === 'token' ? 'login' : null;
       redrawRecovery();
       return;

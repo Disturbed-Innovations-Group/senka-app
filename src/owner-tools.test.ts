@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { runAgentLoop, type LoopEvent } from './agent-loop.ts';
-import { findDoc, judgeQuestion, recallText, RECALL_MAX_CHARS, ASK_CARD_MARK } from './owner-tools.ts';
+import { findDoc, judgeQuestion, recallText, RECALL_MAX_CHARS, ASK_CARD_MARK, ASK_TOOL, SHIP_IT_NOTE } from './owner-tools.ts';
 import { sessionState } from './session-state.ts';
 import { StallGuard, failedRunKey, isProofCommand } from './stall-guard.ts';
 import { delegate } from './delegate.ts';
@@ -152,6 +152,26 @@ test('ask_owner: an "ambiguous" question is refused while plan steps are open, a
   assert.equal(judgeQuestion(q, closed).deliver, true);
   assert.equal(judgeQuestion({ question: 'Na produkciju?', kind: 'production' }, open).deliver, true, 'production always reaches the owner');
   assert.equal(judgeQuestion({ question: 'x', kind: 'whatever' }, null).deliver, false);
+});
+
+test('ask_owner: a question about publishing says on its card that only Ship it publishes', () => {
+  // 2026-12-22: "da" to "Da li da objavim Stvorio izmenu?" was taken as the order, and the queue refused it (exit 40).
+  for (const question of ['Da li da objavim Stvorio izmenu koja beleži razlog?', 'Ship it for this branch?', 'Deploy the edge function now?', 'Pustiti ovo na produkciju?']) {
+    const v = judgeQuestion({ question, kind: 'production', options: ['da', 'ne'] }, null);
+    assert.equal(v.deliver, true, question);
+    if (!v.deliver) continue;
+    assert.ok(v.text.includes(SHIP_IT_NOTE), question);
+    assert.match(v.text, /\?\s*$/, 'the card still ends on the question');
+    assert.ok(v.text.indexOf(SHIP_IT_NOTE) < v.text.lastIndexOf('**Question:**'), 'read before the question');
+  }
+  // The problem text counts too; a production question about something else carries no such line.
+  const fromProblem = judgeQuestion({ problem: 'Izmena je spremna za objavu.', question: 'Da nastavim?', kind: 'production' }, null);
+  assert.ok(fromProblem.deliver && fromProblem.text.includes(SHIP_IT_NOTE));
+  const other = judgeQuestion({ question: 'Da li da restartujem živu Senku sada?', kind: 'production' }, null);
+  assert.ok(other.deliver && !other.text.includes(SHIP_IT_NOTE));
+  const notProduction = judgeQuestion({ question: 'Koji tekst da objavim na stranici?', kind: 'ambiguous-intent' }, null);
+  assert.ok(notProduction.deliver && !notProduction.text.includes(SHIP_IT_NOTE));
+  assert.match(ASK_TOOL.description, /Never ask whether to publish or ship/);
 });
 
 test('ask_owner: "ambiguous" with open steps reaches the owner only once Senka MEASURED the run blocked', () => {

@@ -384,6 +384,13 @@ function ended(s: PassThrough): Promise<void> {
  * hub refuses or cannot be reached; the caller says it in the router's terms.
  */
 export async function startHubRun(target: HubTarget, spec: HubRunSpec, live?: LocalLive, callsFile?: string): Promise<HubChild> {
+  // Imported here: hub-access reads KNOWN_PROVIDERS at load, and providers.ts imports this file.
+  const { hubModelFor } = await import('./hub-access.ts');
+  const model = hubModelFor(spec.cli ?? 'claude', spec.model);
+  if (model !== null && model !== spec.model) {
+    console.warn(`hub: ${spec.model} is not a model the hub runs; this run asks ${model}`);
+    spec = { ...spec, model };
+  }
   let r: Record<string, unknown>;
   try {
     r = await request(target, '/hub/run', spec);

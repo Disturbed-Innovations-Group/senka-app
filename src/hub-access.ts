@@ -67,6 +67,18 @@ export function hubCliOf(model: string): HubWire | null {
 }
 
 /**
+ * The model a run on the hub starts with: `model` when the hub runs it on that
+ * CLI, else the cheapest one the hub runs there; null when it runs none. The
+ * owner's overlay named claude-sonnet-5-5, which the hub never listed, so every
+ * sign-in probe and step was refused 403 "not one the hub runs" (2026-12-24).
+ * shortcut: this is the computer's copy of the hub's list; ship it refreshes both together.
+ */
+export function hubModelFor(cli: HubCli, model: string): string | null {
+  if (hubCliOf(model) === cli) return model;
+  return HUB_MODELS.find((m) => m.cli === cli)?.id ?? null;
+}
+
+/**
  * The listed model, or -- for agy, whose depth is the id's suffix and is
  * rewritten per class (classify.ts) -- the listed one of the same Gemini model
  * at another depth (gemini-3.8-flash-low is gemini-3.8-flash-medium's model).

@@ -142,3 +142,36 @@ test('checkPolicyInput: refuses an unknown model and an empty pick', () => {
   assert.deepEqual(checkPolicyInput({ access: 'seats', models: ['k3'], budgetWeekPct: 20, budget5hPct: '' }), { access: 'seats', seats: [], models: ['k3'], budgetWeekPct: 20, budget5hPct: null });
   assert.match(String(checkPolicyInput({ access: 'seats', models: ['k3'], budgetWeekPct: 150 })), /percentage/);
 });
+
+test('a run on the hub asks a model the hub runs, never one it would refuse (TODO -764)', async () => {
+  const { hubModelFor } = await import('./hub-access.ts');
+  const { startHubRun } = await import('./hub-client.ts');
+  const listed = HUB_MODELS.filter((m) => m.cli === 'claude').map((m) => m.id);
+  // The owner's overlay named this one as Claude's standard tier on 2026-12-24; the hub never listed it.
+  assert.equal(listed.includes('claude-sonnet-5-5'), false);
+  assert.equal(hubModelFor('claude', 'claude-sonnet-5-5'), listed[0], 'the cheapest model the hub runs on that CLI');
+  for (const id of listed) assert.equal(hubModelFor('claude', id), id, 'a listed model is kept as it is');
+  assert.equal(hubModelFor('codex', 'claude-opus-5-5'), HUB_MODELS.find((m) => m.cli === 'codex')?.id, 'per CLI, never a model of another one');
+
+  // What actually reaches the hub, through the one door every hub run takes (probe and work alike).
+  const { createServer } = await import('node:http');
+  const asked: string[] = [];
+  const srv = createServer((req, res) => {
+    let b = '';
+    req.on('data', (d) => (b += d)).on('end', () => {
+      asked.push((JSON.parse(b) as { model: string }).model);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ id: '00000000-0000-4000-8000-000000000000' }));
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+    const child = await startHubRun({ url, token: 't' }, { mode: 'plain', model: 'claude-sonnet-5-5', system: '' });
+    (child as unknown as { stop?: () => void }).stop?.();
+    assert.deepEqual(asked, [listed[0]]);
+  } finally {
+    srv.closeAllConnections();
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});

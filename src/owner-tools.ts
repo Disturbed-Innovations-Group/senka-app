@@ -371,6 +371,7 @@ export const ASK_TOOL: ToolDefinition = {
     'The owner reads it as ONE card, so make it complete: problem (two or three sentences: what blocks you and why), ' +
     'question (one precise question, or several numbered in the text), options (the answers you would accept), ' +
     'expected (what a usable answer looks like, e.g. "reply 1 or 2"). Everything else about the work stays out of it. ' +
+    'Never ask whether to publish or ship: an answer is not the owner\'s Ship it and starts nothing -- say in your report that the work is ready and which change waits in Ship it. ' +
     'When you need several answers or a choice, ALSO give `questions`: one entry per question, each with its options, ' +
     'multiSelect true when more than one may be ticked, allowOther false only when a free answer makes no sense. ' +
     'The owner then gets a window, question by question, and his answers come back as the next message.',
@@ -465,6 +466,16 @@ function measuredBlocked(stall: StallSnapshot | undefined): boolean {
   return stall !== undefined && (stall.commandFailuresQuiet >= BLOCKED_FAILURES || stall.notified > 0);
 }
 
+/**
+ * A question about publishing. Its answer is not the owner's Ship it: on
+ * 2026-12-22 the owner answered "da" to "shall I publish this change?" and the
+ * repository's queue refused the job (exit 40, no Ship it signal) -- TODO -709.
+ */
+const PUBLISH_ASK = /\b(?:ship[\s-]?it|objav\w*|publish\w*|deploy\w*|(?:na|u)\s+produkcij\w*|to\s+production|go(?:es)?\s+live)\b/i;
+/** On the card of such a question, for the owner and for the worker that reads the answer. */
+export const SHIP_IT_NOTE =
+  '**Publishing:** an answer here publishes nothing and queues nothing. Production is published only by your Ship it, where you tick just this change.';
+
 /** Decide whether a question reaches the owner. Pure; the loop acts on it. */
 export function judgeQuestion(input: Readonly<Record<string, unknown>>, plan: Plan | null, stall?: StallSnapshot): AskVerdict {
   const question = typeof input['question'] === 'string' ? input['question'].trim() : '';
@@ -519,6 +530,7 @@ export function judgeQuestion(input: Readonly<Record<string, unknown>>, plan: Pl
             `${stall.stepsQuiet} step(s) without durable progress; ${left.length} plan step(s) still open.`,
         ]
       : []),
+    ...(kind === 'production' && PUBLISH_ASK.test(`${problem} ${question}`) ? [SHIP_IT_NOTE] : []),
     `**Question:** ${q}`,
   ];
   return { deliver: true, text: parts.join('\n\n') };
