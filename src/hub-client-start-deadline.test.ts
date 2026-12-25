@@ -41,7 +41,7 @@ test('the step deadline includes startup and ends a run whose start reply arrive
 
   const outcome = runOnHub(
     { url: 'http://hub.invalid', token: 'test-token' },
-    { mode: 'plain', model: 'claude-opus-5-5', system: 's' },
+    { mode: 'plain', model: 'claude-opus-5-6', system: 's' },
     'hello',
     1_000,
   ).then(

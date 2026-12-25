@@ -43,7 +43,7 @@ import { OWNER_TEST_TOKEN, ownerFetch } from './test-fixtures/owner-http.ts';
 const here = dirname(fileURLToPath(import.meta.url));
 const LOCAL_CLAUDE = join(here, 'test-fixtures', 'fake-claude-live.mjs');
 const SCRIPT = join(here, '..', 'scripts', 'hub-signin.sh');
-const MODEL = 'claude-opus-5-5';
+const MODEL = 'claude-opus-5-6';
 const LINK = 'https://claude.ai/oauth/authorize?code=true&client_id=abc&state=xyz';
 const TOKEN = 'sk-' + 'ant-oat01-NOT-A-REAL-TOKEN-abcdefghijklmnop';
 const fwd = (p: string) => p.replace(/\\/g, '/');

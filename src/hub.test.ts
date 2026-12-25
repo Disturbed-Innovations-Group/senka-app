@@ -84,7 +84,7 @@ async function follow(base: string, id: string, token: string, answer: (name: st
 test('a live run: the CLI runs on the hub, its tool call comes to the computer, and the answer goes back into the same process', async () => {
   const s = await setup([{ messages: [[{ name: 'read', input: { path: 'notes.txt' } }]], text: 'finished' }]);
   try {
-    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-5', effort: 'high', system: 'SYSTEM-ON-THE-HUB', tools: TOOLS });
+    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-6', effort: 'high', system: 'SYSTEM-ON-THE-HUB', tools: TOOLS });
     assert.equal(started.status, 200, JSON.stringify(started.json));
     const id = String(started.json['id']);
     const fed = await call(s.base, `/hub/run/${id}/stdin`, 'tok-a', { data: '{"type":"user"}\n', end: true });
@@ -117,7 +117,7 @@ test('a run on a dead hub login (expired, no refresh token) is refused before an
   writeFileSync(join(home, '.claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'x', expiresAt: Date.now() - 60_000 } }));
   const s = await setup([{ messages: [], text: 'never' }], { home });
   try {
-    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS });
+    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS });
     assert.equal(started.status, 503);
     assert.equal(started.json['why'], HUB_WHY_LOGIN);
     assert.match(String(started.json['error']), /Claude login expired/);
@@ -135,7 +135,7 @@ test('a run on a dead hub login (expired, no refresh token) is refused before an
 test('a run belongs to the person who started it: another person is told it does not exist', async () => {
   const s = await setup([{ messages: [], text: 'x', hangAfterFeed: true }]);
   try {
-    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS });
+    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS });
     const id = String(started.json['id']);
     for (const what of ['events?wait=0', 'stdin', 'answer', 'kill']) {
       const r = what.startsWith('events') ? await call(s.base, `/hub/run/${id}/${what}`, 'tok-b') : await call(s.base, `/hub/run/${id}/${what}`, 'tok-b', {});
@@ -168,7 +168,7 @@ test('no token, a wrong token, and a hub with nobody set up are all refused', as
 test('a computer that stops asking: the hub ends its run instead of keeping the subscription busy', async () => {
   const s = await setup([{ messages: [], text: 'x', hangAfterFeed: true }], { idleMs: 400 });
   try {
-    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS });
+    const started = await call(s.base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS });
     const id = String(started.json['id']);
     await call(s.base, `/hub/run/${id}/stdin`, 'tok-a', { data: 'x', end: true });
     const until = Date.now() + 15_000;
@@ -183,11 +183,11 @@ test('a computer that stops asking: the hub ends its run instead of keeping the 
 });
 
 test('the computer cannot choose the command line: only a checked spec is accepted', () => {
-  assert.equal(typeof readSpec({ mode: 'live', model: 'claude-opus-5-5', system: 's' }), 'string', 'live needs tools');
+  assert.equal(typeof readSpec({ mode: 'live', model: 'claude-opus-5-6', system: 's' }), 'string', 'live needs tools');
   assert.equal(typeof readSpec({ mode: 'plain', model: '--dangerously-skip-permissions', system: 's' }), 'string', 'a flag is not a model');
-  assert.equal(typeof readSpec({ mode: 'plain', model: 'claude-opus-5-5', system: 's', effort: 'turbo' }), 'string');
-  assert.equal(typeof readSpec({ mode: 'shell', model: 'claude-opus-5-5', system: 's' }), 'string');
-  const ok = readSpec({ mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS, args: ['--tools', 'Bash'] });
+  assert.equal(typeof readSpec({ mode: 'plain', model: 'claude-opus-5-6', system: 's', effort: 'turbo' }), 'string');
+  assert.equal(typeof readSpec({ mode: 'shell', model: 'claude-opus-5-6', system: 's' }), 'string');
+  const ok = readSpec({ mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS, args: ['--tools', 'Bash'] });
   assert.equal(typeof ok, 'object');
   assert.equal((ok as unknown as Record<string, unknown>)['args'], undefined, 'anything else in the spec is dropped');
 });

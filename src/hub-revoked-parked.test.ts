@@ -75,7 +75,7 @@ test('D1: revocation while a live tool result is pending stops the provider with
   try {
     const cfg = KNOWN_PROVIDERS.find((p) => p.id === 'claude');
     assert.ok(cfg);
-    const provider = cliProvider(cfg, 'claude', 'claude-opus-5-5', undefined, 5_000);
+    const provider = cliProvider(cfg, 'claude', 'claude-opus-5-6', undefined, 5_000);
     const first = await provider.send(messages, tools, 'test system');
     messages.push({ role: 'assistant', content: first.text, toolCalls: first.toolCalls });
     assert.equal(first.toolCalls.length, 1);

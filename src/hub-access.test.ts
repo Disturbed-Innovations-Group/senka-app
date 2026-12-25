@@ -58,7 +58,7 @@ test('the list is read off KNOWN_PROVIDERS, nothing invented: the claude, codex 
   }
   assert.deepEqual(new Set(HUB_MODEL_IDS), expected);
   // As measured on 2026-11-18 in providers.ts; a change there shows here by name.
-  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-6', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon-medium', 'gemini-4-carbon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
+  assert.deepEqual([...HUB_MODEL_IDS], ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon-medium', 'gemini-4-carbon-high', 'kimi-for-coding', 'k3', 'k3.1-pro', 'deepseek-v4-pro', 'gemini-3.5-transcribe']);
   assert.equal(new Set(HUB_MODEL_IDS).size, HUB_MODEL_IDS.length, 'no id twice');
   assert.deepEqual(HUB_MODELS.map((m) => m.cli), ['claude', 'claude', 'claude', 'codex', 'codex', 'agy', 'agy', 'key', 'key', 'key', 'key', 'key']);
   assert.equal(hubCliOf('gemini-4-carbon-high'), 'agy', 'Gemini runs on the hub since 2026-12-01 (agy)');
@@ -71,9 +71,9 @@ test('decideKeyCall: the owner\'s tick decides; seats do not apply; a model is o
   assert.deepEqual(decideKeyCall({ ...p, serverAccess: 'none' }, 'kimi', 'k3'), { ok: false, error: HUB_OFF_MESSAGE });
   assert.deepEqual(decideKeyCall(p, 'kimi', 'k3'), { ok: true }, 'every model when none is ticked by name');
   assert.deepEqual(decideKeyCall({ ...p, models: ['k3'] }, 'kimi', 'k3'), { ok: true });
-  assert.equal(decideKeyCall({ ...p, models: ['claude-opus-5-5'] }, 'deepseek', 'deepseek-v4-pro').ok, false, 'unticked');
+  assert.equal(decideKeyCall({ ...p, models: ['claude-opus-5-6'] }, 'deepseek', 'deepseek-v4-pro').ok, false, 'unticked');
   assert.equal(decideKeyCall(p, 'deepseek', 'k3').ok, false, 'a Kimi model asked of DeepSeek');
-  assert.equal(decideKeyCall(p, 'kimi', 'claude-opus-5-5').ok, false, 'a CLI model is not a key call');
+  assert.equal(decideKeyCall(p, 'kimi', 'claude-opus-5-6').ok, false, 'a CLI model is not a key call');
   assert.deepEqual(decideKeyCall({ ...p, seats: [{ id: '00000000-0000-4000-8000-000000000001', provider: 'claude', label: 'x', status: 'ready' }] }, 'dictation', TRANSCRIPTION_MODEL), { ok: true });
 });
 
@@ -86,18 +86,18 @@ test('decideRun: none refuses with the plan\'s words', () => {
 test('decideRun: the grant is the provider -- any Claude id stored allows every Claude model, a GPT model is refused by name', () => {
   // An old policy that named only Sonnet stands for "Claude": Opus, which it never named, runs too.
   const p = { ...base, models: ['claude-sonnet-5-6'] };
-  assert.deepEqual(decideRun(p, 'claude', 'claude-opus-5-5'), { ok: true });
+  assert.deepEqual(decideRun(p, 'claude', 'claude-opus-5-6'), { ok: true });
   assert.deepEqual(decideRun(p, 'claude', 'claude-sonnet-5-6'), { ok: true });
   const gpt = decideRun(p, 'codex', 'gpt-6.3-astra');
   assert.equal(gpt.ok, false);
   assert.match((gpt as { error: string }).error, /gpt-6.3-astra/);
   assert.equal(decideKeyCall(p, 'kimi', 'k3').ok, false, 'Kimi not ticked');
   assert.deepEqual(decideKeyCall({ ...p, models: ['kimi-for-coding'] }, 'kimi', 'k3.1-pro'), { ok: true }, 'every Kimi model once Kimi is ticked');
-  assert.equal(decideRun({ ...base, models: ['claude-opus-4-1'] }, 'claude', 'claude-opus-5-5').ok, false, 'an id off the list grants nothing');
+  assert.equal(decideRun({ ...base, models: ['claude-opus-4-1'] }, 'claude', 'claude-opus-5-6').ok, false, 'an id off the list grants nothing');
 });
 
 test('every policy keeps at least the models it allowed before (per-model check -> per-provider check)', () => {
-  const subsets = [['claude-sonnet-5-6'], ['claude-opus-5-5', 'gpt-6.2-sol'], ['k3'], ['deepseek-v4-pro', 'gemini-3.5-transcribe'], [...HUB_MODEL_IDS]];
+  const subsets = [['claude-sonnet-5-6'], ['claude-opus-5-6', 'gpt-6.2-sol'], ['k3'], ['deepseek-v4-pro', 'gemini-3.5-transcribe'], [...HUB_MODEL_IDS]];
   for (const models of subsets) {
     for (const m of HUB_MODELS) {
       const p = { ...base, models };
@@ -118,9 +118,9 @@ test('decideRun: null models means every listed model, never any string', () => 
 test('decideRun: seats restrict the provider; a disabled seat does not count', () => {
   const claudeSeat = { id: '00000000-0000-4000-8000-000000000001', provider: 'claude' as const, label: 'Claude — a@x', status: 'ready' };
   const p = { ...base, seats: [claudeSeat] };
-  assert.deepEqual(decideRun(p, 'claude', 'claude-opus-5-5'), { ok: true });
+  assert.deepEqual(decideRun(p, 'claude', 'claude-opus-5-6'), { ok: true });
   assert.match((decideRun(p, 'codex', 'gpt-6.2-sol') as { error: string }).error, /no Codex \(ChatGPT\) seat/);
-  assert.equal(decideRun({ ...base, seats: [{ ...claudeSeat, status: 'disabled' }] }, 'claude', 'claude-opus-5-5').ok, false);
+  assert.equal(decideRun({ ...base, seats: [{ ...claudeSeat, status: 'disabled' }] }, 'claude', 'claude-opus-5-6').ok, false);
 });
 
 test('parseHubPolicy: the my_hub_policy row reads; any other shape is null (fail closed)', () => {
@@ -151,7 +151,7 @@ test('a run on the hub asks a model the hub runs, never one it would refuse (TOD
   assert.equal(listed.includes('claude-sonnet-5-5'), false);
   assert.equal(hubModelFor('claude', 'claude-sonnet-5-5'), listed[0], 'the cheapest model the hub runs on that CLI');
   for (const id of listed) assert.equal(hubModelFor('claude', id), id, 'a listed model is kept as it is');
-  assert.equal(hubModelFor('codex', 'claude-opus-5-5'), HUB_MODELS.find((m) => m.cli === 'codex')?.id, 'per CLI, never a model of another one');
+  assert.equal(hubModelFor('codex', 'claude-opus-5-6'), HUB_MODELS.find((m) => m.cli === 'codex')?.id, 'per CLI, never a model of another one');
 
   // What actually reaches the hub, through the one door every hub run takes (probe and work alike).
   const { createServer } = await import('node:http');

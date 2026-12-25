@@ -33,7 +33,7 @@ test('over HTTP: a pick made mid-turn runs the next request on the picked worker
       requests.push('claude');
       called();
       await held;
-      return { text: '', model: 'claude-opus-5-5', toolCalls: [{ id: 'w1', name: 'write', input: { path: 'a.txt', content: 'by claude' } }], stop: 'tools' };
+      return { text: '', model: 'claude-opus-5-6', toolCalls: [{ id: 'w1', name: 'write', input: { path: 'a.txt', content: 'by claude' } }], stop: 'tools' };
     },
   };
   const gpt: Provider = {

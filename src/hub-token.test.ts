@@ -81,7 +81,7 @@ async function fakeHub(good: () => string, opts: { exitAfterPolls?: number; afte
   return { url: `http://127.0.0.1:${port}`, seen, close: () => new Promise<void>((ok) => server.close(() => ok())) };
 }
 
-const SPEC = { mode: 'plain', model: 'claude-opus-5-5', system: 's' } as const;
+const SPEC = { mode: 'plain', model: 'claude-opus-5-6', system: 's' } as const;
 
 function exitOf(child: Awaited<ReturnType<typeof startHubRun>>): Promise<number | null> {
   child.stdout.resume();

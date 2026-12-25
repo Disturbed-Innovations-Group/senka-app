@@ -39,7 +39,7 @@ test('Stop while the hub start reply is pending still ends the remote run', { ti
 
   const outcome = runOnHub(
     { url: 'http://hub.invalid', token: 'test-token' },
-    { mode: 'plain', model: 'claude-opus-5-5', system: 's' },
+    { mode: 'plain', model: 'claude-opus-5-6', system: 's' },
     'hello',
     5_000,
     stop.signal,

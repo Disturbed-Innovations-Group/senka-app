@@ -1672,16 +1672,15 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
     wire: 'cli',
     cli: 'claude',
     baseUrl: '',
-    // 5.5 since 2026-10-02: the same subscription runs Opus 5.5 in Claude Code,
-    // and Senka's Claude worker was left one generation behind it.
-    model: 'claude-opus-5-5',
+    // 5.6 since 2026-12-25 (owner); Claude Code 2.1.357 answered on it.
+    model: 'claude-opus-5-6',
     keyEnv: [],
     maxTokens: 32000,
     // Haiku removed 2026-09-24 -- no small model does any work here, and the
     // CLI's own background Haiku is redirected (cli-provider.ts childEnv).
     tiers: {
       standard: 'claude-sonnet-5-6',
-      hard: 'claude-opus-5-5',
+      hard: 'claude-opus-5-6',
       frontier: 'claude-fable-5-2',
     },
     capabilities: ['shell', 'repo', 'write', 'judgement'],

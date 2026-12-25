@@ -31,6 +31,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { TIER_ORDER, modelFor, type ModelTier, type ProviderConfig } from './providers.ts';
+import { freshFor } from './models.ts';
 import { posixCliPaths } from './cli-paths.ts';
 
 /**
@@ -105,6 +106,8 @@ export interface AccountRow extends Record<string, unknown> {
    * the panel prints this beside "Default" instead of guessing.
    */
   readonly runs?: Partial<Record<ModelTier, string | null>>;
+  /** Model ids that appeared in the last two weeks (models.ts daily watch). */
+  readonly fresh?: readonly string[];
 }
 
 
@@ -681,7 +684,7 @@ export async function readAccounts(opts: ReadOptions = {}): Promise<readonly Acc
   // when that provider is switched off.
   const withRuns = (r: AccountRow): AccountRow => {
     const cfg = opts.providers?.find((p) => p.id === r.providerId);
-    return cfg === undefined || r.enabled === false ? r : { ...r, runs: runsFor(cfg) };
+    return cfg === undefined || r.enabled === false ? r : { ...r, runs: runsFor(cfg), fresh: freshFor(cfg.id) };
   };
   return rows.map((r) => {
     const providerId = PROVIDER_FOR[r.id];

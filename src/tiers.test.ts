@@ -248,7 +248,7 @@ test('light and standard are the SAME model at Claude, told apart only by effort
   assert.equal(standard?.model, 'claude-sonnet-5-6');
   assert.equal(light?.effort, 'low');
   assert.equal(standard?.effort, 'medium');
-  assert.equal(tuningFor(cfg('claude'), 'hard')?.model, 'claude-opus-5-5');
+  assert.equal(tuningFor(cfg('claude'), 'hard')?.model, 'claude-opus-5-6');
   assert.equal(tuningFor(cfg('claude'), 'frontier')?.model, 'claude-fable-5-2');
 });
 
@@ -360,7 +360,7 @@ test('a router run without `tune` reaches the CLI untouched: pinned model, no ef
     r = await router.run({ task: 'hi', ctx: { workDir: '.', scope: [] } as never, system: 's', prefer: 'claude' });
   });
   assert.equal(r?.kind, 'completed');
-  assert.equal(argAfter(calls[0]!.argv, '--model'), 'claude-opus-5-5', 'the pinned model, unchanged');
+  assert.equal(argAfter(calls[0]!.argv, '--model'), 'claude-opus-5-6', 'the pinned model, unchanged');
   assert.equal(calls[0]!.argv.includes('--effort'), false, 'no depth was chosen for the person');
   if (r?.kind === 'completed') assert.equal(r.tuning, undefined);
 });
@@ -647,7 +647,7 @@ test('the router runs each vendor at ITS rung for the class, and reports it', as
     tune: (id) => tuningFor(cfg(id), 'hard'),
   });
   assert.equal(r.kind, 'completed');
-  assert.deepEqual(ran, ['claude:claude-opus-5-5', 'gpt:gpt-6.2-sol']);
+  assert.deepEqual(ran, ['claude:claude-opus-5-6', 'gpt:gpt-6.2-sol']);
   if (r.kind === 'completed') assert.equal(r.tuning?.model, 'gpt-6.2-sol');
 });
 

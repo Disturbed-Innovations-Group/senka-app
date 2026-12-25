@@ -35,7 +35,7 @@ function lift(src: string, name: string): string {
 }
 
 interface Q { id: string; text: string; options: string[]; multiSelect: boolean; allowOther: boolean }
-interface Form { questions: Q[] }
+interface Form { questions: Q[]; note?: string }
 interface Fns {
   askForm(report: string): Form | null;
   answerText(form: Form, answers: Record<string, { chosen?: string[]; other?: string }>): string;
@@ -101,6 +101,18 @@ test('the five-point report is not a question form, even when it ends on a quest
   assert.equal(askForm(report), null);
   assert.equal(askForm('Gotovo, sve radi.'), null);
   assert.equal(askForm('Which one?\n1. only one option'), null, 'one item is not a choice');
+});
+
+test('a question about publishing carries the Ship it note into the window, where the owner answers (TODO -709)', async () => {
+  const { askForm } = await fns();
+  const card = judgeQuestion({ problem: 'Spojeno u development.', question: 'Da li da objavim ovu izmenu na produkciju', kind: 'production', options: ['da', 'ne'] }, null);
+  assert.equal(card.deliver, true);
+  if (!card.deliver) return;
+  const f = askForm(card.text)!;
+  assert.deepEqual(f.questions[0]?.options, ['da', 'ne']);
+  assert.match(f.note ?? '', /publishes nothing.*only by your Ship it/);
+  const plain = judgeQuestion({ problem: 'p', question: 'Which layout', kind: 'production', options: ['A', 'B'] }, null);
+  assert.ok(plain.deliver && askForm(plain.text)!.note === undefined, 'no note on a question that is not about publishing');
 });
 
 test('a plan saved with its questions as numbered text opens the window in its own session', async () => {

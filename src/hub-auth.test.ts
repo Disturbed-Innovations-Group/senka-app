@@ -93,7 +93,7 @@ async function setup(opts: { policyTtlMs?: number; cloudInConfig?: boolean } = {
   cloud.rows.set(OWNER, { role: 'owner', server_access: 'seats', models: null, version: 1 });
   cloud.rows.set(ADMIN, { role: 'admin', server_access: 'none', models: null, version: 0 });
   // The member as the owner left them: Sonnet and Opus ticked.
-  cloud.rows.set(MEMBER, { role: 'member', server_access: 'seats', models: ['claude-sonnet-5-6', 'claude-opus-5-5'], version: 1 });
+  cloud.rows.set(MEMBER, { role: 'member', server_access: 'seats', models: ['claude-sonnet-5-6', 'claude-opus-5-6'], version: 1 });
   const hub = await startHub({
     port: 0,
     host: '127.0.0.1',
@@ -136,7 +136,7 @@ test('owner unticks Claude: the hub refuses that member\'s Opus and Sonnet runs 
   try {
     const member = s.cloud.signIn(MEMBER);
     const owner = s.cloud.signIn(OWNER);
-    const before = await run(s.base, member, 'claude-opus-5-5');
+    const before = await run(s.base, member, 'claude-opus-5-6');
     assert.equal(before.status, 200, `Opus while ticked: ${JSON.stringify(before.json)}`);
     const liveOpus = String(before.json['id']);
     await call(s.base, `/hub/run/${liveOpus}/stdin`, member, { data: '{"type":"user"}\n', end: true });
@@ -148,11 +148,11 @@ test('owner unticks Claude: the hub refuses that member\'s Opus and Sonnet runs 
     assert.deepEqual([told.status, told.json['checked'], told.json['ended']], [200, 1, 1], JSON.stringify(told.json));
     const exit = await exitOf(s.base, liveOpus, member);
     assert.equal(exit?.why, 'revoked');
-    assert.match(String(exit?.detail), /server access was revoked by the team owner.*claude-opus-5-5/);
+    assert.match(String(exit?.detail), /server access was revoked by the team owner.*claude-opus-5-6/);
 
-    const opus = await run(s.base, member, 'claude-opus-5-5');
+    const opus = await run(s.base, member, 'claude-opus-5-6');
     assert.deepEqual([opus.status, opus.json['why']], [403, 'revoked']);
-    assert.match(String(opus.json['error']), /claude-opus-5-5 is not allowed/);
+    assert.match(String(opus.json['error']), /claude-opus-5-6 is not allowed/);
     const sonnet = await run(s.base, member, 'claude-sonnet-5-6');
     assert.equal(sonnet.status, 403, 'every Claude model goes with the provider');
   } finally {
@@ -164,7 +164,7 @@ test('D2: an admin cannot say a policy changed (403, live run untouched); the ow
   const s = await setup();
   try {
     const member = s.cloud.signIn(MEMBER);
-    const started = await run(s.base, member, 'claude-opus-5-5');
+    const started = await run(s.base, member, 'claude-opus-5-6');
     assert.equal(started.status, 200);
     const id = String(started.json['id']);
     s.cloud.set(MEMBER, 'seats', ['gpt-6.2-sol']);
@@ -220,7 +220,7 @@ test('refusals: no token, a bad token, someone on another team, a Cloud token on
     const expired = jwt(MEMBER, -10);
     s.cloud.holders.set(expired, MEMBER);
     assert.equal((await run(s.base, expired, 'claude-sonnet-5-6')).status, 401, 'an expired token is refused before asking');
-    const owner = await run(s.base, 'tok-owner', 'claude-opus-5-5');
+    const owner = await run(s.base, 'tok-owner', 'claude-opus-5-6');
     assert.equal(owner.status, 200, 'the owner\'s hub.json token: no policy applies');
   } finally {
     await s.hub.close();
@@ -257,7 +257,7 @@ test('without the signal, the next poll after the 20 s cache ends a run that is 
   const s = await setup({ policyTtlMs: 50 });
   try {
     const member = s.cloud.signIn(MEMBER);
-    const started = await run(s.base, member, 'claude-opus-5-5');
+    const started = await run(s.base, member, 'claude-opus-5-6');
     assert.equal(started.status, 200);
     const id = String(started.json['id']);
     s.cloud.set(MEMBER, 'none', null); // the owner's Senka was offline: nobody tells the hub

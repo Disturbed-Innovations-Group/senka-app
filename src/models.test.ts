@@ -8,10 +8,10 @@
  */
 
 import { strict as assert } from 'node:assert';
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
 
 import { KNOWN_PROVIDERS, isSmallModel, type ProviderConfig } from './providers.ts';
-import { listModels, parseAgyModels, parseCodexModels, parseOpenAiModels } from './models.ts';
+import { emptyWatch, findNewModels, freshFor, listModels, newerClaudeIds, parseAgyModels, parseCodexModels, parseOpenAiModels } from './models.ts';
 
 const byId = (id: string): ProviderConfig => KNOWN_PROVIDERS.find((p) => p.id === id)!;
 
@@ -169,7 +169,7 @@ describe('listModels', () => {
     assert.equal(r.source, 'builtin');
     assert.match(r.note ?? '', /cannot list/);
     assert.ok(r.models.includes('claude-fable-5-2'));
-    assert.ok(r.models.includes('claude-opus-5-5'));
+    assert.ok(r.models.includes('claude-opus-5-6'));
   });
 
   it('openai-compat: sends the key as a bearer and never puts it in the answer', async () => {
@@ -220,4 +220,20 @@ describe('listModels', () => {
     assert.equal(called, false);
     assert.match(r.error ?? '', /no key/);
   });
+});
+
+test('daily watch: only newer Claude ids are candidates, and only unseen ids are news', async () => {
+  const page = 'claude-opus-5-6 claude-opus-5-5 claude-opus-4-5-20251101 claude-opus-6 claude-opus-5-6-and-sonnet claude-haiku-9';
+  assert.deepEqual(newerClaudeIds(page, ['claude-opus-5-6', 'claude-sonnet-5-6']), ['claude-opus-6']);
+
+  const state = emptyWatch();
+  const cfg = KNOWN_PROVIDERS.find((p) => p.id === 'deepseek')!;
+  const offers = (...ids: string[]) => ({
+    key: () => 'k',
+    fetch: (async () => new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }))) as typeof fetch,
+  });
+  assert.deepEqual(await findNewModels([cfg], state, offers('deepseek-v4-pro')), {}, 'the first look is the baseline');
+  assert.deepEqual(await findNewModels([cfg], state, offers('deepseek-v4-pro', 'deepseek-v5-pro')), { deepseek: ['deepseek-v5-pro'] });
+  assert.deepEqual(freshFor('deepseek'), [], 'freshFor reads what the running watch holds, not this state');
+  assert.deepEqual(await findNewModels([cfg], state, offers('deepseek-v4-pro', 'deepseek-v5-pro')), {}, 'said once');
 });

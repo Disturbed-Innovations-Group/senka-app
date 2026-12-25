@@ -41,7 +41,7 @@ test('the measured message is a sign-in problem, never a passing fault or a usag
 });
 
 test('on the hub it is named as the HUB\'s login, and rests like any sign-in', async (t) => {
-  const e = await onFakeHub(t, () => GONE_STDOUT, () => failure(() => cliProvider(claude, 'claude', 'claude-opus-5-5', undefined, 5_000).send([{ role: 'user', content: 'hi' }], [], 'test')));
+  const e = await onFakeHub(t, () => GONE_STDOUT, () => failure(() => cliProvider(claude, 'claude', 'claude-opus-5-6', undefined, 5_000).send([{ role: 'user', content: 'hi' }], [], 'test')));
   assert.equal(e.detail.kind, 'auth');
   assert.ok(e.detail.kind === 'auth' && e.detail.reason === "the hub's Claude login expired; sign in to claude on the hub again");
   assert.ok(e.detail.kind === 'auth' && e.detail.cooldownMs === LOGIN_REFUSAL_TTL_MS);
@@ -50,7 +50,7 @@ test('on the hub it is named as the HUB\'s login, and rests like any sign-in', a
 
 test('a CLI that says nobody is signed in is named the same way -- a hub that never had a login is not an unnamed "auth failed"', async (t) => {
   const said = JSON.stringify({ type: 'result', is_error: true, result: 'Not logged in · Please run /login', subtype: 'success' });
-  const e = await onFakeHub(t, () => said, () => failure(() => cliProvider(claude, 'claude', 'claude-opus-5-5', undefined, 5_000).send([{ role: 'user', content: 'hi' }], [], 'test')));
+  const e = await onFakeHub(t, () => said, () => failure(() => cliProvider(claude, 'claude', 'claude-opus-5-6', undefined, 5_000).send([{ role: 'user', content: 'hi' }], [], 'test')));
   assert.ok(e.detail.kind === 'auth' && e.detail.reason === "the hub's Claude is not signed in; sign in to claude on the hub again");
 });
 

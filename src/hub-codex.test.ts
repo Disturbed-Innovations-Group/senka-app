@@ -128,7 +128,7 @@ test('the spec for Codex is checked: plain only, pictures only for Codex, nothin
   assert.equal(typeof readSpec({ cli: 'codex', mode: 'live', model: 'gpt-6-astra', system: '' }), 'string', 'live needs the tool list');
   assert.equal(typeof readSpec({ cli: 'codex', mode: 'capture', model: 'gpt-6-astra', system: '', tools: [{ name: 'read', description: 'r' }] }), 'string', 'codex has no capture mode');
   assert.equal(typeof readSpec({ cli: 'gemini', mode: 'plain', model: 'm', system: '' }), 'string', 'an unknown CLI is refused');
-  assert.equal(typeof readSpec({ mode: 'plain', model: 'claude-opus-5-5', system: '', images: [{ mime: 'image/png', base64: 'AAAA' }] }), 'string', 'claude takes pictures on stdin, not here');
+  assert.equal(typeof readSpec({ mode: 'plain', model: 'claude-opus-5-6', system: '', images: [{ mime: 'image/png', base64: 'AAAA' }] }), 'string', 'claude takes pictures on stdin, not here');
   assert.equal(typeof readSpec({ cli: 'codex', mode: 'plain', model: 'm', system: '', images: [{ mime: '../../etc/passwd', base64: 'AAAA' }] }), 'string', 'a mime is not a path');
   assert.equal(typeof readSpec({ cli: 'codex', mode: 'plain', model: 'm', system: '', images: [{ mime: 'image/png', base64: 'not base64 !!' }] }), 'string');
   const ok = readSpec({ cli: 'codex', mode: 'plain', model: 'm', system: '', images: [{ mime: 'image/png', base64: 'AAAA' }], args: ['--dangerously-bypass-approvals-and-sandbox'] });

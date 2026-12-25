@@ -224,10 +224,10 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
   });
 
   it('the owner changes a member: ok, and every change raises the version by one', async () => {
-    const first = await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6', 'claude-opus-5-5']);
+    const first = await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6', 'claude-opus-5-6']);
     assert.deepEqual([first.status, first.body], [200, 1], message(first));
     const r1 = await rowOf(memberA.id);
-    assert.deepEqual([r1.server_access, r1.models, Number(r1.version)], ['seats', ['claude-opus-5-5', 'claude-sonnet-5-6'], 1]);
+    assert.deepEqual([r1.server_access, r1.models, Number(r1.version)], ['seats', ['claude-opus-5-6', 'claude-sonnet-5-6'], 1]);
     const second = await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6']);
     assert.deepEqual([second.status, second.body], [200, 2]);
     const r2 = await rowOf(memberA.id);
@@ -291,7 +291,7 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
       const me = (joined.body['cloud'] as { userId: string }).userId;
       const before = await rowOf(me);
 
-      const self = await api('/api/cloud/hub/policies', { method: 'POST', body: { userId: me, access: 'seats', models: ['claude-opus-5-5'] } });
+      const self = await api('/api/cloud/hub/policies', { method: 'POST', body: { userId: me, access: 'seats', models: ['claude-opus-5-6'] } });
       assert.equal(self.status, 403, JSON.stringify(self.body));
       assert.match(String(self.body['error']), /only the team owner/);
       const other = await api('/api/cloud/hub/policies', { method: 'POST', body: { userId: memberA.id, access: 'none' } });
@@ -334,8 +334,8 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
     };
     const run = (token: string, model: string) => call('/hub/run', token, { mode: 'live', model, system: 's', tools: TOOLS });
     try {
-      assert.equal((await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6', 'claude-opus-5-5'])).status, 200);
-      const live = await run(memberA.token, 'claude-opus-5-5');
+      assert.equal((await set(owner, memberA.id, 'seats', ['claude-sonnet-5-6', 'claude-opus-5-6'])).status, 200);
+      const live = await run(memberA.token, 'claude-opus-5-6');
       assert.equal(live.status, 200, `Opus while ticked: ${JSON.stringify(live.json)}`);
       const id = String(live.json['id']);
       assert.equal((await run(memberB.token, 'claude-sonnet-5-6')).status, 403, 'member B has only Astra');
@@ -355,11 +355,11 @@ describe('server access per member, against a real Supabase', { skip: skipLive }
         exit = (ev.json['events'] as HubEvent[]).find((e) => e.type === 'exit') as typeof exit;
       }
       assert.equal(exit?.why, 'revoked');
-      assert.match(String(exit?.detail), /revoked by the team owner.*claude-opus-5-5/);
+      assert.match(String(exit?.detail), /revoked by the team owner.*claude-opus-5-6/);
 
-      const opus = await run(memberA.token, 'claude-opus-5-5');
+      const opus = await run(memberA.token, 'claude-opus-5-6');
       assert.equal(opus.status, 403);
-      assert.match(String(opus.json['error']), /claude-opus-5-5/);
+      assert.match(String(opus.json['error']), /claude-opus-5-6/);
       const sonnet = await run(memberA.token, 'claude-sonnet-5-6');
       assert.equal(sonnet.status, 200, `Sonnet: ${JSON.stringify(sonnet.json)}`);
       const ownerRun = await run(owner.token, 'claude-fable-5-2');

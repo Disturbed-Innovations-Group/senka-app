@@ -183,7 +183,7 @@ test('a token the hub does not know is refused with its status, and the router r
   const s = await setup([]);
   try {
     await assert.rejects(
-      runOnHub({ url: s.base, token: 'not-a-member' }, { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS }, 'x', 10_000),
+      runOnHub({ url: s.base, token: 'not-a-member' }, { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS }, 'x', 10_000),
       (e: unknown) => e instanceof HubError && e.status === 403,
     );
     let r: Awaited<ReturnType<Router['run']>> | undefined;
@@ -203,7 +203,7 @@ test('Stop on the computer ends the process on the hub, not only the wait here',
   const s = await setup([{ messages: [], text: 'x', hangAfterFeed: true }]);
   try {
     const stop = new AbortController();
-    const running = runOnHub({ url: s.base, token: 'tok-a' }, { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS }, '{"type":"user"}\n', 60_000, stop.signal);
+    const running = runOnHub({ url: s.base, token: 'tok-a' }, { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS }, '{"type":"user"}\n', 60_000, stop.signal);
     await until(() => s.hub.running() === 1, 10_000, 'the run to start on the hub');
     stop.abort();
     await assert.rejects(running, /stopped by you/);
@@ -233,7 +233,7 @@ test('a prompt refused after close reports the reason without writing to the end
   assert.ok(address && typeof address === 'object');
   const errors = t.mock.method(console, 'error', () => {});
   const child = await startHubRun({ url: `http://127.0.0.1:${address.port}`, token: 'test' },
-    { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS });
+    { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS });
   child.stdout.resume();
   child.stderr.resume();
   const closed = once(child, 'close');
@@ -258,7 +258,7 @@ test('stopping the hub run closes a pending local tool request', async () => {
     const address = local.address();
     assert.ok(address !== null && typeof address === 'object');
     const child = await startHubRun({ url: s.base, token: 'tok-a' },
-      { mode: 'live', model: 'claude-opus-5-5', system: 's', tools: TOOLS },
+      { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS },
       { url: `http://127.0.0.1:${address.port}`, token: 'local-test' });
     child.stdin.end('{"type":"user"}\n');
     await until(() => asked, 10_000, 'the local request to arrive');

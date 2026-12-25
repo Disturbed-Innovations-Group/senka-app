@@ -26,7 +26,8 @@
  * choice -- an empty dropdown after a timeout would read as "nothing offered".
  */
 
-import { join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { TIER_ORDER, isSmallModel, lookupKey, type ProviderConfig } from './providers.ts';
 import { runQuiet, childEnv, agyEnv } from './cli-provider.ts';
@@ -69,6 +70,7 @@ export const CLAUDE_CATALOGUE: readonly string[] = [
   'claude-fable-5-2',
   'claude-fable-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
   'claude-sonnet-5-6',
@@ -141,7 +143,7 @@ export async function listModels(cfg: ProviderConfig, deps: ListDeps = {}): Prom
     if (cfg.wire === 'cli') {
       if (cfg.cli === 'claude') {
         return {
-          ...finish(CLAUDE_CATALOGUE, cfg),
+          ...finish([...claudeFound, ...CLAUDE_CATALOGUE], cfg),
           source: 'builtin',
           note: 'The Claude CLI cannot list its models, so this is the known list.',
         };
@@ -220,4 +222,212 @@ export async function listModels(cfg: ProviderConfig, deps: ListDeps = {}): Prom
     logFailure(cfg.id, fetching ? 'fetch' : 'list', name);
     return fallback(fetching ? 'the provider could not be reached' : `listing failed inside Senka (${name}) -- see the daemon log`);
   }
+}
+
+/*
+ * The daily watch (owner, 2026-12-25): the CLIs are kept current and a model
+ * a vendor adds shows up by itself. Nothing is switched: the owner is told and
+ * picks. agy is not updated here -- updateAgyHidden (cli-provider.ts) already does it.
+ */
+
+/** Claude ids the watch found and proved on the subscription, beyond the catalogue. */
+let claudeFound: readonly string[] = [];
+/** New ids per provider, with when they appeared; Settings says them for two weeks. */
+let freshSeen: Readonly<Record<string, Readonly<Record<string, number>>>> = {};
+const FRESH_MS = 14 * 86_400_000;
+
+export function freshFor(providerId: string, now = Date.now()): string[] {
+  return Object.entries(freshSeen[providerId] ?? {}).filter(([, at]) => now - at < FRESH_MS).map(([id]) => id);
+}
+
+/**
+ * Claude ids on Anthropic's models page that are newer than every known one of
+ * their family. Dated ids are skipped by the lookahead.
+ * shortcut: only these three families; a new family name is added here by hand.
+ */
+export function newerClaudeIds(page: string, known: readonly string[]): string[] {
+  const parse = (text: string) =>
+    [...text.matchAll(/claude-(fable|opus|sonnet)-(\d)(?:-(\d{1,2}))?(?![-\w])/g)].map((m) => ({
+      id: m[0],
+      family: m[1]!,
+      version: Number(m[2]) * 100 + Number(m[3] ?? 0),
+    }));
+  const newest = new Map<string, number>();
+  for (const k of parse(known.join(' '))) newest.set(k.family, Math.max(k.version, newest.get(k.family) ?? 0));
+  return [...new Set(parse(page).filter((c) => c.version > (newest.get(c.family) ?? Infinity)).map((c) => c.id))];
+}
+
+const CLAUDE_MODELS_PAGE = 'https://platform.claude.com/docs/en/models/overview';
+
+/** One tiny request: a listed id counts only when this subscription answers on that very model. */
+async function claudeAnswers(id: string, run: Run, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const bin = commandCandidate('claude', env);
+  if (bin === null) return false;
+  const r = await run(bin.cmd, [...bin.pre, '-p', 'Reply with the single word OK', '--model', id, '--output-format', 'json'], childEnv(id, env), 120_000);
+  try {
+    const a = JSON.parse(r.stdout) as { is_error?: boolean; modelUsage?: Record<string, unknown> };
+    return r.code === 0 && a.is_error === false && Object.keys(a.modelUsage ?? {}).some((m) => m.startsWith(id));
+  } catch {
+    return false;
+  }
+}
+
+export interface WatchState {
+  seen: Record<string, string[]>;
+  claude: string[];
+  fresh: Record<string, Record<string, number>>;
+  checkedAt: number;
+  updatedAt: number;
+}
+
+export function emptyWatch(): WatchState {
+  return { seen: {}, claude: [], fresh: {}, checkedAt: 0, updatedAt: 0 };
+}
+
+async function readWatch(file: string): Promise<WatchState> {
+  try {
+    return { ...emptyWatch(), ...(JSON.parse(await readFile(file, 'utf8')) as Partial<WatchState>) };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') logFailure('watch', 'state', String(e));
+    return emptyWatch();
+  }
+}
+
+/** Ask every provider what it offers; returns only the ids never seen before. */
+export async function findNewModels(
+  providers: readonly ProviderConfig[],
+  state: WatchState,
+  deps: ListDeps = {},
+  now = Date.now(),
+): Promise<Record<string, string[]>> {
+  const found: Record<string, string[]> = {};
+  for (const cfg of providers) {
+    let live: readonly string[];
+    if (cfg.wire === 'cli' && cfg.cli === 'claude') {
+      try {
+        const res = await (deps.fetch ?? fetch)(CLAUDE_MODELS_PAGE, { signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
+        if (!res.ok) throw new Error(`HTTP ${String(res.status)}`);
+        for (const id of newerClaudeIds(await res.text(), [...CLAUDE_CATALOGUE, ...state.claude])) {
+          if (await claudeAnswers(id, deps.run ?? runQuiet, deps.env ?? process.env)) state.claude.push(id);
+        }
+      } catch (e) {
+        logFailure(cfg.id, 'models page', String(e));
+      }
+      // The catalogue is the baseline, so a find on the very first run is still news.
+      state.seen[cfg.id] ??= [...CLAUDE_CATALOGUE];
+      live = [...CLAUDE_CATALOGUE, ...state.claude];
+    } else {
+      const r = await listModels(cfg, deps);
+      if (r.source !== 'live') continue;
+      // agy also resells other vendors' models; those are not this provider's news.
+      live = cfg.cli === 'agy' ? r.models.filter((m) => m.startsWith('gemini')) : r.models;
+    }
+    const seen = state.seen[cfg.id];
+    const added = seen === undefined ? [] : live.filter((m) => !seen.includes(m));
+    state.seen[cfg.id] = [...new Set([...(seen ?? []), ...live])];
+    if (added.length === 0) continue;
+    found[cfg.id] = added;
+    state.fresh[cfg.id] = { ...state.fresh[cfg.id], ...Object.fromEntries(added.map((m) => [m, now])) };
+  }
+  return found;
+}
+
+const CLI_PACKAGES = {
+  claude: '@anthropic-ai/claude-code',
+  codex: '@openai/codex',
+  kimi: '@moonshot-ai/kimi-code',
+} as const;
+
+/** npm's own script, run by node: Node refuses to spawn npm.cmd without a shell. */
+function npmCli(): string {
+  const bin = dirname(process.execPath);
+  return process.platform === 'win32' ? join(bin, 'node_modules', 'npm', 'bin', 'npm-cli.js') : join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+}
+
+/**
+ * Move each globally installed CLI to the latest version, and back when the new
+ * one does not start. A CLI npm did not install is left alone.
+ */
+export async function updateClis(deps: { run?: Run; env?: NodeJS.ProcessEnv; busy?: () => boolean } = {}): Promise<void> {
+  const run = deps.run ?? runQuiet;
+  const env = deps.env ?? process.env;
+  const npm = (args: string[]) => run(process.execPath, [npmCli(), ...args], env, 600_000);
+  const listed = await npm(['ls', '-g', '--json', '--depth=0']);
+  let installed: Record<string, { version?: string }>;
+  try {
+    installed = (JSON.parse(listed.stdout) as { dependencies?: Record<string, { version?: string }> }).dependencies ?? {};
+  } catch {
+    logFailure('watch', 'npm ls', listed.error ?? listed.stderr);
+    return;
+  }
+  for (const [kind, pkg] of Object.entries(CLI_PACKAGES) as [keyof typeof CLI_PACKAGES, string][]) {
+    const old = installed[pkg]?.version;
+    if (old === undefined) continue;
+    const latest = (await npm(['view', pkg, 'version'])).stdout.trim();
+    if (!/^\d+\.\d+\.\d+$/.test(latest) || latest === old) continue;
+    // shortcut: a step started during the install can meet a half-written CLI; hold new steps if that is ever seen.
+    if (deps.busy?.() === true) return;
+    const done = await npm(['install', '-g', `${pkg}@${latest}`, '--no-audit', '--no-fund']);
+    const bin = commandCandidate(kind, env);
+    const starts = bin !== null && (await run(bin.cmd, [...bin.pre, '--version'], env, 60_000)).code === 0;
+    if (done.code === 0 && starts) console.log(`models: ${kind} CLI updated ${old} -> ${latest}`);
+    else {
+      logFailure(kind, `update to ${latest} failed, going back to ${old}`, done.stderr);
+      const back = await npm(['install', '-g', `${pkg}@${old}`, '--no-audit', '--no-fund']);
+      if (back.code !== 0) logFailure(kind, `could not restore ${old}`, back.stderr);
+    }
+  }
+}
+
+/** Looks hourly, works once a day; updates wait for a quiet moment. Returns the stop. */
+export function startModelWatch(o: {
+  stateRoot: string;
+  providers: () => readonly ProviderConfig[];
+  busy: () => boolean;
+  tell: (found: Record<string, string[]>) => Promise<void>;
+}): () => void {
+  const file = join(o.stateRoot, 'model-watch.json');
+  const DAY = 20 * 3_600_000;
+  let running = false;
+  const tick = async (): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      const state = await readWatch(file);
+      claudeFound = state.claude;
+      freshSeen = state.fresh;
+      const now = Date.now();
+      // Updates first: a newer CLI is what lists (and answers on) a newer model.
+      if (now - state.updatedAt >= DAY && !o.busy()) {
+        await updateClis({ busy: o.busy });
+        if (!o.busy()) state.updatedAt = now;
+      }
+      let found: Record<string, string[]> = {};
+      if (now - state.checkedAt >= DAY) {
+        found = await findNewModels(o.providers(), state);
+        state.checkedAt = now;
+        claudeFound = state.claude;
+        freshSeen = state.fresh;
+      }
+      await writeFile(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+      if (Object.keys(found).length > 0) await o.tell(found);
+    } catch (e) {
+      logFailure('watch', 'tick', String(e));
+    } finally {
+      running = false;
+    }
+  };
+  const first = setTimeout(() => void tick(), 120_000);
+  const hourly = setInterval(() => void tick(), 3_600_000);
+  first.unref();
+  hourly.unref();
+  // First start: what an earlier run found is offered before the first tick.
+  void readWatch(file).then((s) => {
+    claudeFound = s.claude;
+    freshSeen = s.fresh;
+  });
+  return () => {
+    clearTimeout(first);
+    clearInterval(hourly);
+  };
 }

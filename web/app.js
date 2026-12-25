@@ -1087,9 +1087,12 @@ function askForm(report) {
     const options = Array.isArray(q.options) ? q.options.filter((o) => typeof o === 'string' && o.trim() !== '').map(clean) : [];
     return { id: typeof q.id === 'string' && q.id !== '' ? q.id : `q${i + 1}`, text: t, options, multiSelect: q.multiSelect === true, allowOther: q.allowOther !== false };
   };
+  // The card's publishing line (owner-tools.ts SHIP_IT_NOTE) is shown in the window too: the owner answers there (TODO -709).
+  const note = /^\s*\*\*Publishing:\*\*\s*(.+)$/m.exec(text);
   const done = (qs) => {
     const questions = qs.map(shape).filter((q) => q !== null);
-    return questions.length > 0 ? { questions } : null;
+    if (questions.length === 0) return null;
+    return note === null ? { questions } : { questions, note: clean(note[1]) };
   };
   if (text.trim() === '') return null;
 
@@ -12998,6 +13001,12 @@ export function mount(root, host) {
       text.className = 'fo-askform-q';
       text.textContent = q.text;
       box.append(head, text);
+      if (typeof form.note === 'string') {
+        const note = document.createElement('div');
+        note.className = 'fo-askform-hint';
+        note.textContent = form.note;
+        box.append(note);
+      }
       if (q.multiSelect && q.options.length > 0) {
         const hint = document.createElement('div');
         hint.className = 'fo-askform-hint';

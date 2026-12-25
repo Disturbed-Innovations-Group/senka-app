@@ -251,7 +251,7 @@ describe("a colleague in the owner's Stvorio team joins the Senka team on Stvori
       const ticked = await api(owner, '/api/cloud/hub/policies', { userId: colleagueId, access: 'seats', models: ['claude-sonnet-5-6'] });
       assert.deepEqual([ticked.status, ticked.body['notified']], [200, true], JSON.stringify(ticked.body));
       assert.equal(await run('claude-sonnet-5-6'), 200, 'after approval');
-      assert.equal(await run('claude-opus-5-5'), 403, 'only what the owner ticked');
+      assert.equal(await run('claude-opus-5-6'), 403, 'only what the owner ticked');
     } finally {
       await hub.close();
     }

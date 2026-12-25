@@ -720,11 +720,11 @@ test('a manual model the Claude CLI refuses runs again on the automatic model, a
     ctx: await workspace(),
     prefer: 'claude',
     pin: true,
-    tune: tuneManual('claude-fable-9', 'claude-opus-5-5'),
+    tune: tuneManual('claude-fable-9', 'claude-opus-5-6'),
     onEvent: (e) => e.type === 'error' && events.push(e.detail),
   });
   assert.equal(r.kind, 'completed');
-  assert.deepEqual(ran, ['claude-fable-9', 'claude-opus-5-5']);
+  assert.deepEqual(ran, ['claude-fable-9', 'claude-opus-5-6']);
   assert.equal(r.kind === 'completed' ? r.outcome.status : '', 'done');
   assert.match(r.attempts[0]!.detail, /your choice claude-fable-9 was refused.*automatic model/);
   assert.ok(events.some((d) => /your choice claude-fable-9 was refused/.test(d)), 'said on the stream');
@@ -765,14 +765,14 @@ test('a manual pick that fails for any other reason is NOT swallowed into Auto',
 test('an automatic model refused as a model is not retried -- only a manual pick goes back to Auto', async () => {
   const ran: string[] = [];
   const cli = (m: string) => new ProviderFailure({ kind: 'fatal', message: 'x' }, `claude CLI: There's an issue with the selected model (${m}).`);
-  await new Router([picky('claude', 'claude-opus-5-5', cli, ran)]).run({
+  await new Router([picky('claude', 'claude-opus-5-6', cli, ran)]).run({
     ...base,
     ctx: await workspace(),
     prefer: 'claude',
     pin: true,
-    tune: () => ({ model: 'claude-opus-5-5' }),
+    tune: () => ({ model: 'claude-opus-5-6' }),
   }).catch(() => undefined);
-  assert.deepEqual(ran, ['claude-opus-5-5']);
+  assert.deepEqual(ran, ['claude-opus-5-6']);
 });
 
 test('a model picked mid-turn runs the very next request, and the turn goes on with what was done', async () => {
@@ -814,7 +814,7 @@ test('a model picked mid-turn runs the very next request, and the turn goes on w
     ctx,
     prefer: 'claude',
     pin: true,
-    tune: (id) => ({ model: id === 'claude' ? 'claude-opus-5-5' : 'gpt-auto' }),
+    tune: (id) => ({ model: id === 'claude' ? 'claude-opus-5-6' : 'gpt-auto' }),
     switchTo: (id, model) => (picked === null || (picked.provider === id && picked.model === model) ? null : { provider: picked.provider, tuning: { model: picked.model, manual: true } }),
     onSwitch: (from, fromModel, to, toModel) => switches.push(`${from}/${fromModel} -> ${to}/${toModel}`),
   });
@@ -823,8 +823,8 @@ test('a model picked mid-turn runs the very next request, and the turn goes on w
   assert.equal(r.provider, 'gpt');
   assert.equal(r.outcome.status, 'done');
   // The request before the pick went to Claude's model, the one after to the picked GPT model -- not GPT's automatic one.
-  assert.deepEqual(sent.slice(0, 2), ['claude/claude-opus-5-5', 'gpt/gpt-5.6-sol']);
-  assert.deepEqual(switches, ['claude/claude-opus-5-5 -> gpt/gpt-5.6-sol']);
+  assert.deepEqual(sent.slice(0, 2), ['claude/claude-opus-5-6', 'gpt/gpt-5.6-sol']);
+  assert.deepEqual(switches, ['claude/claude-opus-5-6 -> gpt/gpt-5.6-sol']);
   assert.equal(await readFile(join(ctx.workDir, 'a.txt'), 'utf8'), 'by claude', 'the step before the switch stays done');
   assert.match(gptTask, /HANDOVER/, 'the new model is told what was already done');
   assert.match(gptTask, /switched the model/);

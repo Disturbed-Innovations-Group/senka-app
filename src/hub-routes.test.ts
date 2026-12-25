@@ -63,7 +63,7 @@ const post = (d: HubRouteDeps, body: Record<string, unknown>) => hubPolicyRoute(
 test('a member POST -> 403 with the database\'s words, and the hub is not told anything', async () => {
   let hubCalls = 0;
   const { cloud, writes } = stub('member');
-  const r = await post(deps(cloud, { url: 'http://hub' }, (async () => { hubCalls++; return new Response('{}'); }) as typeof fetch), { userId: ME, access: 'seats', models: ['claude-opus-5-5'] });
+  const r = await post(deps(cloud, { url: 'http://hub' }, (async () => { hubCalls++; return new Response('{}'); }) as typeof fetch), { userId: ME, access: 'seats', models: ['claude-opus-5-6'] });
   assert.equal(r?.status, 403);
   assert.match(String(r?.body['error']), /only the team owner/);
   assert.deepEqual([writes.length, hubCalls], [0, 0]);

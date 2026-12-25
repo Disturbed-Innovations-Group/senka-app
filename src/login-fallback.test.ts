@@ -25,7 +25,7 @@ import { KNOWN_PROVIDERS, ProviderFailure, type Provider, type Turn } from './pr
 import { FAKE_HUB_HOST, GONE_STDOUT, LOGIN_GONE_SAID, answeredStdout, onFakeHub } from './test-fixtures/login-gone.ts';
 
 const claude = KNOWN_PROVIDERS.find((p) => p.id === 'claude')!;
-const MODEL = 'claude-opus-5-5';
+const MODEL = 'claude-opus-5-6';
 const HUB_WHY = "the hub's Claude login expired; sign in to claude on the hub again";
 const ask = (p: Provider): Promise<Turn> => p.send([{ role: 'user', content: 'hi' }], [], 'test');
 

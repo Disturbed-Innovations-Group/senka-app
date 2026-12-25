@@ -54,14 +54,14 @@ test('a real Claude step records its verdict against the hub it ran on, and noth
   loginWatch.reset();
   let out = GONE_STDOUT;
   await onFakeHub(t, () => out, async () => {
-    const provider = cliProvider(claude, 'claude', 'claude-opus-5-5', undefined, 5_000);
+    const provider = cliProvider(claude, 'claude', 'claude-opus-5-6', undefined, 5_000);
     const ask = () => provider.send([{ role: 'user', content: 'hi' }], [], 'test');
     await assert.rejects(ask(), ProviderFailure);
     const refused = loginWatch.get('claude', FAKE_HUB_HOST);
     assert.equal(refused?.ok, false);
     assert.equal(refused?.why, HUB_WHY);
     assert.equal(loginWatch.get('claude', LOCAL), undefined, 'the hub refusing says nothing about this computer');
-    out = answeredStdout('claude-opus-5-5');
+    out = answeredStdout('claude-opus-5-6');
     assert.equal((await ask()).text, 'OK');
     assert.equal(loginWatch.get('claude', FAKE_HUB_HOST)?.ok, true);
   });
@@ -73,7 +73,7 @@ test('a fault that is no sign-in problem changes no verdict, it only asks to be 
   const stop = loginWatch.onChange((e) => seen.push(e.kind));
   try {
     await onFakeHub(t, () => JSON.stringify({ type: 'result', is_error: true, result: 'API Error: 500 internal error', subtype: 'success' }), async () => {
-      await assert.rejects(cliProvider(claude, 'claude', 'claude-opus-5-5', undefined, 5_000).send([{ role: 'user', content: 'hi' }], [], 'test'), ProviderFailure);
+      await assert.rejects(cliProvider(claude, 'claude', 'claude-opus-5-6', undefined, 5_000).send([{ role: 'user', content: 'hi' }], [], 'test'), ProviderFailure);
     });
     assert.deepEqual(seen, ['stumbled']);
     assert.equal(loginWatch.get('claude', FAKE_HUB_HOST), undefined);

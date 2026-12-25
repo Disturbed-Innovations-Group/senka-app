@@ -62,7 +62,7 @@ if (probe) {
   process.exit(${probeOut.includes('"is_error":true') ? 1 : 0});
 }
 process.stdin.resume();
-process.stdin.on('end', () => { console.log(${JSON.stringify(answeredStdout('claude-opus-5-5'))}); process.exit(0); });
+process.stdin.on('end', () => { console.log(${JSON.stringify(answeredStdout('claude-opus-5-6'))}); process.exit(0); });
 `,
   );
   const config = join(dir, 'hub.json');
@@ -99,7 +99,7 @@ test('set: proven by a real turn at start, given to Claude only, and an expired 
     const probe = await startProbeOf(s.base);
     assert.equal(probe.ok, true);
     const target = { url: s.base, token: 'tok-a' };
-    const claude = await runOnHub(target, { mode: 'plain', model: 'claude-opus-5-5', system: 's' }, 'hi', 20_000);
+    const claude = await runOnHub(target, { mode: 'plain', model: 'claude-opus-5-6', system: 's' }, 'hi', 20_000);
     assert.equal(claude.code, 0, claude.stderr);
     assert.match(claude.stderr, /debug: bearer \[sign-in\]/, 'what the run sends back to a computer has the key cut out');
     assert.doesNotMatch(`${claude.stdout}${claude.stderr}`, /sk-ant|NOT-A-REAL-TOKEN/);

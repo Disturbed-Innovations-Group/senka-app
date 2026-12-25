@@ -76,6 +76,7 @@ import {
   MAX_VIDEO_BYTES,
 } from './images.ts';
 import { startScreenRetention } from './screen-retention.ts';
+import { startModelWatch } from './models.ts';
 import type { Duplex } from 'node:stream';
 import { closeDesktopHelper, onOwnerStop, resumeDesktop } from './desktop.ts';
 import { useGoogleBudget } from './google-budget.ts';
@@ -261,7 +262,7 @@ import { serveMcp, routeInProcess, callTool as callSenkaTool } from './mcp-serve
 import { hostToolsFor, type HostTools } from './copilot-tools.ts';
 import { weeklyReportBody, weeklyReportTitle, sendReport, sessionReportBody, type ReportPost, type ReporterDeps } from './copilot-report.ts';
 import { decide as policyDecide } from './policy.ts';
-import { sealRealCli } from './cli-command.ts';
+import { commandCandidate, sealRealCli } from './cli-command.ts';
 import { ShipToldLedger } from './ship-told.ts';
 import { jobEnding, listJobs, shipItJobs, queueIn, mergeWithMq, hasOrchestrator, mergeThroughOrchestrator, readLockHolder, breakMergeLock, shipSitePlan, type JobqConfig, type MqFallback } from './jobq.ts';
 import { followInOrder, describeFollow, sameDir } from './live-follow.ts';
@@ -1252,6 +1253,7 @@ export class Daemon {
   /** The owner's weekly digest of the team's room use, and its proposals. See src/room-digest.ts. */
   private readonly roomDigest: RoomDigest;
   private stopScreenRetention: (() => void) | null = null;
+  private stopModelWatch: (() => void) | null = null;
   private stopDesktopListener: (() => void) | null = null;
   /** The owner's daily morning brief. See src/morning-brief.ts. */
   private readonly morningBrief: MorningBrief;
@@ -11653,6 +11655,19 @@ export class Daemon {
     // Screenshots of the desktop older than 7 days are removed (screen-retention.ts).
     this.stopScreenRetention = startScreenRetention(this.opts.stateRoot);
     useGoogleBudget(this.opts.stateRoot);
+    // Daily CLI updates and new-model notices (models.ts). Only a daemon on the real CLIs: never a test or the preview.
+    if (commandCandidate('claude')?.fake === false) {
+      this.stopModelWatch = startModelWatch({
+        stateRoot: this.opts.stateRoot,
+        providers: () => this.registry.effective().providers,
+        busy: () => this.busy.size > 0,
+        tell: async (found) => {
+          const names = Object.values(found).flat().join(', ');
+          const sr = panelLang(await this.replyLangOf('owner')) === 'sr';
+          await this.sendMergePush('models', sr ? 'Senka: novi modeli' : 'Senka: new models', `${names} -- ${sr ? 'izaberi u Settings > Models' : 'pick them in Settings > Models'}`);
+        },
+      });
+    }
     // Esc twice (a real key) while the hands run: every turn that has the desktop stops.
     this.stopDesktopListener = onOwnerStop(() => {
       for (const sid of [...this.desktopUntil.keys()]) if (this.busy.has(sid)) this.stop(sid);
@@ -12195,6 +12210,7 @@ export class Daemon {
           this.morningBrief.stop();
           this.desktopJobs.stop();
           this.stopScreenRetention?.();
+          this.stopModelWatch?.();
           this.stopDesktopListener?.();
           closeDesktopHelper();
           this.presence.stop();

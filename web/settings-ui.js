@@ -709,7 +709,7 @@ function accountsSection(host, status) {
     // A level with no model of its own climbs to the next one; a bare
     // "Default" there hid which model that was.
     let runs = { ...(a.runs ?? {}) };
-    let offered = [...new Set(Object.values(current))];
+    let offered = [...new Set([...Object.values(current), ...(a.fresh ?? [])])];
     let refused = [];
     const selects = {};
 
@@ -823,6 +823,7 @@ function accountsSection(host, status) {
     };
 
     fill();
+    if (a.fresh?.length) said.textContent = `New models: ${a.fresh.join(', ')}. Pick one above to use it.`;
     grid.append(reload);
     wrap.append(grid, said);
     return wrap;

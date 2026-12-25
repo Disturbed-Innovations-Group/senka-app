@@ -113,7 +113,7 @@ test('an aborted CLI step is KILLED, not left thinking in the background', async
   process.env['SENKA_FAKE_CLI_JS'] = fake;
   try {
     const cfg = { id: 'claude', label: 'Claude', capabilities: ['write'] } as unknown as ProviderConfig;
-    const p = cliProvider(cfg, 'claude', 'claude-opus-5-5', undefined, 60_000);
+    const p = cliProvider(cfg, 'claude', 'claude-opus-5-6', undefined, 60_000);
     const abort = new AbortController();
     const call = p.send([{ role: 'user', content: 'hi' }], [], 's', abort.signal);
 

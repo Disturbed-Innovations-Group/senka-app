@@ -163,9 +163,9 @@ test('the spec and the team owner\'s policy for Gemini on the hub', () => {
   assert.deepEqual(decideRun(member, 'agy', 'gemini-4-carbon-medium'), { ok: true });
   // Seats are Claude/Codex sign-ins: a member with only a Claude seat still gets Gemini.
   assert.deepEqual(decideRun({ ...member, seats: [{ id: 's', provider: 'claude', label: 'c', status: 'active' }] }, 'agy', GEMINI.model), { ok: true });
-  assert.equal(decideRun({ ...member, models: ['claude-opus-5-5'] }, 'agy', GEMINI.model).ok, false, 'Gemini not ticked: refused');
+  assert.equal(decideRun({ ...member, models: ['claude-opus-5-6'] }, 'agy', GEMINI.model).ok, false, 'Gemini not ticked: refused');
   assert.equal(decideRun({ ...member, models: ['gemini-4-neon-medium'] }, 'agy', 'gemini-4-carbon-high').ok, true, 'a ticked company allows its every model');
   assert.equal(decideRun({ ...member, serverAccess: 'none' }, 'agy', GEMINI.model).ok, false);
-  assert.equal(decideRun(member, 'agy', 'claude-opus-5-5').ok, false, 'a Claude model does not run on agy');
+  assert.equal(decideRun(member, 'agy', 'claude-opus-5-6').ok, false, 'a Claude model does not run on agy');
   assert.equal(decideRun(member, 'agy', 'gemini-9-unknown-low').ok, false, 'an unlisted Gemini model is not run');
 });
