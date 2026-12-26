@@ -6,19 +6,53 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# A previous run may finish building, but only the current public main can publish.
-concurrency:
-  group: senka-setup-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
 jobs:
-  mac:
+  # Nothing that goes into the installers changed since the last confirmed pair: confirm that pair for this commit and build nothing.
+  # Run by hand (workflow_dispatch) it always builds.
+  check:
     if: github.repository == 'Disturbed-Innovations-Group/senka-app' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      build: ${{ steps.check.outputs.build || 'true' }}
     steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'push'
+        with:
+          node-version: 24
+      - id: check
+        if: github.event_name == 'push'
+        run: node src/installer-proof.ts
+      - name: Confirm the existing pair for this commit
+        if: steps.check.outputs.build == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "Superseded by $tip, whose own run confirms the installers"
+            exit 0
+          fi
+          gh release upload setup Senka-Setup.json --clobber
+
+  # GitHub gives up after about 15 minutes when it has no free Mac, so that wait is the pause between the three tries.
+  # The second try asks for an Intel Mac, which waits in another line; the app is universal on either.
+  mac:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: macos-latest
+    steps: &mac_steps
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -42,9 +76,23 @@ jobs:
           name: Senka-Setup-mac
           path: installer/dist/Senka-Setup.dmg
           if-no-files-found: error
+          overwrite: true
+
+  mac_2:
+    needs: [check, mac]
+    if: always() && needs.check.outputs.build == 'true' && needs.mac.result != 'success'
+    runs-on: macos-26-intel
+    steps: *mac_steps
+
+  mac_3:
+    needs: [check, mac, mac_2]
+    if: always() && needs.check.outputs.build == 'true' && needs.mac.result != 'success' && needs.mac_2.result != 'success'
+    runs-on: macos-latest
+    steps: *mac_steps
 
   windows:
-    if: github.repository == 'Disturbed-Innovations-Group/senka-app' || github.event_name == 'workflow_dispatch'
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,12 +110,21 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [mac, windows]
-    if: github.repository == 'Disturbed-Innovations-Group/senka-app' && github.ref == 'refs/heads/main'
+    needs: [check, mac, mac_2, mac_3, windows]
+    if: always() && needs.check.outputs.build == 'true' && github.repository == 'Disturbed-Innovations-Group/senka-app' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Two runs never replace the release files at the same time.
+    concurrency:
+      group: senka-setup-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
+      - name: Stop when an installer was not built
+        if: needs.windows.result != 'success' || (needs.mac.result != 'success' && needs.mac_2.result != 'success' && needs.mac_3.result != 'success')
+        run: |
+          echo "::error::Installers NOT published. Windows: ${{ needs.windows.result }}. Mac, three tries: ${{ needs.mac.result }}, ${{ needs.mac_2.result }}, ${{ needs.mac_3.result }}. The previous pair stays on the release."
+          exit 1
       - uses: actions/download-artifact@v4
         with:
           pattern: Senka-Setup-*

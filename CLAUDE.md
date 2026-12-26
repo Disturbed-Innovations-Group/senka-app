@@ -88,10 +88,14 @@ address per platform -- the release `setup` of the public `senka-app`:
 `.../releases/download/setup/Senka-Setup.exe` and `.../Senka-Setup.dmg`, file
 names without a version (Stvorio `src/lib/senka-download.ts`).
 
-- Every new Senka version rebuilds both installers: ship it publishes the public
-  copy, and `.github/workflows/senka-setup.yml` there builds the exe (Windows)
-  and the dmg (macOS runner) and replaces them on that release. The site never
-  changes for a new version.
+- The installers are rebuilt only when something that goes into them changed
+  (owner, 2026-12-26, replacing "every version"): ship it publishes the public
+  copy, and `.github/workflows/senka-setup.yml` there compares
+  `INSTALLER_INPUTS` (`src/installer-proof.ts`) with the last confirmed pair.
+  Unchanged: that pair is confirmed for the new commit. Changed: it builds the
+  exe (Windows) and the dmg (macOS runner, three tries) and replaces them on
+  that release. They download the newest Senka themselves, and the site never
+  changes for a new version. A new file the build reads goes on that list.
 - A ship whose public copy is NOT published (a secret, a new personal detail)
   leaves the installers on the old version: that is a failed delivery, said to
   the owner, never a success.

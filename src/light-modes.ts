@@ -13,6 +13,68 @@
  * touch is its allow-list below, enforced by the policy gate and the loop
  * (PolicyContext.onlyTools), never only by the prompt.
  */
+import type { Message } from './providers.ts';
+
+/** Keep the actual offer and its corrections together when compaction kept only the user's choice. */
+export function chatDecisions(history: readonly Message[]): Message[] {
+  const kept = new Set<number>();
+  let offer = -1;
+  for (const [i, m] of history.entries()) {
+    if (m.role === 'assistant' && m.content.trim()) offer = i;
+    if (!m.human || !/(?:\b(?:uzmi|biram|izaberi|ipak|samo|ispravka|dogovoreno|umesto|odlučeno|odluka|choose|instead|only|correction)\b|^[A-D][.!, ]?$)/iu.test(m.content)) continue;
+    if (offer >= 0) kept.add(offer);
+    kept.add(i);
+  }
+  const ordered = [...kept].sort((a, b) => a - b);
+  if (!ordered.length) return [];
+  // shortcut: bound replay to the latest 24 excerpts. Ask for clarification if the choice is outside them.
+  const details = ordered.slice(-24).map(i => {
+    const m = history[i]!;
+    return (m.human ? 'Owner: ' : 'Offer: ') + m.content.slice(0, 1200);
+  });
+  return [{ role: 'user', content: 'Earlier conversation excerpts in order, for context only. Match choices to the original offer, honor later corrections. If ambiguous ask one specific question.\n' + details.join('\n') }];
+}
+
+export type ChatLevel = 'light' | 'standard' | 'hard';
+
+export function chatLevel(text: string, previous = ''): ChatLevel {
+  const q = /^(?:a |zašto|why|ipak|ispravka|šta ako|what if|[A-D][?.! ]*$)/iu.test(text.trim()) ? previous + '\n' + text : text;
+  if (/doka[žz]|dokaz|minimum|najranij|zavis|čeka|zavisi|rizik|lekov|doz[au]|obri[šs]|produkcij|ugovor|kontradik|bezbed|sukob|prove\b|risk|safety|dependen|delete|critical|password|lozink|optimi/iu.test(q)) return 'hard';
+  if (/uporedi|pore[dđ]|jeftinij|ponud|razlik|uslov|zašto|prednost|compare|versus|why|which|\bako\b|najnovij|danas|today|izvor/iu.test(q)) return 'standard';
+  if (/^(?:koliko je|šta je|sta je|prevedi|napiši|izračunaj|saberi|ispravi|izdvoji|reci|pozdrav|zdravo|hvala|what is|translate|extract|hello|\d)/iu.test(q.trim())) return 'light';
+  return 'standard';
+}
+
+export function chatSource(text: string) {
+  if (/(?:u (?:ovom |našem )?(?:projektu|repou|kodu|fajlu)|in (?:this |our )?(?:project|repo|codebase))/iu.test(text)) return 'project';
+  if (/najnovij|današnj|trenutn|danas|sadašnj|latest|today|current (?:price|rate)/iu.test(text)) return 'public';
+  return null;
+}
+
+export type ChatRoute = { readonly provider: string; readonly firstMs: number; readonly timeoutMs: number };
+export type ChatRoutes = Readonly<Partial<Record<ChatLevel, readonly ChatRoute[]>>>;
+
+// Only benchmark winners belong here. An unverified group keeps the existing Auto order.
+export const chatRoutes: ChatRoutes = {};
+
+export function chatOrder<P extends { id: string }>(available: readonly P[], level: ChatLevel, routes: ChatRoutes) {
+  const ranked = (routes[level] ?? []).flatMap(route => {
+    const worker = available.find(w => w.id === route.provider);
+    return worker ? [{ worker, ...route }] : [];
+  }).sort((a, b) => a.firstMs - b.firstMs);
+  // Until a new order qualifies, keep the old order. Twice the slowest observed
+  // p90 for a first word in each group (26 Dec 2026), rounded up to seconds.
+  const timeoutMs = { light: 34_000, standard: 47_000, hard: 37_000 }[level];
+  return routes[level]?.length ? ranked : available.map(worker => ({ worker, timeoutMs }));
+}
+
+export function chatMismatch(question: string, answer: string): boolean {
+  if (!/(?:samo (?:broj(?:em)?|cifra)|number only)[.!?]?\s*$/iu.test(question)) return false;
+  if (!/^-?\d+(?:[.,]\d+)?$/.test(answer)) return true;
+  const percent = /^(?:koliko je )?(\d+)\s*%\s*(?:od|of)\s*(\d+)[?.!, ]+(?:odgovori )?(?:samo broj(?:em)?|number only)[.!]?$/iu.exec(question);
+  return !!percent && Number(answer.replace(',', '.')) !== Number(percent[1]) * Number(percent[2]) / 100;
+}
+
 export type LightMode = 'chat' | 'research' | 'review' | 'verify';
 export const LIGHT_MODES: readonly LightMode[] = ['chat', 'research', 'review', 'verify'];
 export function isLightMode(m: unknown): m is LightMode {
@@ -43,7 +105,7 @@ export function lightSystem(mode: 'chat' | 'research' | 'review', o: { readonly 
       'CHAT MODE. You are talking with the person, like a chat assistant -- not working on a task.',
       'Answer fast and directly, in plain prose. No plan, no step list, no five-point report, no "next steps" unless asked.',
       'You have no tools here: answer from the conversation so far and what you know. If the answer needs a look at files or the web, say so in one sentence.',
-      'Work may be running in this session at the same time. You are not its worker: do not continue it. If the person wants something built or changed, say that they switch Chat off to have it done.',
+      'Respect the latest correction and requested format. If a decisive fact or the meaning of a choice is missing, ask one specific question. Never guess a current fact or source. Do not continue work. For a new task suggest Multi → Plan, which waits for approval.',
       lang,
     ].join('\n');
   }

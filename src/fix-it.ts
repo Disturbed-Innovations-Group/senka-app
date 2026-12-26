@@ -210,6 +210,15 @@ export function openPlanOf(records: readonly SessionRecord[], at: number): Plan 
   return plan?.steps.some((s) => s.state !== 'done') ? plan : null;
 }
 
+/** Chat replies between a proposal and the owner's decision do not replace the proposal. */
+export function chatApproval(records: readonly SessionRecord[], text: string) {
+  if (!/^(?:(?:sprovedi|pokreni|izvedi|izvrši|primeni|implementiraj) (?:ovaj |taj |ceo )?plan[.!]?|Pokreni plan\. Izvedi ga ceo, fazu po fazu, do kraja\.|Plan approved\. Carry it out to the end\.)$/iu.test(text.trim())) return null;
+  const i = records.findLastIndex(r => r.t === 'outcome' && r.status === 'done' && !!r.plan?.trim());
+  const o = records[i];
+  if (o?.t !== 'outcome' || !o.plan) return null;
+  return { at: o.at, brief: o.plan, plan: proposalSteps(records, i) };
+}
+
 /** Keep an approved proposal tied to its execution turns, including answers to blockers. */
 export function approvedPlanFor(
   records: readonly SessionRecord[], text: string, continuing: boolean,
@@ -230,7 +239,7 @@ export function approvedPlanFor(
     }
   }
 
-  if (end.o.status !== 'done' || !(goAhead.test(text.trim()) || text.trim() === 'Plan approved. Carry it out to the end.')) return null;
+  if (end.o.status !== 'done' || !(goAhead.test(text.trim()) || text.trim() === 'Plan approved. Carry it out to the end.' || text.trim() === 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.')) return null;
   const plan = proposalSteps(records, end.i);
   if (end.o.plan === undefined && plan === null) return null;
   return { at: end.o.at, brief: end.o.plan ?? end.o.report, plan };

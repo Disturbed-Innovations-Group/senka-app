@@ -20,12 +20,12 @@
  * no longer needs to, because the editor never sees these values.
  */
 /*
- * Atelier (2026-10-05): the browser default now wears Stvorio's own palette --
- * the warm near-black ground (hue 38, ~10% chroma), the cream interaction
- * colour (hue 70) and the four state hues at one saturation and lightness --
- * converted from the HSL tokens in Stvorio's src/index.css. Same lightness
- * ladder as before (bg < panel < raised), so every rule that leans on the
- * steps keeps its hierarchy; only hue and chroma moved.
+ * Black (owner, 2026-12-25: "kao ChatGPT, ali samo u crnoj varijanti"): the
+ * default is a neutral ladder on pure black with a white accent, in place of
+ * Atelier's warm ground and cream (2026-10-05). The steps are the ones measured
+ * on ChatGPT's dark page: ground #000, the box you type into #1b1b1b. Same
+ * order as before (bg < panel < raised), so every rule that leans on the
+ * steps keeps its hierarchy.
  *
  * Inside VS Code nothing changes: the extension still overrides this block
  * with the editor's theme tokens, which is the seam the comment above names.
@@ -34,32 +34,32 @@
   /* Redesign 2026-11-16, phase 1: surfaces part by TONE (bg < s1 < s2 < s3 < s4),
      so regions need no outline. --fo-panel/--fo-raised/--fo-hover stay as the
      names the rules below already use; they now point at the ladder. */
-  --fo-bg: #141311;
-  --fo-s1: #1b1916;
-  --fo-s2: #23211d;
-  --fo-s3: #2c2924;
-  --fo-s4: #36332d;
+  --fo-bg: #000000;
+  --fo-s1: #0f0f0f;
+  --fo-s2: #1b1b1b;
+  --fo-s3: #272727;
+  --fo-s4: #343434;
   --fo-panel: var(--fo-s1);
   --fo-raised: var(--fo-s2);
-  --fo-line: rgb(255 255 255 / .06);
-  --fo-line-strong: rgb(255 255 255 / .11);
-  --fo-ink: #f2efe9;
-  --fo-dim: #b4ada2;
-  --fo-faint: #8e887f;
-  --fo-accent: #ece8dc;
-  /* Text ON the accent. The cream is light, so white on it is unreadable --
+  --fo-line: rgb(255 255 255 / .08);
+  --fo-line-strong: rgb(255 255 255 / .14);
+  --fo-ink: #f3f3f3;
+  --fo-dim: #b4b4b4;
+  --fo-faint: #8f8f8f;
+  --fo-accent: #f5f5f5;
+  /* Text ON the accent. The accent is light, so white on it is unreadable --
      every filled accent control reads this instead of hard-coding #fff. */
-  --fo-on-accent: #14120f;
+  --fo-on-accent: #0d0d0d;
   /* Hover is a step up the ladder, never a glow or a scale. */
   --fo-hover: var(--fo-s3);
-  --fo-accent-soft: rgb(236 232 220 / .10);
-  --fo-accent-ring: rgb(236 232 220 / .55);
-  --fo-float: 0 0 0 1px rgb(255 255 255 / .05), 0 24px 48px -16px rgb(0 0 0 / .65);
+  --fo-accent-soft: rgb(255 255 255 / .09);
+  --fo-accent-ring: rgb(255 255 255 / .5);
+  --fo-float: 0 0 0 1px rgb(255 255 255 / .08), 0 16px 48px -12px rgb(0 0 0 / .85);
   --fo-ok: #7fcf9a;
   --fo-warn: #e0b25c;
   --fo-bad: #ec6f66;
-  /* The Send/Stop slot's fill: the cream on the dark themes, ink on the light. */
-  --fo-send: #ece8dc;
+  /* The Send/Stop slot's fill: white on the dark themes, ink on the light. */
+  --fo-send: #ffffff;
   /* The faces the owner reads all day in VS Code (2026-10-15, "uzmi font iz
      VS koda"): inside the editor panel the editor's own variables, and in a
      browser the defaults the editor itself falls back to on Windows -- Segoe
@@ -113,6 +113,7 @@
   --fo-glyph-record: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='8.5' fill='none' stroke='%23000' stroke-width='1.7'/%3E%3Ccircle cx='12' cy='12' r='4' fill='%23000'/%3E%3C/svg%3E");
   /* Two sheets, the front one whole. For the copy button on a message. */
   --fo-glyph-copy: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='8.5' y='8.5' width='12' height='12' rx='2'/%3E%3Cpath d='M15.5 8.5 L15.5 5.5 A2 2 0 0 0 13.5 3.5 L5.5 3.5 A2 2 0 0 0 3.5 5.5 L3.5 13.5 A2 2 0 0 0 5.5 15.5 L8.5 15.5'/%3E%3C/g%3E%3C/svg%3E");
+  --fo-glyph-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 9.5 L12 15.5 L18 9.5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   --fo-glyph-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5 L10 17.5 L19 7'/%3E%3C/g%3E%3C/svg%3E");
 
   /**
@@ -141,8 +142,8 @@
    * makes the TRACK and the native form controls follow the theme, while
    * `scrollbar-color` only moves the thumb.
    */
-  --fo-scroll-thumb: #4c4842;
-  --fo-scroll-thumb-hover: #676158;
+  --fo-scroll-thumb: #3d3d3d;
+  --fo-scroll-thumb-hover: #5c5c5c;
   color-scheme: dark;
 
   /**
@@ -348,10 +349,10 @@
 }
 .fo-gate-card input:focus { outline: 2px solid #e4e7da; outline-offset: 1px; border-color: #e4e7da; }
 .fo-gate-card button {
-  padding: 10px 14px; font: 600 14px/1 inherit; cursor: pointer;
+  padding: 10px 14px; font: 600 14px/1 var(--fo-sans); cursor: pointer;
   color: #181610; background: #e4e7da; border: 1px solid #e4e7da; border-radius: 8px;
 }
-.fo-gate-card button:hover { background: #f1f3ea; border-color: #f1f3ea; }
+.fo-gate-card button:hover { background: #ffffff; border-color: #ffffff; }
 .fo-gate-hint { margin: 4px 0 0; font-size: 12.5px; line-height: 1.55; color: #a6a096; }
 
 /* ------------------------------------------------------------------- header */
@@ -430,7 +431,7 @@
 }
 .fo-context[hidden] { display: none; }
 .fo-context-title {
-  font: 600 13px/1.3 inherit; color: var(--fo-ink);
+  font: 600 13px/1.3 var(--fo-sans); color: var(--fo-ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px;
 }
 .fo-context-title[hidden] { display: none; }
@@ -1069,11 +1070,26 @@
 .fo-rail-pop label { display: flex; flex-direction: column; gap: 4px; }
 .fo-rail-pop select {
   padding: 4px 6px; border: 1px solid var(--fo-line); border-radius: var(--fo-r);
-  background: var(--fo-bg); color: var(--fo-ink); font: 12px/1.4 inherit; text-transform: none;
+  background: var(--fo-bg); color: var(--fo-ink); font: 12px/1.4 var(--fo-sans); text-transform: none;
 }
 select.fo-rail-ctl:focus { outline: none; border-color: var(--fo-accent); }
 
 /* The find box is alone on its own row and must take the full rail width. */
+.fo-categories:not([hidden]) {
+  display: flex; gap: 3px; padding: 3px; margin-bottom: 8px;
+  border-radius: 12px; background: var(--fo-bg);
+}
+.fo-categories button {
+  flex: 1; border: 0; border-radius: 9px; background: transparent;
+  color: var(--fo-dim); font: inherit; font-weight: 500; min-height: 34px; cursor: pointer;
+}
+.fo-categories button[aria-pressed="true"] { color: var(--fo-ink); background: var(--fo-s3); }
+.fo-categories button:focus-visible { outline: 2px solid var(--fo-accent); }
+@media (hover: hover) and (pointer: fine) {
+  .fo-categories button:hover { color: var(--fo-ink); }
+}
+@media (pointer: coarse) { .fo-categories button { min-height: 44px; } }
+
 .fo-rail-filter {
   padding: 0 12px 8px;
 }
@@ -1085,7 +1101,7 @@ select.fo-rail-ctl:focus { outline: none; border-color: var(--fo-accent); }
   padding: 5px 8px;
   border: 1px solid var(--fo-line); border-radius: var(--fo-r);
   background: var(--fo-bg); color: var(--fo-ink);
-  font: 12px/1.4 inherit;
+  font: 12px/1.4 var(--fo-sans);
 }
 .fo-rail-find:focus { outline: none; border-color: var(--fo-accent); }
 .fo-rail-tags { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
@@ -1094,6 +1110,14 @@ select.fo-rail-ctl:focus { outline: none; border-color: var(--fo-accent); }
   color:var(--fo-dim); font:10px/18px var(--fo-mono); padding:0 6px;
 }
 .fo-rail-tag { cursor:pointer; }
+.fo-rail-filter .fo-rail-tags {
+  max-height: 80px; overflow-y: auto; scrollbar-width: thin;
+}
+.fo-rail-filter [data-rail-tags] { max-height: 28px; }
+.fo-rail-filter [data-rail-folders] .fo-rail-tag { padding-inline: 6px; }
+@media (max-height: 820px) {
+  .fo-rail-filter [data-rail-folders] { max-height: 58px; }
+}
 .fo-rail-tag[aria-pressed="true"] { border-color:var(--fo-accent); color:var(--fo-ink); }
 .fo-row-tag { cursor:pointer; white-space:nowrap; }
 [data-rail-folders][hidden] { display:none; }
@@ -1386,7 +1410,7 @@ div.fo-copilot-group::before { content: none; }
 .fo-rail-sort {
   width: 100%; box-sizing: border-box; margin-top: 6px; padding: 4px 6px;
   border: 1px solid var(--fo-line); border-radius: var(--fo-r);
-  background: var(--fo-bg); color: var(--fo-ink); font: 12px/1.4 inherit;
+  background: var(--fo-bg); color: var(--fo-ink); font: 12px/1.4 var(--fo-sans);
 }
 .fo-rail-sort:focus { outline: none; border-color: var(--fo-accent); }
 
@@ -1474,7 +1498,7 @@ div.fo-copilot-group::before { content: none; }
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid transparent; border-radius: 6px;
   background: var(--fo-bg); color: var(--fo-dim);
-  font: 12px/1 inherit; cursor: pointer;
+  font: 12px/1 var(--fo-sans); cursor: pointer;
   opacity: 0; transition: opacity .12s, color .12s, background .12s, border-color .12s;
 }
 .fo-job:hover .fo-job-x, .fo-job:focus-within .fo-job-x { opacity: 1; }
@@ -1707,7 +1731,7 @@ div.fo-copilot-group::before { content: none; }
   width: 100%;
   padding: 8px 4px 8px 2px;
   border: none; background: none; color: var(--fo-ink);
-  font: 13px/1.4 inherit; cursor: pointer;
+  font: 13px/1.4 var(--fo-sans); cursor: pointer;
 }
 .fo-row.fo-on .fo-row-open { color: var(--fo-accent); }
 
@@ -1845,7 +1869,7 @@ div.fo-copilot-group::before { content: none; }
   border: 1px solid transparent;
   background: none;
   color: var(--fo-dim);
-  font: 13px/1 inherit;
+  font: 13px/1 var(--fo-sans);
   cursor: pointer;
   border-radius: 8px;
   display: inline-flex;
@@ -1883,7 +1907,7 @@ div.fo-copilot-group::before { content: none; }
   min-width: 0; padding: 7px 9px; margin: 0 0 0 6px;
   border: 1px solid var(--fo-accent); border-radius: 6px;
   background: var(--fo-bg); color: var(--fo-ink);
-  font: 13px/1.4 inherit;
+  font: 13px/1.4 var(--fo-sans);
 }
 .fo-row-name:focus { outline: none; }
 .fo-row-del:hover {
@@ -1903,7 +1927,7 @@ div.fo-copilot-group::before { content: none; }
   color: #fff;
   background: var(--fo-bad);
   border-color: var(--fo-bad);
-  font: 600 12px/1 inherit;
+  font: 600 12px/1 var(--fo-sans);
   letter-spacing: .01em;
 }
 .fo-row-del[data-armed="1"]:hover {
@@ -1956,6 +1980,9 @@ div.fo-copilot-group::before { content: none; }
 /* The last check on the badge only where the name keeps its room; the tooltip always has it. */
 .fo-row-open { container-type: inline-size; container-name: fo-row; }
 .fo-row-checked { display: none; }
+@container fo-row (max-width: 300px) {
+  .fo-row-end:has(.fo-row-ask) > .fo-row-meta { display: none; }
+}
 @container fo-row (min-width: 400px) { .fo-row-checked { display: inline; } }
 /* Same pill as the date on the right (.fo-row-meta), framed in its own state
    colour: green "in dev" / "in main", amber "needs you" (owner, 2026-10-14). */
@@ -2223,7 +2250,10 @@ div.fo-copilot-group::before { content: none; }
   mask-image: var(--fo-glyph-check);
 }
 .fo-copy[data-state="failed"] { color: var(--fo-bad); }
-@media (hover: none) { .fo-copy { opacity: .55; } }
+@media (hover: none) {
+  .fo-copy { opacity: .55; }
+  .fo-user .fo-bubble:has(> .fo-copy) { padding-right: 38px; } /* always drawn on touch, so it needs its own room */
+}
 
 .fo-trace { gap: 0; }
 .fo-trace .fo-who { display: none; }
@@ -2297,7 +2327,7 @@ div.fo-copilot-group::before { content: none; }
 }
 .fo-reach-kind {
   flex: none; min-width: 7em;
-  font: var(--fo-font-xs)/1.4 inherit; color: var(--fo-dim);
+  font: var(--fo-font-xs)/1.4 var(--fo-sans); color: var(--fo-dim);
 }
 .fo-reach-host {
   flex: 1 1 auto; min-width: 0;
@@ -2349,7 +2379,7 @@ div.fo-copilot-group::before { content: none; }
   display: inline-flex; align-items: center; gap: 8px;
   padding: 3px; border-radius: 999px;
   border: 1px solid transparent; background: none;
-  color: var(--fo-ink); font: var(--fo-font-xs)/1 inherit; cursor: default;
+  color: var(--fo-ink); font: var(--fo-font-xs)/1 var(--fo-sans); cursor: default;
 }
 /*
  * The avatar. `overflow: hidden` on a round frame is what makes the square
@@ -3312,7 +3342,7 @@ div.fo-copilot-group::before { content: none; }
      the voice button in the corner. Set in the shorthand rather than as a
      later `padding-right`, which this very rule would override: a separate
      declaration above it looks correct and does nothing. */
-  padding: 13px 108px 6px 14px;
+  padding: 13px 108px 6px 18px;
   border: none; background: none; color: var(--fo-ink);
   font: inherit; line-height: 1.55;
   /* What you type is read at the same size as what comes back. */
@@ -3363,7 +3393,7 @@ div.fo-copilot-group::before { content: none; }
   flex: none; width: 18px; height: 18px; padding: 0;
   display: grid; place-items: center;
   border: none; border-radius: 4px; background: none;
-  color: var(--fo-dim); font: 13px/1 inherit; cursor: pointer;
+  color: var(--fo-dim); font: 13px/1 var(--fo-sans); cursor: pointer;
 }
 .fo-shot-x:hover { background: color-mix(in srgb, var(--fo-bad) 18%, transparent); color: var(--fo-bad); }
 
@@ -3683,16 +3713,8 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
 .fo-tools { display: flex; gap: 8px; align-items: center; padding: 6px 8px 8px 10px; }
 /* Icons the phone shows in place of the words (see the 560px block). */
 .fo-tool-ico { display: none; width: 16px; height: 16px; flex: none; }
-.fo-model-wrap { position: relative; display: inline-flex; min-width: 0; }
 .fo-spacer { flex: 1; }
-/* The model list behind one letter: the select is invisible, laid over the letter, so a click opens the list. */
-.fo-model-id-wrap { position: relative; display: inline-flex; margin-left: 6px; }
-.fo-shell .fo-model-id-wrap > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.fo-model-id-label { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 4px 6px; border: 1px solid var(--fo-line, currentColor); border-radius: 6px; font: 600 12.5px/1 var(--fo-mono); pointer-events: none; }
-.fo-model-id-label[hidden] { display: none; }
-
-/* The model picker. Sized from the same pair of variables as the two menu
-   faces beside it, so the three cannot drift apart again. */
+/* Every native select in the shell: one height, one face. */
 .fo-shell select {
   font: 12.5px/1 var(--fo-mono);
   height: var(--fo-control-h); width: var(--fo-control-w);
@@ -3701,7 +3723,7 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
 }
 
 .fo-btn, .fo-icon {
-  font: 500 13.5px/1 inherit; cursor: pointer;
+  font: 500 13.5px/1 var(--fo-sans); cursor: pointer;
   border: 1px solid var(--fo-line); background: var(--fo-raised); color: var(--fo-ink);
   border-radius: 8px; transition: background .15s, border-color .15s, transform .06s;
 }
@@ -3871,14 +3893,13 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
    push the label off the box's centre. */
 .fo-menu-face::after {
   content: '';
-  position: absolute; right: 11px; top: 50%;
-  width: 0; height: 0;
-  border-left: 3.5px solid transparent;
-  border-right: 3.5px solid transparent;
-  border-top: 4px solid currentColor;
-  opacity: .55;
+  position: absolute; right: 9px; top: 50%;
+  width: 14px; height: 14px;
+  background: currentColor; opacity: .6;
+  -webkit-mask: var(--fo-glyph-chevron) no-repeat center / contain;
+  mask: var(--fo-glyph-chevron) no-repeat center / contain;
   transform: translateY(-50%);
-  transition: transform .15s;
+  transition: transform var(--fo-motion-base) var(--fo-ease-out);
 }
 .fo-menu[open] > .fo-menu-face::after { transform: translateY(-50%) rotate(180deg); }
 .fo-menu[open] > .fo-menu-face { border-color: var(--fo-dim); }
@@ -3914,7 +3935,7 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
  * one panel past the other.
  */
 .fo-menu-panel {
-  --fo-menu-w: 132px;
+  --fo-menu-w: 190px;
   position: absolute; bottom: calc(100% + 6px); z-index: 30;
   /* Centred on the face rather than pinned to an edge: the two buttons sit at
      opposite ends of the row, and an edge-anchored panel drifts away from the
@@ -3928,10 +3949,8 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
   box-shadow: 0 8px 24px rgb(0 0 0 / .35);
 }
 /* Inside the panel every item is a full-width row, so the pointer does not
-   have to find a small target among several. Centred, because the rows no
-   longer end where their text does: left-aligned labels in a fixed box leave
-   a ragged right edge that reads as the panel being too wide. */
-.fo-menu-panel > * { width: 100%; text-align: center; }
+   have to find a small target among several. */
+.fo-menu-panel > * { width: 100%; text-align: left; }
 /* The scope headings in the Mode panel: which switches change the NEXT
    session and which change this one. Quiet -- labels, not controls. */
 .fo-menu-head {
@@ -3986,7 +4005,7 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
   /* Tall enough for all eight rows on a desktop window: a lower cap left
      Review and Verify under the fold on every screen. */
   max-height: min(86vh, 820px); overflow-y: auto;
-  animation-name: fo-pop-left; transform-origin: bottom right;
+  transform-origin: bottom right;
 }
 .fo-menu[data-menu="multi"] > .fo-menu-panel > *,
 .fo-menu[data-menu="multi"] > .fo-menu-panel button { text-align: left; }
@@ -3998,7 +4017,7 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
    does. Capped so a deep worktree name cannot push Send off the row. */
 .fo-repo > .fo-menu-face { max-width: 148px; }
 .fo-repo [data-repo-name] {
-  display: block;
+  display: block; line-height: 1.4; /* at 1 the tail of a "g" was cut off */
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
@@ -4199,7 +4218,7 @@ button.fo-resume.fo-state:focus-visible {
   flex: none;
   padding: 9px 12px;
   border: none; background: none; cursor: pointer;
-  color: var(--fo-dim); font: 500 var(--fo-font-sm)/1 inherit;
+  color: var(--fo-dim); font: 500 var(--fo-font-sm)/1 var(--fo-sans);
   /* Reserves the selected rule's 2px so the label does not shift down by two
      pixels the moment a tab is picked. */
   border-bottom: 2px solid transparent;
@@ -4294,7 +4313,7 @@ button.fo-resume.fo-state:focus-visible {
 .fo-set-help { margin: 5px 0 0; font-size: var(--fo-font-xs); color: var(--fo-dim); line-height: 1.55; max-width: 62ch; }
 
 .fo-set-select {
-  font: var(--fo-font-sm)/1 inherit; padding: 7px 9px; min-width: 170px;
+  font: var(--fo-font-sm)/1 var(--fo-sans); padding: 7px 9px; min-width: 170px;
   color: var(--fo-ink); background: var(--fo-raised);
   border: 1px solid var(--fo-line); border-radius: 6px;
 }
@@ -4348,7 +4367,7 @@ button.fo-resume.fo-state:focus-visible {
   border: 1px solid var(--fo-line); background: var(--fo-raised);
 }
 .fo-set-text {
-  font: var(--fo-font-sm)/1 inherit; padding: 7px 9px; min-width: 170px;
+  font: var(--fo-font-sm)/1 var(--fo-sans); padding: 7px 9px; min-width: 170px;
   color: var(--fo-ink); background: var(--fo-base, var(--fo-raised));
   border: 1px solid var(--fo-line); border-radius: 6px;
 }
@@ -4397,7 +4416,7 @@ button.fo-resume.fo-state:focus-visible {
 .fo-set-provrow { flex-direction: column; align-items: stretch; }
 .fo-set-provhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fo-set-keyname { font: 500 var(--fo-font-xs)/1.4 var(--fo-mono); color: var(--fo-ink); }
-.fo-set-keydate { font: var(--fo-font-xs)/1.4 inherit; color: var(--fo-dim); }
+.fo-set-keydate { font: var(--fo-font-xs)/1.4 var(--fo-sans); color: var(--fo-dim); }
 /* Pushes the remove button to the far edge, so a click aimed at one row cannot
    land on the row above by a few pixels. */
 .fo-set-keyrow .fo-icon { margin-left: auto; }
@@ -4526,10 +4545,10 @@ button.fo-resume.fo-state:focus-visible {
 
 /* One card per model: name and state on top, model id and switch, then the key. */
 .fo-set-provrow { gap: 8px; padding: 10px 12px; }
-.fo-set-provname { font: 500 var(--fo-font-sm)/1.4 inherit; color: var(--fo-ink); }
+.fo-set-provname { font: 500 var(--fo-font-sm)/1.4 var(--fo-sans); color: var(--fo-ink); }
 .fo-set-provstate {
   margin-left: auto; padding: 1px 8px; border-radius: 999px;
-  font: var(--fo-font-xs)/1.6 inherit; color: var(--fo-dim);
+  font: var(--fo-font-xs)/1.6 var(--fo-sans); color: var(--fo-dim);
   border: 1px solid var(--fo-line);
 }
 .fo-set-provstate[data-state="ready"] { color: var(--fo-ok, var(--fo-ink)); border-color: currentColor; }
@@ -4560,7 +4579,7 @@ button.fo-resume.fo-state:focus-visible {
   background: color-mix(in srgb, var(--fo-accent) 12%, transparent);
 }
 .fo-set-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.fo-set-avatar-empty { font: var(--fo-font-xs)/1 inherit; color: var(--fo-dim); }
+.fo-set-avatar-empty { font: var(--fo-font-xs)/1 var(--fo-sans); color: var(--fo-dim); }
 
 @media (max-width: 560px) {
   .fo-set-head { flex-direction: column; align-items: stretch; gap: 8px; }
@@ -4669,7 +4688,7 @@ button.fo-resume.fo-state:focus-visible {
 .fo-set-fold { border: 1px solid var(--fo-line); border-radius: 6px; margin-top: 10px; }
 .fo-set-fold > summary {
   cursor: pointer; padding: 10px 12px;
-  font: 500 var(--fo-font-sm)/1.4 inherit; color: var(--fo-ink);
+  font: 500 var(--fo-font-sm)/1.4 var(--fo-sans); color: var(--fo-ink);
 }
 .fo-set-fold[open] > summary { border-bottom: 1px solid var(--fo-line); }
 .fo-set-fold > .fo-set-group { padding: 0 12px 10px; }
@@ -4893,7 +4912,7 @@ button.fo-resume.fo-state:focus-visible {
   /* ONE height for the whole row: the faces were 30px and the send button
      33px, so the second and third button sat a pixel lower than the first
      (owner, 2026-10-26). */
-  .fo-tools .fo-menu-face, .fo-tools select[data-model], .fo-tools .fo-send { height: 32px; }
+  .fo-tools .fo-menu-face, .fo-tools .fo-send { height: 32px; }
   .fo-tools .fo-send { width: 32px; }
   /* A block <details> put its inline-flex face on a text line, and the dots
      face (no text baseline) sat 3px low; flex takes the line away. */
@@ -4905,13 +4924,7 @@ button.fo-resume.fo-state:focus-visible {
   .fo-tools .fo-menu-face { padding: 0 8px; justify-content: center; }
   .fo-tools .fo-menu-face::after { display: none; }
   .fo-tools .fo-tool-ico { display: block; }
-  .fo-repo [data-repo-name] { display: none; }
-  /* The model select: the chip shows, the select stays the thing tapped. */
-  /* appearance: none drops the phone's own up/down arrows beside the chip;
-     the select is still what is tapped, so the picker opens as before. */
-  .fo-tools select[data-model] { width: 34px; max-width: 34px; color: transparent; padding: 0; -webkit-appearance: none; appearance: none; }
-  .fo-tools select[data-model] option { color: var(--fo-ink); }
-  .fo-model-wrap > .fo-tool-ico { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; color: var(--fo-ink); }
+  .fo-repo [data-repo-name], [data-pick-name] { display: none; }
   /* Auto / Proof / Plan / Desktop: one dot each, in the colour that says on or off. */
   .fo-menu[data-menu="mode"] > .fo-menu-face { gap: 4px; }
   .fo-menu-face [data-face] { font-size: 0; width: 7px; height: 7px; border-radius: 99px; background: currentColor; flex: none; }
@@ -4934,7 +4947,7 @@ button.fo-resume.fo-state:focus-visible {
 .fo-dock::before {
   content: ''; position: absolute; z-index: -1; pointer-events: none;
   left: 0; right: 0; bottom: -12px; top: -22px;
-  background: linear-gradient(to bottom, transparent, var(--fo-bg) 55%);
+  background: linear-gradient(to bottom, transparent, var(--fo-bg) 28px); /* solid from the branch row down: words showed through it */
 }
 /* The pinned copy: what scrolls behind it is faded, so it is the focus. The
    fade is the BACKGROUND under the copy -- the page's own colour, or the
@@ -5126,10 +5139,10 @@ button.fo-resume.fo-state:focus-visible {
 /* ---------------------------------------------- phase 1: surfaces (Muji, Aesop)
    Regions part by tone, not by a frame. Radii and motion as tokens. */
 .fo-shell {
-  --fo-r: 14px;
+  --fo-r: 16px;
   --fo-r-sm: 6px;
   --fo-r-control: 10px;
-  --fo-r-xl: 20px;
+  --fo-r-xl: 24px;
   --fo-ease-out: cubic-bezier(.22, 1, .36, 1);
   --fo-ease-hover: cubic-bezier(.2, 0, 0, 1);
   --fo-motion-fast: 120ms;
@@ -5142,10 +5155,10 @@ button.fo-resume.fo-state:focus-visible {
 .fo-side { background: var(--fo-bg); border-bottom-color: var(--fo-line); }
 /* The gate is drawn before the shell exists, so it carries the tokens it reads. */
 .fo-gate {
-  --fo-bg: #141311; --fo-panel: #1b1916; --fo-raised: #23211d;
-  --fo-ink: #f2efe9; --fo-dim: #b4ada2;
-  --fo-accent: #ece8dc; --fo-on-accent: #14120f; --fo-accent-ring: rgb(236 232 220 / .55);
-  --fo-float: 0 0 0 1px rgb(255 255 255 / .05), 0 24px 48px -16px rgb(0 0 0 / .65);
+  --fo-bg: #000000; --fo-panel: #0f0f0f; --fo-raised: #1b1b1b;
+  --fo-ink: #f3f3f3; --fo-dim: #b4b4b4;
+  --fo-accent: #f5f5f5; --fo-on-accent: #0d0d0d; --fo-accent-ring: rgb(255 255 255 / .5);
+  --fo-float: 0 0 0 1px rgb(255 255 255 / .08), 0 16px 48px -12px rgb(0 0 0 / .85);
   --fo-sans: "Segoe WPC", "Segoe UI", system-ui, -apple-system, sans-serif;
   --fo-display: "Bricolage Grotesque", var(--fo-sans);
   --fo-r-xl: 20px; --fo-motion-enter: 480ms;
@@ -5281,7 +5294,7 @@ button.fo-resume.fo-state:focus-visible {
   padding: 8px 14px 8px 34px;
   border-color: color-mix(in srgb, var(--fo-ink) 18%, transparent); border-radius: 999px;
   background: color-mix(in srgb, var(--fo-s3) 88%, var(--fo-accent) 12%) no-repeat 12px 50% / 14px 14px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%238e887f' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20 L16.2 16.2'/%3E%3C/g%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%238f8f8f' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20 L16.2 16.2'/%3E%3C/g%3E%3C/svg%3E");
   font: 13px/1.4 var(--fo-sans);
   transition: background-color var(--fo-motion-fast) var(--fo-ease-hover), border-color var(--fo-motion-fast) var(--fo-ease-hover);
 }
@@ -5323,12 +5336,12 @@ button.fo-resume.fo-state:focus-visible {
 .fo-btn.fo-send[data-mode="resume"] { background: var(--fo-warn); border-color: var(--fo-warn); }
 .fo-btn.fo-send:hover:not(:disabled) { filter: none; transform: translateY(-1px); background: color-mix(in srgb, var(--fo-send) 90%, white); }
 .fo-btn.fo-send:active:not(:disabled) { transform: scale(.94); }
-.fo-btn, .fo-icon, .fo-shell select, .fo-model-id-label, .fo-side-link, .fo-side-accept, .fo-toggle {
+.fo-btn, .fo-icon, .fo-shell select, .fo-side-link, .fo-side-accept, .fo-toggle {
   border-color: transparent; border-radius: var(--fo-r-control);
   transition: background-color var(--fo-motion-fast) var(--fo-ease-hover), color var(--fo-motion-fast) var(--fo-ease-hover), transform 160ms var(--fo-ease-out);
 }
 .fo-btn, .fo-icon { background: transparent; font-weight: 600; }
-.fo-shell select, .fo-model-id-label, .fo-toggle { background-color: var(--fo-hover); }
+.fo-shell select, .fo-toggle { background-color: var(--fo-hover); }
 .fo-btn:hover:not(:disabled), .fo-icon:hover:not(:disabled),
 .fo-shell select:hover, .fo-toggle:hover { background-color: color-mix(in srgb, var(--fo-hover) 70%, var(--fo-s4)); border-color: transparent; }
 .fo-btn:active:not(:disabled), .fo-icon:active:not(:disabled) { transform: scale(.97); transition-duration: 90ms; }
@@ -5337,11 +5350,11 @@ button.fo-resume.fo-state:focus-visible {
 .fo-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--fo-accent) 92%, white); border-color: transparent; }
 .fo-toggle[data-on="yes"] { border-color: transparent; background: color-mix(in srgb, var(--fo-ok) 14%, transparent); }
 .fo-menu-panel {
-  background: var(--fo-hover); border-color: transparent; border-radius: var(--fo-r);
-  box-shadow: var(--fo-float);
-  animation: fo-pop var(--fo-motion-base) var(--fo-ease-out);
+  background: var(--fo-raised); border-color: transparent; border-radius: var(--fo-r);
+  box-shadow: var(--fo-float); transform-origin: bottom center;
+  animation: fo-menu-in var(--fo-motion-base) var(--fo-ease-out);
 }
-.fo-repo > .fo-menu-panel { animation-name: fo-pop-left; transform-origin: bottom left; }
+:is(.fo-repo, .fo-pick) > .fo-menu-panel { transform-origin: bottom left; }
 .fo-chip, .fo-pill { border-color: transparent; border-radius: 999px; background: var(--fo-panel); font-size: 12px; font-weight: 600; }
 .fo-pill:hover { background: var(--fo-hover); border-color: transparent; }
 .fo-pill-ship, .fo-pill-ship:hover { border-color: transparent; }
@@ -5364,9 +5377,9 @@ button.fo-resume.fo-state:focus-visible {
    fo-pulse keeps its name: a later @keyframes of the same name replaces the
    earlier one, so every rule that used it moves together. */
 @keyframes fo-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@keyframes fo-pop { from { opacity: 0; transform: translateX(-50%) translateY(4px) scale(.96); } }
+/* `translate` and `scale`, not `transform`: a centred panel keeps its own translateX. */
+@keyframes fo-menu-in { from { opacity: 0; translate: 0 8px; scale: .97; } }
 @keyframes fo-rise { from { opacity: 0; transform: translateY(8px); } }
-@keyframes fo-pop-left { from { opacity: 0; transform: translateY(4px) scale(.96); } }
 .fo-rail { transition-duration: var(--fo-motion-panel); transition-timing-function: var(--fo-ease-out); }
 .fo-body .fo-side { transition-duration: var(--fo-motion-panel); transition-timing-function: var(--fo-ease-out); }
 .fo-scrim { transition: opacity var(--fo-motion-panel) var(--fo-ease-out); }
@@ -5405,7 +5418,7 @@ button.fo-resume.fo-state:focus-visible {
   .fo-menu-panel, .fo-log > .fo-turn:last-child, .fo-shell[data-rail="open"] .fo-rail .fo-row,
   .fo-gate-card, .fo-empty, .fo-side-phase[data-tone="live"] .fo-side-phase-label::before { animation: none; }
   .fo-rail, .fo-body .fo-side, .fo-btn, .fo-icon, .fo-send, .fo-composer, .fo-row,
-  .fo-shell select, .fo-model-id-label, .fo-side-link, .fo-side-accept, .fo-toggle, .fo-rail-find {
+  .fo-shell select, .fo-side-link, .fo-side-accept, .fo-toggle, .fo-rail-find {
     transition: opacity 120ms linear;
   }
 }
@@ -5511,7 +5524,7 @@ button.fo-resume.fo-state:focus-visible {
   .fo-rail-split { margin: -4px 8px -4px; height: 8px; }
   /* Scrolls when the cards are taller than the window: clipped, the Subscription card lost its
      last lines -- Gemini and DeepSeek -- off the bottom with no way to reach them (owner, 2026-12-05). */
-  .fo-side { margin: 8px 8px 8px 8px; border-radius: 16px; border: none; background: var(--fo-s1); overflow: hidden auto; scrollbar-width: thin; }
+  .fo-side { margin: 8px 8px 8px 8px; border-radius: 16px; border: none; background: var(--fo-s1); overflow: hidden auto; }
   .fo-side-card, .fo-usage-row, .fo-plan-card { border-radius: 12px; }
   .fo-side-card { background: var(--fo-s2); padding: 8px 10px; }
 }
@@ -5653,7 +5666,7 @@ button.fo-resume.fo-state:focus-visible {
 }
 .fo-row-app .fo-btn {
   width: 24px; height: 24px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
-  font: 13px/1 inherit; text-decoration: none; border-radius: 8px;
+  font: 13px/1 var(--fo-sans); text-decoration: none; border-radius: 8px;
   border-color: color-mix(in srgb, var(--fo-accent) 45%, var(--fo-line)); background: none; color: var(--fo-accent);
 }
 .fo-row-app .fo-btn:hover { background: color-mix(in srgb, var(--fo-accent) 12%, transparent); }
@@ -5720,7 +5733,7 @@ button.fo-resume.fo-state:focus-visible {
   padding: 5px 9px; border-radius: 999px;
   color: var(--fo-tone); background: color-mix(in srgb, var(--fo-tone) 13%, transparent);
 }
-.fo-log > .fo-outcome[data-chip] > .fo-who, .fo-log > .fo-outcome[data-chip] > .fo-name,
+.fo-log > .fo-outcome[data-chip] > .fo-who,
 .fo-plan-card[data-chip] > .fo-plan-card-head { padding-right: 170px; }
 .fo-log > .fo-outcome > .fo-who { text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
 /* Strips inside the frame: media, pages, the route -- each set apart by a hairline. */
@@ -5769,8 +5782,10 @@ button.fo-resume.fo-state:focus-visible {
 }
 @media (max-width: 560px) {
   .fo-log > .fo-outcome[data-chip]::after, .fo-plan-card[data-chip]::after { top: 10px; right: 10px; padding: 4px 7px; font-size: 10px; }
-  .fo-log > .fo-outcome[data-chip] > .fo-who, .fo-log > .fo-outcome[data-chip] > .fo-name, .fo-plan-card[data-chip] > .fo-plan-card-head { padding-right: 120px; }
+  .fo-log > .fo-outcome[data-chip] > .fo-who, .fo-plan-card[data-chip] > .fo-plan-card-head { padding-right: 120px; }
   .fo-flow-sum { flex-wrap: wrap; gap: 8px; }
+  /* A row of its own: beside the word, "Development" ran over "Main". */
+  .fo-flow-path { flex: 1 0 100%; order: 2; }
 }
 /* Meeting recording (web/meeting.js): started from the icon beside preview;
    while it records, a bar that always says the time and what is heard. */
@@ -5847,3 +5862,173 @@ button.fo-resume.fo-state:focus-visible {
 .fo-mrail-session:hover { color: var(--fo-ink); text-decoration: underline; }
 .fo-mrail-more { display: block; width: 100%; margin-top: 12px; padding: 8px; border: 1px solid var(--fo-line); border-radius: 8px; background: var(--fo-raised); color: var(--fo-ink); cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .fo-mrail { transition: none; } }
+
+/* ==================================================================
+ * Redesign 2026-12-25 (owner: "još malo moderniji i još malo više web ...
+ * kao ChatGPT, ali samo u crnoj varijanti"). The palette is the first block
+ * of this file; here are the shapes and the motion, written on the theme's
+ * variables so the light and high-contrast themes and the editor keep working.
+ * Taken as patterns, not as code: one quiet surface to type into, round
+ * controls, menus that grow out of their button, a first screen with the
+ * box in the middle.
+ * ================================================================== */
+
+/* ---- surfaces: one box per section, never a box inside a box */
+@media (min-width: 720px) {
+  .fo-rail, .fo-side { background: transparent; padding: 0; }
+  .fo-isle, .fo-rail-queue, .fo-rail-foot, .fo-side-sec, .fo-side .fo-usage { background: var(--fo-panel); border-radius: var(--fo-r); }
+}
+
+/* Beside a mid-width window the same sections stand in a band, which had no gap between them. */
+@media (720px <= width < 1440px) {
+  .fo-side-sec:not([hidden]) ~ :is(.fo-side-sec, .fo-usage) { margin-top: 8px; }
+}
+@media (min-width: 1440px) {
+  .fo-side-sec-plan { min-height: 80px; } /* a low window squeezed it under its neighbour; the column scrolls instead */
+}
+.fo-shell { scrollbar-color: var(--fo-scroll-thumb) transparent; }
+/* On Windows Chromium puts arrow buttons on a "thin" scrollbar; its own pseudo-elements have none, but count only with the standard properties off. */
+@media (hover: hover) and (pointer: fine) { /* a phone keeps its own, which takes no room */
+@supports selector(::-webkit-scrollbar) {
+  .fo-shell, :is(.fo-rail-scroll, .fo-log, .fo-diff, .fo-side-scroll, .fo-set-body, .fo-lane-body, .fo-set-tabs) { scrollbar-width: auto; scrollbar-color: auto; }
+  :where(.fo-shell) ::-webkit-scrollbar { width: 10px; height: 10px; }
+  :where(.fo-shell) ::-webkit-scrollbar-track, :where(.fo-shell) ::-webkit-scrollbar-corner { background: transparent; }
+  :where(.fo-shell) ::-webkit-scrollbar-thumb { background: var(--fo-scroll-thumb); border: 2px solid transparent; background-clip: padding-box; border-radius: 6px; }
+  :where(.fo-shell) ::-webkit-scrollbar-thumb:hover { background: var(--fo-scroll-thumb-hover); background-clip: padding-box; }
+}
+}
+
+/* ---- session list */
+.fo-isle-sessions { container: fo-isle / inline-size; }
+/* At its usual width the head did not fit one line, and + and the folder list were drawn over the mode button. */
+@container fo-isle (max-width: 380px) {
+  .fo-rail-head { flex-wrap: wrap; }
+  .fo-rail-mode-stack { flex: 1 1 calc(100% - 48px); }
+  .fo-rail-head select.fo-rail-ctl { flex: 1 1 60px; max-width: none; }
+}
+.fo-rail-find { background-color: color-mix(in srgb, var(--fo-ink) 7%, transparent); border-color: transparent; }
+.fo-rail-find:hover { background-color: color-mix(in srgb, var(--fo-ink) 11%, transparent); }
+.fo-row:hover:not(.fo-on, .fo-row-drop-onto), .fo-row:focus-within:not(.fo-on, .fo-row-drop-onto) { background: var(--fo-raised); }
+.fo-row.fo-on { background: var(--fo-hover); box-shadow: none; }
+
+/* ---- the box you type into */
+.fo-composer { border-color: color-mix(in srgb, var(--fo-ink) 9%, transparent); box-shadow: none; }
+.fo-composer:hover { border-color: color-mix(in srgb, var(--fo-ink) 15%, transparent); }
+.fo-composer:focus-within { border-color: color-mix(in srgb, var(--fo-ink) 24%, transparent); box-shadow: 0 12px 40px -16px rgb(0 0 0 / .9); }
+.fo-composer.fo-dropping { border-color: var(--fo-accent); box-shadow: 0 0 0 4px var(--fo-accent-soft); }
+:is(.fo-mic, .fo-attach-btn, .fo-voice-btn) { border-radius: 50%; transition: background-color var(--fo-motion-fast) var(--fo-ease-hover), scale var(--fo-motion-fast) var(--fo-ease-out); }
+:is(.fo-mic, .fo-attach-btn, .fo-voice-btn):hover { background-color: var(--fo-hover); }
+:is(.fo-mic, .fo-attach-btn, .fo-voice-btn):active { scale: .92; }
+.fo-icon { border-radius: 999px; }
+/* The faces are words you can press, not four boxes; the surface shows under the pointer and while open. */
+@media (min-width: 561px) {
+  .fo-tools { gap: 4px; }
+  .fo-tools .fo-menu[data-menu] > .fo-menu-face {
+    width: auto; min-width: 0; padding: 0 28px 0 12px; border-radius: 999px;
+    font: 500 13px/1 var(--fo-sans); color: var(--fo-dim);
+  }
+  .fo-tools .fo-pick [data-pick-name] { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
+}
+.fo-tools .fo-menu[data-menu] > .fo-menu-face:is(:hover, [data-on="yes"], [data-armed]), .fo-tools .fo-menu[open] > .fo-menu-face { color: var(--fo-ink); }
+.fo-tools .fo-menu[open] > .fo-menu-face { background: var(--fo-hover); }
+.fo-tools .fo-menu[data-menu]:not([open]) > .fo-menu-face[data-armed] {
+  background: var(--fo-accent); color: var(--fo-on-accent);
+}
+.fo-commit-mode[data-on="yes"] { color: var(--fo-ink); border-color: transparent; background: var(--fo-accent-soft); }
+
+/* ---- menus */
+.fo-menu-panel { padding: 6px; gap: 2px; }
+.fo-menu-panel :is(.fo-btn, .fo-toggle) { border-radius: var(--fo-r-control); padding: 9px 10px; }
+.fo-menu-panel .fo-toggle { background: transparent; font: 500 13px/1.2 var(--fo-sans); }
+.fo-menu-panel .fo-toggle:hover { background: var(--fo-hover); }
+.fo-menu-head { padding: 8px 10px 4px; font: 500 12px/1.3 var(--fo-sans); color: var(--fo-faint); }
+.fo-pick > .fo-menu-panel {
+  --fo-menu-w: min(320px, calc(100vw - 96px));
+  left: 0; transform: none; max-height: min(70vh, 600px); overflow-y: auto;
+}
+.fo-pick-group { display: grid; gap: 2px; }
+.fo-pick-group + .fo-pick-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--fo-line); }
+.fo-pick-new { animation: fo-rise var(--fo-motion-base) var(--fo-ease-out); }
+.fo-pick-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 16px; column-gap: 12px; align-items: center; align-content: center;
+  width: 100%; padding: 8px 10px; border: 0; border-radius: var(--fo-r-control);
+  background: none; color: var(--fo-ink); font: 13.5px/1.35 var(--fo-sans); text-align: left; cursor: pointer;
+  transition: background-color var(--fo-motion-fast) var(--fo-ease-hover);
+}
+.fo-pick-row > b { font-weight: 500; }
+.fo-pick-row > small { grid-column: 1; font-size: 12px; color: var(--fo-dim); }
+.fo-pick-row > :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fo-pick-row::after {
+  content: ''; grid-column: 2; grid-row: 1 / span 2; width: 16px; height: 16px;
+  background: currentColor; opacity: 0; scale: .5;
+  -webkit-mask: var(--fo-glyph-check) no-repeat center / contain; mask: var(--fo-glyph-check) no-repeat center / contain;
+}
+.fo-pick-row:not(:has(small))::after { grid-row: 1; }
+.fo-pick-row[aria-checked="true"]::after { opacity: 1; scale: 1; animation: fo-tick var(--fo-motion-base) var(--fo-ease-out); }
+.fo-pick-row:is(:hover, :focus-visible):not(:disabled) { background: var(--fo-hover); }
+.fo-pick-row:disabled { opacity: .45; cursor: default; }
+.fo-pick-wait { padding: 6px 10px 8px; font-size: 12px; color: var(--fo-dim); }
+@media (pointer: coarse) { .fo-pick-row { min-height: 44px; } }
+/* How long it thinks: one row of stops, not six lines, kept at the foot of the menu however long the list above it is. */
+.fo-pick-group[data-of="effort"] { grid-template-columns: repeat(6, minmax(0, 1fr)); position: sticky; bottom: -6px; padding-bottom: 6px; background: inherit; }
+.fo-pick-group[data-of="effort"] > .fo-menu-head { grid-column: 1 / -1; }
+.fo-pick-group[data-of="effort"] > .fo-pick-row { display: block; padding: 7px 0; border-radius: 999px; font-size: 12px; text-align: center; }
+.fo-pick-group[data-of="effort"] > .fo-pick-row::after { content: none; }
+.fo-pick-group[data-of="effort"] > .fo-pick-row[aria-checked="true"] { background: var(--fo-accent); color: var(--fo-on-accent); }
+/* The way out: the browser keeps a closed menu drawn for one short fade. Where it cannot, it just closes. */
+.fo-menu::details-content { transition: content-visibility var(--fo-motion-fast) allow-discrete; }
+.fo-menu:not([open]) > .fo-menu-panel {
+  opacity: 0; translate: 0 6px; scale: .98; pointer-events: none; animation: none;
+  transition: opacity var(--fo-motion-fast) var(--fo-ease-out), translate var(--fo-motion-fast) var(--fo-ease-out), scale var(--fo-motion-fast) var(--fo-ease-out);
+}
+@keyframes fo-tick { from { opacity: 0; scale: .5; } }
+
+/* ---- conversation */
+.fo-user .fo-bubble, .fo-pinned-user .fo-bubble { border-radius: 22px; }
+.fo-tobottom {
+  position: absolute; left: 50%; bottom: calc(100% + 8px); z-index: 1;
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
+  border: 1px solid var(--fo-line-strong); border-radius: 50%; background: var(--fo-raised); color: var(--fo-ink); cursor: pointer;
+  opacity: 0; visibility: hidden; translate: -50% 8px; scale: .9;
+  transition: opacity var(--fo-motion-base) var(--fo-ease-out), translate var(--fo-motion-base) var(--fo-ease-out), scale var(--fo-motion-base) var(--fo-ease-out), visibility var(--fo-motion-base), background-color var(--fo-motion-fast) var(--fo-ease-hover);
+}
+.fo-tobottom[data-show] { opacity: 1; visibility: visible; translate: -50% 0; scale: 1; }
+.fo-tobottom:hover { background: var(--fo-hover); }
+/* Light runs through the words while someone works. */
+.fo-working:not(.fo-err) > span {
+  color: transparent; background: linear-gradient(100deg, var(--fo-dim) 42%, var(--fo-ink) 50%, var(--fo-dim) 58%) 150% 0 / 200% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  animation: fo-shimmer 2.4s linear infinite;
+}
+
+/* ---- the first screen: the box in the middle, and it glides down with the first message */
+.fo-empty p:first-of-type { font: 600 26px/1.25 var(--fo-display); letter-spacing: -.02em; }
+.fo-dock { transition: bottom var(--fo-motion-enter) var(--fo-ease-out); }
+@media (min-width: 1440px) and (min-height: 760px) {
+  .fo-main:has(.fo-empty) > .fo-dock { bottom: 36vh; }
+  .fo-main:has(.fo-empty) > .fo-dock::before { content: none; }
+  .fo-main:has(.fo-empty) > .fo-log { padding-bottom: calc(36vh + var(--fo-dock-h, 130px) + 26px); }
+  .fo-log > .fo-empty { margin: auto auto 0; }
+}
+
+/* ---- windows: they arrive, they do not blink in */
+.fo-set-scrim { animation: fo-fade var(--fo-motion-base) ease-out; }
+.fo-set-sub { border-color: transparent; }
+.fo-set-sub, .fo-set-fold { border-radius: var(--fo-r); }
+.fo-set-row > .fo-set-check { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13.5px; }
+.fo-set-panel { border-radius: 20px; box-shadow: var(--fo-float); animation: fo-dialog-in var(--fo-motion-base) var(--fo-ease-out); }
+.fo-shell dialog[open] { animation: fo-dialog-in var(--fo-motion-base) var(--fo-ease-out); }
+/* A second-rank button was bare words on the page; its surface says it can be pressed. */
+.fo-set-panel .fo-btn:not(.fo-primary, .fo-btn-quiet) { background: var(--fo-hover); }
+.fo-set-panel .fo-btn:not(.fo-primary, .fo-btn-quiet):hover:not(:disabled) { background: color-mix(in srgb, var(--fo-hover) 88%, var(--fo-ink)); }
+@keyframes fo-fade { from { opacity: 0; } }
+@keyframes fo-dialog-in { from { opacity: 0; translate: 0 10px; scale: .98; } }
+
+/* A saved value the browser fills in: its own pale blue box, on black. */
+.fo-shell :is(input, textarea):-webkit-autofill { -webkit-text-fill-color: var(--fo-ink); box-shadow: inset 0 0 0 100px var(--fo-raised); }
+
+@media (prefers-reduced-motion: reduce) {
+  .fo-pick-new, .fo-pick-row::after, .fo-set-scrim, .fo-set-panel, .fo-shell dialog[open] { animation: none; }
+  .fo-menu::details-content, .fo-menu:not([open]) > .fo-menu-panel, .fo-menu-face::after, .fo-tobottom, .fo-dock { transition: none; }
+  .fo-working:not(.fo-err) > span { color: inherit; background: none; animation: none; }
+}

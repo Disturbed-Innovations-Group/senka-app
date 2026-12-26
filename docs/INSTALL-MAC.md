@@ -13,7 +13,7 @@ stvari — sve ostalo (tim, ključevi, beleške, ažuriranje) radi isto.
 GitHub nalog kolegi ne treba. Pošalji mu pozivni kod za tim i link za
 **`Senka-Setup.dmg`**:
 <https://github.com/Disturbed-Innovations-Group/senka-app/releases/download/setup/Senka-Setup.dmg>
-(pravi ga GitHub-ov Mac računar posle svakog `ship it`-a, workflow
+(pravi ga GitHub-ov Mac računar kad `ship it` promeni nešto što ulazi u instaler, workflow
 `.github/workflows/senka-setup.yml`). Rezerva je **`Senka-Setup.command`** iz
 korena repoa.
 

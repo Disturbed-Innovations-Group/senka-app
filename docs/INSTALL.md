@@ -30,7 +30,7 @@ tima; ko nije u timu, Senku koristi lokalno.
 
 1. Pošalji mu link za **`Senka-Setup.exe`**:
    <https://github.com/Disturbed-Innovations-Group/senka-app/releases/download/setup/Senka-Setup.exe>
-   (pravi ga GitHub posle svakog `ship it`-a, workflow `.github/workflows/senka-setup.yml`;
+   (pravi ga GitHub kad `ship it` promeni nešto što ulazi u instaler, workflow `.github/workflows/senka-setup.yml`;
    ručno: `cd installer && npm install && npm run build:win`). Rezerva je
    **`Senka-Setup.cmd`** iz korena repoa — preko Slack-a ili zipovan; mejl
    često odbija `.cmd` priloge.

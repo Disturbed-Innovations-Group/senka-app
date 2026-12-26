@@ -132,7 +132,7 @@ test('send and stop share one slot: same box; while busy the arrow REPLACES the 
   }
 
   // The square must appear on the click, before the first network round trip.
-  const send = src.match(/async function send\(plan = false, voiceText\) \{[\s\S]*?\r?\n {2}\}\r?\n/);
+  const send = src.match(/async function send\([^)]*\) \{[\s\S]*?\r?\n {2}\}\r?\n/);
   assert.ok(send, 'send() must exist');
   assert.ok(
     send[0].indexOf('working(true)') < send[0].indexOf('await ensureSession()'),
@@ -205,4 +205,18 @@ test('the native disclosure marker is hidden in both engines', async () => {
   const src = await css();
   assert.match(src, /list-style:\s*none/, 'Firefox draws the marker through list-style');
   assert.match(src, /::-webkit-details-marker\s*\{\s*display:\s*none/, 'WebKit and Chromium');
+});
+
+test('the model menu only drives the three selects every send reads', async () => {
+  const src = await app();
+  const menu = src.match(/<details[^>]*data-menu="model"[\s\S]*?<\/details>/);
+  assert.ok(menu, 'the model menu must exist');
+  assert.match(menu[0], /name="fo-menu"/, 'one menu open at a time');
+  for (const sel of ['data-model', 'data-model-id', 'data-effort']) {
+    assert.match(src, new RegExp(`<select ${sel}[ >]`), `${sel} stays: it is the choice itself`);
+  }
+  // A row that only repainted the menu would send the old model.
+  const click = src.match(/pickPanel\.onclick = [\s\S]*?\n {2}\};/);
+  assert.ok(click, 'the rows are clickable');
+  assert.match(click[0], /sel\.value = row\.dataset\['value'\];\s*sel\.dispatchEvent\(new Event\('change'\)\)/);
 });

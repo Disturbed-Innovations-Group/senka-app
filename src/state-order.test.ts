@@ -34,6 +34,19 @@ const linesOf = async (dir: string, id: string): Promise<Record<string, unknown>
     .map((l) => JSON.parse(l) as Record<string, unknown>);
 };
 
+test('a conversation keeps one id and one category across reloads, including a legacy move', async () => {
+  const dir = await root();
+  const store = new Store(dir);
+  const id = await store.create('old', dir, []);
+  assert.equal((await store.load(id))?.chatSession, undefined);
+  for (const chatSession of [true, false]) {
+    await store.append(id, { t: 'mode', at: new Date().toISOString(), chatSession });
+    await store.append(id, { t: 'mode', at: new Date().toISOString(), loop: true });
+    const rows = await new Store(dir).list();
+    assert.deepEqual(rows.map(r => [r.id, r.title, r.chatSession]), [[id, 'old', chatSession]]);
+  }
+});
+
 test('appends that are never awaited still land in call order', async () => {
   // Exactly how the daemon writes: `void store.append(...)`, one after
   // another, with nothing awaiting them in between.

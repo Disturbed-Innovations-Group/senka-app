@@ -43,8 +43,24 @@ interface Rig {
   sendOk: { value: boolean };
   asked: string[];
   asides: string[];
-  state: { busy: boolean; sessionId: string };
+  state: { busy: boolean; sessionId: string; chatSession?: boolean };
 }
+
+test('in Chats only an explicit request to execute goes to work', async () => {
+  const r = await rig();
+  r.state.chatSession = true;
+  for (const message of ['kreni', 'Prebaci na Multiplan i kreni', 'My answers to your questions: B', 'sprovedi plan']) {
+    r.input.value = message;
+    await r.sendFromComposer();
+  }
+  r.pickMulti('plan');
+  r.input.value = 'kreni';
+  await r.sendFromComposer();
+  assert.deepEqual(r.asked, ['chat']);
+  assert.deepEqual(r.planned, ['Prebaci na Multiplan i kreni', 'My answers to your questions: B', 'kreni']);
+  assert.deepEqual(r.sent, ['sprovedi plan']);
+  assert.equal(r.armed(), 'chat');
+});
 
 async function rig(): Promise<Rig> {
   const src = await readFile(APP, 'utf8');

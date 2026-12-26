@@ -442,7 +442,7 @@ export const BIDI_STYLE = 'p,li,h1,h2,h3,h4,th,td,blockquote{unicode-bidi:plaint
 
 const PAGE_STYLE = `
 :root { color-scheme: light dark; --ink: #1f1c17; --dim: #6e675c; --line: #dad5cc; --bg: #fbfaf8; --code: #f0eee9; --accent: #2e2a23; }
-@media (prefers-color-scheme: dark) { :root { --ink: #f2efe9; --dim: #a39e95; --line: rgb(255 255 255 / .14); --bg: #0b0a09; --code: #1a1917; --accent: #ece8dc; } }
+@media (prefers-color-scheme: dark) { :root { --ink: #f3f3f3; --dim: #a6a6a6; --line: rgb(255 255 255 / .14); --bg: #000000; --code: #1b1b1b; --accent: #f5f5f5; } }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
 h1, h2, h3 { line-height: 1.25; } h1 { font-size: 28px; } h2 { font-size: 22px; margin-top: 32px; } h3 { font-size: 18px; }
@@ -476,8 +476,8 @@ export function pageManifest(meta: Pick<PageMeta, 'id' | 'title' | 'token'>): Re
     start_url: sharePath(meta as PageMeta),
     scope: `/p/${meta.id}`,
     display: 'standalone',
-    background_color: '#171512',
-    theme_color: '#171512',
+    background_color: '#000000',
+    theme_color: '#000000',
     icons: [{ src: '/senka.png', sizes: '512x512', type: 'image/png', purpose: 'any' }],
   };
 }

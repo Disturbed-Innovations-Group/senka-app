@@ -123,6 +123,7 @@ export type Record_ =
       readonly autoApprove?: boolean;
       readonly proveBeforeDone?: boolean;
       readonly planOnly?: true;
+      readonly chatSession?: boolean;
       /** Opened through the panel: by the authenticated owner (true) or by someone else (false). Legacy, imported and Senka's own sessions have no mark. */
       readonly localOwner?: boolean;
       /**
@@ -484,7 +485,7 @@ export type Record_ =
    * and read on its own -- the last record that CARRIES a field decides it --
    * so turning auto-commit off never touches plan mode.
    */
-  | { readonly t: 'mode'; readonly at: string; readonly planOnly?: boolean; readonly autoCommit?: boolean; readonly autoMerge?: boolean; readonly loop?: boolean; readonly creative?: boolean; readonly pick?: ModelPick | null; readonly by?: string }
+  | { readonly t: 'mode'; readonly at: string; readonly chatSession?: boolean; readonly planOnly?: boolean; readonly autoCommit?: boolean; readonly autoMerge?: boolean; readonly loop?: boolean; readonly creative?: boolean; readonly pick?: ModelPick | null; readonly by?: string }
   /**
    * The desktop switch: auto-approve the desktop hands for this session.
    *
@@ -805,6 +806,7 @@ export type Record_ =
     };
 
 export interface SessionSnapshot {
+  readonly chatSession?: boolean;
   readonly id: string;
   readonly localOwner?: boolean;
   readonly title: string;
@@ -1053,6 +1055,7 @@ export class Store {
     parent?: string,
     planOnly?: true,
     localOwner?: boolean,
+    chatSession?: boolean,
   ): Promise<string> {
     const id = randomUUID();
     await this.append(id, {
@@ -1067,6 +1070,7 @@ export class Store {
       autoApprove,
       proveBeforeDone,
       ...(planOnly === true ? { planOnly } : {}),
+      ...(chatSession !== undefined ? { chatSession } : {}),
       ...(localOwner !== undefined && origin === undefined ? { localOwner } : {}),
       ...(playbook === undefined
         ? {}
@@ -1295,6 +1299,10 @@ export class Store {
     // this field existed must not gain a mode by replay, in either direction.
     // Each field of `mode` is read from the last record that carries it: a
     // record that only flips auto-commit must not turn plan mode off.
+    let chatSession = head?.chatSession;
+    for (const r of records) {
+      if (r.t === 'mode' && typeof r.chatSession === 'boolean') chatSession = r.chatSession;
+    }
     let planOnly = head?.planOnly === true;
     for (let i = records.length - 1; i >= 0; i--) {
       const r = records[i];
@@ -1465,6 +1473,7 @@ export class Store {
           }),
       ...(typeof head.parent === 'string' && head.parent !== '' ? { parent: head.parent } : {}),
       ...(linkedTo !== '' ? { linkedTo } : {}),
+      ...(chatSession !== undefined ? { chatSession } : {}),
       ...(typeof head.localOwner === 'boolean' && head.origin === undefined ? { localOwner: head.localOwner } : {}),
       records,
       // Each record's number in the log as read, so a rewind never renumbers
@@ -1554,7 +1563,7 @@ export class Store {
             at: r.at,
             ...(r.openSteps !== undefined ? { openSteps: r.openSteps } : {}),
             // A plan handed in while the session is still in plan mode waits for the owner's OK.
-            ...(snap.planOnly && typeof r.plan === 'string' && r.plan.trim() !== '' ? { planWaits: true } : {}),
+            ...((snap.planOnly || snap.chatSession) && typeof r.plan === 'string' && r.plan.trim() !== '' ? { planWaits: true } : {}),
           };
           break;
         }
@@ -1567,6 +1576,7 @@ export class Store {
       out.push({
         ...(lastClosed ? { lastClosed } : {}),
         ...ownershipFacts(snap),
+        ...(snap.chatSession !== undefined ? { chatSession: snap.chatSession } : {}),
         id: snap.id,
         title: snap.title,
         autoTags: sessionTags(snap.records, snap.title, snap.task),
@@ -1667,6 +1677,7 @@ export function stopStillOpen(records: readonly Record_[], stopId: string): bool
 
 /** One row of `Store.list()`. */
 export interface SessionListing {
+  readonly chatSession?: boolean;
   readonly copiedFrom?: string;
   readonly localOwner?: boolean;
   /** Imported from a teammate's share. */

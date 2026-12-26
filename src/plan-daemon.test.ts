@@ -526,6 +526,50 @@ test('a plan-mode turn puts its proposal on the session page while the session w
   }
 });
 
+test('a chat waits through planning and dispatch, rejects duplicate approval and moves on worker output', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'senka-chat-start-'));
+  const plan = '1. Apply the phone title only.';
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const { base, close } = await boot([{
+    ...scripted('alpha', []),
+    async send(messages) {
+      if (++calls === 1) {
+        assert.match(messages.at(-1)!.content, /Multiplan/);
+        return call('done', { report: 'Proposal', plan });
+      }
+      await wait;
+      return call('done', { report: 'Finished.' });
+    },
+  }]);
+  try {
+    const { id } = await post<{ id: string }>(base + '/api/session', { workDir: work, chatSession: true });
+    const path = base + '/api/session/' + id;
+    const read = () => get<SessionJson & { chatSession: boolean }>(path);
+    await post(path + '/send', { text: 'kreni', plan: true });
+    const before = await read();
+    assert.equal(before.chatSession, true);
+    const proposal = before.records.find(r => r['plan'] === plan);
+    assert.ok(proposal);
+    const approve = { text: 'sprovedi plan', chatPlanAt: proposal['at'], detach: true };
+    const request = (body: object) => fetch(path + '/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal((await request({ ...approve, chatPlanAt: 'stale' })).status, 409);
+    assert.ok((await request(approve)).ok);
+    assert.equal((await read()).chatSession, true);
+    assert.equal((await request(approve)).status, 409);
+    release();
+    for (let i = 0; i < 100 && (await read()).chatSession; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    const after = await read();
+    assert.equal(after.chatSession, false);
+    assert.equal(after.records.filter(r => r['approvedPlanAt']).length, 1);
+    assert.equal((await request(approve)).status, 409);
+  } finally {
+    release();
+    await close();
+  }
+});
+
 test('an approved plan resumes after an answer and cannot finish on a revised proposal or failed step', async () => {
   const work = await mkdtemp(join(tmpdir(), 'senka-approved-work-'));
   const proposal = '1. Save the first result.\n2. Apply the choice and save the second result.';

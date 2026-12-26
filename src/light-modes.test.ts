@@ -1,8 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide } from './policy.ts';
-import { LIGHT_TOOLS, reviewerOf, isLightMode } from './light-modes.ts';
+import { chatLevel, chatSource, chatOrder, chatMismatch, chatDecisions, LIGHT_TOOLS, reviewerOf, isLightMode } from './light-modes.ts';
 import type { Provider } from './providers.ts';
+
+test('the exact option and its later correction survive a long chat', () => {
+  const restored = chatDecisions([
+    { role: 'assistant', content: 'A. boja B. promeni samo naslov' },
+    { role: 'user', human: true, content: 'uzmi B' },
+    ...Array.from({ length: 70 }, () => ({ role: 'assistant' as const, content: 'x'.repeat(1800) })),
+    { role: 'user', human: true, content: 'ipak samo na telefonu' },
+  ]);
+  assert.match(restored[0]!.content, /B\. promeni samo naslov.*uzmi B.*ipak samo na telefonu/s);
+});
+
+test('chat prioritizes risk and context over length, ranks verified options and checks explicit results', () => {
+  assert.equal(chatLevel('Ukratko, dokaži minimum.'), 'hard');
+  assert.equal(chatLevel('A zašto?', 'Dva zavisna posla'), 'hard');
+  assert.equal(chatLevel('Prevedi ' + 'hello '.repeat(200)), 'light');
+  assert.equal(chatLevel('Uporedi dve ponude'), 'standard');
+  assert.equal(chatSource('Šta je u ovom projektu?'), 'project');
+  assert.equal(chatSource('Kurs danas?'), 'public');
+  assert.equal(chatMismatch('Koliko je 15% od 240? Odgovori samo brojem.', '35'), true);
+  assert.equal(chatMismatch('Koliko je 15% od 240? Odgovori samo brojem.', '36'), false);
+  const pool = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const ranked = chatOrder(pool, 'light', { light: [{ provider: 'a', firstMs: 30, timeoutMs: 60 }, { provider: 'c', firstMs: 10, timeoutMs: 50 }] });
+  assert.deepEqual(ranked.map(x => x.worker.id), ['c', 'a']);
+  assert.deepEqual(chatOrder(pool, 'hard', {}).map(x => x.worker.id), ['a', 'b', 'c']);
+});
 
 const ctx = (mode: 'research' | 'review') => ({ workDir: process.cwd(), scope: [], onlyTools: LIGHT_TOOLS[mode] });
 

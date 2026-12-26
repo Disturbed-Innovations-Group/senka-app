@@ -85,6 +85,10 @@ test('installer confirmation resumes from the persisted public commit after a re
     setup: { base: 'https://github.com/example/setup-demo/releases/download/setup/', commit, until: Date.now() + 60_000, state: 'pending' },
   };
   await jobs.save(job);
+  const earlier = { ...job, id: 'ship-earlier', sessionId: 'external', setup: { ...job.setup!, commit: 'e'.repeat(40), until: job.setup!.until - 1 } };
+  const later = { ...earlier, id: 'ship-later', setup: { ...earlier.setup, until: job.setup!.until + 1 } };
+  await jobs.save(earlier);
+  await jobs.save(later);
   const reopened = new Daemon({ port: 0, stateRoot, providers: [], system: 'test' });
   const queue = reopened['merges'];
   assert.equal((await queue.recover()).resumed, 0, 'the merge itself stays finished');
@@ -104,11 +108,13 @@ test('installer confirmation resumes from the persisted public commit after a re
   await reopened['checkPendingInstallers'](get);
   assert.equal(queue.get(job.id)?.setup?.state, 'confirmed');
   assert.match(queue.get(job.id)?.live ?? '', /both installers verified/);
+  assert.equal(queue.get(earlier.id)?.setup?.state, 'confirmed', 'a later ship that is confirmed contains the earlier one');
+  assert.equal(queue.get(later.id)?.setup?.state, 'pending', 'an earlier ship says nothing about a later one');
   assert.doesNotMatch(queue.get(job.id)?.live ?? '', new RegExp(SETUP_WAITING));
   const said = await shipLines(stateRoot, sid, 1);
   assert.equal(said.length, 1);
   assert.match(said[0]!, /both public installers verified/);
-  assert.equal((await jobs.all()).jobs[0]?.setup?.state, 'confirmed');
+  assert.equal((await jobs.all()).jobs.find((j) => j.id === job.id)?.setup?.state, 'confirmed');
 
   await reopened['checkPendingInstallers'](get);
   assert.equal((await shipLines(stateRoot, sid, 1)).length, 1);

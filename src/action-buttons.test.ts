@@ -93,9 +93,9 @@ async function sessionPages() {
   const sent: string[] = [];
   const input = { value: '' };
   const draw = new Function(
-    'document', 'tr', 'input', 'send', 'openPlanDoc', 'openPlanPage',
+    'document', 'tr', 'input', 'send', 'openPlanDoc', 'openPlanPage', 'state',
     `${lift(src, 'appendSessionPages')}\nreturn appendSessionPages;`,
-  )({ createElement: () => new El() }, (_en: string, sr: string) => sr, input, () => void sent.push(input.value), () => {}, () => {}) as (
+  )({ createElement: () => new El() }, (_en: string, sr: string) => sr, input, () => void sent.push(input.value), () => {}, () => {}, { sessionId: 'work' }) as (
     box: El,
     outcome: { report?: string; plan?: string },
   ) => void;

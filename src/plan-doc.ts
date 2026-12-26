@@ -193,6 +193,9 @@ export function planPageFingerprint(p: Omit<PlanPageInput, 'at'>): string {
   return createHash('sha256').update(body).digest('hex');
 }
 
+/** In dark the accent is near-white, so the action's label goes dark on it; !important because the base rule comes later in the sheet. */
+const DARK_ACTION = 'a.open{color:#0d0d0d!important}';
+
 /** The plan page: the plan and nothing else -- no report above it, no steps under it. */
 export function planPageHtml(p: PlanPageInput): string {
   const stamp = esc(p.at.replace('T', ' ').slice(0, 16));
@@ -204,7 +207,7 @@ export function planPageHtml(p: PlanPageInput): string {
 <title>${esc(p.title)} — plan</title>
 <style>
 :root{color-scheme:light dark;--bg:#fbfaf8;--ink:#1f1c17;--dim:#6e675c;--line:#dad5cc;--run:#2e2a23;--card:#f4f2ee}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0a09;--ink:#f2efe9;--dim:#a39e95;--line:rgb(255 255 255 / .14);--run:#ece8dc;--card:#1a1917}}
+@media (prefers-color-scheme:dark){:root{--bg:#000000;--ink:#f3f3f3;--dim:#a6a6a6;--line:rgb(255 255 255 / .14);--run:#f5f5f5;--card:#1b1b1b}${DARK_ACTION}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:720px;margin:0 auto;padding:20px 16px 48px}
 h1{font-size:1.35rem;margin:0 0 4px}
@@ -457,7 +460,7 @@ ${rows}
 <title>${esc(p.title)} — ${report === null ? 'plan' : proposal ? 'proposal' : 'report'}</title>
 <style>
 :root{color-scheme:light dark;--bg:#fbfaf8;--ink:#1f1c17;--dim:#6e675c;--line:#dad5cc;--ok:#1a7f4b;--run:#2e2a23;--card:#f4f2ee}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0a09;--ink:#f2efe9;--dim:#a39e95;--line:rgb(255 255 255 / .14);--ok:#5fd08a;--run:#ece8dc;--card:#1a1917}}
+@media (prefers-color-scheme:dark){:root{--bg:#000000;--ink:#f3f3f3;--dim:#a6a6a6;--line:rgb(255 255 255 / .14);--ok:#5fd08a;--run:#f5f5f5;--card:#1b1b1b}${DARK_ACTION}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:720px;margin:0 auto;padding:20px 16px 48px}
 h1{font-size:1.35rem;margin:0 0 4px}

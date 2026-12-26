@@ -116,7 +116,7 @@ import {
 import { KeyStore } from './keys.ts';
 import { currentHubTarget, readHubTarget, useCloudHub, HUB_EFFORTS } from './hub-protocol.ts';
 import type { Effort } from './providers.ts';
-import { LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, isLightMode, lightSystem, reviewerOf, verifyTail, type LightMode } from './light-modes.ts';
+import { chatDecisions, chatLevel, chatOrder, chatSource, chatMismatch, chatRoutes, type ChatLevel, type ChatRoutes, LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, isLightMode, lightSystem, reviewerOf, verifyTail, type LightMode } from './light-modes.ts';
 import { runResearch, type ResearchClock } from './research-mode.ts';
 import { TeamMcpClient, TeamMcpOffer, TeamMcpSettings, withTeamTools } from './hub-mcp.ts';
 import { Cloud, CloudError, type SignInApp } from './cloud.ts';
@@ -144,7 +144,7 @@ import { FolderInputError, PersonalStore, personKey, normalTags, bookmarkUrl, ra
 import { CardStore, OWNER as CARD_OWNER, cardChangeOf, changeCard, linkHostTools, linkRefusal, resolvePending, restoreCard } from './session-links.ts';
 import { Profiles } from './profiles.ts';
 import { isExcluded, publicCopyUrl, pushVerdict } from './public-copy.ts';
-import { checkInstallers, setupReleaseBase, SETUP_WAITING, type SetupReceipt } from './installer-proof.ts';
+import { checkInstallers, setupReleaseBase, SETUP_WAITING, SETUP_WINDOW_MS, type SetupReceipt } from './installer-proof.ts';
 import { panelLang, replyLangFor, replyLangKey, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
@@ -298,7 +298,7 @@ import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
 import { toLatin } from './latin.ts';
 import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, runsPlan, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, PLAN_RUNG, type Rung, type TaskClass } from './classify.ts';
-import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
+import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, chatApproval, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
 import { openPermanentFix as openPermanentFixWith, type PermanentFixDeps, type PermanentFixResult } from './permanent-fix.ts';
 import type { Plan } from './plan.ts';
 import { scanWorkspaceRot, fixWorkspaceRot, type RotScan, type Rehome } from './workspace-rot.ts';
@@ -753,6 +753,7 @@ export interface DaemonOptions {
    * a 200k-token window while leaving room for the rules and a skill.
    */
   readonly historyBudgetBytes?: number;
+  readonly chatRoutes?: ChatRoutes;
   /** Research mode's clock (research-mode.ts: told to write at 12 minutes, cut off at 15) -- tests only. */
   readonly researchClock?: ResearchClock;
   /**
@@ -2025,7 +2026,7 @@ export class Daemon {
       report = `The public copy is published, but its installer delivery is unconfirmed (${job.title}). ${job.live ?? ''}`;
     } else if (job.setup?.state === 'confirmed' || (job.state === 'merged' && this.shippedJobs.has(job.id))) {
       status = 'merge-landed';
-      const evidence = job.setup === undefined ? this.shippedJobs.get(job.id) : `both public installers verified at ${job.setup.commit.slice(0, 8)}`;
+      const evidence = job.setup === undefined ? this.shippedJobs.get(job.id) : 'both public installers verified';
       report = `Ship it succeeded -- production is updated (${job.title}); ${evidence}. ${shipScope(job.root)}`;
     } else {
       const last = [...snap.records].reverse().find((r) => r.t === 'outcome');
@@ -3206,7 +3207,7 @@ export class Daemon {
   }
 
   private async statusSessionRows(rows: Awaited<ReturnType<Store['list']>>) {
-    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, firstMessage, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
+    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, chatSession, firstMessage, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
       // One row's repository lookup failing -- or hanging -- costs that row
       // its `repo` for this build, never the whole rail: the rows are what the
       // panel must not lose, the repository filter can catch up next refresh.
@@ -3221,7 +3222,7 @@ export class Daemon {
       const where = { ...(repo === undefined ? {} : { repo }), ...(copiedFrom === undefined ? {} : { copiedFrom }), ...(linkedTo === undefined ? {} : { linkedTo }) };
       try {
         const t = resolveTitleFrom(title, firstMessage);
-        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...where, autoTags, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
+        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...where, chatSession, autoTags, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
       } catch (e) {
         // Named by id and flagged, never dropped. A session missing from
         // the rail looks deleted; one named after its own id says what
@@ -5337,6 +5338,7 @@ export class Daemon {
      */
     planOnce?: boolean,
     voiceOrder?: string,
+    approvedChatAt?: string,
   ): Promise<void> {
     /** A person asked for the reviewer on this turn (`/review`): in a creative session the only way it runs. */
     let reviewAsked = false;
@@ -5379,7 +5381,7 @@ export class Daemon {
       // turn instead of being refused. Everything Senka starts by itself (a
       // fix round, a commit, a flush) still needs a free session.
       // Not a Plan message: joined to a running turn it would lose its mode.
-      if (this.turns.has(sessionId) && fixRound === undefined && kind === undefined && klassFloor === undefined && queuedAts === undefined && planOnce !== true) {
+      if (!approvedChatAt && this.turns.has(sessionId) && fixRound === undefined && kind === undefined && klassFloor === undefined && queuedAts === undefined && planOnce !== true) {
         await this.enqueue(sessionId, text, by, images, voiceOrder);
         return;
       }
@@ -5431,6 +5433,9 @@ export class Daemon {
     try {
       snap = await this.store.load(sessionId);
       if (snap === null) throw new Error(`no such session: ${sessionId}`);
+      if (approvedChatAt && (!snap.chatSession || chatApproval(snap.records, text)?.at !== approvedChatAt))
+        throw new Error('This proposal changed or already started. Open the latest plan.');
+      if (snap.chatSession && !approvedChatAt) planOnce = true;
       // Its worktree deleted since the move: a turn would fall back to the
       // shared checkout (hydrateWorkRoot) and write -- and commit from its own
       // shell -- on whatever branch another session has there (2026-10-01).
@@ -5446,7 +5451,7 @@ export class Daemon {
       throw e;
     }
     // Everything below reads the mode off `snap`: the gate, the tools offered, what is said to the model.
-    if (planOnce === true) snap = { ...snap, planOnly: true };
+    if (planOnce === true || approvedChatAt) snap = { ...snap, planOnly: !approvedChatAt };
     // Every turn in a Copilot session IS a Copilot turn, however it was
     // started -- the panel's send, a flushed inbox, senka_send over MCP, a
     // resume. Decided by the session's folder in code, not by the caller:
@@ -5486,9 +5491,13 @@ export class Daemon {
     const routeFloor = resume.floor === undefined ? klassFloor : highest(resume.floor, klassFloor);
     const continues = fixRound !== undefined || resume.continuing === true || text.startsWith(FIX_MARK);
     const execution = kind === undefined && snap.planOnly !== true
-      ? approvedPlanFor(snap.records, text, continues || text.startsWith(APPROVAL_NUDGE))
+      ? approvedChatAt ? chatApproval(snap.records, text) : approvedPlanFor(snap.records, text, continues || text.startsWith(APPROVAL_NUDGE))
       : null;
-    const executionTask = execution === null ? null : [
+    const chatTask = snap.chatSession && snap.planOnly ? [
+      'Multiplan: prepare or revise the proposal only. Start with the goal, agreed decisions, exclusions and open questions. Check original offers and later corrections. If a choice is ambiguous ask one precise question. Wait for explicit execution approval.',
+      text,
+    ].join('\n') : null;
+    const executionTask = execution === null ? chatTask : [
       'Carry out the approved work below. Treat the latest message as input to this work and carry on through the remaining steps and verification. Keep the scope of the approved proposal.',
       execution.brief,
       'Latest message:',
@@ -5570,7 +5579,16 @@ export class Daemon {
         }
       }
       toolCalls.clear();
+      // Acceptance and routing can both precede a failed start. Wait for actual worker output.
+      let promotion: Promise<void> | undefined;
+      const startedWork = () => {
+        if (!approvedChatAt || promotion) return;
+        promotion = this.store.append(sessionId, { t: 'mode', at: new Date().toISOString(), chatSession: false, planOnly: false })
+          .then(() => this.broadcast(sessionId, { type: 'chat-started' }));
+        void promotion.catch(e => console.error('could not move the started chat to Sessions', e));
+      };
       const onEvent = (e: LoopEvent): void => {
+        if (e.type === 'tool' || e.type === 'plan' || (e.type === 'text' && e.detail.trim())) startedWork();
         if (e.type === 'tool') {
           if (e.toolName === 'bg_start') startedBackground = true;
           if (appTool(e.toolName)) copilotToolSeen = true;
@@ -6333,7 +6351,8 @@ export class Daemon {
         // Fold before sending, not after a provider rejects the request: a 400
         // for an oversized context looks like a broken provider and would put a
         // healthy one on cooldown.
-        const f = compact(toMessages(snap, providerId), {
+        const original = toMessages(snap, providerId);
+        const f = compact(original, {
           budgetBytes: this.opts.historyBudgetBytes ?? 400_000,
         });
         if (f.compacted) {
@@ -6349,7 +6368,8 @@ export class Daemon {
         // that resolved to nothing leaves the message as text: the picture is
         // gone from disk, and refusing to send would make the whole
         // conversation unusable over a file the human may have deleted.
-        return this.replayToolImages(sessionId, f.messages.map((m) => {
+        const history = snap.chatSession && f.compacted ? [...f.messages, ...chatDecisions(original)] : f.messages;
+        return this.replayToolImages(sessionId, history.map((m) => {
           if (m.imageIds === undefined || m.imageIds.length === 0) return m;
           const found = m.imageIds.flatMap((id) => {
             const a = pasted.get(id);
@@ -7075,6 +7095,8 @@ export class Daemon {
         }),
       }));
 
+      if (result.kind === 'completed' && result.outcome.status === 'done') startedWork();
+      await promotion;
       const backgroundAtAnswer = new Set(this.bg.running().filter((p) => p.rec.sessionId === sessionId).map((p) => p.rec.id));
 
       // The gate's record lands BEFORE the outcome. A turn that ended in `done`
@@ -7446,7 +7468,7 @@ export class Daemon {
         }
 
         this.broadcast(sessionId, {
-          type: 'outcome',
+          type: 'outcome', at,
           provider: result.provider,
           ...(u?.model !== undefined && u.model !== '' ? { model: u.model } : {}),
           status: result.outcome.status,
@@ -10567,7 +10589,7 @@ export class Daemon {
   }
 
   /** The models that can take a quick call now, and each one set to the person's pick (else the light class's model). */
-  private quickWorkers(pin: ModelPick | undefined): { readonly usable: Provider[]; readonly tuned: (w: Provider, deep?: boolean) => Provider } {
+  private quickWorkers(pin: ModelPick | undefined): { readonly usable: Provider[]; readonly tuned: (w: Provider, depth?: ChatLevel) => Provider } {
     const resting = new Set(this.router.status().map((c) => c.providerId));
     const cfgs = this.registry.effective().providers;
     const usable = this.router.capable([]).filter((w) => {
@@ -10575,11 +10597,11 @@ export class Daemon {
       return !resting.has(w.id) && (cfg === undefined || availability(cfg).ok);
     });
     // `deep` is Research: the plan rung (the standard model thinking hard), not the light one -- unless the person picked.
-    const tuned = (w: Provider, deep = false): Provider => {
+    const tuned = (w: Provider, depth: ChatLevel = 'light'): Provider => {
       const cfg = cfgs.find((p) => p.id === w.id);
-      const auto = cfg === undefined ? null : deep ? tuningFor(cfg, 'hard', PLAN_RUNG) : tuningFor(cfg, 'light');
+      const auto = cfg === undefined ? null : tuningFor(cfg, depth, depth === 'hard' ? PLAN_RUNG : undefined);
       const model = (pin?.provider === w.id ? pin.model : undefined) ?? auto?.model;
-      const effort = pin?.provider === w.id && pin.model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(pin.effort) ? (pin.effort as Effort) : deep ? (auto?.effort ?? 'high') : 'low';
+      const effort = pin?.provider === w.id && pin.model !== undefined && (HUB_EFFORTS as readonly unknown[]).includes(pin.effort) ? (pin.effort as Effort) : auto?.effort ?? (depth === 'hard' ? 'high' : depth === 'standard' ? 'medium' : 'low');
       return (model !== undefined ? w.at?.({ model, effort }) : undefined) ?? w;
     };
     return { usable, tuned };
@@ -10588,7 +10610,10 @@ export class Daemon {
   /** The session so far, what was asked beside it (no worker ever sees that, the next question must), then this message. */
   private chatMessages(snap: SessionSnapshot, providerId: string, text: string): Message[] {
     // 50 KB, not the 400 KB a worker gets: a chat answer should start at once.
-    const history = compact(toMessages(snap, providerId), { budgetBytes: 50_000 }).messages.map(({ imageIds: _ids, ...m }) => m);
+    const original = toMessages(snap, providerId);
+    const folded = compact(original, { budgetBytes: 50_000 });
+    const history = folded.messages.map(({ imageIds: _ids, ...m }) => m);
+    if (snap.chatSession) return [...history, ...(folded.compacted ? chatDecisions(original) : []), { role: 'user', content: text }];
     const asides = snap.records
       .flatMap((r) => (r.t === 'aside' && r.failed !== true ? [r] : []))
       .slice(-6)
@@ -10691,7 +10716,7 @@ export class Daemon {
    * the long one: up to its clock, research-mode.ts). What it may touch is
    * LIGHT_TOOLS, enforced by the gate (PolicyContext.onlyTools).
    */
-  async light(sessionId: string, text: string, mode: LightMode, by?: string, want?: ModelPick): Promise<void> {
+  async light(sessionId: string, text: string, mode: LightMode, by?: string, want?: ModelPick, deeper = false): Promise<void> {
     if (this.busy.has(sessionId)) throw new Error('this session is already running a turn');
     this.busy.add(sessionId);
     const ctrl = new AbortController();
@@ -10762,23 +10787,60 @@ export class Daemon {
         } else {
           pick = usable.find((w) => w.id === pin?.provider) ?? usable[0];
         }
-        if (mode === 'chat') {
-          if (pick === undefined) throw new Error('no model is available right now');
-          const worker = tuned(pick);
-          provider = worker.id;
-          // Straight to the model, no loop and no tools; the answer reaches the panel while it is written.
+        if (mode === 'chat' && (!snap.chatSession || chatSource(text) !== 'project')) {
+          const previous = snap.records.findLast(r => r.t === 'user');
+          const level = deeper ? 'hard' : chatLevel(text, previous?.text);
+          const routes = this.opts.chatRoutes ?? chatRoutes;
+          const order = chatOrder(usable, level, routes);
+          const selected = pin ? usable.find(w => w.id === pin.provider) : undefined;
+          if (pin && !selected) throw new Error('the selected model is unavailable');
+          const choices = selected ? [{ worker: selected, timeoutMs: 0 }] : order.slice(0, 2);
+          if (!choices.length) throw new Error('no eligible model is available right now');
+          let depth: ChatLevel = deeper || routes[level]?.length ? level : 'light';
           const system = lightSystem('chat', { lang: replyLanguageName(replyLang) });
-          const turn = await this.quickAnswer(sessionId, worker, this.chatMessages(snap, worker.id, text), system, ctrl.signal, (t) => {
-            seen();
-            this.broadcast(sessionId, { type: 'delta', provider: worker.id, text: t });
-          });
-          seen();
-          report = turn.text.trim();
-          if (report === '') throw new Error('the model gave no answer');
+          const cold = !snap.records.some(r => r.t === 'outcome' && r.chat);
+          const chosen = Date.now();
+          for (const [index, candidate] of choices.entries()) {
+            ctrl.signal.throwIfAborted();
+            const worker = tuned(candidate.worker, depth);
+            provider = worker.id;
+            const attempt = new AbortController();
+            const signal = AbortSignal.any([ctrl.signal, attempt.signal]);
+            const timer = candidate.timeoutMs && index === 0 && choices.length > 1
+              ? setTimeout(() => attempt.abort(), candidate.timeoutMs) : undefined;
+            let parts = 0;
+            try {
+              const turn = await this.quickAnswer(sessionId, worker, this.chatMessages(snap, worker.id, text), system, signal, t => {
+                if (signal.aborted || !t || (!parts && !t.trim())) return;
+                clearTimeout(timer);
+                parts++;
+                seen();
+                this.broadcast(sessionId, { type: 'delta', provider, text: t });
+              });
+              signal.throwIfAborted();
+              report = turn.text.trim();
+              if (!report || turn.stop === 'length') throw new Error(report ? 'the answer was interrupted' : 'the model gave no answer');
+              if (!pin && chatMismatch(text, report)) {
+                depth = 'hard';
+                throw new Error('the answer failed the requested check');
+              }
+              seen();
+              console.info('chat timing', { level, depth, provider, cold, parts, selectionMs: chosen - started, waitMs: firstText - chosen, attempts: index + 1 });
+              break;
+            } catch (e) {
+              if (ctrl.signal.aborted || index + 1 >= choices.length) throw e;
+              attempt.abort();
+              if (parts) this.broadcast(sessionId, { type: 'chat-retry', provider });
+              firstText = 0;
+            } finally {
+              clearTimeout(timer);
+            }
+          }
         } else if (report === '') {
           if (pick === undefined) throw new Error('no model is available right now');
           // Research thinks (the plan rung); a review is a quick read.
-          const worker = tuned(pick, mode === 'research');
+          if (mode === 'chat' && pin && pin.provider !== pick.id) throw new Error('the selected model is unavailable');
+          const worker = tuned(pick, mode === 'research' || deeper ? 'hard' : 'light');
           provider = worker.id;
           const loop: LoopOptions = {
             provider: worker,
@@ -10790,15 +10852,15 @@ export class Daemon {
               autoApprove: snap.autoApprove,
               // Belt and braces: plan mode refuses every change too.
               planOnly: true,
-              onlyTools: LIGHT_TOOLS[mode],
+              onlyTools: LIGHT_TOOLS[mode === 'chat' ? 'review' : mode],
               hooks: this.hooks,
               sessionId,
               onHookVerdict: this.hookRecorder(sessionId),
             },
-            system: lightSystem(mode),
+            system: mode === 'chat' ? 'Answer only this question about the project. Read relevant project files only. No changes. Cite what you checked and state anything unverified. Return the answer with done.' : lightSystem(mode),
             replyLang,
             task,
-            history: historyFor(worker.id),
+            history: mode === 'research' && snap.chatSession ? [] : historyFor(worker.id),
             fullAnswer: true,
             shouldStop: () => ctrl.signal.aborted,
             onEvent: (e: LoopEvent) => {
@@ -14629,6 +14691,13 @@ This request comes from the person's Senka session, where they asked for the res
         if (!result.ok && Date.now() < until) continue;
         const said = result.ok ? `both installers verified at public commit ${commit}` : `installers NOT confirmed: ${result.why}`;
         const updated = await this.merges.finishSetup(job.id, commit, result.ok, said);
+        if (result.ok) {
+          // The release names only the newest public commit, and that one contains every earlier ship still waiting.
+          for (const earlier of this.merges.list()) {
+            const waiting = earlier.setup;
+            if (waiting?.state === 'pending' && waiting.base === job.setup.base && waiting.until < until) await this.merges.finishSetup(earlier.id, waiting.commit, true, said);
+          }
+        }
         if (updated !== undefined && !result.ok) {
           void this.track(() => this.sendMergePush(`m-setup-${job.id.slice(0, 8)}`, 'Ship it: installers not confirmed', said));
         }
@@ -14711,7 +14780,7 @@ This request comes from the person's Senka session, where they asked for the res
         }
         return {
           live: `${pushedLine}; ${copy.said}; ${SETUP_WAITING}`,
-          setup: { base: copy.base, commit: copy.commit, until: Date.now() + 30 * 60_000, state: 'pending' },
+          setup: { base: copy.base, commit: copy.commit, until: Date.now() + SETUP_WINDOW_MS, state: 'pending' },
         };
       }
       this.shippedJobs.set(job.id, `${job.target} is pushed to GitHub`);
@@ -18705,6 +18774,7 @@ This request comes from the person's Senka session, where they asked for the res
         parent,
         undefined,
         localOwner,
+        b['chatSession'] === true && parent === undefined && playbookPin === undefined,
       );
       if (parent !== undefined) this.parentOf.set(id, parent);
 
@@ -18931,7 +19001,13 @@ This request comes from the person's Senka session, where they asked for the res
         if (voiceOrder && (!target || target.done || this.restartSince !== null || this.consensusWaiting.has(id))) {
           return this.json(res, 409, { error: 'voice task cannot start now' });
         }
-        const planOnce = b['plan'] === true;
+        const chat = target?.chatSession === true;
+        const approval = chat && b['plan'] !== true ? chatApproval(target.records, String(b['text'] ?? '')) : null;
+        if (b['chatPlanAt'] !== undefined && (!approval || b['chatPlanAt'] !== approval.at))
+          return this.json(res, 409, { error: 'Open the latest plan before starting it.' });
+        if (chat && (this.busy.has(id) || this.restartSince !== null || this.consensusWaiting.has(id)))
+          return this.json(res, 409, { error: 'This chat cannot start another turn now.' });
+        const planOnce = b['plan'] === true || (chat && !approval);
         if (planOnce) {
           const why = this.busy.has(id)
             ? 'a turn is running in this session'
@@ -19040,6 +19116,7 @@ This request comes from the person's Senka session, where they asked for the res
           preferredEffort,
           planOnce,
           voiceOrder,
+          approval?.at,
         );
         if (detach) {
           // A failure after the answer has no reply left to carry it. Before
@@ -19120,6 +19197,14 @@ This request comes from the person's Senka session, where they asked for the res
        */
       if (action === 'mode' && req.method === 'POST') {
         const b = await this.body(req);
+        if (b['chatSession'] === true) {
+          const snap = await this.store.load(id);
+          if (!snap) return this.json(res, 404, { error: 'no such session' });
+          if (this.busy.has(id) || snap.chatSession !== undefined || snap.parent || isCopilotWorkDir(this.opts.stateRoot, snap.workDir))
+            return this.json(res, 409, { error: 'only an idle legacy conversation can move to Chats' });
+          await this.store.append(id, { t: 'mode', at: new Date().toISOString(), chatSession: true });
+          return this.json(res, 200, { ok: true });
+        }
         // Strict, not truthy. `planOnly: "false"` is a string and truthy, and
         // a guard that turns ON when asked to turn off is worse than one that
         // refuses: the person reads the answer as done and stops looking.
@@ -19382,7 +19467,7 @@ This request comes from the person's Senka session, where they asked for the res
           const snap = await this.store.load(id).catch(() => null);
           if (snap === null) return this.json(res, 404, { error: 'no such session' });
           if (this.busy.has(id)) return this.json(res, 409, { error: 'this session is already running a turn' });
-          void this.light(id, text, lightMode, actor, want).catch((e: unknown) => {
+          void this.light(id, text, lightMode, actor, want, lightMode === 'chat' && b['deeper'] === true).catch((e: unknown) => {
             // Failed before the message was written: the panel still waits for an ending.
             this.broadcast(id, { type: 'outcome', provider: lightMode, status: 'failed', report: `${lightMode} did not start: ${e instanceof Error ? e.message : String(e)}`, plan: null, media: [] });
           });
@@ -19410,6 +19495,7 @@ This request comes from the person's Senka session, where they asked for the res
           const snap = await this.store.load(id);
           if (snap === null) return this.json(res, 404, { error: 'no such session' });
           if (this.busy.has(id)) return this.json(res, 409, { error: 'this session is already running a turn' });
+          if (snap.chatSession && mode !== 'consensus') return this.json(res, 409, { error: 'Start the approved plan before splitting work.' });
         } catch (e) {
           return this.json(res, 500, { error: (e as Error).message });
         }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fingerprintOf, hasReport, planDocHtml, planDocId, REPORT_PAGE_MIN_CHARS, sessionDocFingerprint, sessionDocParts } from './plan-doc.ts';
+import { fingerprintOf, hasReport, planDocHtml, planDocId, planPageHtml, REPORT_PAGE_MIN_CHARS, sessionDocFingerprint, sessionDocParts } from './plan-doc.ts';
 import type { Record_ } from './state.ts';
 
 test('the page id is a valid page id whatever the session id looks like', () => {
@@ -230,4 +230,27 @@ test('the report page carries the pictures, and the latest fix round under the p
   assert.notEqual(sessionDocFingerprint({ ...base, media: p.media }), sessionDocFingerprint(base));
   assert.equal(sessionDocFingerprint({ ...base, media: [] }), sessionDocFingerprint(base), 'a page without pictures keeps its fingerprint');
   assert.deepEqual(sessionDocParts([user('owner'), shown('one', img('a')), user('owner'), outcome('two')]).media, [], 'a new report starts clean');
+});
+
+test('the action on the plan and the report page is readable on its accent, in light and in dark', () => {
+  // WCAG contrast; 4.5:1 is the least for normal text. In dark the accent is near-white and the label stood white on it.
+  const lum = (hex: string): number => {
+    const h = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join('') : hex.slice(1);
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const contrast = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+  const at = '2026-12-25T12:00:00.000Z';
+  const pages = {
+    plan: planPageHtml({ sessionId: 's', title: 'T', plan: 'Do the work.', planOnly: false, at }),
+    report: planDocHtml({ sessionId: 's', title: 'T', planOnly: false, at, steps: [], report: 'The work is done.' }),
+  };
+  for (const [kind, html] of Object.entries(pages)) {
+    // Light is the base rule on the base accent; dark overrides both in its own block.
+    const light = html.match(/^:root\{[^}]*--run:(#[0-9a-f]{6})[^}]*\}[\s\S]*^a\.open\{[^}]*background:var\(--run\);color:(#[0-9a-f]{3,6});/m);
+    const dark = html.match(/^@media \(prefers-color-scheme:dark\)\{:root\{[^}]*--run:(#[0-9a-f]{6})[^}]*\}a\.open\{color:(#[0-9a-f]{3,6})!important\}\}/m);
+    assert.ok(light && dark, `${kind} page: the action's colours are where this test reads them`);
+    assert.ok(contrast(light[2]!, light[1]!) >= 4.5, `${kind} page, light: ${light[2]} on ${light[1]}`);
+    assert.ok(contrast(dark[2]!, dark[1]!) >= 4.5, `${kind} page, dark: ${dark[2]} on ${dark[1]}`);
+  }
 });

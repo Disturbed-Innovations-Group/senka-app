@@ -1506,6 +1506,8 @@ export function mount(root, host) {
      */
     personal: { loaded: false, bookmarks: [], tags: {}, folders: [], folderBySession: {} },
     selectedFolder: null,
+    chats: false,
+    chatSession: false,
     folderRevision: 0,
     /** The word typed into the session filter. */
     filterWord: (() => {
@@ -1870,6 +1872,10 @@ export function mount(root, host) {
                 <span data-voice-jobs aria-live="polite"></span>
               </div>
             </div>
+            <div class="fo-categories" data-categories role="group">
+              <button type="button" data-kind="work"></button>
+              <button type="button" data-kind="chat"></button>
+            </div>
             <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
                    name="senka-session-find" autocomplete="off"
                    placeholder="Find a session or a word in it" aria-label="Find a session by name or by what was said" />
@@ -2062,15 +2068,15 @@ export function mount(root, host) {
           <!-- The latest question is echoed here only while its original is out of view. -->
           <div class="fo-pinned-user" data-pinned-user hidden aria-hidden="true"></div>
           <div class="fo-log" data-log>
-            <div class="fo-empty" data-empty>
-              <div class="fo-empty-mark"></div>
-              <p>The system holds the conversation.<br>Whichever model is available does the work.</p>
-              <p><kbd>Enter</kbd> to send &middot; <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</p>
-            </div>
+            <div class="fo-empty" data-empty>${emptyMarkup()}</div>
           </div>
 
           <!-- The dock floats over the bottom of the log: text scrolls behind it. -->
           <div class="fo-dock" data-dock>
+          <!-- Back to the newest line; shown only while the reader is away from it (syncToBottom). -->
+          <button type="button" class="fo-tobottom" data-act="to-bottom" title="Bottom of conversation" aria-label="Bottom of conversation">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"></path></svg>
+          </button>
           <!--
             The desktop switch, while it is on. Red and above the composer,
             not a dimmed word in a menu: for as long as it shows, the worker
@@ -2362,31 +2368,34 @@ export function mount(root, host) {
                 Auto (auto-approve), and one row showing two different Autos
                 read as one setting shown twice.
               -->
-              <!-- On a phone the select shows only the chip drawn over it (app.css, max-width 560px). -->
-              <span class="fo-model-wrap">
-                <svg class="fo-tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>
-                <select data-model title="Which company should try this message first">
+              <!--
+                The model, as a menu of its own (owner, 2026-12-25, "kao ChatGPT"):
+                a name with a line under it, and a tick on the chosen one. The three
+                selects stay, out of sight, because they ARE the choice every send
+                reads; a row only sets one of them and fires its change (renderPick).
+              -->
+              <details class="fo-menu fo-pick" name="fo-menu" data-menu="model">
+                <summary class="fo-btn fo-menu-face" data-pick-face title="Which model answers">
+                  <svg class="fo-tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>
+                  <span data-pick-name>Any model</span>
+                </summary>
+                <div class="fo-menu-panel" role="menu" aria-label="Model" data-pick-panel></div>
+              </details>
+              <span hidden>
+                <select data-model>
                   <option value="">Any model</option>
                 </select>
-                <!-- One letter instead of a wide select: the real select sits invisibly over it, so a click opens the model list. -->
-                <span class="fo-model-id-wrap">
-                  <select data-model-id hidden title="Choose one model for this message">
-                    <option value="">Auto for this message</option>
-                  </select>
-                  <span class="fo-model-id-label" data-model-id-label hidden>A</span>
-                </span>
-                <!-- Effort, only once a model is named: the invisible select sits over its label like the model one. -->
-                <span class="fo-model-id-wrap">
-                  <select data-effort hidden title="Reasoning effort for this message">
-                    <option value="">Auto effort</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                    <option value="xhigh">xhigh</option>
-                    <option value="max">max</option>
-                  </select>
-                  <span class="fo-model-id-label" data-effort-label hidden>E</span>
-                </span>
+                <select data-model-id>
+                  <option value="">Auto for this message</option>
+                </select>
+                <select data-effort>
+                  <option value="">auto</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                  <option value="max">max</option>
+                </select>
               </span>
               <!--
                 The three switches, folded into one control.
@@ -3245,6 +3254,10 @@ export function mount(root, host) {
   planAcceptBtn.onclick = async () => {
     const id = state.sessionId;
     if (id === null || state.busy) return;
+    if (state.chatSession) {
+      if (state.chatPlanAt) await send(false, 'sprovedi plan', state.chatPlanAt);
+      return;
+    }
     planAcceptBtn.disabled = true;
     try {
       const r = await host.api('/api/session/' + id + '/mode', { method: 'POST', body: JSON.stringify({ planOnly: false }) });
@@ -3510,19 +3523,24 @@ export function mount(root, host) {
   const modelSel = $('[data-model]');
   const modelIdSel = $('[data-model-id]');
   const effortSel = $('[data-effort]');
-  const effortLabel = $('[data-effort-label]');
+  const pickMenu = $('[data-menu="model"]');
+  const pickPanel = $('[data-pick-panel]');
+  /** The newest model list asked for: a slower answer for a vendor picked before it is dropped. */
+  let modelIdsAsked = 0;
   const refreshModelIds = async () => {
+    const mine = ++modelIdsAsked;
     const provider = modelSel.value;
     modelIdSel.replaceChildren();
     const auto = document.createElement('option');
     auto.value = '';
     auto.textContent = 'Auto for this message';
     modelIdSel.append(auto);
-    modelIdSel.hidden = provider === '';
+    modelIdSel.disabled = provider !== '';
     if (provider === '') return;
-    modelIdSel.disabled = true;
+    renderPick();
     try {
       const data = await host.api(`/api/providers/${encodeURIComponent(provider)}/models`);
+      if (mine !== modelIdsAsked) return;
       for (const id of data.models ?? []) {
         const option = document.createElement('option');
         option.value = id;
@@ -3530,45 +3548,144 @@ export function mount(root, host) {
         modelIdSel.append(option);
       }
     } catch {
-      // Auto remains available when this provider cannot list its models.
+      // Auto remains available when this provider cannot list its models; the next pick asks again.
+      if (mine === modelIdsAsked) listedFor = '';
     } finally {
-      modelIdSel.disabled = false;
+      if (mine === modelIdsAsked) modelIdSel.disabled = false;
     }
   };
-  // "A" = auto; a chosen model shows "M" and its name on hover.
-  const syncModelIdLabel = () => {
-    const label = $('[data-model-id-label]');
-    label.hidden = modelIdSel.hidden;
-    label.textContent = modelIdSel.value === '' ? 'A' : 'M';
-    label.title = modelIdSel.value === '' ? 'Auto model for this message' : modelIdSel.value;
+  /** Whose versions the list holds, and when it is filled. Asked once per vendor, so a repeat never empties it. */
+  let listedFor = '';
+  let listed = Promise.resolve();
+  const listModelIds = () => {
+    if (modelSel.value !== listedFor) {
+      listedFor = modelSel.value;
+      listed = refreshModelIds();
+    }
+    return listed;
+  };
+  /**
+   * The model menu, drawn from the three selects. Redrawn only when its content changed: the
+   * status poll rebuilds the selects every few seconds, and a row replaced under the pointer
+   * would lose its hover and the keyboard its place.
+   */
+  let pickDrawn = '';
+  const renderPick = () => {
+    const vendor = (modelSel.selectedOptions[0]?.textContent ?? '').replace(/ [(—].*$/, '');
+    $('[data-pick-name]').textContent = (modelIdSel.value || (modelSel.value === '' ? tr('Any model', 'Bilo koji model') : vendor))
+      + (effortSel.value === '' ? '' : ` · ${effortSel.value}`);
+    $('[data-pick-face]').dataset['on'] = modelSel.value === '' ? 'no' : 'yes';
+    const groups = [{
+      of: 'model', head: 'Model', rows: [...modelSel.options].map((o) => {
+        if (o.value === '') return { value: '', name: tr('Any model', 'Bilo koji model'), note: tr('Senka picks the one that fits the task', 'Senka bira onaj koji odgovara zadatku') };
+        // "Name — why it cannot be used" (refreshStatus); a ready one says which model it runs.
+        const [name, why] = o.textContent.split(' — ');
+        return { value: o.value, off: o.disabled, name, note: why ?? (state.status?.all ?? []).find((p) => p.id === o.value)?.model ?? '' };
+      }),
+    }];
+    if (modelSel.value !== '') {
+      groups.push({
+        of: 'id', head: `${vendor}: ${tr('version', 'verzija')}`, wait: modelIdSel.disabled,
+        rows: [...modelIdSel.options].map((o) => ({ value: o.value, name: o.value === '' ? tr('Auto for this message', 'Automatski za ovu poruku') : o.textContent })),
+      });
+    }
+    if (modelIdSel.value !== '') {
+      groups.push({ of: 'effort', head: tr('How long it thinks', 'Koliko dugo razmišlja'), rows: [...effortSel.options].map((o) => ({ value: o.value, name: o.textContent })) });
+    }
+    const picked = { model: modelSel.value, id: modelIdSel.value, effort: effortSel.value };
+    const now = JSON.stringify([groups, picked]);
+    if (now === pickDrawn) return;
+    pickDrawn = now;
+    const had = new Set([...pickPanel.children].map((g) => g.dataset['of']));
+    const focused = pickPanel.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
+    pickPanel.replaceChildren(...groups.map((g) => {
+      const box = document.createElement('div');
+      box.className = 'fo-pick-group';
+      box.dataset['of'] = g.of;
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', g.head);
+      // Only a group that was not there a moment ago slides in.
+      if (had.size > 0 && !had.has(g.of)) box.classList.add('fo-pick-new');
+      const head = document.createElement('div');
+      head.className = 'fo-menu-head';
+      head.textContent = g.head;
+      box.append(head);
+      for (const r of g.rows) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'fo-pick-row';
+        row.dataset['pick'] = g.of;
+        row.dataset['value'] = r.value;
+        row.disabled = r.off === true;
+        row.setAttribute('role', 'menuitemradio');
+        row.setAttribute('aria-checked', String(picked[g.of] === r.value));
+        const name = document.createElement('b');
+        name.textContent = r.name;
+        row.append(name);
+        if (r.note) {
+          const note = document.createElement('small');
+          note.textContent = r.note;
+          row.append(note);
+        }
+        box.append(row);
+      }
+      if (g.wait) {
+        const wait = document.createElement('div');
+        wait.className = 'fo-pick-wait';
+        wait.textContent = tr('Reading the list…', 'Čitam spisak…');
+        box.append(wait);
+      }
+      return box;
+    }));
+    if (focused) [...pickPanel.querySelectorAll('[data-pick]')].find((r) => r.dataset['pick'] === focused['pick'] && r.dataset['value'] === focused['value'])?.focus();
+  };
+  pickPanel.onclick = (ev) => {
+    const row = ev.target.closest('[data-pick]');
+    if (!row) return;
+    if (row.getAttribute('aria-checked') === 'true') {
+      pickMenu.open = false;
+      return;
+    }
+    const sel = { model: modelSel, id: modelIdSel, effort: effortSel }[row.dataset['pick']];
+    sel.value = row.dataset['value'];
+    sel.dispatchEvent(new Event('change'));
+    // Stays open while the choice offers another: a vendor its versions, a version how long it thinks.
+    if (sel.value === '' || sel === effortSel) pickMenu.open = false;
+  };
+  const syncPick = () => {
     // Effort only makes sense for a named model; Auto returns to the class's own depth.
     if (modelIdSel.value === '') effortSel.value = '';
-    effortSel.hidden = modelIdSel.value === '';
-    effortLabel.hidden = effortSel.hidden;
-    effortLabel.textContent = effortSel.value === '' ? 'E' : effortSel.value;
-    effortLabel.title = effortSel.value === '' ? 'Auto effort for this message' : `Effort: ${effortSel.value}`;
+    renderPick();
   };
+  renderPick();
   // The picker shows, and writes, the worker pinned to the open session (mode record `pick`).
+  let pickTurn = 0;
   const applyPick = async (pick) => {
+    const mine = ++pickTurn;
     state.pinned = pick ?? null;
     modelSel.value = pick?.provider ?? '';
     if (modelSel.value !== (pick?.provider ?? '')) modelSel.value = '';
-    await refreshModelIds();
-    if (pick?.model) modelIdSel.value = pick.model;
+    await listModelIds();
+    // Another session was opened, or the person chose, while the list was on its way.
+    if (mine !== pickTurn) return;
+    modelIdSel.value = pick?.model ?? '';
     effortSel.value = pick?.model ? (pick.effort ?? '') : '';
-    syncModelIdLabel();
+    syncPick();
   };
+  let picksSaving = 0;
   const savePick = () => {
+    pickTurn++;
     if (state.sessionId === null) return;
     const pick =
       modelSel.value === ''
         ? null
         : { provider: modelSel.value, ...(modelIdSel.value ? { model: modelIdSel.value } : {}), ...(modelIdSel.value && effortSel.value ? { effort: effortSel.value } : {}) };
     state.pinned = pick;
-    host.api(`/api/session/${state.sessionId}/mode`, { method: 'POST', body: JSON.stringify({ pick }) }).catch((e) => turn('trace', '', `could not keep the model choice: ${String(e?.message ?? e)}`, 'fo-err'));
+    picksSaving++;
+    host.api(`/api/session/${state.sessionId}/mode`, { method: 'POST', body: JSON.stringify({ pick }) }).catch((e) => turn('trace', '', `could not keep the model choice: ${String(e?.message ?? e)}`, 'fo-err')).finally(() => { picksSaving--; });
   };
   effortSel.onchange = () => {
-    syncModelIdLabel();
+    syncPick();
     savePick();
   };
   modelSel.onchange = () => {
@@ -3582,12 +3699,16 @@ export function mount(root, host) {
     }
     pickModel();
   };
-  const pickModel = () => void refreshModelIds().then(() => {
-    syncModelIdLabel();
+  // Saved before the list arrives: later, the person may already be in another session.
+  const pickModel = () => {
+    const filled = listModelIds();
+    modelIdSel.value = '';
+    syncPick();
     savePick();
-  });
+    void filled.then(renderPick);
+  };
   modelIdSel.onchange = () => {
-    syncModelIdLabel();
+    syncPick();
     savePick();
   };
   const micBtn = $('[data-act="mic"]');
@@ -3723,7 +3844,13 @@ export function mount(root, host) {
     pinnedFrame = requestAnimationFrame(() => {
       pinnedFrame = 0;
       pinnedApply();
+      syncToBottom();
     });
+  }
+
+  /** The round arrow over the composer: there only while the newest line is out of sight. */
+  function syncToBottom() {
+    $('[data-act="to-bottom"]').toggleAttribute('data-show', log.scrollHeight - log.scrollTop - log.clientHeight > 240);
   }
 
   function syncPinnedUser() {
@@ -6237,6 +6364,7 @@ export function mount(root, host) {
     state.lang = s.lang === 'sr' ? 'sr' : 'en';
     labelIconPills();
     labelMulti();
+    labelEmpty();
     mainSenkaEntry.hidden = s.mainSenka !== true;
     mainSenkaEntry.textContent = tr('Main Senka', 'Glavna Senka');
     void refreshMainSenka?.();
@@ -6330,8 +6458,7 @@ export function mount(root, host) {
     }
     const kept = (s.all ?? []).find((p) => p.id === keep);
     modelSel.value = kept?.state === 'ready' ? keep : '';
-    if (modelSel.value === '') modelIdSel.hidden = true;
-    syncModelIdLabel();
+    syncPick();
 
     micBtn.hidden = s.voice?.available !== true;
     // The reason travels WITH the button. Hidden, it says why on hover, and
@@ -6644,6 +6771,23 @@ export function mount(root, host) {
     cancel.textContent = tr('Cancel', 'Otkaži');
     cancel.onclick = () => dialog.close();
     form.append(submit, cancel);
+    if (move && row.chatSession === undefined && !row.parent) {
+      const chat = document.createElement('button');
+      chat.type = 'button';
+      chat.className = 'fo-btn';
+      chat.textContent = tr('Move to Chats', 'Premesti u Četove');
+      chat.onclick = async () => {
+        chat.disabled = true;
+        try {
+          await host.api('/api/session/' + row.id + '/mode', { method: 'POST', body: JSON.stringify({ chatSession: true }) });
+          if (state.sessionId === row.id) setConversation(true);
+          chooseCategory(true);
+          dialog.close();
+          await refreshStatus();
+        } catch (e) { error.textContent = String(e); chat.disabled = false; }
+      };
+      form.append(chat);
+    }
     const error = document.createElement('div');
     error.setAttribute('role', 'alert');
     const save = async (body) => {
@@ -6945,13 +7089,43 @@ export function mount(root, host) {
     [...($('[data-rail-folders]')?.children ?? [])].find((c) => c.getAttribute('aria-pressed') === 'true')?.focus();
   }
 
+  function chooseCategory(chats) {
+    state.chats = chats;
+    try { localStorage.setItem(key('category'), chats ? 'chat' : 'work'); } catch {}
+    if (state.sessionId === null && state.workspaceMode !== 'creative') setConversation(chats);
+    renderSessions();
+  }
+
+  function setConversation(chat) {
+    state.chatSession = chat;
+    state.chatPlanAt = null;
+    multiFor = chat ? state.sessionId : null;
+    if (chat || multiNext === 'chat' || multiNext === 'subtasks') setMultiNext(chat ? 'chat' : null);
+  }
+
+  function renderCategories() {
+    const bar = $('[data-categories]');
+    bar.hidden = state.workspaceMode === 'creative';
+    bar.setAttribute('aria-label', tr('Conversations', 'Razgovori'));
+    $('[data-session-find]').placeholder = state.chats ? tr('Search chats', 'Pretraži četove') : tr('Find a session or a word in it', 'Pretraži sesije');
+    const add = $('[data-act="new"]');
+    add.title = state.chats && !bar.hidden ? tr('New chat', 'Novi čet') : tr('New session', 'Nova sesija');
+    add.setAttribute('aria-label', add.title);
+    for (const button of bar.children) {
+      const chats = button.dataset.kind === 'chat';
+      button.textContent = chats ? tr('Chat sessions', 'Četovi') : tr('Sessions', 'Sesije');
+      button.setAttribute('aria-pressed', String(state.chats === chats));
+      button.onclick = () => chooseCategory(chats);
+    }
+  }
+
   function renderFolderChips() {
     const bar = $('[data-rail-folders]');
     if (!bar) return;
     bar.hidden = !state.personal.loaded || state.workspaceMode === 'creative';
     if (bar.hidden) return;
     const { folders } = state.personal;
-    const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, lang()]);
+    const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, state.chats, lang()]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.replaceChildren();
@@ -6969,7 +7143,7 @@ export function mount(root, host) {
       b.setAttribute('aria-pressed', String(id === state.selectedFolder));
       if (id !== null) b.dataset.folderTarget = id;
     };
-    choose(null, tr('All sessions', 'Sve sesije'));
+    choose(null, state.chats ? tr('All chats', 'Svi četovi') : tr('All sessions', 'Sve sesije'));
     choose('', tr('No folder', 'Bez foldera'));
     for (const f of folders) choose(f.id, f.name);
     // Hides the chosen folder (and the repository chosen in the select) instead of showing only it.
@@ -7188,7 +7362,7 @@ export function mount(root, host) {
       approval: ['Approve', 'warn', 'Stopped: it needs your approval before it can go on. Open it and approve or refuse.'],
       review: ['Review', 'warn', 'Stopped: a change is held for your review. Open it and accept or reject the change.'],
       question: ['Answer', 'warn', 'Stopped: it asked you something. Open it and answer.'],
-      plan: ['Plan ready', 'warn', 'The plan is written and waits for your OK. Open it and accept the plan, or say what to change.'],
+      plan: [s.chatSession ? tr('Plan waiting', 'Plan čeka') : 'Plan ready', 'warn', 'The plan is written and waits for your OK. Open it and accept the plan, or say what to change.'],
       production: ['Not live', 'warn', 'Merged, but the live site does not show this work yet. Open it to see what is missing.'],
       exhausted: ['Out of steps', 'warn', 'Stopped: it ran out of steps before finishing. Open it, or click the icon in front to continue.'],
       interrupted: ['Interrupted', 'warn', 'Stopped: Senka restarted in the middle of this work. Open it, or click the icon in front to continue.'],
@@ -7910,6 +8084,7 @@ export function mount(root, host) {
     if (typeof scheduleTextSearch === 'function') scheduleTextSearch(false);
     // Guarded: the rail unit tests lift renderSessions alone.
     if (typeof renderTagChips === 'function') renderTagChips();
+    if (typeof renderCategories === 'function') renderCategories();
     if (typeof renderFolderChips === 'function') renderFolderChips();
     // The composer resume button rides the same facts the rows do: a poll
     // (or the empty initial list) can flip the open session's state, and
@@ -8003,12 +8178,12 @@ export function mount(root, host) {
     } else { state.stopsMenuPinned = false; $('[data-stops-host]')?.replaceChildren(); }
 
     const app = state.status && Array.isArray(state.status.copilotSessions) ? state.status.copilotSessions : null;
-    if (app !== null) renderWorkingCopilot(box, app);
+    if (app !== null && !state.chats) renderWorkingCopilot(box, app);
 
     // The app's Copilot sessions (the daemon flags them `copilot: true`) live
     // in their own section under this list, never in it: drawn first, so the
     // early returns below (an empty or filtered-out list) cannot skip it.
-    let notCopilot = state.sessions.filter((s) => s.copilot !== true);
+    let notCopilot = state.sessions.filter((s) => s.copilot !== true && (s.chatSession === true) === (state.chats === true));
     if (state.selectedFolder != null) {
       const byId = new Map(state.sessions.map((s) => [s.id, s]));
       notCopilot = notCopilot.filter((s) => (sessionFolder(s, byId, state.personal.folderBySession) === state.selectedFolder) !== state.filterExclude);
@@ -8059,7 +8234,7 @@ export function mount(root, host) {
         : '';
       // Shown once there is a bridge or anything of it to show; an install
       // with neither keeps the rail as it was.
-      cseg.hidden = copilot.length === 0 && product === '';
+      cseg.hidden = state.chats === true || (copilot.length === 0 && product === '');
       const open = state.copilotOpen === true;
       const head = $('[data-act="copilot-toggle"]');
       const lab = $('[data-copilot-label]');
@@ -8139,7 +8314,7 @@ export function mount(root, host) {
     if (mine.length === 0) {
       const p = document.createElement('p');
       p.className = 'fo-hint';
-      p.textContent = state.selectedFolder != null ? tr('No sessions in this folder.', 'U ovom folderu nema sesija.') : 'No sessions yet.';
+      p.textContent = state.chats ? tr('Start a chat with +', 'Započni čet pomoću +') : state.selectedFolder != null ? tr('No sessions in this folder.', 'U ovom folderu nema sesija.') : 'No sessions yet.';
       box.append(p);
       return;
     }
@@ -8733,7 +8908,7 @@ export function mount(root, host) {
       if (s.pendingPrompt && !busy) {
         const pq = document.createElement('div');
         pq.className = 'fo-row-question-preview';
-        pq.textContent = s.pendingPrompt.summary;
+        pq.textContent = s.chatSession && s.pendingPrompt.kind === 'plan' && state.sessionId === s.id ? tr('Plan waiting for approval', 'Plan čeka odobrenje') : s.pendingPrompt.summary;
         open.append(pq);
       }
       // Found by what was said: the words around the newest hit, the hit marked. DOM nodes only, never HTML.
@@ -8995,12 +9170,12 @@ export function mount(root, host) {
       };
 
       row.append(...lead, mark, pick, open, tagBtn, park, ren, del);
-      if (state.personal?.folders?.length && s.copilot !== true) {
+      if (state.personal?.loaded && s.copilot !== true && (state.personal.folders.length || (s.chatSession === undefined && !s.parent))) {
         const move = document.createElement('button');
         move.type = 'button';
         move.className = 'fo-row-tagbtn fo-row-folder';
         move.textContent = '↪';
-        move.title = tr('Move to folder', 'Premesti u folder');
+        move.title = s.chatSession === undefined && !s.parent ? tr('Move to folder or Chats', 'Premesti u folder ili Četove') : tr('Move to folder', 'Premesti u folder');
         move.setAttribute('aria-label', move.title + ' · ' + (s.title || s.id));
         move.onclick = (ev) => { ev.stopPropagation(); folderDialog('move', s); };
         row.append(move);
@@ -10280,6 +10455,8 @@ export function mount(root, host) {
     // than carried over. Reopening a session left in plan mode must show the
     // guard as on -- otherwise the button says the worker may write while the
     // daemon refuses every attempt, and the refusals look like a bug.
+    setConversation(snap.chatSession === true);
+    chooseCategory(state.chatSession);
     state.planOnly = snap.planOnly === true;
     renderPlanMode();
     paintPlanActions();
@@ -10439,11 +10616,13 @@ export function mount(root, host) {
     // See `replaying`. Cleared right after the loop; a record that throws
     // leaves it set only until the next open, which clears it at the top.
     replaying = true;
+    let replayQuestion = '';
     for (const [j, r] of drawn.entries()) {
       stamp();
       stampRec = start + j;
       replayAt = typeof r.at === 'string' ? r.at : null;
       if (r.t === 'user') {
+        replayQuestion = r.text;
         doneEcho = null;
         replayProse = null;
       }
@@ -10584,6 +10763,7 @@ export function mount(root, host) {
         appendApps(box, r.apps);
         appendMedia(box, r.media);
         appendSessionPages(box, r);
+        if (r.chat && !r.plan && replayQuestion) chatActions(box, replayQuestion);
         if (r.status === 'done') drawCheck(box, r);
         if (r.reviewDue === true) holdForReview(box);
         const waiting = pendingOf.get(r);
@@ -10777,6 +10957,7 @@ export function mount(root, host) {
      * the request cannot disagree.
      */
     const wanted = nextRepo();
+    const folder = state.filterExclude ? null : state.selectedFolder;
     // Which view asked. If the owner pressed New session or opened another
     // one while this was in flight, the answer must not take that view over.
     const askedIn = openSeq;
@@ -10807,6 +10988,7 @@ export function mount(root, host) {
       throw new Error(`the view changed while session ${id} was being created -- it is in the list; nothing was attached or sent to it`);
     }
     state.sessionId = id;
+    if (folder) void saveFolder({ action: 'move', session: id, folder });
     renderBrowserBtn();
     // The other path that creates a session. A session is born with no `mode`
     // record, so the daemon holds plan mode off; the button must say the same
@@ -10855,6 +11037,7 @@ export function mount(root, host) {
         // derivation for every session opened there. A name that is not a
         // default counts as chosen.
         title: 'session',
+        chatSession: state.chatSession === true,
         // A pasted first image creates its session before it uploads. Do not
         // pretend an empty composer is a text task: the daemon only needs a
         // contract once there is a first message to describe.
@@ -11403,6 +11586,7 @@ export function mount(root, host) {
     // A creation still in flight belongs to the view being left; the next
     // paste or send here must start its own (createSession checks openSeq).
     sessionInFlight = null;
+    setConversation(state.chats && state.workspaceMode !== 'creative');
     // A new session is not working. Left on, the previous session's running
     // turn kept Send disabled and Enter dead here until it finished -- which
     // read as "only one session can work at a time" (measured 2026-09-25).
@@ -11450,8 +11634,7 @@ export function mount(root, host) {
     clearCompass();
     const e = document.createElement('div');
     e.className = 'fo-empty';
-    e.innerHTML =
-      '<div class="fo-empty-mark"></div><p>New session.<br>Describe the task below.</p>';
+    e.innerHTML = emptyMarkup();
     log.append(e);
     empty = e;
     closeRailIfOverlay();
@@ -11580,6 +11763,20 @@ export function mount(root, host) {
           phaseStart(true);
         }
         return;
+      case 'chat-retry':
+        if (chatDraft) {
+          chatDraft.classList.remove('fo-draft');
+          chatDraft.append(document.createTextNode(tr('Interrupted', 'Odgovor je prekinut')));
+          chatDraft = null;
+        }
+        return;
+      case 'chat-started':
+        setConversation(false);
+        state.planOnly = false;
+        renderPlanMode();
+        chooseCategory(false);
+        void refreshStatus();
+        return;
       case 'delta': {
         // Chat only: the answer while the model writes it, as plain text. The
         // step's own text, a tool line or the outcome replaces it (dropDraft).
@@ -11592,6 +11789,7 @@ export function mount(root, host) {
           chatDraft.dataset['text'] = '';
         }
         chatDraft.dataset['text'] += String(e.text ?? '');
+        if (chatDraft.dataset['text'].trim()) chatPaint(false);
         chatDraft.querySelector('.fo-bubble').textContent = chatDraft.dataset['text'];
         if (stick) pinLog();
         return;
@@ -11721,8 +11919,9 @@ export function mount(root, host) {
         markPick(e.fanoutAt, e.provider);
         return;
       case 'pick':
-        // Another tab, the phone or a /model command changed the session's worker.
-        void applyPick(e.pick ?? null);
+        // Another tab, the phone or a /model command changed the session's worker. While this tab's own
+        // choice is on its way, the news is only its echo, and an older one would undo the newer click.
+        if (picksSaving === 0) void applyPick(e.pick ?? null);
         return;
       case 'mode':
         // Broadcast, so a colleague's tab on the same session sees the guard
@@ -11945,6 +12144,7 @@ export function mount(root, host) {
         // The daemon writes the turn's report onto the session page now; look
         // the page up again so the link at the top of the panel opens it.
         if (e.status === 'done') schedulePlanDoc();
+        if (e.chat) chatPaint(true, e);
         if (Array.isArray(e.media) && e.media.length > 0) void refreshMediaRail();
         // The ONLY hook voice.js gets into a finished turn. A CustomEvent
         // rather than an import -- app.js stays at zero imports (see the
@@ -13524,7 +13724,17 @@ export function mount(root, host) {
       rb.className = 'fo-btn fo-action';
       rb.dataset['actionBtn'] = '';
       rb.textContent = tr('Run plan', 'Pokreni plan');
+      const origin = state.sessionId;
+      const chatPlan = state.chatSession;
+      if (chatPlan && o.at) state.chatPlanAt = o.at;
       rb.onclick = () => {
+        if (state.busy || state.sessionId !== origin) return;
+        if (chatPlan) {
+          if (!state.chatSession || !o.at) return;
+          rb.disabled = true;
+          void send(false, 'sprovedi plan', o.at).then(ok => { rb.disabled = !!ok; });
+          return;
+        }
         rb.disabled = true;
         rb.textContent = tr('Sent', 'Poslato');
         input.value = 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.';
@@ -13816,6 +14026,7 @@ export function mount(root, host) {
     appendApps(el, e.apps);
     appendMedia(el, e.media);
     appendSessionPages(el, e);
+    if (e.chat && !e.plan && chatClock?.id === state.sessionId) chatActions(el, chatClock.text);
     if (e.reviewDue === true) holdForReview(el);
     if (e.status === 'done' && e.reviewDue !== true && e.chat !== true && !(typeof e.report === 'string' && e.report.startsWith(ASK_MARK))) addRedoButton(el);
 
@@ -14177,6 +14388,19 @@ export function mount(root, host) {
   /** One piece of the panel's own copy, in the person's language. */
   function tr(en, sr) {
     return lang() === 'sr' ? sr : en;
+  }
+  /** The first screen, before anything was asked. */
+  function emptyMarkup() {
+    return '<div class="fo-empty-mark"></div>'
+      + `<p>${tr('What are we working on?', 'Na čemu radimo?')}</p>`
+      + `<p><kbd>Enter</kbd> ${tr('sends', 'šalje')} &middot; <kbd>Shift</kbd>+<kbd>Enter</kbd> ${tr('new line', 'novi red')}</p>`;
+  }
+  /** Drawn before the first status said which language to use, so said again when it changes. */
+  function labelEmpty() {
+    const el = log.querySelector('.fo-empty');
+    if (el === null || el.dataset['lang'] === lang()) return;
+    el.dataset['lang'] = lang();
+    el.innerHTML = emptyMarkup();
   }
   /** Auto-merge lands rejected work anyway (review-gate.ts mergeHold), so nothing waits on the owner. */
   function rejectionGoesOn() {
@@ -15128,7 +15352,7 @@ export function mount(root, host) {
 
   /** Sends the composer. True only when the daemon took the message. */
   /** `plan`: Plan from the Multi menu -- the daemon answers THIS message read-only, with a plan (its /send `plan`). */
-  async function send(plan = false, voiceText) {
+  async function send(plan = false, voiceText, chatPlanAt) {
     const fromComposer = voiceText === undefined;
     const text = (fromComposer ? input.value : voiceText).trim();
     // An image with no words is a real message: "what is wrong with this?"
@@ -15231,7 +15455,7 @@ export function mount(root, host) {
       // and the next click had none left (2026-10-15).
       const sent = await host.api(`/api/session/${id}/send`, {
         method: 'POST',
-        body: JSON.stringify({ text, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value, images, detach: true, ...(plan ? { plan: true } : {}) }),
+        body: JSON.stringify({ text, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value, images, detach: true, chatPlanAt, ...(plan ? { plan: true } : {}) }),
       });
       if (sent?.held === true) {
         // Kept on disk by the daemon; its turn starts by itself after the restart (its 'user' event begins the phase then).
@@ -15291,7 +15515,52 @@ export function mount(root, host) {
    * this returns while five workers are still running. `working(true)` is left
    * on deliberately: the turn is not over, and only 'fanout-done' ends it.
    */
-  async function sendMulti(mode) {
+  let chatClock = null;
+  function chatPaint(done, outcome) {
+    const clock = chatClock;
+    if (!clock || clock.id !== state.sessionId || document.hidden || (!done && clock.pending)) return;
+    clock.pending = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (state.sessionId !== clock.id || document.hidden) return;
+      const elapsed = Math.round(performance.now() - clock.start);
+      if (!done || (outcome.status === 'done' && outcome.report?.trim())) clock.first ??= elapsed;
+      if (done) {
+        console.info('chat paint', { provider: outcome.provider, firstMs: clock.first ?? null, endMs: elapsed, serverMs: outcome.totalMs, status: outcome.status });
+        if (chatClock === clock) chatClock = null;
+      }
+    }));
+  }
+
+  function chatActions(box, text) {
+    const row = document.createElement('div');
+    row.className = 'fo-actions';
+    const button = (label, run) => {
+      const b = document.createElement('button');
+      b.className = 'fo-btn';
+      b.type = 'button';
+      b.textContent = label;
+      b.onclick = () => {
+        if (state.busy) return;
+        if (input.value.trim()) return input.focus();
+        input.value = text;
+        grow();
+        run();
+      };
+      row.append(b);
+    };
+    button(tr('Check deeper', 'Proveri dublje'), () => void sendMulti('chat', true));
+    if (/najnovij|današnj|trenutn|danas|sadašnj|latest|today|current (?:price|rate)/iu.test(text)) {
+      button(tr('Check public sources', 'Proveri javne izvore'), () => {
+        setMultiNext('research');
+        input.focus();
+        input.select();
+      });
+    }
+    box.append(row);
+  }
+
+  async function sendMulti(mode, deeper = false) {
+    const sentAt = performance.now();
     const light = LIGHT_MODES.includes(mode);
     const text = input.value.trim() || (mode === 'review' ? 'Review this branch.' : mode === 'verify' ? 'Run the check.' : '');
     if (text === '' || state.busy) return;
@@ -15312,6 +15581,7 @@ export function mount(root, host) {
     let drawn = null;
     try {
       id = await ensureSession();
+      if (mode === 'chat') chatClock = { id, text, start: sentAt };
       drawn = turn('user', 'you', text);
       pinLog(); // your act: the view follows it (see send)
       if (state.sessionTaskStored === null) {
@@ -15322,7 +15592,7 @@ export function mount(root, host) {
       await host.api(`/api/session/${id}/fanout`, {
         method: 'POST',
         // A light mode runs on the model picked beside the box (empty = Auto).
-        body: JSON.stringify(light ? { text, mode, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value } : { text, mode }),
+        body: JSON.stringify(light ? { text, mode, deeper, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value } : { text, mode }),
       });
     } catch (err) {
       working(false);
@@ -15863,6 +16133,7 @@ export function mount(root, host) {
   }
   /** What the box says while a mode is armed. */
   function multiHint(mode) {
+    if (mode === 'chat' && state.chatSession) return tr('Ask a question or switch to Multi → Plan.', 'Postavi pitanje ili izaberi Multi → Plan.');
     const empty = mode === 'review' || mode === 'verify' ? tr(' Send works with an empty box.', ' Slanje radi i sa praznim poljem.') : '';
     return `${MULTI_LABEL[mode]}: ${multiWhen(mode)}${empty}`;
   }
@@ -15901,6 +16172,13 @@ export function mount(root, host) {
   }
   /** Enter and the Send button: an ordinary turn, or the armed Multi mode. */
   async function sendFromComposer() {
+    if (state.chatSession && (multiNext === 'chat' || multiNext === null)) {
+      if (state.busy) return false;
+      const message = input.value.trim();
+      if (/^(?:prebaci|pređi|predji) (?:se )?na multi\s*plan(?: i kreni)?[.!]?$/iu.test(message) || /^My answers to your questions?:/i.test(message)) setMultiNext('plan');
+      if (/^(?:sprovedi|pokreni|izvedi|izvrši|primeni|implementiraj) (?:ovaj |taj |ceo )?plan[.!]?$/iu.test(message)) return send();
+      if (multiNext === null) setMultiNext('chat');
+    }
     if (multiNext === null) return send();
     // Chat while a turn runs is answered at once, beside it (askAside): it used to stay in the box with no word.
     if (multiNext === 'chat' && state.busy && state.sessionId !== null) {
@@ -15918,6 +16196,7 @@ export function mount(root, host) {
       setMultiNext(null);
       const sent = await send(true);
       if (!sent && multiNext === null) setMultiNext('plan');
+      else if (state.chatSession && multiNext === null) setMultiNext('chat');
       return sent;
     }
     // Split work stays armed for this session (owner, 2026-10-23: the picked
@@ -15927,7 +16206,8 @@ export function mount(root, host) {
     const sticky = mode === 'subtasks' || mode === 'chat';
     if (!sticky) setMultiNext(null);
     await sendMulti(mode);
-    multiFor = sticky ? state.sessionId : null;
+    if (state.chatSession && multiNext === null) setMultiNext('chat');
+    multiFor = sticky || state.chatSession ? state.sessionId : null;
     return true;
   }
 
@@ -17985,6 +18265,19 @@ export function mount(root, host) {
     open.querySelector('summary')?.focus();
   });
 
+  // Up and Down walk the rows, as in any menu; on a closed face they open it.
+  root.addEventListener('keydown', (ev) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
+    const menu = ev.target.closest?.('.fo-menu');
+    if (!step || !menu || ev.target.matches('input, select, textarea')) return;
+    ev.preventDefault();
+    menu.open = true;
+    const rows = [...menu.querySelectorAll('.fo-menu-panel button:not(:disabled)')].filter((b) => b.offsetParent !== null);
+    if (rows.length === 0) return;
+    const at = rows.indexOf(document.activeElement);
+    rows.at(at === -1 ? (step === 1 ? 0 : -1) : (at + step) % rows.length).focus();
+  });
+
   // After the existing handler has run, so the action starts and the menu
   // gets out of the way. Mode is excluded above by its own [data-menu].
   root.querySelector('[data-menu="multi"]')?.addEventListener('click', (ev) => {
@@ -19242,6 +19535,7 @@ export function mount(root, host) {
     }, { passive: true });
   }
   // Creative's list is the app's Copilot sessions, so its + opens a new one of those (the same form as before).
+  try { if (localStorage.getItem(key('category')) === 'chat' && state.workspaceMode !== 'creative') chooseCategory(true); } catch {}
   $('[data-act="new"]').onclick = () => {
     if (state.workspaceMode !== 'creative') return newSession();
     state.copilotNew = !state.copilotNew;
@@ -20080,6 +20374,7 @@ export function mount(root, host) {
   $('[data-act="first-q"]').onclick = () => void jumpToFirst();
   $('[data-act="prev-q"]').onclick = () => jumpConversation(false);
   $('[data-act="next-q"]').onclick = () => jumpConversation(true);
+  $('[data-act="to-bottom"]').onclick = () => jumpConversation(true);
 
   root.addEventListener('keydown', (e) => {
     // Escape dismisses what is COVERING something. A docked rail is part of

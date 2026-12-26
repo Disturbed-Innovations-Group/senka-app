@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="dark">
 <title>Senka</title>
 <!--
   The mark, as a file rather than a data: URI, so the tab, the header and the
@@ -46,8 +46,8 @@
    * dvh equals vh where no bar ever appears.
    */
   html, body { overflow: hidden; overscroll-behavior: none; }
-  body { background: #0b0a09; }
-  @media (prefers-color-scheme: light) { body { background: #fbfaf8; } }
+  /* Black before the app draws itself: a light system used to flash white here. */
+  body { background: #000; }
   #root { height: 100dvh; }
   /* Older engines without dvh still get a full-height page. */
   @supports not (height: 100dvh) { #root { height: 100vh; } }

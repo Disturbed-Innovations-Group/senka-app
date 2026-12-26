@@ -15,6 +15,34 @@ import { join } from 'node:path';
 import { Daemon } from './daemon.ts';
 import type { Provider, Turn } from './providers.ts';
 
+test('Auto retries an empty answer once, a manual pick and Stop never switch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-chat-retry-'));
+  const calls: string[] = [];
+  let stop = false;
+  const daemon = new Daemon({ port: 0, system: 'test', stateRoot: root, providers: ['alpha', 'beta', 'gamma'].map(id => ({
+    ...says(id, ''),
+    async send() {
+      calls.push(id);
+      if (stop) daemon.stop(session);
+      return { text: id === 'beta' ? 'answer' : '', stop: 'end' as const, toolCalls: [] };
+    },
+  })) });
+  const { port, close } = await daemon.start();
+  const url = 'http://127.0.0.1:' + port;
+  const session = await newSession(url);
+  try {
+    await daemon.light(session, 'hello', 'chat');
+    assert.deepEqual(calls, ['alpha', 'beta']);
+    calls.length = 0;
+    await daemon.light(session, 'hello', 'chat', undefined, { provider: 'alpha' });
+    assert.deepEqual(calls, ['alpha']);
+    calls.length = 0;
+    stop = true;
+    await daemon.light(session, 'hello', 'chat');
+    assert.deepEqual(calls, ['alpha']);
+  } finally { await close(); }
+});
+
 function says(id: string, text: string, delayMs = 0): Provider {
   return {
     id,

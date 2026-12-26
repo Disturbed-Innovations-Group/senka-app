@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import type { Record_ } from './state.ts';
-import { FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
+import { chatApproval, FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
 
 const at = '2026-10-02T12:00:00.000Z';
 const STALL =
@@ -21,6 +21,14 @@ const REPEAT =
 const user = (text: string): Record_ => ({ t: 'user', at, text });
 const outcome = (status: string, provider: string, report = '', extra: object = {}): Record_ =>
   ({ t: 'outcome', at, provider, status, report, ...extra }) as Record_;
+
+test('chat approval binds only explicit execution to the newest proposal, even after a chat reply', () => {
+  const history = [user('plan'), outcome('done', 'gpt', '', { plan: 'old' }), user('ispravka'),
+    outcome('done', 'gpt', '', { plan: 'phone only' }), user('zašto?'), outcome('done', 'gpt', 'zato', { chat: true })];
+  for (const s of ['kreni', 'prebaci na Multiplan i kreni', 'My answers to your questions:', 'ne sprovedi plan', 'napravi plan']) assert.equal(chatApproval(history, s), null);
+  for (const s of ['sprovedi plan', 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.']) assert.equal(chatApproval(history, s)?.brief, 'phone only');
+  assert.equal(chatApproval([user('hi')], 'sprovedi plan'), null);
+});
 
 const UP = ['claude', 'gpt', 'gemini', 'kimi', 'deepseek'];
 
