@@ -46,14 +46,14 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
 type Rec = Record<string, unknown>;
 const call = (name: string, input: Record<string, unknown>): Turn => ({ text: '', toolCalls: [{ id: `c${Math.random()}`, name, input }], stop: 'tools' });
 
-async function boot(providers: readonly Provider[], researchClock?: ResearchClock) {
+async function boot(providers: readonly Provider[], researchClock?: ResearchClock, chatSession = false) {
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-rsd-'));
   const work = await mkdtemp(join(tmpdir(), 'senka-rsw-'));
   const daemon = new Daemon({ port: 0, stateRoot, providers, system: 'test system', ...(researchClock !== undefined ? { researchClock } : {}) });
   const { port, close } = await daemon.start();
   const base = `http://127.0.0.1:${port}`;
   const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const id = ((await (await post('/api/session', { title: 'research', workDir: work, scope: [] })).json()) as { id: string }).id;
+  const id = ((await (await post('/api/session', { title: 'research', workDir: work, scope: [], chatSession })).json()) as { id: string }).id;
   const records = async (): Promise<readonly Rec[]> => ((await (await fetch(`${base}/api/session/${id}`)).json()) as { records: Rec[] }).records;
   /** The run's `nth` outcome record, or a loud failure. */
   const outcome = async (withinMs: number, nth = 1): Promise<Rec> => {
@@ -67,6 +67,53 @@ async function boot(providers: readonly Provider[], researchClock?: ResearchCloc
   };
   return { daemon, id, post, records, outcome, close };
 }
+
+test('ordinary Chat decides when to search, returns real source links and never changes mode', async () => {
+  const offers: string[][] = [];
+  const alpha: Provider = {
+    id: 'alpha', capabilities: [],
+    async send(messages, tools, system) {
+      offers.push(tools.map(t => t.name));
+      assert.match(system, /CHAT MODE\. Today is \d{4}-\d{2}-\d{2}.*web_search/s);
+      const last = messages.at(-1)!;
+      if (last.role === 'tool') {
+        assert.equal(last.toolCallId, 'find');
+        assert.match(last.content, /Two formats lead.*https:\/\/example.invalid\/installers/s);
+        return { text: 'Two formats.', stop: 'end', toolCalls: [] };
+      }
+      if (last.content === 'Kurs danas?') return {
+        text: '', stop: 'tools', toolCalls: [{ id: 'find', name: 'web_search', input: { query: 'public rate today' } }],
+      };
+      if (last.content === 'bad') return call('web_search', { query: 'private', max: 100 });
+      if (last.content === 'sensitive') return call('web_search', { query: 'https://example.invalid/?token=private' });
+      return { text: 'Zdravo!', stop: 'end', toolCalls: [] };
+    },
+  };
+  const d = await boot([alpha], undefined, true);
+  try {
+    searched.length = 0;
+    const path = '/api/session/' + d.id;
+    const ask = async (text: string, n: number) => {
+      const r = await d.post(path + '/fanout', { mode: 'chat', text });
+      assert.equal(r.status, 202);
+      const o = await d.outcome(10_000, n);
+      assert.equal(o['status'], 'done', String(o['report']));
+      assert.equal(o['chat'], true);
+      assert.equal(o['plan'], undefined);
+      return String(o['report']);
+    };
+    assert.equal(await ask('Zdravo', 1), 'Zdravo!');
+    assert.deepEqual(searched, []);
+    assert.match(await ask('Kurs danas?', 2), /Two formats.*https:\/\/example.invalid\/installers/s);
+    assert.match(await ask('bad', 3), /could not verify|Nisam uspela/);
+    assert.match(await ask('sensitive', 4), /could not verify|Nisam uspela/);
+    assert.deepEqual(searched, ['public rate today']);
+    assert.deepEqual(offers, Array(5).fill(['web_search']));
+    assert.ok(!(await d.records()).some(r => r['t'] === 'approval' || (r['t'] === 'mode' && r['chatSession'] === false)));
+  } finally {
+    await d.close();
+  }
+});
 
 test('Research keeps its three levels: the plan beside the report, the proof, and every search in the session', async () => {
   const offered: string[] = [];

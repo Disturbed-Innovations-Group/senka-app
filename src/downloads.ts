@@ -99,6 +99,9 @@ export function sessionMediaKeyOk(secret: string, sessionId: string, key: string
 /** File times run on the kernel's coarse clock (a Linux tick, up to 10 ms; a Windows tick, 15.6 ms), so a file written just after `Date.now()` can carry an earlier time. */
 const COARSE_MS = 16;
 
+/** The latest of a file's times: a Windows copy (Copy-Item, copyFile) keeps the original's times, and only its birth says it is new here. */
+const touchedMs = (st: { mtimeMs: number; ctimeMs: number; birthtimeMs: number }): number => Math.max(st.mtimeMs, st.ctimeMs, st.birthtimeMs);
+
 /**
  * Files written in `dir` (any depth, up to 4) at or after `sinceMs`, oldest first. A missing
  * folder is no files. shortcut: mtime decides "made this turn"; a file only touched counts.
@@ -108,14 +111,26 @@ export async function filesSince(dir: string, sinceMs: number, depth = 4): Promi
   for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
     const f = join(dir, e.name);
     if (e.isDirectory()) {
-      if (depth > 0) for (const x of await filesSince(f, sinceMs, depth - 1)) out.push({ f: x, t: Math.max(...(await stat(x).then((q) => [q.mtimeMs, q.ctimeMs]).catch(() => [0]))) });
+      if (depth > 0) for (const x of await filesSince(f, sinceMs, depth - 1)) out.push({ f: x, t: await stat(x).then(touchedMs).catch(() => 0) });
     } else if (e.isFile()) {
       const st = await stat(f).catch(() => null);
-      const t = st === null ? 0 : Math.max(st.mtimeMs, st.ctimeMs);
+      const t = st === null ? 0 : touchedMs(st);
       if (t >= sinceMs - COARSE_MS) out.push({ f, t });
     }
   }
   return out.sort((a, b) => a.t - b.t).map((x) => x.f);
+}
+
+/**
+ * The one part of a file a `Range` header asks for: null is the whole file (no header, or a form
+ * not served in parts), 'bad' lies outside it (416). Without this a browser cannot seek in a video.
+ */
+export function byteRange(header: string | undefined, size: number): { readonly start: number; readonly end: number } | 'bad' | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '');
+  if (m === null || (m[1] === '' && m[2] === '')) return null;
+  const start = m[1] === '' ? Math.max(0, size - Number(m[2])) : Number(m[1]);
+  const end = m[1] === '' || m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  return start > end ? 'bad' : { start, end };
 }
 
 /** Content types a browser shows inline; anything else is sent as a download. */

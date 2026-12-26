@@ -38,7 +38,7 @@ import { join } from 'node:path';
 import { AgyRefused, agyInput, classifyAgy, mcpTools, parseAgy } from './agy.ts';
 import { cliAvailability, type AvailabilityService } from './availability-service.ts';
 import { flatSystem } from './cache-boundary.ts';
-import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveStream, type LiveUsage } from './cli-live.ts';
+import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, liveText, releaseParked, type LiveDeps, type LiveParsed, type LiveStream, type LiveUsage } from './cli-live.ts';
 import { CLAUDE_LIVE_SCRIPT, CLI_STEP_TIMEOUT_MS, SENKA_MCP_PREFIX, agyEnv, agyRunsOnHub, checkedCommand, failureFrom, killTree, removeScratch } from './cli-provider.ts';
 import { renderConversation } from './kimi-live.ts';
 import { withPonytail } from './ponytail.ts';
@@ -345,7 +345,7 @@ export function withAgyLive(step: Provider, rebuild: (t: Tuning) => Provider, mo
     at: rebuild,
     async send(messages, tools, system, signal): Promise<Turn> {
       // A small model is refused in step.send (the no-small-models rule); it never reaches the live path.
-      if (tools.length === 0 || !agyLiveEnabled() || isSmallModel(model) || messages.some((m) => (m.images?.length ?? 0) > 0) || agyRunsOnHub(availability)) return step.send(messages, tools, system, signal);
+      if (tools.length === 0 || liveText.getStore() !== undefined || !agyLiveEnabled() || isSmallModel(model) || messages.some((m) => (m.images?.length ?? 0) > 0) || agyRunsOnHub(availability)) return step.send(messages, tools, system, signal);
       return agyLiveStep(model, system, messages, tools, signal, CLI_STEP_TIMEOUT_MS, availability);
     },
   };

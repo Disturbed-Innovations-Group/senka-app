@@ -146,6 +146,24 @@ test('reasoning_content goes back only on replayReasoning (Kimi, DeepSeek): ever
   assert.match(claude, /"type":"tool_use","id":"call-7"/);
 });
 
+test('streaming Chat assembles web_search arguments without printing them as text', async t => {
+  const { postStreamed } = await import('./providers.ts');
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.stream, true);
+    assert.equal(body.tools[0].function.name, 'web_search');
+    const lines = [
+      { index: 0, id: 'q', function: { name: 'web_search', arguments: '{"que' } },
+      { index: 0, function: { arguments: 'ry":"EUR"}' } },
+    ].map(part => 'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [part] } }] }));
+    return new Response(lines.join('\n') + '\ndata: [DONE]\n');
+  });
+  const response = await postStreamed('https://example.invalid', {}, { tools: [{ function: { name: 'web_search' } }] }, () => assert.fail('tool arguments leaked'));
+  assert.deepEqual(response, {
+    choices: [{ message: { content: '', tool_calls: [{ id: 'q', type: 'function', function: { name: 'web_search', arguments: '{"query":"EUR"}' } }] } }],
+  });
+});
+
 test('a streamed Chat answer is passed on piece by piece and read back like the plain call', async () => {
   const { postStreamed } = await import('./providers.ts');
   const sse = [

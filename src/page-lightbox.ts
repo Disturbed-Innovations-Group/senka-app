@@ -1,7 +1,8 @@
 /**
  * The image lightbox put into every published page (local and online): click
- * an image to see it full-size, zoom in/out with buttons, mouse wheel or
- * +/- keys, drag to pan while zoomed, Esc or the backdrop closes it.
+ * an image to see it full-size, zoom in/out with buttons, mouse wheel, two
+ * fingers or +/- keys, drag to pan while zoomed, save the picture, Esc or the
+ * backdrop closes it.
  *
  * A static string with no page data in it, so nothing here needs escaping.
  * Images inside links, buttons and other controls are left alone -- the
@@ -10,14 +11,14 @@
 
 const LIGHTBOX_CSS = `
 #sk-lbx{position:fixed;inset:0;z-index:2147483647;background:rgba(10,10,12,.92);display:none;align-items:center;justify-content:center;overflow:hidden}
-#sk-lbx.sk-open{display:flex}
+#sk-lbx.sk-open{display:flex;touch-action:none}
 #sk-lbx img{max-width:96vw;max-height:88vh;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}
 #sk-lbx img.sk-drag{cursor:grabbing}
 #sk-lbx .sk-bar{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:10px;background:rgba(28,28,32,.9);padding:8px 12px;border-radius:999px;box-shadow:0 2px 12px rgba(0,0,0,.4)}
-#sk-lbx button{appearance:none;border:0;border-radius:999px;min-width:40px;height:40px;padding:0 12px;font:600 17px/1 system-ui,sans-serif;color:#fff;background:#3f3f46;cursor:pointer}
-#sk-lbx button:hover{background:#55555e}
-#sk-lbx button:focus-visible{outline:2px solid #fff;outline-offset:2px}
-@media (max-width:600px){#sk-lbx img{max-width:100vw;max-height:82vh}#sk-lbx button{min-width:44px;height:44px}}
+#sk-lbx .sk-bar>*{appearance:none;box-sizing:border-box;display:grid;place-items:center;border:0;border-radius:999px;min-width:40px;height:40px;padding:0 12px;font:600 17px/1 system-ui,sans-serif;color:#fff;background:#3f3f46;cursor:pointer;text-decoration:none}
+#sk-lbx .sk-bar>*:hover{background:#55555e}
+#sk-lbx .sk-bar>*:focus-visible{outline:2px solid #fff;outline-offset:2px}
+@media (max-width:600px){#sk-lbx img{max-width:100vw;max-height:82vh}#sk-lbx .sk-bar>*{min-width:44px;height:44px}}
 `;
 
 const LIGHTBOX_HTML = `
@@ -27,6 +28,7 @@ const LIGHTBOX_HTML = `
 <button type="button" data-sk="out" title="Umanji (−)" aria-label="Umanji">−</button>
 <button type="button" data-sk="reset" title="Stvarna veličina (0)" aria-label="Stvarna veličina">1:1</button>
 <button type="button" data-sk="in" title="Uvećaj (+)" aria-label="Uvećaj">+</button>
+<a data-sk="save" download title="Preuzmi" aria-label="Preuzmi"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg></a>
 <button type="button" data-sk="close" title="Zatvori (Esc)" aria-label="Zatvori">&#10005;</button>
 </div>
 </div>
@@ -51,6 +53,12 @@ const LIGHTBOX_JS = `
   function set(s) { scale = Math.min(MAX, Math.max(MIN, s)); if (scale === 1) { tx = 0; ty = 0; } apply(); }
   function open(src, alt) {
     img.src = src; img.alt = alt || ''; set(1);
+    // Senka's own file comes down as a file; an address elsewhere opens beside the page, which it must not replace.
+    var save = lbx.querySelector('[data-sk="save"]');
+    var own = new URL(src, location.href).pathname.indexOf('/dl/') === 0;
+    save.href = own ? src + (src.indexOf('?') < 0 ? '?' : '&') + 'download=1' : src;
+    save.target = own || src.indexOf('data:') === 0 || src.indexOf('blob:') === 0 ? '' : '_blank';
+    save.rel = 'noopener';
     lbx.classList.add('sk-open');
     lastFocus = document.activeElement;
     document.documentElement.style.overflow = 'hidden';
@@ -59,6 +67,7 @@ const LIGHTBOX_JS = `
   }
   function close() {
     lbx.classList.remove('sk-open');
+    fingers = {}; pinch = null; drag = null;
     img.removeAttribute('src');
     document.documentElement.style.overflow = '';
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus(); } catch (e) {} }
@@ -86,10 +95,40 @@ const LIGHTBOX_JS = `
     e.preventDefault();
     set(scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
   }, { passive: false });
+  // Two fingers zoom around the point between them; the page behind stays as it is.
+  var fingers = {}, pinch = null;
+  function pair() {
+    var k = Object.keys(fingers);
+    if (k.length !== 2) return null;
+    var a = fingers[k[0]], b = fingers[k[1]];
+    return { gap: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2 - innerWidth / 2, y: (a.y + b.y) / 2 - innerHeight / 2 };
+  }
+  function lift(e) {
+    if (e.pointerType !== 'touch') return;
+    delete fingers[e.pointerId];
+    if (pinch && !pair()) { pinch = null; if (scale < 1) set(1); }
+  }
+  lbx.addEventListener('pointerdown', function (e) {
+    if (e.pointerType !== 'touch') return;
+    fingers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    var p = pair();
+    if (p) { pinch = { gap: p.gap, scale: scale, x: (p.x - tx) / scale, y: (p.y - ty) / scale }; drag = null; }
+  });
+  lbx.addEventListener('pointermove', function (e) {
+    if (!fingers[e.pointerId]) return;
+    fingers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    var p = pinch && pair();
+    if (!p) return;
+    scale = Math.min(MAX, Math.max(MIN, pinch.scale * p.gap / pinch.gap));
+    tx = p.x - pinch.x * scale; ty = p.y - pinch.y * scale;
+    apply();
+  });
+  lbx.addEventListener('pointerup', lift);
+  lbx.addEventListener('pointercancel', lift);
   // Drag to pan only while zoomed; a click without a drag closes nothing here.
   var drag = null;
   img.addEventListener('pointerdown', function (e) {
-    if (scale <= 1) return;
+    if (scale <= 1 || pinch || (e.pointerType === 'touch' && Object.keys(fingers).length > 0)) return;
     drag = { x: e.clientX - tx, y: e.clientY - ty };
     img.classList.add('sk-drag');
     try { img.setPointerCapture(e.pointerId); } catch (err) {}

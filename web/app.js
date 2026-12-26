@@ -1316,6 +1316,8 @@ export function mount(root, host) {
   let sendSeq = 0;
 
   const state = {
+    // The language read last time: an answer drawn before the first status stayed in English.
+    lang: (() => { try { return localStorage.getItem(key('lang')) === 'sr' ? 'sr' : 'en'; } catch { return 'en'; } })(),
     workspaceMode: (() => {
       try { return localStorage.getItem(key('workspace-mode')) === 'creative' ? 'creative' : 'coding'; } catch { return 'coding'; }
     })(),
@@ -2322,6 +2324,21 @@ export function mount(root, host) {
             <button type="button" class="fo-voice-btn" data-act="voice-mode" title="Voice mode: talk with Senka" aria-label="Voice mode" aria-pressed="false" hidden></button>
 
             <!--
+              What stands in place of the text while dictation records (owner,
+              2026-12-26, "kako prikazuje zvuk"): dots that rise into bars with
+              the voice, the time, and two ends. Throwing it away sits at the
+              far left, away from where the microphone was pressed, so a second
+              press there never loses a recording.
+            -->
+            <div class="fo-dictate" data-dictate hidden>
+              <button type="button" class="fo-dictate-x" data-act="mic-cancel"></button>
+              <canvas data-dictate-wave aria-hidden="true"></canvas>
+              <span class="fo-dictate-said" data-dictate-said role="status"></span>
+              <span class="fo-dictate-clock" data-dictate-clock aria-hidden="true"></span>
+              <button type="button" class="fo-dictate-ok" data-act="mic-done"></button>
+            </div>
+
+            <!--
               Attach an image or a video. Paste carries only pictures -- a
               clipboard does not hold a video -- so without a picker (and the
               drop on the box) a clip had no way in at all.
@@ -2369,17 +2386,33 @@ export function mount(root, host) {
                 read as one setting shown twice.
               -->
               <!--
-                The model, as a menu of its own (owner, 2026-12-25, "kao ChatGPT"):
-                a name with a line under it, and a tick on the chosen one. The three
+                The model, as a menu of its own (owner, 2026-12-26, "kao ChatGPT"):
+                first the chosen model over one slider for how long it thinks; a press
+                on the name glides to the list, and a choice glides back. The three
                 selects stay, out of sight, because they ARE the choice every send
-                reads; a row only sets one of them and fires its change (renderPick).
+                reads; a row or the slider only sets one of them (renderPick).
               -->
               <details class="fo-menu fo-pick" name="fo-menu" data-menu="model">
                 <summary class="fo-btn fo-menu-face" data-pick-face title="Which model answers">
                   <svg class="fo-tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>
                   <span data-pick-name>Any model</span>
+                  <span class="fo-pick-level" data-pick-level></span>
                 </summary>
-                <div class="fo-menu-panel" role="menu" aria-label="Model" data-pick-panel></div>
+                <div class="fo-menu-panel" data-pick-panel>
+                  <div class="fo-dial" data-pick-view="dial">
+                    <button type="button" class="fo-dial-name" data-pick-open><b data-dial-name></b><span data-dial-level></span></button>
+                    <div class="fo-dial-track" data-dial-track>
+                      <i class="fo-dial-fill"></i>
+                      <i class="fo-dial-thumb"></i>
+                      <input type="range" data-dial min="0" step="1" value="0">
+                    </div>
+                    <p class="fo-dial-note" data-dial-note></p>
+                  </div>
+                  <div class="fo-pick-view" data-pick-view="list" inert>
+                    <button type="button" class="fo-pick-back" data-pick-back></button>
+                    <div class="fo-pick-rows" role="menu" aria-label="Model" data-pick-rows></div>
+                  </div>
+                </div>
               </details>
               <span hidden>
                 <select data-model>
@@ -2516,9 +2549,13 @@ export function mount(root, host) {
           -->
           <!--
             Cards on one ground, like the rail's islands (owner, 2026-11-21):
-            Action, Planning, then System/MCP/Comp/Servers and the copilot link
-            right above Subscription at the foot (owner, 2026-11-26).
+            the copilot link first, as the thing that matters most (owner,
+            2026-12-26), then Action, Planning, System/MCP/Comp/Servers, and
+            Subscription at the foot.
           -->
+          <section class="fo-side-sec fo-link" data-link aria-label="Copilot link">
+            <div class="fo-sys-list" data-link-list></div>
+          </section>
           <section class="fo-side-sec fo-side-sec-action" aria-label="Action">
           <div class="fo-side-head"><span class="fo-side-title">Action</span></div>
           <!--
@@ -2608,10 +2645,6 @@ export function mount(root, host) {
             <div class="fo-srv" data-srv hidden aria-label="Servers">
               <div class="fo-srv-list" data-srv-list></div>
             </div>
-          </section>
-          <!-- The production link to the copilot app, apart so it is seen (renderLink). -->
-          <section class="fo-side-sec fo-link" data-link aria-label="Copilot link">
-            <div class="fo-sys-list" data-link-list></div>
           </section>
           <!--
             Plan limits, at the foot of THIS panel (owner, 2026-10-11: on the
@@ -3565,93 +3598,172 @@ export function mount(root, host) {
     return listed;
   };
   /**
-   * The model menu, drawn from the three selects. Redrawn only when its content changed: the
-   * status poll rebuilds the selects every few seconds, and a row replaced under the pointer
-   * would lose its hover and the keyboard its place.
+   * The model menu, drawn from the three selects. The list is redrawn only when its content
+   * changed: the status poll rebuilds the selects every few seconds, and a row replaced under
+   * the pointer would lose its hover and the keyboard its place.
    */
+  const pickRows = $('[data-pick-rows]');
+  const pickViews = [...pickPanel.children];
+  const dial = $('[data-dial]');
+  const dialTrack = $('[data-dial-track]');
+  const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)';
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** "claude-opus-5-6" reads "Opus 5.6"; the whole id stays in the row's title. */
+  const modelLabel = (id) => {
+    const parts = id.split('-');
+    if (parts.length > 1 && /^[a-z]+$/i.test(parts[0]) && /[0-9]/.test(id)) parts.shift();
+    return parts.map((p) => p.slice(0, 1).toUpperCase() + p.slice(1)).join(' ').replace(/\b([0-9]{1,2}) (?=[0-9]{1,2}\b)/g, '$1.');
+  };
+  /** Each stop of the slider: its name, and what it is good for. */
+  const levelSaid = (value) => ({
+    low: [tr('Light', 'Kratko'), tr('A quick answer, little thinking', 'Brz odgovor, malo razmišljanja')],
+    medium: [tr('Medium', 'Srednje'), tr('Balances speed and care', 'Odnos brzine i temeljnosti')],
+    high: [tr('High', 'Dugo'), tr('For harder work, takes longer', 'Za teže poslove, traje duže')],
+    xhigh: [tr('Extra high', 'Vrlo dugo'), tr('For work with many steps', 'Za poslove sa puno koraka')],
+    max: [tr('Max', 'Najduže'), tr('The most thorough and the slowest', 'Najtemeljnije i najsporije')],
+  })[value] ?? ['', modelSel.value === ''
+    ? tr('Senka picks the model and how long it thinks', 'Senka bira model i koliko dugo razmišlja')
+    : tr('Senka picks how long it thinks', 'Senka bira koliko dugo razmišlja')];
+  /** New words roll in; the same words are left alone. */
+  const roll = (el, text) => {
+    if (el.textContent === text) return;
+    el.textContent = text;
+    if (!calm()) el.animate([{ opacity: 0, translate: '0 6px' }, { opacity: 1, translate: '0 0' }], { duration: 200, easing: EASE_OUT });
+  };
+  /** The panel grows or shrinks to what `change` leaves in it, instead of jumping. */
+  const glide = (change) => {
+    const from = pickPanel.offsetHeight;
+    change();
+    const to = pickPanel.offsetHeight;
+    if (from > 0 && from !== to && !calm()) pickPanel.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 260, easing: EASE_OUT });
+  };
+  const showPick = (name) => {
+    const inside = pickPanel.contains(document.activeElement);
+    glide(() => { for (const v of pickViews) v.inert = v.dataset['pickView'] !== name; });
+    if (inside) (name === 'list' ? pickRows.querySelector('[aria-checked="true"]') : $('[data-pick-open]'))?.focus({ preventScroll: name !== 'list' });
+  };
+  // Opened again, it starts from the slider; put back once the closing fade is over.
+  pickMenu.addEventListener('toggle', () => setTimeout(() => { if (!pickMenu.open) showPick('dial'); }, 200));
+
   let pickDrawn = '';
   const renderPick = () => {
     const vendor = (modelSel.selectedOptions[0]?.textContent ?? '').replace(/ [(—].*$/, '');
-    $('[data-pick-name]').textContent = (modelIdSel.value || (modelSel.value === '' ? tr('Any model', 'Bilo koji model') : vendor))
-      + (effortSel.value === '' ? '' : ` · ${effortSel.value}`);
+    const name = modelIdSel.value !== '' ? modelLabel(modelIdSel.value) : modelSel.value === '' ? tr('Any model', 'Bilo koji model') : vendor;
+    const [level, note] = levelSaid(effortSel.value);
+    $('[data-pick-name]').textContent = name;
+    $('[data-pick-level]').textContent = level;
     $('[data-pick-face]').dataset['on'] = modelSel.value === '' ? 'no' : 'yes';
-    const groups = [{
-      of: 'model', head: 'Model', rows: [...modelSel.options].map((o) => {
-        if (o.value === '') return { value: '', name: tr('Any model', 'Bilo koji model'), note: tr('Senka picks the one that fits the task', 'Senka bira onaj koji odgovara zadatku') };
-        // "Name — why it cannot be used" (refreshStatus); a ready one says which model it runs.
-        const [name, why] = o.textContent.split(' — ');
-        return { value: o.value, off: o.disabled, name, note: why ?? (state.status?.all ?? []).find((p) => p.id === o.value)?.model ?? '' };
-      }),
-    }];
-    if (modelSel.value !== '') {
-      groups.push({
-        of: 'id', head: `${vendor}: ${tr('version', 'verzija')}`, wait: modelIdSel.disabled,
-        rows: [...modelIdSel.options].map((o) => ({ value: o.value, name: o.value === '' ? tr('Auto for this message', 'Automatski za ovu poruku') : o.textContent })),
-      });
+    // The slider keeps its elements, so its thumb travels to the new stop.
+    const stops = effortSel.options.length;
+    const at = Math.max(0, [...effortSel.options].findIndex((o) => o.value === effortSel.value));
+    if (dialTrack.querySelectorAll('.fo-dial-dot').length !== stops) {
+      dialTrack.querySelectorAll('.fo-dial-dot').forEach((d) => d.remove());
+      for (let i = 0; i < stops; i++) {
+        const dot = document.createElement('i');
+        dot.className = 'fo-dial-dot';
+        dot.style.setProperty('--at', String(i / (stops - 1)));
+        dialTrack.querySelector('.fo-dial-thumb').before(dot);
+      }
+      dial.max = String(stops - 1);
     }
-    if (modelIdSel.value !== '') {
-      groups.push({ of: 'effort', head: tr('How long it thinks', 'Koliko dugo razmišlja'), rows: [...effortSel.options].map((o) => ({ value: o.value, name: o.textContent })) });
-    }
-    const picked = { model: modelSel.value, id: modelIdSel.value, effort: effortSel.value };
-    const now = JSON.stringify([groups, picked]);
+    dialTrack.style.setProperty('--at', String(at / (stops - 1)));
+    dial.value = String(at);
+    dial.setAttribute('aria-label', tr('How long it thinks', 'Koliko dugo razmišlja'));
+    dial.setAttribute('aria-valuetext', level || note);
+    roll($('[data-dial-name]'), name);
+    roll($('[data-dial-level]'), level || tr('Auto', 'Automatski'));
+    roll($('[data-dial-note]'), note);
+    $('[data-pick-open]').title = tr('Choose a model', 'Izaberi model');
+    $('[data-pick-back]').textContent = tr('Choose a model', 'Izaberi model');
+
+    const models = [...modelSel.options].map((o) => {
+      if (o.value === '') return { value: '', name: tr('Any model', 'Bilo koji model'), note: tr('Senka picks the one that fits the task', 'Senka bira onaj koji odgovara zadatku') };
+      // "Name — why it cannot be used" (refreshStatus); a ready one says which model it runs.
+      const [said, why] = o.textContent.split(' — ');
+      return { value: o.value, off: o.disabled, name: said, note: why ?? modelLabel((state.status?.all ?? []).find((p) => p.id === o.value)?.model ?? '') };
+    });
+    const versions = modelSel.value === '' ? [] : [...modelIdSel.options].map((o) => ({
+      value: o.value, title: o.value, name: o.value === '' ? tr('Auto for this message', 'Automatski za ovu poruku') : modelLabel(o.textContent),
+    }));
+    const wait = modelSel.value !== '' && modelIdSel.disabled;
+    const picked = { model: modelSel.value, id: modelIdSel.value };
+    const now = JSON.stringify([models, versions, wait, picked]);
     if (now === pickDrawn) return;
     pickDrawn = now;
-    const had = new Set([...pickPanel.children].map((g) => g.dataset['of']));
-    const focused = pickPanel.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
-    pickPanel.replaceChildren(...groups.map((g) => {
-      const box = document.createElement('div');
-      box.className = 'fo-pick-group';
-      box.dataset['of'] = g.of;
-      box.setAttribute('role', 'group');
-      box.setAttribute('aria-label', g.head);
-      // Only a group that was not there a moment ago slides in.
-      if (had.size > 0 && !had.has(g.of)) box.classList.add('fo-pick-new');
-      const head = document.createElement('div');
-      head.className = 'fo-menu-head';
-      head.textContent = g.head;
-      box.append(head);
-      for (const r of g.rows) {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'fo-pick-row';
-        row.dataset['pick'] = g.of;
-        row.dataset['value'] = r.value;
-        row.disabled = r.off === true;
-        row.setAttribute('role', 'menuitemradio');
-        row.setAttribute('aria-checked', String(picked[g.of] === r.value));
-        const name = document.createElement('b');
-        name.textContent = r.name;
-        row.append(name);
-        if (r.note) {
-          const note = document.createElement('small');
-          note.textContent = r.note;
-          row.append(note);
-        }
-        box.append(row);
+    const opened = pickRows.querySelector('[data-of]')?.dataset['of'];
+    const focused = pickRows.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
+    const rowOf = (kind, r) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'fo-pick-row';
+      row.dataset['pick'] = kind;
+      row.dataset['value'] = r.value;
+      row.disabled = r.off === true;
+      if (r.title) row.title = r.title;
+      row.setAttribute('role', 'menuitemradio');
+      row.setAttribute('aria-checked', String(picked[kind] === r.value));
+      const b = document.createElement('b');
+      b.textContent = r.name;
+      row.append(b);
+      if (r.note) {
+        const small = document.createElement('small');
+        small.textContent = r.note;
+        row.append(small);
       }
-      if (g.wait) {
-        const wait = document.createElement('div');
-        wait.className = 'fo-pick-wait';
-        wait.textContent = tr('Reading the list…', 'Čitam spisak…');
-        box.append(wait);
+      return row;
+    };
+    glide(() => pickRows.replaceChildren(...models.flatMap((m) => {
+      const row = rowOf('model', m);
+      if (m.value === '' || m.value !== modelSel.value) return [row];
+      // The chosen vendor's versions stand right under it, and slide in when it was just chosen.
+      const under = document.createElement('div');
+      under.className = 'fo-pick-under';
+      under.dataset['of'] = m.value;
+      under.setAttribute('role', 'group');
+      under.setAttribute('aria-label', `${m.name}: ${tr('version', 'verzija')}`);
+      if (opened !== m.value) under.classList.add('fo-pick-new');
+      under.append(...versions.map((v) => rowOf('id', v)));
+      if (wait) {
+        const said = document.createElement('div');
+        said.className = 'fo-pick-wait';
+        said.textContent = tr('Reading the list…', 'Čitam spisak…');
+        under.append(said);
       }
-      return box;
-    }));
-    if (focused) [...pickPanel.querySelectorAll('[data-pick]')].find((r) => r.dataset['pick'] === focused['pick'] && r.dataset['value'] === focused['value'])?.focus();
+      return [row, under];
+    })));
+    if (focused) [...pickRows.querySelectorAll('[data-pick]')].find((r) => r.dataset['pick'] === focused['pick'] && r.dataset['value'] === focused['value'])?.focus();
   };
   pickPanel.onclick = (ev) => {
+    if (ev.target.closest('[data-pick-open]')) return showPick('list');
+    if (ev.target.closest('[data-pick-back]')) return showPick('dial');
     const row = ev.target.closest('[data-pick]');
     if (!row) return;
-    if (row.getAttribute('aria-checked') === 'true') {
-      pickMenu.open = false;
-      return;
-    }
-    const sel = { model: modelSel, id: modelIdSel, effort: effortSel }[row.dataset['pick']];
+    if (row.getAttribute('aria-checked') === 'true') return showPick('dial');
+    const sel = { model: modelSel, id: modelIdSel }[row.dataset['pick']];
     sel.value = row.dataset['value'];
     sel.dispatchEvent(new Event('change'));
-    // Stays open while the choice offers another: a vendor its versions, a version how long it thinks.
-    if (sel.value === '' || sel === effortSel) pickMenu.open = false;
+    // A vendor shows its versions; a version goes on to how long it thinks.
+    if (modelSel.value === '') pickMenu.open = false;
+    else if (sel === modelIdSel) showPick('dial');
   };
+  // How long it thinks belongs to a named model: with only a vendor chosen the slider names the model
+  // that vendor runs now, and with none chosen it goes to the list.
+  dial.oninput = () => {
+    const want = effortSel.options[Number(dial.value)].value;
+    if (want !== '' && modelIdSel.value === '') {
+      const own = (state.status?.all ?? []).find((p) => p.id === modelSel.value)?.model;
+      const ids = [...modelIdSel.options].map((o) => o.value).filter((v) => v !== '');
+      modelIdSel.value = ids.includes(own) ? own : ids[0] ?? '';
+      if (modelIdSel.value === '') {
+        renderPick();
+        return showPick('list');
+      }
+    }
+    effortSel.value = want;
+    renderPick();
+  };
+  // Kept once the thumb is let go, not at every stop it passes.
+  dial.onchange = () => effortSel.dispatchEvent(new Event('change'));
   const syncPick = () => {
     // Effort only makes sense for a named model; Auto returns to the class's own depth.
     if (modelIdSel.value === '') effortSel.value = '';
@@ -5081,7 +5193,7 @@ export function mount(root, host) {
         // The closing line points at the session page: make it open that page (owner, 2026-10-22).
         if (/^(Dokazi su na stranici sesije\.|The evidence is on the session page\.)$/i.test(b.trim())) {
           const a = document.createElement('a');
-          a.className = 'fo-ref';
+          a.className = 'fo-ref fo-evidence-ref';
           a.href = '#';
           a.textContent = b.trim();
           a.onclick = (e) => { e.preventDefault(); void openPlanDoc(false); };
@@ -5847,8 +5959,8 @@ export function mount(root, host) {
   }
 
   /**
-   * The production link to the copilot app, on a card of its own between
-   * System and Action (owner, 2026-11-21) -- display only, the link itself
+   * The production link to the copilot app, on a card of its own at the top of
+   * the panel (owner, 2026-12-26) -- display only, the link itself
    * is the bridge's and is not touched here.
    */
   function renderLink(s) {
@@ -6361,7 +6473,11 @@ export function mount(root, host) {
     const setupChanged = JSON.stringify(state.status?.copilotSetup) !== JSON.stringify(s.copilotSetup);
     state.status = s;
     if (setupChanged && typeof renderMcp === 'function' && $('[data-mcp]')) void renderMcp();
+    const drawnIn = state.lang;
     state.lang = s.lang === 'sr' ? 'sr' : 'en';
+    try { localStorage.setItem(key('lang'), state.lang); } catch {}
+    // A session opened before the language was known (a new device, a slow first status) is drawn again in it.
+    if (drawnIn !== state.lang && state.sessionId && typeof openSession === 'function') void openSession(state.sessionId);
     labelIconPills();
     labelMulti();
     labelEmpty();
@@ -13593,6 +13709,124 @@ export function mount(root, host) {
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }
 
+  /** The line icons of the actions a media file carries. */
+  const MEDIA_ICON = {
+    download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
+    share: '<path d="M12 15V4M8 7.5l4-4 4 4M7 11H5v9h14v-9h-2"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V4H4v11h5"/>',
+    edit: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
+  };
+  const lineIcon = (d) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+
+  /** A file Senka itself serves (/dl/), at the address this page is open on; anything else as it is. */
+  function mediaAddress(url) {
+    if (!location.protocol.startsWith('http')) return { url, own: false };
+    const u = new URL(url, location.href);
+    return u.pathname.startsWith('/dl/') ? { url: u.pathname + u.search, own: true } : { url, own: false };
+  }
+  function mediaName(m) {
+    if (m.url.startsWith('blob:')) return m.title || 'senka';
+    return decodeURIComponent(new URL(m.url, location.href).pathname.split('/').pop() || '') || 'senka';
+  }
+  /** The last file read for saving or sharing: a share that needs a second tap finds it ready. */
+  let heldFile = null;
+  async function mediaFile(m) {
+    if (heldFile?.url === m.url) return heldFile.file;
+    if (typeof host.file !== 'function') throw new Error('this window cannot read files');
+    const b = await host.file(mediaAddress(m.url).url);
+    heldFile = { url: m.url, file: new File([b], mediaName(m), { type: b.type }) };
+    return heldFile.file;
+  }
+
+  async function saveMedia(m, say) {
+    const a = document.createElement('a');
+    a.download = mediaName(m);
+    const at = mediaAddress(m.url);
+    if (at.own) a.href = `${at.url}&download=1`;
+    else if (m.url.startsWith('blob:')) a.href = m.url;
+    else {
+      say(tr('Getting the file…', 'Preuzimam…'));
+      try {
+        const made = URL.createObjectURL(await mediaFile(m));
+        a.href = made;
+        setTimeout(() => URL.revokeObjectURL(made), 60_000);
+      } catch (err) {
+        console.warn('[media] could not read the file, opening the original', err);
+        a.removeAttribute('download');
+        a.href = m.url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+      }
+    }
+    a.click();
+    say(a.target === '_blank' ? tr('Opened the original', 'Otvoren original') : tr('Saved to downloads', 'Sačuvano u preuzimanja'));
+  }
+
+  /** The file itself where the device shares files -- a link to Senka opens only on the owner's network -- else the link. */
+  async function shareMedia(m, say) {
+    const link = m.url.startsWith('blob:') ? '' : new URL(m.url, location.href).href;
+    const copy = async () => say(link !== '' && (await copyText(link)) ? tr('Link copied', 'Link kopiran') : tr('Could not share', 'Deljenje nije uspelo'));
+    if (typeof navigator.share !== 'function') return copy();
+    let data = { url: link };
+    try {
+      if (heldFile?.url !== m.url) say(tr('Preparing…', 'Pripremam…'));
+      const file = await mediaFile(m);
+      if (navigator.canShare?.({ files: [file] })) data = { files: [file] };
+    } catch (err) {
+      console.warn('[media] sharing the link, the file could not be read', err);
+    }
+    try {
+      await navigator.share(data);
+      say('');
+    } catch (err) {
+      if (err?.name === 'AbortError') say('');
+      // Reading a large file outlived the tap that asked; the file is held, so the next tap shares at once.
+      else if (err?.name === 'NotAllowedError') say(tr('Ready, tap again', 'Spremno, dodirni ponovo'));
+      else await copy();
+    }
+  }
+
+  /** The one bar under every picture, clip, sound and file, and in the viewer (owner, 2026-12-26). */
+  function mediaBar(m, onEdit) {
+    const bar = document.createElement('div');
+    bar.className = 'fo-mbar';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', tr('File actions', 'Radnje nad fajlom'));
+    const said = document.createElement('span');
+    said.className = 'fo-mbar-say';
+    said.setAttribute('role', 'status');
+    let timer = 0;
+    const say = (text) => {
+      said.textContent = text;
+      clearTimeout(timer);
+      timer = setTimeout(() => { said.textContent = ''; }, 2400);
+    };
+    const add = (icon, label, run) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fo-mbar-btn';
+      b.innerHTML = lineIcon(MEDIA_ICON[icon]);
+      b.title = label;
+      b.setAttribute('aria-label', label);
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        void run();
+      };
+      bar.append(b);
+      return b;
+    };
+    add('download', tr('Download', 'Preuzmi'), () => saveMedia(m, say));
+    add('share', tr('Share', 'Podeli'), () => shareMedia(m, say));
+    if (m.prompt) add('copy', tr('Copy prompt', 'Kopiraj prompt'), async () => say((await copyText(m.prompt)) ? tr('Copied', 'Kopirano') : tr('Could not copy', 'Nije kopirano')));
+    bar.append(said);
+    if (onEdit) {
+      const b = add('edit', tr('Change', 'Ispravi'), onEdit);
+      b.classList.add('fo-mbar-edit');
+      b.append(Object.assign(document.createElement('span'), { textContent: tr('Change', 'Ispravi') }));
+    }
+    return bar;
+  }
+
   /** Only what the gallery can draw: an https address and a known kind. Anything else is dropped. */
   function mediaList(media) {
     if (!Array.isArray(media)) return [];
@@ -13636,7 +13870,7 @@ export function mount(root, host) {
     const where = document.createElement('span');
     // A page's card reads as the button it is (owner, 2026-11-29).
     where.className = m.kind === 'page' ? 'fo-card-go' : 'fo-card-host';
-    where.textContent = m.kind === 'page' ? tr('Open page', 'Otvori stranicu') : m.kind === 'link' ? m.url.replace(/^https?:\/\//, '') : host;
+    where.textContent = m.kind === 'page' ? tr('Open page', 'Otvori stranicu') : m.kind === 'link' ? m.url.replace(/^https?:\/\//, '') : mediaAddress(m.url).own ? '' : host;
     a.append(badge, name, where);
     card.append(a);
     if (m.kind === 'audio') {
@@ -13646,6 +13880,7 @@ export function mount(root, host) {
       au.src = m.url;
       card.append(au);
     }
+    if (m.kind !== 'page' && m.kind !== 'link') card.append(mediaBar(m));
     return card;
   }
 
@@ -13692,28 +13927,43 @@ export function mount(root, host) {
   }
 
   /**
-   * The session's own pages an answer points at -- the session page with its
-   * evidence, and the Plan page -- as buttons under it (owner, 2026-11-29).
+   * The pages an answer points at, under a line of their own below its media:
+   * the session page (report, pictures, evidence), the Plan page, and any other
+   * page or link. A gallery the session published is IN the session page, so
+   * the two are one card (owner, 2026-12-26).
    */
   function appendSessionPages(box, o) {
     const offered = [];
     if (/(Dokazi su na stranici sesije\.|The evidence is on the session page\.)/i.test(o.report ?? '')) {
-      offered.push([tr('Open session page', 'Otvori stranicu sesije'), () => void openPlanDoc(false)]);
+      offered.push([tr('Report, pictures and evidence', 'Izveštaj, slike i dokazi'), () => void openPlanDoc(false)]);
+      // The card says it; the closing sentence would be a second link to the same page.
+      box.querySelector('.fo-evidence-ref')?.parentElement?.remove();
     }
-    if (typeof o.plan === 'string' && o.plan.trim() !== '') offered.push([tr('Open Plan page', 'Otvori stranicu Plan'), () => void openPlanPage()]);
+    const others = mediaList(o.media).filter((m) => m.kind === 'link' || (m.kind === 'page' && !(m.gallery === true && offered.length > 0)));
+    if (typeof o.plan === 'string' && o.plan.trim() !== '') offered.push([tr('The plan', 'Plan'), () => void openPlanPage()]);
     const hasPlan = typeof o.plan === 'string' && o.plan.trim() !== '';
-    if (offered.length === 0 && !hasPlan) return;
+    if (offered.length + others.length === 0) return;
+    const head = document.createElement('div');
+    head.className = 'fo-gallery-head fo-divider';
+    head.textContent = others.some((m) => m.kind === 'link') ? tr('Pages and links', 'Stranice i linkovi') : offered.length + others.length === 1 ? tr('Page', 'Stranica') : tr('Pages', 'Stranice');
     const row = document.createElement('div');
-    row.className = 'fo-answer-pages';
+    row.className = 'fo-media-cards fo-answer-pages';
     for (const [label, open] of offered) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'fo-side-link';
-      b.textContent = label;
+      b.className = 'fo-tile fo-card fo-card-open';
       b.onclick = open;
+      const name = document.createElement('span');
+      name.className = 'fo-card-name';
+      name.textContent = label;
+      const go = document.createElement('span');
+      go.className = 'fo-card-go';
+      go.textContent = tr('Open page', 'Otvori stranicu');
+      b.append(name, go);
       row.append(b);
     }
-    box.append(row);
+    row.append(...others.map(mediaCard));
+    box.append(head, row);
     // Every plan answer ends with a one-tap "Run plan" (owner, 2026-12-05):
     // no need to type it. Goes stale like any offer once the owner speaks.
     if (hasPlan && box.querySelector('[data-action-btn]') === null) {
@@ -13757,7 +14007,8 @@ export function mount(root, host) {
     const all = mediaList(media);
     if (all.length === 0) return;
     const pics = all.filter((m) => m.kind === 'image' || m.kind === 'video');
-    const cards = all.filter((m) => m.kind !== 'image' && m.kind !== 'video');
+    const cards = all.filter((m) => m.kind !== 'image' && m.kind !== 'video' && m.kind !== 'page' && m.kind !== 'link');
+    if (pics.length + cards.length === 0) return;
     // Earlier answers' pictures, newest first, read from the log itself: they leave with it on a session switch.
     const earlier = [...log.querySelectorAll('.fo-gallery')].filter((g) => g.senkaPics).reverse();
     // A picture an earlier answer showed (opened again to compare) is that turn's, not this one's --
@@ -13769,7 +14020,7 @@ export function mount(root, host) {
     const wrap = document.createElement('div');
     wrap.className = 'fo-gallery';
     const head = document.createElement(list.length > 0 ? 'button' : 'div');
-    head.className = 'fo-gallery-head';
+    head.className = 'fo-gallery-head fo-divider';
     const parts = Object.keys(MEDIA_LABEL)
       .map((k) => [k, [...cards, ...list].filter((m) => m.kind === k).length])
       .filter(([, n]) => n > 0)
@@ -13834,7 +14085,7 @@ export function mount(root, host) {
     const grid = document.createElement('div');
     grid.className = 'fo-gallery-grid';
     grid.setAttribute('role', 'list');
-    const items = list.map((m) => ({ src: m.url, kind: m.kind, name: m.prompt ? m.prompt.split('\n')[0].slice(0, 120) : m.url.split('/').pop(), href: m.url, edit: () => editMedia(m) }));
+    const items = list.map((m) => ({ src: m.url, kind: m.kind, name: m.prompt ? m.prompt.split('\n')[0].slice(0, 120) : mediaName(m), href: m.url, media: m, edit: () => editMedia(m) }));
     list.forEach((m, i) => {
       const tile = document.createElement('figure');
       tile.className = 'fo-tile fo-tile-loading';
@@ -13903,34 +14154,15 @@ export function mount(root, host) {
       cap.className = 'fo-tile-cap';
       const text = document.createElement('div');
       text.className = 'fo-tile-details';
-      const model = document.createElement('div');
-      model.textContent = `${tr('Model', 'Model')}: ${m.model || tr('not recorded', 'nije zabeležen')}`;
       const prompt = document.createElement('div');
       prompt.className = 'fo-tile-prompt';
-      prompt.textContent = `${tr('Description', 'Opis')}: ${m.prompt || m.title || tr('not recorded', 'nije zabeležen')}`;
+      prompt.textContent = m.prompt ? `${tr('Description', 'Opis')}: ${m.prompt}` : m.title || mediaName(m);
       // Two lines on the tile (owner, 2026-12-17); the whole text is on hover.
       prompt.title = m.prompt || m.title || '';
-      text.append(model, prompt);
-      const actions = document.createElement('div');
-      actions.className = 'fo-tile-actions';
-      if (m.prompt) {
-        const copy = document.createElement('button');
-        copy.type = 'button';
-        copy.className = 'fo-btn fo-tile-edit';
-        copy.textContent = tr('Copy prompt', 'Kopiraj prompt');
-        copy.onclick = async () => {
-          copy.textContent = (await copyText(m.prompt)) ? tr('Copied', 'Kopirano') : tr('Could not copy', 'Nije kopirano');
-          setTimeout(() => { copy.textContent = tr('Copy prompt', 'Kopiraj prompt'); }, 2000);
-        };
-        actions.append(copy);
-      }
-      const edit = document.createElement('button');
-      edit.type = 'button';
-      edit.className = 'fo-btn fo-tile-edit';
-      edit.textContent = tr('Change', 'Ispravi');
-      edit.onclick = () => editMedia(m);
-      actions.append(edit);
-      cap.append(text, actions);
+      // A picture no model made (a screenshot, a file) says only its name.
+      if (m.model) text.append(Object.assign(document.createElement('div'), { textContent: `Model: ${m.model}` }));
+      text.append(prompt);
+      cap.append(text, mediaBar(m, () => editMedia(m)));
       tile.append(frame, cap);
       grid.append(tile);
     });
@@ -14869,10 +15101,10 @@ export function mount(root, host) {
    *
    * Opens fitted to the window, never enlarged past 100% on open: a small
    * screenshot blown up to fill the screen reads as blurry, not as zoomed.
-   * Wheel zooms around the pointer (the point under it stays put), drag pans,
-   * double-click toggles fit / 100%, + - 0 1 on the keyboard, arrows step
-   * between the images of one message, Escape or a click beside the image
-   * closes. One element, built on first use and reused.
+   * Wheel or two fingers zoom around the pointer (the point under it stays
+   * put), drag pans, double-click toggles fit / close-up, + - 0 1 on the
+   * keyboard, arrows step between the images of one message (and wind a video),
+   * Escape or a click beside the image closes. One element, reused.
    *
    * It shows the src the thumbnail already holds -- a blob: URL fetched through
    * the host (showShot) -- so it works in the editor panel and off this
@@ -14907,7 +15139,6 @@ export function mount(root, host) {
     // A Stvorio video from the report plays here (owner 2026-11-12); a picture keeps zoom and pan.
     const vid = document.createElement('video');
     vid.className = 'fo-viewer-vid';
-    vid.controls = true;
     vid.playsInline = true;
     vid.preload = 'metadata';
     vid.hidden = true;
@@ -14937,7 +15168,7 @@ export function mount(root, host) {
     pct.className = 'fo-viewer-pct';
     // Line icons (currentColor) so the controls match the rest of the shell.
     const icon = (b, d) => {
-      b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+      b.innerHTML = lineIcon(d);
       return b;
     };
     const prev = icon(btn('', 'Previous image (←)', () => step(-1)), '<path d="M15 5l-7 7 7 7"/>');
@@ -14958,13 +15189,64 @@ export function mount(root, host) {
     const zoomGroup = document.createElement('div');
     zoomGroup.className = 'fo-viewer-zoom';
     zoomGroup.append(...zooms);
-    const edit = btn(tr('Change', 'Ispravi'), tr('Change this in the next message', 'Ispravi ovo u sledećoj poruci'), () => {
-      const it = items[at];
-      close();
-      it?.edit?.();
+    // The player: the same bar as a picture's, with the time line in the middle.
+    const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+    const PLAY = '<path d="M8 5l11 7-11 7z"/>';
+    const PAUSE = '<path d="M9 5v14M15 5v14"/>';
+    const toggle = () => (vid.paused ? void vid.play().catch(() => {}) : vid.pause());
+    const wind = (by) => {
+      vid.currentTime = Math.min(vid.duration || 0, Math.max(0, vid.currentTime + by));
+    };
+    const play = icon(btn('', tr('Play', 'Pusti'), toggle), PLAY);
+    const line = document.createElement('input');
+    line.type = 'range';
+    line.className = 'fo-viewer-line';
+    line.min = '0';
+    line.step = 'any';
+    line.setAttribute('aria-label', tr('Position in the video', 'Mesto u snimku'));
+    line.oninput = () => {
+      vid.currentTime = Number(line.value);
+      paintTime();
+    };
+    const time = document.createElement('span');
+    time.className = 'fo-viewer-time';
+    const speed = btn('1×', tr('Speed', 'Brzina'), () => {
+      vid.playbackRate = { 1: 1.5, 1.5: 2, 2: 0.5 }[vid.playbackRate] ?? 1;
+      speed.textContent = `${vid.playbackRate}×`;
     });
-    edit.classList.add('fo-viewer-edit');
-    bar.append(name, zoomGroup, count, edit);
+    const mute = btn('', tr('Sound', 'Zvuk'), () => { vid.muted = !vid.muted; });
+    const paintSound = () => icon(mute, vid.muted ? '<path d="M5 9v6h4l5 4V5L9 9zM18 10l4 4M22 10l-4 4"/>' : '<path d="M5 9v6h4l5 4V5L9 9zM17.5 9a4 4 0 010 6"/>');
+    paintSound();
+    // Full screen shows the clip alone, so there the browser's own controls stand in for this bar.
+    const full = icon(btn('', tr('Full screen', 'Ceo ekran'), () => void (vid.requestFullscreen ?? vid.webkitEnterFullscreen)?.call(vid)), '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>');
+    function paintTime() {
+      const end = Number.isFinite(vid.duration) ? vid.duration : 0;
+      line.max = String(end || 1);
+      line.value = String(vid.currentTime);
+      line.style.setProperty('--at', `${end === 0 ? 0 : (vid.currentTime / end) * 100}%`);
+      time.textContent = `${clock(vid.currentTime)} / ${clock(end)}`;
+    }
+    for (const ev of ['timeupdate', 'loadedmetadata', 'durationchange', 'seeked']) vid.addEventListener(ev, paintTime);
+    for (const ev of ['play', 'pause', 'ended']) vid.addEventListener(ev, () => {
+      icon(play, vid.paused ? PLAY : PAUSE);
+      play.title = vid.paused ? tr('Play', 'Pusti') : tr('Pause', 'Pauziraj');
+      play.setAttribute('aria-label', play.title);
+    });
+    vid.addEventListener('volumechange', paintSound);
+    vid.addEventListener('fullscreenchange', () => { vid.controls = document.fullscreenElement === vid; });
+    vid.addEventListener('click', () => { if (!vid.controls) toggle(); });
+    const player = document.createElement('div');
+    player.className = 'fo-viewer-player';
+    player.append(
+      play,
+      btn('−10', tr('Back 10 seconds', 'Nazad 10 sekundi'), () => wind(-10)),
+      btn('+10', tr('Forward 10 seconds', 'Napred 10 sekundi'), () => wind(10)),
+      line, time, speed, mute, full,
+    );
+    // Download, share and change, for whichever file is open (load).
+    const tools = document.createElement('div');
+    tools.className = 'fo-viewer-tools';
+    bar.append(name, zoomGroup, player, count, tools);
     wrap.append(stage, bar, prev, next, closeBtn);
     // Inside the shell, not beside it: every --fo-* colour is defined on
     // .fo-shell, and outside it the viewer had no background and bare buttons
@@ -15040,7 +15322,8 @@ export function mount(root, host) {
       count.textContent = `${at + 1} / ${items.length}`;
       for (const el of [prev, count, next]) el.hidden = items.length < 2;
       zoomGroup.hidden = video;
-      edit.hidden = typeof it.edit !== 'function';
+      player.hidden = !video;
+      tools.replaceChildren(mediaBar(it.media ?? { url: it.src, title: it.name }, typeof it.edit === 'function' ? () => { close(); it.edit(); } : undefined));
       fail.hidden = true;
       img.hidden = video;
       vid.hidden = !video;
@@ -15050,6 +15333,9 @@ export function mount(root, host) {
       if (video) {
         img.removeAttribute('src');
         vid.src = it.src;
+        vid.playbackRate = 1;
+        speed.textContent = '1×';
+        paintTime();
         vid.play().catch(() => {});
         return;
       }
@@ -15081,9 +15367,9 @@ export function mount(root, host) {
     // the rail or a menu underneath it.
     function onKey(e) {
       const k = e.key;
-      // A video keeps its own keys (space, seek); only closing and stepping between files are the viewer's.
-      if (video && k !== 'Escape' && !((k === 'ArrowLeft' || k === 'ArrowRight') && items.length > 1)) return;
-      const handled = { Escape: close, ArrowLeft: () => step(-1), ArrowRight: () => step(1), '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(1 / 1.25), '0': fit, '1': () => zoomTo(1) }[k];
+      // Over a video the arrows wind it and space plays; the side buttons step between files.
+      if (video && k !== 'Escape' && k !== 'ArrowLeft' && k !== 'ArrowRight' && !(k === ' ' && e.target?.tagName !== 'BUTTON')) return;
+      const handled = { Escape: close, ArrowLeft: () => (video ? wind(-5) : step(-1)), ArrowRight: () => (video ? wind(5) : step(1)), ' ': video ? toggle : undefined, '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(1 / 1.25), '0': fit, '1': () => zoomTo(1) }[k];
       if (handled === undefined) return;
       e.preventDefault();
       e.stopPropagation();
@@ -15101,11 +15387,11 @@ export function mount(root, host) {
       },
       { passive: false },
     );
-    img.addEventListener('dblclick', (e) => {
-      e.stopPropagation();
+    stage.addEventListener('dblclick', (e) => {
+      if (video) return;
       if (fitted) {
         const r = stage.getBoundingClientRect();
-        zoomAround(1, e.clientX - r.left, e.clientY - r.top);
+        zoomAround(Math.max(1, fitScale() * 2), e.clientX - r.left, e.clientY - r.top);
       } else {
         fit();
       }
@@ -15113,6 +15399,14 @@ export function mount(root, host) {
     // Drag to pan. A press that does not move is not a drag, so a click
     // beside the image still closes.
     let drag = null;
+    // Two fingers zoom around the point between them and carry the picture along (owner, 2026-12-26).
+    const fingers = new Map();
+    let pinch = null;
+    const between = () => {
+      const [a, b] = [...fingers.values()];
+      const r = stage.getBoundingClientRect();
+      return { gap: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), px: (a.x + b.x) / 2 - r.left, py: (a.y + b.y) / 2 - r.top };
+    };
     stage.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       // No capture over a video: its controls must get their own clicks.
@@ -15120,10 +15414,26 @@ export function mount(root, host) {
         drag = { sx: e.clientX, sy: e.clientY, x, y, moved: false, onImg: e.target !== stage, still: true };
         return;
       }
-      drag = { sx: e.clientX, sy: e.clientY, x, y, moved: false, onImg: e.target === img };
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       stage.setPointerCapture(e.pointerId);
+      if (fingers.size === 2) {
+        drag = null;
+        pinch = { ...between(), scale };
+      }
+      if (fingers.size > 1) return;
+      drag = { sx: e.clientX, sy: e.clientY, x, y, moved: false, onImg: e.target === img };
     });
     stage.addEventListener('pointermove', (e) => {
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch !== null) {
+        const now = between();
+        x += now.px - pinch.px;
+        y += now.py - pinch.py;
+        pinch.px = now.px;
+        pinch.py = now.py;
+        zoomAround((pinch.scale * now.gap) / pinch.gap, now.px, now.py);
+        return;
+      }
       if (drag === null || drag.still) return;
       const dx = e.clientX - drag.sx;
       const dy = e.clientY - drag.sy;
@@ -15134,13 +15444,25 @@ export function mount(root, host) {
       fitted = false;
       apply();
     });
-    stage.addEventListener('pointerup', () => {
+    /** A finger left. True while it ends a two-finger zoom: the finger still down goes on as a pan, never as a click. */
+    const lifted = (e) => {
+      fingers.delete(e.pointerId);
+      if (pinch === null) return false;
+      if (fingers.size > 1) return true;
+      pinch = null;
+      if (scale <= fitScale()) fit();
+      const [p] = fingers.values();
+      if (p !== undefined) drag = { sx: p.x, sy: p.y, x, y, moved: true, onImg: true };
+      return true;
+    };
+    stage.addEventListener('pointerup', (e) => {
+      if (lifted(e)) return;
       const d = drag;
       drag = null;
       if (d !== null && !d.moved && !d.onImg) close();
     });
-    stage.addEventListener('pointercancel', () => {
-      drag = null;
+    stage.addEventListener('pointercancel', (e) => {
+      if (!lifted(e)) drag = null;
     });
 
     return {
@@ -15610,14 +15932,128 @@ export function mount(root, host) {
 
   // ------------------------------------------------------------------- voice
 
+  /**
+   * The recording as it is seen: a row of dots, and a bar for every moment the voice was heard,
+   * travelling left. `busy` freezes it while the words are being written, `close` gives the box back.
+   */
+  function showVoice(stream) {
+    const box = $('[data-dictate]');
+    const wave = $('[data-dictate-wave]');
+    const said = $('[data-dictate-said]');
+    const clock = $('[data-dictate-clock]');
+    const done = $('[data-act="mic-done"]');
+    const drop = $('[data-act="mic-cancel"]');
+    const PITCH = 6;
+    const BAR = 3;
+    const STEP_MS = 75;
+    let ctx = null;
+    let meter = null;
+    try {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      meter = ctx.createAnalyser();
+      meter.fftSize = 1024;
+      ctx.createMediaStreamSource(stream).connect(meter);
+    } catch (e) {
+      // The recording itself does not need it: the dots stay flat and the time still runs.
+      console.warn('[mic] the voice cannot be drawn', e);
+      meter = null;
+    }
+    const heard = new Float32Array(1024);
+    const levels = [];
+    let peak = 0;
+    let frame = 0;
+    let open = true;
+    drop.setAttribute('aria-label', drop.title = tr('Throw the recording away (Esc)', 'Odbaci snimak (Esc)'));
+    done.setAttribute('aria-label', done.title = tr('Done, write it down', 'Gotovo, upiši tekst'));
+    done.disabled = false;
+    said.textContent = '';
+    clock.textContent = '0:00';
+    delete box.dataset['busy'];
+    form.dataset['dictating'] = '';
+    box.hidden = false;
+    done.focus({ preventScroll: true });
+    const ink = getComputedStyle(box).color;
+    const pen = wave.getContext('2d');
+    const began = performance.now();
+    let last = began;
+    const draw = (now) => {
+      frame = requestAnimationFrame(draw);
+      if (meter !== null) {
+        meter.getFloatTimeDomainData(heard);
+        let sum = 0;
+        for (const v of heard) sum += v * v;
+        peak = Math.max(peak, Math.sqrt(sum / heard.length));
+      }
+      if (now - last > 1000) last = now - STEP_MS; // a hidden tab draws nothing; it does not catch up
+      while (now - last >= STEP_MS) {
+        levels.unshift(1 - Math.exp(-9 * Math.max(0, peak - .004))); // a whisper shows, a shout does not flatten
+        peak = 0;
+        last += STEP_MS;
+      }
+      const time = Math.max(0, Math.floor((now - began) / 1000));
+      const text = `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
+      if (clock.textContent !== text) clock.textContent = text;
+
+      const w = wave.clientWidth;
+      const h = wave.clientHeight;
+      const dpr = window.devicePixelRatio || 1;
+      if (wave.width !== Math.round(w * dpr) || wave.height !== Math.round(h * dpr)) {
+        wave.width = Math.round(w * dpr);
+        wave.height = Math.round(h * dpr);
+      }
+      levels.length = Math.min(levels.length, Math.ceil(w / PITCH) + 2);
+      pen.setTransform(dpr, 0, 0, dpr, 0, 0);
+      pen.clearRect(0, 0, w, h);
+      pen.fillStyle = ink;
+      const part = calm() ? 1 : Math.max(0, (now - last) / STEP_MS);
+      const spread = calm() ? 1 : Math.min(1, (now - began) / 450); // the dots run out from the right
+      for (let i = 0; i * PITCH < w + PITCH; i++) {
+        const x = w - BAR - (i + part - 1) * PITCH;
+        const level = levels[i] ?? 0;
+        const tall = Math.max(BAR, level * (h - 4) * (i === 0 ? part : 1));
+        pen.globalAlpha = (level > .05 ? .9 : .32) * Math.max(0, Math.min(1, (spread * (w + 80) - (w - x)) / 80));
+        pen.beginPath();
+        pen.roundRect(x, (h - tall) / 2, BAR, tall, BAR / 2);
+        pen.fill();
+      }
+    };
+    frame = requestAnimationFrame(draw);
+    const still = () => {
+      cancelAnimationFrame(frame);
+      void ctx?.close();
+      ctx = null;
+    };
+    return {
+      busy(onDrop) {
+        still();
+        box.dataset['busy'] = '';
+        done.disabled = true;
+        said.textContent = tr('Writing it down…', 'Pretvaram u tekst…');
+        drop.onclick = onDrop;
+      },
+      close() {
+        if (!open) return;
+        open = false;
+        still();
+        box.hidden = true;
+        delete form.dataset['dictating'];
+        drop.onclick = cancelMic;
+        if (!calm()) input.animate([{ opacity: 0, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], { duration: 220, easing: EASE_OUT });
+      },
+    };
+  }
+
   let recorder = null;
-  /** Set by Escape: the clip being recorded is thrown away instead of transcribed. */
+  /** Set by Escape or the X: the clip being recorded is thrown away instead of transcribed. */
   let micCancelled = false;
-  document.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Escape' || recorder === null || recorder.state === 'inactive') return;
-    ev.preventDefault();
+  function cancelMic() {
+    if (recorder === null || recorder.state === 'inactive') return false;
     micCancelled = true;
     recorder.stop();
+    return true;
+  }
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && cancelMic()) ev.preventDefault();
   });
   async function toggleMic() {
     const signal = root.senkaMicrophone?.();
@@ -15674,6 +16110,7 @@ export function mount(root, host) {
     signal.addEventListener('abort', stopMic, { once: true });
     root.senkaCapture?.(stream, true);
     micBtn.classList.add('fo-rec');
+    const voice = showVoice(stream);
     recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
     recorder.onstop = async () => {
       signal.removeEventListener('abort', stopMic);
@@ -15681,19 +16118,30 @@ export function mount(root, host) {
       if (!signal.aborted) release();
       const type = recorder.mimeType || 'audio/webm';
       recorder = null;
-      if (signal.aborted || micCancelled) { micCancelled = false; return; }
+      if (signal.aborted || micCancelled) {
+        micCancelled = false;
+        voice.close();
+        input.focus();
+        return;
+      }
       const blob = new Blob(chunks, { type });
+      const dropped = new AbortController();
+      voice.busy(() => dropped.abort());
+      const either = AbortSignal.any([signal, dropped.signal]);
       try {
-        const r = await host.api('/api/transcribe', { method: 'POST', headers: { 'content-type': type }, body: blob, raw: true, signal });
-        if (signal.aborted) return;
+        const r = await host.api('/api/transcribe', { method: 'POST', headers: { 'content-type': type }, body: blob, raw: true, signal: either });
+        if (either.aborted) return;
+        voice.close();
         input.value = input.value === '' ? r.text : `${input.value} ${r.text}`;
         grow();
         input.focus();
       } catch (e) {
-        if (signal.aborted) return;
+        if (either.aborted) return;
         // Named rather than silent: inserting nothing looks like the microphone
         // failed, and the user cannot tell which.
         turn('trace', '', `transcription: ${String(e)}`, 'fo-err');
+      } finally {
+        voice.close();
       }
     };
   }
@@ -16060,6 +16508,8 @@ export function mount(root, host) {
     btwBtn.onclick = () => { void askAside(input.value.trim().replace(/^\/btw\s+/i, '')).then(() => updateResume()); };
   }
   micBtn.onclick = () => void toggleMic();
+  $('[data-act="mic-done"]').onclick = () => void toggleMic();
+  $('[data-act="mic-cancel"]').onclick = cancelMic;
   /**
    * A Multi verb picked from the menu SELECTS it for the next Send; it no
    * longer fires on the click.

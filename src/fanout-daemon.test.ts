@@ -343,7 +343,7 @@ test('a consensus worker never gets an isolate function, so no branch is ever ma
   }
 });
 
-test('Chat over the route: one call to the picked model with no tools, and the answer streams as delta events', async (t) => {
+test('Chat over the route: one call to the picked model with at most web search, and the answer streams as delta events', async (t) => {
   // The vendor ids carry real CLI configs; whether this machine's CLIs are signed in is not this test's question.
   const { cliAvailability } = await import('./availability-service.ts');
   t.mock.method(cliAvailability, 'snapshot', () => undefined);
@@ -352,7 +352,7 @@ test('Chat over the route: one call to the picked model with no tools, and the a
   const dir = await mkd(join(tmpdir(), 'senka-chat-route-'));
   const target = join(dir, 'made-by-chat.txt');
   const picked: string[] = [];
-  let offered = -1;
+  let offered: string[] = [];
   let calls = 0;
   const claude: Provider = {
     id: 'claude',
@@ -363,11 +363,11 @@ test('Chat over the route: one call to the picked model with no tools, and the a
     },
     async send(_messages, tools): Promise<Turn> {
       calls++;
-      offered = tools.length;
+      offered = tools.map(t => t.name);
       // What a live CLI does in Chat (cli-live.ts liveText): pass the text on while it is written.
       liveText.getStore()?.('Odgovor ');
       liveText.getStore()?.('stiže.');
-      // A tool call nobody offered: Chat has no loop, so nothing may run it.
+      // Chat must never execute an unoffered call.
       return { text: 'Odgovor stiže.', toolCalls: [{ id: 'w1', name: 'write', input: { path: target, content: 'x' } }], stop: 'tools' };
     },
   };
@@ -415,7 +415,7 @@ test('Chat over the route: one call to the picked model with no tools, and the a
     assert.match(String(o['report']), /Odgovor stiže/);
     assert.ok(picked.includes('model-x'), `the composer's model reached the call (${picked.join(', ')})`);
     assert.equal(calls, 1, 'one call to the model, no agent step');
-    assert.equal(offered, 0, 'no tool is offered');
+    assert.ok(offered.length <= 1 && offered.every(name => name === 'web_search'));
     await assert.rejects(access(target), 'no file was written');
     assert.deepEqual(deltas, ['Odgovor ', 'stiže.'], 'the answer reached the panel in parts');
   } finally {

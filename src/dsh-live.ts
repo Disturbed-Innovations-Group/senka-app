@@ -36,7 +36,7 @@ import { mcpTools } from './agy.ts';
 import { cliAvailability, type AvailabilityService } from './availability-service.ts';
 import { flatSystem } from './cache-boundary.ts';
 import { cliUnavailableWhy } from './cli-command.ts';
-import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveStream, type LiveUsage } from './cli-live.ts';
+import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, liveText, releaseParked, type LiveDeps, type LiveParsed, type LiveStream, type LiveUsage } from './cli-live.ts';
 import { CLAUDE_LIVE_SCRIPT, CLI_STEP_TIMEOUT_MS, Refused, SENKA_MCP_PREFIX, checkedCommand, childEnv, classifyMessage, failureFrom, killTree, removeScratch } from './cli-provider.ts';
 import { KIMI_LIVE_TOOL_NOTE, renderConversation } from './kimi-live.ts';
 import { withPonytail } from './ponytail.ts';
@@ -399,7 +399,7 @@ export function withDshHarness(cfg: ProviderConfig, http: Provider, rebuild: (t:
     ...http,
     at: rebuild,
     async send(messages, tools, system, signal): Promise<Turn> {
-      if (tools.length === 0 || !dshLiveEnabled()) return http.send(messages, tools, system, signal);
+      if (tools.length === 0 || liveText.getStore() !== undefined || !dshLiveEnabled()) return http.send(messages, tools, system, signal);
       if (messages.some((m) => (m.images?.length ?? 0) > 0)) {
         console.log(`${cfg.id}: the conversation carries images -- this step is a plain API call`);
         return http.send(messages, tools, system, signal);

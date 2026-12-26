@@ -176,6 +176,9 @@ test('a gallery takes any number of pictures, only this session\'s, and shows ol
   const html = (await s.store.html('kuca'))?.html ?? '';
   assert.equal(html.match(/<img src="\/dl\//g)?.length, 90, 'overview + new + old');
   assert.ok(html.includes('Soba &lt;0&gt;') && html.includes('Nije urađeno'));
+  const kept = (await s.store.meta('kuca'))?.gallery;
+  assert.equal(kept?.items.length, 30, 'the page keeps its gallery, so the session page can draw it');
+  assert.match(kept?.items[0]?.now[0] ?? '', /^\/dl\//, 'with the served addresses, not the paths on the disk');
   const again = await tools.run('publish_page', { title: 'Kuća', id: 'kuca', gallery: { items } });
   assert.equal((JSON.parse(again.text) as { version: number }).version, 2, 'the same link, a new version');
   assert.match((await tools.run('publish_page', { title: 'x', gallery: { items: [{ title: 'a', now: ['/etc/passwd'] }] } })).text, /not a picture or video saved/);

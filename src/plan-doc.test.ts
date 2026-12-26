@@ -254,3 +254,24 @@ test('the action on the plan and the report page is readable on its accent, in l
     assert.ok(contrast(dark[2]!, dark[1]!) >= 4.5, `${kind} page, dark: ${dark[2]} on ${dark[1]}`);
   }
 });
+
+test('the session page is the one page of visual work: its pictures on top, each once, then the report and the evidence under their own lines', () => {
+  const at = '2026-12-26T12:00:00.000Z';
+  const now = '/dl/2026-12-26/x/posle.png?s=1&v=2';
+  const old = '/dl/2026-12-26/x/pre.png?s=1&v=1';
+  const base = { sessionId: 's', title: 'T', planOnly: false, at, steps: [], lang: 'sr' as const, report: 'Gotovo je.', evidence: 'exit 0' };
+  const html = planDocHtml({
+    ...base,
+    media: [{ url: `https://h:7777${now}`, kind: 'image' }, { url: 'https://h:7777/dl/2026-12-26/x/snimak.mp4?s=3', kind: 'video' }, { url: 'https://h:7777/dl/2026-12-26/x/glas.mp3?s=4', kind: 'audio' }],
+    galleries: [{ items: [{ title: 'Meni', now: [now], before: [old], changed: ['Zaobljen'], open: [] }] }],
+  });
+  const at_ = (s: string): number => html.indexOf(s);
+  assert.ok(at_('Slike i mediji</h2>') < at_('posle.png') && at_('posle.png') < at_('pre.png') && at_('pre.png') < at_('snimak.mp4'));
+  assert.ok(at_('snimak.mp4') < at_('Izveštaj</h2>') && at_('Izveštaj</h2>') < at_('Gotovo je.') && at_('Gotovo je.') < at_('Dokazi</h2>') && at_('Dokazi</h2>') < at_('exit 0'));
+  assert.equal(html.match(/<img src="[^"]*posle\.png/g)?.length, 1, 'a gallery picture is not repeated among the loose ones');
+  assert.match(html, /<audio src="\/dl\/[^"]*glas\.mp3/);
+  assert.equal(html.match(/<a class="save" href="\/dl\/[^"]*download=1">Preuzmi<\/a>/g)?.length, 4, 'every file can be downloaded');
+  assert.doesNotMatch(planDocHtml(base), /Slike i mediji|Izveštaj<\/h2>/, 'no pictures, no empty section');
+  assert.doesNotMatch(planDocHtml({ ...base, report: 'Gotovo je.\n\nDokazi su na stranici sesije.' }), /na stranici sesije/, 'the page does not point at itself');
+  assert.notEqual(sessionDocFingerprint({ ...base, galleries: [] }), sessionDocFingerprint({ ...base, galleries: [{ items: [{ title: 'Meni', now: [now] }] }] }), 'a page written before its gallery is behind');
+});

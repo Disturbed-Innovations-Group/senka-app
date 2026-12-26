@@ -895,12 +895,13 @@ export async function postStreamed(url: string, headers: Record<string, string>,
   let reasoning = '';
   let finish: string | undefined;
   let usage: unknown;
+  const calls = new Map<number, { id: string; type: 'function'; function: { name: string; arguments: string } }>();
   let rest = '';
   const take = (line: string): void => {
     if (!line.startsWith('data:')) return;
     const data = line.slice(5).trim();
     if (data === '' || data === '[DONE]') return;
-    let c: { usage?: unknown; choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown }; finish_reason?: unknown; usage?: unknown }[] };
+    let c: { usage?: unknown; choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: (OpenAIToolCall & { index: number })[] }; finish_reason?: unknown; usage?: unknown }[] };
     try {
       c = JSON.parse(data) as typeof c;
     } catch {
@@ -911,6 +912,14 @@ export async function postStreamed(url: string, headers: Record<string, string>,
     if (c.usage != null) usage = c.usage;
     else if (ch?.usage != null) usage = ch.usage;
     if (typeof ch?.finish_reason === 'string') finish = ch.finish_reason;
+    // Function arguments arrive as JSON fragments, sometimes interleaved between calls.
+    for (const part of ch?.delta?.tool_calls ?? []) {
+      const call = calls.get(part.index) ?? { id: '', type: 'function' as const, function: { name: '', arguments: '' } };
+      call.id += part.id ?? '';
+      call.function.name += part.function?.name ?? '';
+      call.function.arguments += part.function?.arguments ?? '';
+      calls.set(part.index, call);
+    }
     const r = ch?.delta?.reasoning_content ?? ch?.delta?.reasoning;
     if (typeof r === 'string') reasoning += r;
     if (typeof ch?.delta?.content === 'string' && ch.delta.content !== '') {
@@ -927,7 +936,7 @@ export async function postStreamed(url: string, headers: Record<string, string>,
   }
   take((rest + decoder.decode()).trim());
   return {
-    choices: [{ message: { content, ...(reasoning !== '' ? { reasoning_content: reasoning } : {}) }, ...(finish !== undefined ? { finish_reason: finish } : {}) }],
+    choices: [{ message: { content, ...(calls.size ? { tool_calls: [...calls.values()] } : {}), ...(reasoning !== '' ? { reasoning_content: reasoning } : {}) }, ...(finish !== undefined ? { finish_reason: finish } : {}) }],
     ...(usage !== undefined ? { usage } : {}),
   };
 }
@@ -1217,8 +1226,7 @@ function openAiProvider(cfg: ProviderConfig, model: string, effort: Effort | und
     async send(messages, tools, system, signal) {
       refuseSmall(cfg, model);
       const endpoint = await openAiEndpoint(cfg);
-      // Chat (cli-live.ts liveText) asks without tools and waits on every word: streamed.
-      const toChat = tools.length === 0 ? liveText.getStore() : undefined;
+      const toChat = liveText.getStore();
       const json = (await (toChat !== undefined ? (u: string, h: Record<string, string>, b: Record<string, unknown>, s?: AbortSignal) => postStreamed(u, h, b, toChat, s) : post)(
         `${endpoint.base}/chat/completions`,
         { authorization: `Bearer ${endpoint.token}` },

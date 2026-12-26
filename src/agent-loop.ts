@@ -14,7 +14,7 @@ import { approvalCard, lastIntent, type StopCard } from './stop-card.ts';
 import { stat } from 'node:fs/promises';
 import { TOOLS, execute, gate, shownLines, shownMany, type FileProposal, type ToolDefinition, type ToolResult } from './tools.ts';
 import { newFolderRulesState } from './folder-rules.ts';
-import { ProviderFailure, attachSpent, redactKnown, type Attachment, type Message, type Provider, type Turn } from './providers.ts';
+import { ProviderFailure, attachSpent, redact, redactKnown, type Attachment, type Message, type Provider, type Turn } from './providers.ts';
 import { latinTurn } from './latin.ts';
 import { panelLang, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { ANSWER_POINTS, missesTodoPoint, pointsSummary, todoPointMessage } from './turn-summary.ts';
@@ -59,6 +59,7 @@ import { PAGE_TOOLS, PAGE_TOOL_NAMES, answerPageCall, type PageTools } from './p
 import { BG_TOOL_DEFS, BG_TOOLS, runBgTool, type BgBinding } from './background.ts';
 import { ADOPT_TOOL, limiter } from './write-delegate.ts';
 import { RENAME_TOOL, validateTask, validateTitle } from './session-title.ts';
+import { isPrivateHost } from './net-private.ts';
 import { WEB_SEARCH_TOOL, RESEARCH_TOOL, WebResearchUnavailable, type WebSearchResult, type ResearchResult } from './research.ts';
 import { copilotToolAllowed, type HostTools } from './copilot-tools.ts';
 import { roomRenderTools } from './spend-budget.ts';
@@ -1102,6 +1103,51 @@ export function malformedArgsMessage(tool: string, raw: string): string {
   ].join('\n');
 }
 
+export function searchFor(web: LoopOptions['webResearch'], provider: string) {
+  return web?.nativeSearch?.[provider] ?? (web?.generic === false ? undefined : web?.search);
+}
+
+/** Chat and work share the same validation and policy gate for the public web. */
+export async function runWebSearch(search: ReturnType<typeof searchFor>, input: Readonly<Record<string, unknown>>, ctx: PolicyContext) {
+  let text: string;
+  let result: WebSearchResult | undefined;
+  const query = input?.['query'];
+  const max = input?.['max'];
+  const invalid = typeof query !== 'string' || query.trim() === '' || query.length > 2_000 ||
+    Object.keys(input).some(key => key !== 'query' && key !== 'max') ||
+    (max !== undefined && (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > 10));
+  if (search === undefined) {
+    text = 'ERROR: web search is not available to this worker';
+  } else if (invalid) {
+    text = 'ERROR: Give a search query of 1–2,000 characters and optionally 1–10 sources';
+  } else if (redact(query) !== query) {
+    text = 'ERROR: Never send credentials to web search';
+  } else {
+    const verdict = await gate({ tool: WEB_SEARCH_TOOL.name, input }, ctx);
+    if (verdict.kind === 'deny' || (verdict.kind === 'ask' && ctx.approved?.has(verdict.fingerprint) !== true)) {
+      text = `ERROR: Refused by policy: ${verdict.reason}`;
+    } else {
+      try {
+        const r = await search(query, max);
+        const sources = r.sources.filter(({ url }) => {
+          if (!URL.canParse(url) || redact(url) !== url) return false;
+          const u = new URL(url);
+          return u.protocol === 'https:' && !u.username && !u.password && !isPrivateHost(u.hostname);
+        });
+        result = { ...r, sources };
+        const sourcesText = sources.length === 0 ? '(no sources returned)' : sources.map(s => `- ${s.title}: ${s.url}`).join('\n');
+        text =
+          (r.fallback !== undefined ? `NOTE: answered by ${r.backend ?? 'gemini'}, not the first backend (${r.fallback}). ` : '') +
+          (r.grounded ? '' : 'WARNING: the vendor returned no grounding metadata -- this answer is NOT confirmed as searched. ') +
+          `${r.answer}\n\nSources:\n${sourcesText}`;
+      } catch (e) {
+        text = `ERROR: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+  }
+  return { text: redactKnown(text), ok: result !== undefined, sources: result?.grounded ? result.sources : [] };
+}
+
 /**
  * A tool's result with every known key value replaced, before the model, the
  * journal on disk or any check sees it. Measured 2026-10-24: a Kimi `bash` call
@@ -1962,7 +2008,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
   ...(opts.scratch !== undefined ? [SCRATCH_TOOL] : []),
     ...(opts.roomReview !== undefined ? [ROOM_REVIEW_TOOL] : []),
     ...(opts.webResearch !== undefined && opts.webResearch.generic !== false ? [RESEARCH_TOOL] : []),
-    ...(opts.webResearch !== undefined && (opts.webResearch.generic !== false || opts.webResearch.nativeSearch?.[opts.provider.id] !== undefined) ? [WEB_SEARCH_TOOL] : []),
+    ...(searchFor(opts.webResearch, opts.provider.id) ? [WEB_SEARCH_TOOL] : []),
     ...(opts.pages !== undefined ? PAGE_TOOLS : []),
     ...(opts.skills !== undefined ? [skillTool(opts.skills, skillCatalogueWords(opts.history, opts.task))] : []),
     ...(opts.createSkill !== undefined ? [CREATE_SKILL_TOOL] : []),
@@ -3262,36 +3308,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       // stay out of the model's reach. A call replayed into a worker without
       // the capability is told why, like every other loop-answered tool.
       if (call.name === WEB_SEARCH_TOOL.name) {
-        let text: string;
-        let ok = false;
-        const nativeSearch = opts.webResearch?.nativeSearch?.[opts.provider.id];
-        const search = nativeSearch ?? (opts.webResearch?.generic === false ? undefined : opts.webResearch?.search);
-        const query = call.input['query'];
-        const max = call.input['max'];
-        const invalid = Object.keys(call.input).some((key) => key !== 'query' && key !== 'max') ||
-          typeof query !== 'string' || query.trim() === '' || query.length > 2_000 ||
-          (max !== undefined && (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > 10));
-        const verdict = search === undefined || invalid ? undefined : await gate({ tool: call.name, input: call.input }, opts.ctx);
-        if (search === undefined) {
-          text = 'ERROR: web search is not available to this worker';
-        } else if (invalid) {
-          text = 'ERROR: Give a search query of 1–2,000 characters and optionally 1–10 sources';
-        } else if (verdict?.kind === 'deny' || (verdict?.kind === 'ask' && opts.ctx.approved?.has(verdict.fingerprint) !== true)) {
-          text = `ERROR: Refused by policy: ${verdict.reason}`;
-        } else {
-          try {
-            const r = await search(query, max);
-            ok = true;
-            const sourcesText = r.sources.length === 0 ? '(no sources returned)' : r.sources.map((s) => `- ${s.title}: ${s.url}`).join('\n');
-            text =
-              (r.fallback !== undefined ? `NOTE: answered by ${r.backend ?? 'gemini'}, not the first backend (${r.fallback}). ` : '') +
-              (r.grounded ? '' : 'WARNING: the vendor returned no grounding metadata -- this answer is NOT confirmed as searched. ') +
-              `${r.answer}\n\nSources:\n${sourcesText}`;
-          } catch (e) {
-            text = `ERROR: ${e instanceof WebResearchUnavailable ? e.message : (e as Error).message}`;
-          }
-        }
-        text = redactKnown(text);
+        const { text, ok } = await runWebSearch(searchFor(opts.webResearch, opts.provider.id), call.input, opts.ctx);
         emit({ type: 'result', provider: opts.provider.id, detail: text.slice(0, 300), callId: call.id, ok, full: text });
         messages.push({ role: 'tool', content: text, toolCallId: call.id });
         continue;

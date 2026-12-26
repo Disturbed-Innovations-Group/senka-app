@@ -216,6 +216,13 @@ if (probe === null) {
     return res.blob();
   },
 
+  // A media file as bytes, for saving and sharing. Never with the token: the file may live on another host.
+  async file(url) {
+    const res = await fetch(url, { credentials: 'omit' });
+    if (!res.ok) throw new Error(`${url} -> ${res.status}`);
+    return res.blob();
+  },
+
   listen(sessionId, onEvent) {
     // EventSource cannot set a header, so the stream -- and only the stream --
     // takes the token in the query string. The daemon accepts it there for this

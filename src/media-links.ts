@@ -26,6 +26,8 @@ export interface AnswerMedia {
   readonly prompt?: string;
   readonly model?: string;
   readonly poster?: string;
+  /** A gallery page this session published: its session page draws the same pictures, so the answer offers that one page only. */
+  readonly gallery?: true;
 }
 
 const EXT: readonly [MediaKind, RegExp][] = [

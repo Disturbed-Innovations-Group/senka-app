@@ -78,8 +78,13 @@ class El {
     return this.children.flatMap((c) => [...('actionBtn' in c.dataset ? [c] : []), ...c.offers()]);
   }
   querySelector(sel: string): El | null {
+    if (sel === '.fo-evidence-ref') return null;
     assert.equal(sel, '[data-action-btn]');
     return this.offers()[0] ?? null;
+  }
+  /** Every text under this element, in order. */
+  texts(): string[] {
+    return [...(this.textContent === '' ? [] : [this.textContent]), ...this.children.flatMap((c) => c.texts())];
   }
   /** As a browser: a disabled button takes no click. */
   click() {
@@ -93,11 +98,11 @@ async function sessionPages() {
   const sent: string[] = [];
   const input = { value: '' };
   const draw = new Function(
-    'document', 'tr', 'input', 'send', 'openPlanDoc', 'openPlanPage', 'state',
+    'document', 'tr', 'input', 'send', 'openPlanDoc', 'openPlanPage', 'mediaList', 'mediaCard', 'state',
     `${lift(src, 'appendSessionPages')}\nreturn appendSessionPages;`,
-  )({ createElement: () => new El() }, (_en: string, sr: string) => sr, input, () => void sent.push(input.value), () => {}, () => {}, { sessionId: 'work' }) as (
+  )({ createElement: () => new El() }, (_en: string, sr: string) => sr, input, () => void sent.push(input.value), () => {}, () => {}, (m?: unknown[]) => m ?? [], (m: { title: string }) => Object.assign(new El(), { textContent: m.title }), { sessionId: 'work' }) as (
     box: El,
-    outcome: { report?: string; plan?: string },
+    outcome: { report?: string; plan?: string; media?: { url: string; kind: string; title: string; gallery?: true }[] },
   ) => void;
   return { src, sent, draw };
 }
@@ -142,6 +147,23 @@ test('an answer that is not a plan gets no "Pokreni plan"', async () => {
   // Its session-page button is as before, and no plan button beside it.
   const box = new El();
   draw(box, { report: '5. **Šta sledi:** Ništa.\n\nDokazi su na stranici sesije.' });
-  assert.deepEqual(box.children.flatMap((r) => r.children.map((b) => b.textContent)), ['Otvori stranicu sesije']);
+  assert.deepEqual(box.texts(), ['Stranica', 'Izveštaj, slike i dokazi', 'Otvori stranicu']);
   assert.equal(box.offers().length, 0);
+});
+
+test('a gallery the session published is in the session page, so the answer offers one page, not two (owner, 2026-12-26)', async () => {
+  const { draw } = await sessionPages();
+  const gallery = { url: 'https://h/p/pre-posle?t=x', kind: 'page', title: 'Pre i posle', gallery: true as const };
+  const other = { url: 'https://h/p/varijante?t=y', kind: 'page', title: 'Varijante' };
+  const report = 'Gotovo.\n\nDokazi su na stranici sesije.';
+  const one = new El();
+  draw(one, { report, media: [gallery] });
+  assert.deepEqual(one.texts(), ['Stranica', 'Izveštaj, slike i dokazi', 'Otvori stranicu']);
+  const two = new El();
+  draw(two, { report, media: [gallery, other] });
+  assert.deepEqual(two.texts(), ['Stranice', 'Izveštaj, slike i dokazi', 'Otvori stranicu', 'Varijante'], 'a different page keeps its card');
+  // No session page to hold it: the gallery is then the one page.
+  const alone = new El();
+  draw(alone, { report: 'Gotovo.', media: [gallery] });
+  assert.deepEqual(alone.texts(), ['Stranica', 'Pre i posle']);
 });

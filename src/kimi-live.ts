@@ -63,7 +63,7 @@ import { normalise } from './agy-gate-lib.mjs';
 import { cliAvailability, type AvailabilityService } from './availability-service.ts';
 import { flatSystem } from './cache-boundary.ts';
 import { cliUnavailableWhy } from './cli-command.ts';
-import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, releaseParked, type LiveDeps, type LiveParsed, type LiveSide, type LiveStream } from './cli-live.ts';
+import { LiveDied, LiveRun, LiveStopped, LiveTimeout, findParked, liveText, releaseParked, type LiveDeps, type LiveParsed, type LiveSide, type LiveStream } from './cli-live.ts';
 import { CLAUDE_LIVE_SCRIPT, CLI_STEP_TIMEOUT_MS, Refused, SENKA_MCP_PREFIX, checkedCommand, childEnv, classifyMessage, failureFrom, killTree, removeScratch, writeAgyMedia } from './cli-provider.ts';
 import { withPonytail } from './ponytail.ts';
 import { ProviderFailure, isVideo, keyViaHub, lookupKey, type Effort, type Message, type Provider, type ProviderConfig, type RequestedTool, type Tuning, type Turn } from './providers.ts';
@@ -544,7 +544,7 @@ export function withKimiCli(cfg: ProviderConfig, http: Provider, rebuild: (t: Tu
     ...http,
     at: rebuild,
     async send(messages, tools, system, signal): Promise<Turn> {
-      if (tools.length === 0 || !kimiLiveEnabled()) return http.send(messages, tools, system, signal);
+      if (tools.length === 0 || liveText.getStore() !== undefined || !kimiLiveEnabled()) return http.send(messages, tools, system, signal);
       // shortcut: ReadMediaFile on a video was never measured, and the gate (agy-gate-lib) admits Windows drive paths only;
       // a video, or any picture off Windows, stays a plain API call until measured.
       if (messages.some((m) => (m.images ?? []).some((i) => isVideo(i.mime) || process.platform !== 'win32'))) {

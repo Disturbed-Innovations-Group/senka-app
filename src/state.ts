@@ -378,7 +378,7 @@ export type Record_ =
        * under the report (app-mirror.ts turnMedia, owner 2026-11-12). Absent
        * when the turn made none, and on older records.
        */
-      readonly media?: readonly { readonly url: string; readonly kind: 'image' | 'video' | 'audio' | 'file' | 'model' | 'page' | 'link'; readonly title?: string; readonly prompt?: string; readonly model?: string; readonly poster?: string }[];
+      readonly media?: readonly { readonly url: string; readonly kind: 'image' | 'video' | 'audio' | 'file' | 'model' | 'page' | 'link'; readonly title?: string; readonly prompt?: string; readonly model?: string; readonly poster?: string; readonly gallery?: true }[];
       /** Interactive MCP Apps that belong to this outcome. */
       readonly apps?: readonly { readonly uri: string; readonly html: string; readonly data: unknown }[];
       /**

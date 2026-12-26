@@ -214,7 +214,7 @@ import {
   TRANSCRIPTION_KEY_NAMES,
   voiceUnavailableWhy,
 } from './voice.ts';
-import { deepSeekSearchAvailable, deepSeekWebSearch, DEEPSEEK_SEARCH_MODEL, kimiSearchAvailable, kimiWebSearch, geminiSearchAvailable, geminiWebSearch, webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
+import { deepSeekSearchAvailable, deepSeekWebSearch, DEEPSEEK_SEARCH_MODEL, kimiSearchAvailable, kimiWebSearch, geminiSearchAvailable, geminiWebSearch, webSearch, research, webResearchUnavailableWhy, webResearchBackends, useSealedKeys, SessionBudget, WEB_SEARCH_TOOL, WEB_RESEARCH_MODEL, PERPLEXITY_MODEL } from './research.ts';
 import { voiceOutStatus, speakUnavailableWhy } from './tts.ts';
 import { liveKey } from './live-voice.ts';
 import { codexCommand, liveVoiceProvider } from './voice-chatgpt.ts';
@@ -246,7 +246,7 @@ import { BlockingWorker, fetchPicture, putVideo } from './blocking-jobs.ts';
 import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn, type CopilotSetup } from './copilot-bridge.ts';
 import { PROMPT_PAGE_PREFIX, promptPageId, promptSend, refsFromTurn, versionsFromTurn } from './prompt-page.ts';
 import { COPILOT_WORK_ROOT, copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
-import { DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs, sessionMediaKey, sessionMediaKeyOk } from './downloads.ts';
+import { byteRange, DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs, sessionMediaKey, sessionMediaKeyOk } from './downloads.ts';
 import { CopilotSessionList, appCopilotSessions, type AppCopilotSession } from './copilot-sessions.ts';
 import { ROOM_MEDIA_PREFIX, planAppMirror, turnMedia, type TurnMedia } from './app-mirror.ts';
 import { answerMedia, mediaKind, moveLinks, openedMedia, railMedia, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
@@ -292,7 +292,7 @@ import { agyRunsOnHub, agyUsageText, claudeRunsOn, codexRunsOnHub, codexUsageTex
 import { LOCAL, loginWatch, type LoginEvent, type LoginFact } from './login-watch.ts';
 import { hubClaudeLimits, hubGeminiLimits, hubKimiLimits, hubLongLived, type HubLongLived } from './hub-client.ts';
 import { finishHubSignIn, hubSshHost, sameHub, sshTo, startHubSignIn, type Ssh } from './hub-signin.ts';
-import { THINKING_CAP, liveText, spareScope } from './cli-live.ts';
+import { THINKING_CAP, liveText, releaseParked, spareScope } from './cli-live.ts';
 import { appendScore, readScorecard } from './scorecard.ts';
 import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
@@ -348,14 +348,14 @@ import { canonicalPath, git, mapLimited, checkouts, makeWorktree, commitAtOrBefo
 import { applyShipOnly, applyShipOnlyPackage, ownCommits, type ShipOnlyPackagePlan } from './ship-only.ts';
 import { branchState, runtimeWhy, stateLine, stateTone, stepDots, taskState, type BranchState, type BranchFacts, type TaskRepo, deliveryChecked, railLineText, BRANCH_RECHECK_MS, BRANCH_RECHECK_PER_TICK } from './branch-state.ts';
 import { BranchWatcher, type TrackedSession } from './branch-watch.ts';
-import { redactResult, runAgentLoop, runMcp, untilStopped, withSupervisorDirection, type LoopEvent, type LoopOptions } from './agent-loop.ts';
+import { redactResult, runAgentLoop, runMcp, runWebSearch, searchFor, untilStopped, withSupervisorDirection, type LoopEvent, type LoopOptions } from './agent-loop.ts';
 import { BLOCKER_PREFIX } from './known-blocker.ts';
 import { BackgroundProcs, bgRoute, type WatchEvent } from './background.ts';
 import { INTERRUPTION_SOURCE, commandTimeoutMs, interruptionText, span, type InterruptionKind } from './interruption.ts';
 import { copilotRequest, copilotRoomOf, mediaLinks, namedFolders, namesProduct, ownerNamedLookup, slipOf } from './copilot-scope.ts';
 import { attemptsGallery, attemptsText, judgeAttempt, noteCanvas, noteJob, openTargets, reconcile, RenderBooks, renderNext, targetOf, touchedSince, withAttempts, type OwnerAsk, type RoomGuard } from './render-attempts.ts';
 import { keepOriginal, polygonsOf } from './keep-original.ts';
-import { galleryHtml } from './page-gallery.ts';
+import { galleryHtml, type Gallery } from './page-gallery.ts';
 import { confusedNote, isConfused } from './repeat-answer.ts';
 import type { DesktopAuditEntry, PolicyContext } from './policy.ts';
 import { Checkpoints } from './checkpoints.ts';
@@ -1626,12 +1626,6 @@ export class Daemon {
   private readonly workRoots = new Map<string, string>();
   /** The repository each session's folder belongs to, for the rail's filter (src/session-repo.ts). */
   private readonly sessionRepos = new SessionRepos(process.cwd());
-  /**
-   * This session's web-search cap for the CURRENT turn, reset before each one:
-   * "per turn" (research.ts SessionBudget) is a property of one call to the
-   * loop, and the daemon is what knows where a turn starts and ends.
-   */
-  private readonly searchBudgets = new Map<string, SessionBudget>();
   /** A move being confirmed with git, per session; the loop waits on it before its next call. */
   private readonly movesInFlight = new Map<string, Promise<void>>();
   /**
@@ -2591,7 +2585,17 @@ export class Daemon {
       console.error(`session ${sessionId}: other sessions' Media not read, a carried link may show again -- ${String(e)}`);
       return new Set<string>();
     });
-    return here.filter((m) => !elsewhere.has(urlKey(m.url)));
+    return Promise.all(
+      here
+        .filter((m) => !elsewhere.has(urlKey(m.url)))
+        .map(async (m): Promise<AnswerMedia> => (m.kind === 'page' && (await this.galleryOf(sessionId, /\/p\/([\w-]+)/.exec(m.url)?.[1] ?? '')) !== null ? { ...m, gallery: true } : m)),
+    );
+  }
+
+  /** The gallery on page `id` when this session published it; null for any other page. */
+  private async galleryOf(sessionId: string, id: string): Promise<Gallery | null> {
+    const meta = id === '' ? null : await this.pages.meta(id).catch(() => null);
+    return meta?.gallery !== undefined && meta.versions.at(-1)?.session === sessionId ? meta.gallery : null;
   }
 
   private async noteInterruption(sessionId: string, kind: InterruptionKind, extra: { readonly limitMs?: number; readonly detail?: string } = {}): Promise<void> {
@@ -8386,6 +8390,7 @@ export class Daemon {
     const parts = sessionDocParts(snap.records);
     const title = resolveTitle(snap.title, snap.records).title || 'Plan';
     const lang = await this.replyLangOf(turnPerson(undefined, snap.records));
+    const galleries = (await Promise.all(parts.pages.map((id) => this.galleryOf(sessionId, id)))).filter((g) => g !== null);
     return {
       // The plan the person asked for, on its own page beside the report
       // (owner, 2026-10-16). Null for a session that never handed one in:
@@ -8405,6 +8410,7 @@ export class Daemon {
         ...(parts.evidence !== null ? { evidence: parts.evidence } : {}),
         ...(parts.after !== null ? { after: parts.after } : {}),
         ...(parts.media.length > 0 ? { media: parts.media } : {}),
+        ...(galleries.length > 0 ? { galleries } : {}),
         ...(parts.turnContext !== null ? { turnContext: parts.turnContext, ruleTexts: ruleTexts(snap.records), ...(parts.turnTiming !== null ? { turnTiming: parts.turnTiming } : {}) } : {}),
         // A plan-mode proposal the session waits on is drawn as one.
         ...(parts.proposal ? { proposal: true } : {}),
@@ -10579,7 +10585,7 @@ export class Daemon {
     const at = new Date().toISOString();
     const system =
       chat !== undefined
-        ? lightSystem('chat', { lang: replyLanguageName(await this.replyLangOf(turnPerson(chat.by, snap.records))) })
+        ? { snap, lang: await this.replyLangOf(turnPerson(chat.by, snap.records)), web: this.webResearchFor(sessionId, 1) }
         : 'You answer a side question about this session. You are NOT its worker: do not continue the task, do not propose next steps, do not call tools. Answer briefly (2-5 sentences), in the language the owner wrote in.';
     const asked = chat !== undefined ? question : `[The owner asks, while the main worker goes on in this session:]\n${question}`;
     try {
@@ -10638,28 +10644,58 @@ export class Daemon {
     return [...history, ...asides, { role: 'user', content: text }];
   }
 
-  /** One call to the model: no tools, no loop, the text passed to `onText` while it is written. Charged whether it answers or fails. */
-  private async quickAnswer(sessionId: string, worker: Provider, messages: Message[], system: string, signal: AbortSignal, onText: (text: string) => void): Promise<Turn> {
-    try {
-      const turn = await liveText.run(onText, () => worker.send(messages, [], system, signal));
+  /** A direct streaming answer, with one optional public lookup for Chat only. */
+  private async quickAnswer(sessionId: string, worker: Provider, messages: Message[], prompt: string | { snap: SessionSnapshot; lang: ReplyLang; web: LoopOptions['webResearch'] }, signal: AbortSignal, onText: (text: string) => void): Promise<Turn> {
+    const search = typeof prompt === 'string' ? undefined : searchFor(prompt.web, worker.id);
+    const system = typeof prompt === 'string' ? prompt : lightSystem('chat', { lang: replyLanguageName(prompt.lang), web: !!search });
+    const send = async () => {
+      signal.throwIfAborted();
+      const turn = await liveText.run(onText, () => worker.send(messages, search ? [WEB_SEARCH_TOOL] : [], system, signal));
       if (turn.usage) this.ledger.add(sessionId, priceOf(turn.model ?? worker.id, turn.usage, worker.id));
+      if (turn.toolCalls.length) messages.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls, ...(turn.native && { native: turn.native }) });
       return turn;
+    };
+    try {
+      const first = await send();
+      const call = first.toolCalls.find(c => c.name === WEB_SEARCH_TOOL.name);
+      if (!call || !search || typeof prompt === 'string') return first;
+      signal.throwIfAborted();
+      const { snap, lang } = prompt;
+      const result = await runWebSearch(search, call.input, {
+        workDir: snap.workDir, scope: snap.scope, planOnly: true, onlyTools: LIGHT_TOOLS.chat,
+        hooks: this.hooks, sessionId, onHookVerdict: this.hookRecorder(sessionId),
+      });
+      signal.throwIfAborted();
+      const urls = result.sources.map(s => s.url);
+      if (!urls.length) {
+        const text = lang === 'sr' ? 'Nisam uspela da potvrdim odgovor iz javnih izvora.' : 'I could not verify the answer from public sources.';
+        return { text, toolCalls: [], stop: 'end' };
+      }
+      // The provider needs one reply per call, including refused and excess calls.
+      for (const c of first.toolCalls) {
+        messages.push({ role: 'tool', toolCallId: c.id, content: c === call ? result.text : 'Refused. Only one web_search is available. Answer now.' });
+      }
+      const answer = await send();
+      if (answer.toolCalls.length) throw new Error('Chat allows one web search per answer');
+      if (!answer.text.trim() || urls.some(url => answer.text.includes(url))) return answer;
+      return { ...answer, text: answer.text + '\n\n' + urls.slice(0, 3).join('\n') };
     } catch (e) {
       const spent = takeSpent(e);
       if (spent) this.ledger.add(sessionId, priceOf(spent.model, spent, worker.id));
       throw e;
+    } finally {
+      if (messages.at(-1)?.role !== 'user') await releaseParked(messages);
     }
   }
 
   /** `web_search` / `research` for one turn, with a fresh search budget; undefined without a key. */
-  private webResearchFor(sessionId: string): LoopOptions['webResearch'] {
+  private webResearchFor(sessionId: string, limit?: number): LoopOptions['webResearch'] {
     const generic = webResearchUnavailableWhy() === null;
     const deepseek = deepSeekSearchAvailable();
     const kimi = kimiSearchAvailable();
     const gemini = geminiSearchAvailable();
     if (!generic && !deepseek && !kimi && !gemini) return undefined;
-    this.searchBudgets.set(sessionId, new SessionBudget());
-    const budget = this.searchBudgets.get(sessionId) as SessionBudget;
+    const budget = new SessionBudget(limit);
     // Key-billed Gemini usage (research/voice/tts) is not on any
     // subscription: it is charged here under a provider id that is
     // NOT in SUBSCRIPTION_PROVIDERS, so it prices > 0 instead of
@@ -10811,7 +10847,8 @@ export class Daemon {
           const choices = selected ? [{ worker: selected, timeoutMs: 0 }] : order.slice(0, 2);
           if (!choices.length) throw new Error('no eligible model is available right now');
           let depth: ChatLevel = deeper || routes[level]?.length ? level : 'light';
-          const system = lightSystem('chat', { lang: replyLanguageName(replyLang) });
+          // A retry on another model shares the same one-search allowance.
+          const system = { snap, lang: replyLang, web: this.webResearchFor(sessionId, 1) };
           const cold = !snap.records.some(r => r.t === 'outcome' && r.chat);
           const chosen = Date.now();
           for (const [index, candidate] of choices.entries()) {
@@ -16282,17 +16319,25 @@ This request comes from the person's Senka session, where they asked for the res
         return;
       }
       const kind = mediaKind(`http://x/${encodeURIComponent(basename(file))}`);
-      const inline = kind === 'image' || kind === 'video' || kind === 'audio';
-      res.writeHead(200, {
+      const inline = (kind === 'image' || kind === 'video' || kind === 'audio') && url.searchParams.get('download') !== '1';
+      const part = byteRange(req.headers.range, st.size);
+      if (part === 'bad') {
+        res.writeHead(416, { 'content-range': `bytes */${st.size}` });
+        res.end();
+        return;
+      }
+      res.writeHead(part === null ? 200 : 206, {
         'content-type': DL_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
-        'content-length': String(st.size),
+        'accept-ranges': 'bytes',
+        'content-length': String(part === null ? st.size : part.end - part.start + 1),
+        ...(part === null ? {} : { 'content-range': `bytes ${part.start}-${part.end}/${st.size}` }),
         'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${basename(file).replace(/[^\w. -]/g, '_')}"`,
         'content-security-policy': "sandbox; default-src 'none'",
         'x-content-type-options': 'nosniff',
         'cache-control': 'no-store',
       });
       if (req.method === 'HEAD') res.end();
-      else createReadStream(file).on('error', () => res.destroy()).pipe(res);
+      else createReadStream(file, part ?? {}).on('error', () => res.destroy()).pipe(res);
       return;
     }
     if (await pageRoute(req, res, path, url, { store: this.pages, viewer: pageAuth, written: (id) => void this.track(() => this.sendPromptPage(id)) })) return;

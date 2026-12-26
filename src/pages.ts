@@ -34,7 +34,7 @@
  * one thing the owner's standing rule says always stops for the owner.
  */
 
-import { galleryHtml, readGallery } from './page-gallery.ts';
+import { galleryHtml, readGallery, type Gallery } from './page-gallery.ts';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -145,6 +145,8 @@ export interface PageMeta {
   readonly online?: OnlineRecord;
   /** Files offered for download beside the page (`/p/<id>/f/<name>`), kept across versions. */
   readonly files?: readonly PageFile[];
+  /** The latest version's `gallery`, with the addresses its pictures are served from: the session page draws it too (plan-doc.ts). */
+  readonly gallery?: Gallery;
   /** Present: a public link to a conversation. Written only by public-link.ts. */
   readonly chat?: ChatShare;
   /** The exact version whose author enabled model calls (page-model-route.ts); a new version starts without them. */
@@ -442,7 +444,7 @@ export const BIDI_STYLE = 'p,li,h1,h2,h3,h4,th,td,blockquote{unicode-bidi:plaint
 
 const PAGE_STYLE = `
 :root { color-scheme: light dark; --ink: #1f1c17; --dim: #6e675c; --line: #dad5cc; --bg: #fbfaf8; --code: #f0eee9; --accent: #2e2a23; }
-@media (prefers-color-scheme: dark) { :root { --ink: #f3f3f3; --dim: #a6a6a6; --line: rgb(255 255 255 / .14); --bg: #000000; --code: #1b1b1b; --accent: #f5f5f5; } }
+@media (prefers-color-scheme: dark) { :root { --ink: #e3e3e3; --dim: #ababab; --line: rgb(255 255 255 / .14); --bg: #121212; --code: #212121; --accent: #d6d6d6; } }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
 h1, h2, h3 { line-height: 1.25; } h1 { font-size: 28px; } h2 { font-size: 22px; margin-top: 32px; } h3 { font-size: 18px; }
@@ -476,8 +478,8 @@ export function pageManifest(meta: Pick<PageMeta, 'id' | 'title' | 'token'>): Re
     start_url: sharePath(meta as PageMeta),
     scope: `/p/${meta.id}`,
     display: 'standalone',
-    background_color: '#000000',
-    theme_color: '#000000',
+    background_color: '#121212',
+    theme_color: '#121212',
     icons: [{ src: '/senka.png', sizes: '512x512', type: 'image/png', purpose: 'any' }],
   };
 }
@@ -747,7 +749,7 @@ export class PageStore {
   }
 
   async publish(
-    input: { readonly title?: unknown; readonly html?: unknown; readonly html_file?: unknown; readonly markdown?: unknown; readonly id?: unknown; readonly data?: unknown; readonly files?: unknown },
+    input: { readonly title?: unknown; readonly html?: unknown; readonly html_file?: unknown; readonly markdown?: unknown; readonly id?: unknown; readonly data?: unknown; readonly files?: unknown; /** Drawn into `html` by the caller. */ readonly gallery?: unknown },
     who: Publisher,
     /** The publishing session's work folder: the only place `files` may come from, and what a relative `html_file` is resolved against. */
     workDir?: string,
@@ -765,6 +767,8 @@ export class PageStore {
     const hasMd = typeof input.markdown === 'string' && input.markdown.trim() !== '';
     if (hasHtml === hasMd) throw new PageError('give exactly one of html, html_file or markdown');
     if (input.data !== undefined && !isPlainObject(input.data)) throw new PageError('data must be a JSON object');
+    const gallery = input.gallery === undefined ? undefined : readGallery(input.gallery);
+    if (typeof gallery === 'string') throw new PageError(gallery);
     const html = fromFile ?? (inline ? (input.html as string) : markdownPage(title, input.markdown as string));
     const bytes = Buffer.byteLength(html, 'utf8');
     if (bytes > PAGE_MAX_BYTES) throw new PageError(`page is ${bytes} bytes; the limit is ${PAGE_MAX_BYTES}`, 413);
@@ -821,6 +825,7 @@ export class PageStore {
         // A mark waits for its edit; an unrelated republish must not lose it (its quote is located again anyway).
         ...(before?.selection !== undefined ? { selection: before.selection } : {}),
         ...(files.length > 0 ? { files } : {}),
+        ...(gallery !== undefined ? { gallery } : {}),
         ...(chat !== undefined ? { chat } : {}),
       };
       await mkdir(dir, { recursive: true });
@@ -1251,7 +1256,7 @@ export function filePath(meta: PageMeta, name: string): string {
 }
 
 /** publish_page's `gallery` as a page: every picture checked and given the address it is served from. */
-async function galleryPage(input: Readonly<Record<string, unknown>>, opts: PageToolOptions): Promise<{ html: string; images: string[] }> {
+async function galleryPage(input: Readonly<Record<string, unknown>>, opts: PageToolOptions): Promise<{ html: string; images: string[]; gallery: Gallery }> {
   if (opts.image === undefined) throw new PageError('gallery is not available on this turn');
   if (['html', 'html_file', 'markdown'].some((k) => input[k] !== undefined && input[k] !== '')) throw new PageError('give gallery instead of html or markdown, not both');
   if (input['online'] === true) throw new PageError('a gallery shows pictures from this Senka, so it cannot be published online');
@@ -1264,7 +1269,9 @@ async function galleryPage(input: Readonly<Record<string, unknown>>, opts: PageT
     urls.set(f, url);
   }
   const title = typeof input['title'] === 'string' ? input['title'].trim() : '';
-  return { html: galleryHtml(title, g, (f) => urls.get(f) ?? '', opts.serbian === true), images: [...new Set(g.items.flatMap((it) => it.now))] };
+  const url = (f: string): string => urls.get(f) ?? '';
+  const gallery = { ...g, items: g.items.map((it) => ({ ...it, now: it.now.map(url), before: (it.before ?? []).map(url) })) };
+  return { html: galleryHtml(title, g, url, opts.serbian === true), images: [...new Set(g.items.flatMap((it) => it.now))], gallery };
 }
 
 /**
@@ -1282,7 +1289,7 @@ export function pageTools(store: PageStore, who: Publisher, base: () => string |
         if (name === 'publish_page') {
           const wantsDir = (Array.isArray(input['files']) && input['files'].length > 0) || input['html_file'] !== undefined;
           const shown = input['gallery'] === undefined ? null : await galleryPage(input, opts);
-          const { meta, version } = await store.publish(shown === null ? input : { ...input, html: shown.html }, who, wantsDir ? opts.workDir?.() : undefined);
+          const { meta, version } = await store.publish(shown === null ? input : { ...input, html: shown.html, gallery: shown.gallery }, who, wantsDir ? opts.workDir?.() : undefined);
           const out: Record<string, unknown> = {
             id: meta.id,
             version: version.n,

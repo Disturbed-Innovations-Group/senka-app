@@ -20,12 +20,11 @@
  * no longer needs to, because the editor never sees these values.
  */
 /*
- * Black (owner, 2026-12-25: "kao ChatGPT, ali samo u crnoj varijanti"): the
- * default is a neutral ladder on pure black with a white accent, in place of
- * Atelier's warm ground and cream (2026-10-05). The steps are the ones measured
- * on ChatGPT's dark page: ground #000, the box you type into #1b1b1b. Same
- * order as before (bg < panel < raised), so every rule that leans on the
- * steps keeps its hierarchy.
+ * Black (owner, 2026-12-25: "kao ChatGPT, ali samo u crnoj varijanti"), softened
+ * the day after ("previše akcentovano, previše jako"): a neutral ladder on near
+ * black with a soft grey accent, never white on #000. Same order as before
+ * (bg < panel < raised), so every rule that leans on the steps keeps its
+ * hierarchy.
  *
  * Inside VS Code nothing changes: the extension still overrides this block
  * with the editor's theme tokens, which is the seam the comment above names.
@@ -34,32 +33,32 @@
   /* Redesign 2026-11-16, phase 1: surfaces part by TONE (bg < s1 < s2 < s3 < s4),
      so regions need no outline. --fo-panel/--fo-raised/--fo-hover stay as the
      names the rules below already use; they now point at the ladder. */
-  --fo-bg: #000000;
-  --fo-s1: #0f0f0f;
-  --fo-s2: #1b1b1b;
-  --fo-s3: #272727;
-  --fo-s4: #343434;
+  --fo-bg: #121212;
+  --fo-s1: #181818;
+  --fo-s2: #212121;
+  --fo-s3: #2a2a2a;
+  --fo-s4: #353535;
   --fo-panel: var(--fo-s1);
   --fo-raised: var(--fo-s2);
   --fo-line: rgb(255 255 255 / .08);
   --fo-line-strong: rgb(255 255 255 / .14);
-  --fo-ink: #f3f3f3;
-  --fo-dim: #b4b4b4;
-  --fo-faint: #8f8f8f;
-  --fo-accent: #f5f5f5;
+  --fo-ink: #e3e3e3;
+  --fo-dim: #ababab;
+  --fo-faint: #919191;
+  --fo-accent: #d6d6d6;
   /* Text ON the accent. The accent is light, so white on it is unreadable --
      every filled accent control reads this instead of hard-coding #fff. */
   --fo-on-accent: #0d0d0d;
   /* Hover is a step up the ladder, never a glow or a scale. */
   --fo-hover: var(--fo-s3);
   --fo-accent-soft: rgb(255 255 255 / .09);
-  --fo-accent-ring: rgb(255 255 255 / .5);
-  --fo-float: 0 0 0 1px rgb(255 255 255 / .08), 0 16px 48px -12px rgb(0 0 0 / .85);
+  --fo-accent-ring: rgb(255 255 255 / .34);
+  --fo-float: 0 0 0 1px rgb(255 255 255 / .07), 0 18px 48px -14px rgb(0 0 0 / .7);
   --fo-ok: #7fcf9a;
   --fo-warn: #e0b25c;
   --fo-bad: #ec6f66;
   /* The Send/Stop slot's fill: white on the dark themes, ink on the light. */
-  --fo-send: #ffffff;
+  --fo-send: #e3e3e3;
   /* The faces the owner reads all day in VS Code (2026-10-15, "uzmi font iz
      VS koda"): inside the editor panel the editor's own variables, and in a
      browser the defaults the editor itself falls back to on Windows -- Segoe
@@ -3456,7 +3455,6 @@ div.fo-copilot-group::before { content: none; }
 .fo-viewer-btn:hover { border-color: var(--fo-accent); }
 .fo-viewer-btn:focus-visible { outline: 1px solid var(--fo-accent); outline-offset: 1px; }
 .fo-viewer-btn[hidden], .fo-viewer-count[hidden], .fo-viewer-pct[hidden] { display: none; }
-.fo-viewer-edit { color: var(--fo-accent); }
 .fo-viewer-btn { display: inline-flex; align-items: center; justify-content: center; }
 .fo-viewer-name, .fo-viewer-count { flex: 1; }
 .fo-viewer-count { text-align: right; }
@@ -3486,7 +3484,9 @@ div.fo-copilot-group::before { content: none; }
 .fo-viewer-fail a { color: var(--fo-accent); }
 @media (max-width: 640px) {
   .fo-viewer-bar { flex-wrap: wrap; row-gap: 8px; }
-  .fo-viewer-name { flex-basis: 100%; }
+  .fo-viewer-name, .fo-viewer-player { flex-basis: 100%; }
+  .fo-viewer-player { flex-wrap: wrap; justify-content: space-between; }
+  .fo-viewer-line { order: -1; flex-basis: 100%; }
   .fo-viewer-side { width: 36px; height: 36px; }
   .fo-viewer-btn { min-width: 36px; height: 34px; }
   .fo-viewer-vid { inset: 0; width: 100%; height: 100%; border-radius: 0; }
@@ -3506,8 +3506,6 @@ div.fo-copilot-group::before { content: none; }
 button.fo-gallery-head {
   display: block; width: 100%; padding: 2px 0; border: 0; background: none; text-align: left; cursor: pointer;
 }
-button.fo-gallery-head::after { content: " ▸"; }
-button.fo-gallery-head[aria-expanded="true"]::after { content: " ▾"; }
 button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
 .fo-gallery-tabs { display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; }
 .fo-gallery-tabs:empty, .fo-gallery-tabs[hidden] { display: none; }
@@ -3584,8 +3582,6 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   white-space: pre-wrap;
 }
-.fo-tile-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.fo-tile-edit { flex: none; }
 .fo-media-cards {
   display: grid; gap: 8px; margin-bottom: 10px;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -3602,16 +3598,14 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
 .fo-card-host { font: var(--fo-font-xs)/1.3 var(--fo-mono); color: var(--fo-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fo-card audio { width: calc(100% - 16px); margin: 0 8px 8px; }
 .fo-card-go {
-  align-self: flex-start; margin-top: 4px; padding: 8px 12px; border-radius: 6px;
-  background: var(--fo-accent); font: 600 var(--fo-font-xs)/1 var(--fo-mono); color: var(--fo-bg);
+  align-self: flex-start; margin-top: 6px; padding: 8px 12px; border-radius: 999px;
+  background: var(--fo-s4, var(--fo-hover)); font: 600 var(--fo-font-xs)/1 var(--fo-sans); color: var(--fo-ink);
 }
 .fo-mcp-app { margin: 12px 0; border: 1px solid var(--fo-line); border-radius: 8px; overflow: hidden; background: var(--fo-raised); }
 .fo-mcp-app-frame { display: block; width: 100%; min-height: 320px; border: 0; color-scheme: light dark; }
-.fo-answer-pages { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 @media (max-width: 640px) {
   .fo-gallery-grid, .fo-gallery[data-count="2"] .fo-gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .fo-gallery[data-count="1"] .fo-gallery-grid { grid-template-columns: minmax(0, 1fr); }
-  .fo-tile-edit { min-height: 34px; }
 }
 
 /*
@@ -4924,7 +4918,7 @@ button.fo-resume.fo-state:focus-visible {
   .fo-tools .fo-menu-face { padding: 0 8px; justify-content: center; }
   .fo-tools .fo-menu-face::after { display: none; }
   .fo-tools .fo-tool-ico { display: block; }
-  .fo-repo [data-repo-name], [data-pick-name] { display: none; }
+  .fo-repo [data-repo-name], [data-pick-name], [data-pick-level] { display: none; }
   /* Auto / Proof / Plan / Desktop: one dot each, in the colour that says on or off. */
   .fo-menu[data-menu="mode"] > .fo-menu-face { gap: 4px; }
   .fo-menu-face [data-face] { font-size: 0; width: 7px; height: 7px; border-radius: 99px; background: currentColor; flex: none; }
@@ -5155,9 +5149,9 @@ button.fo-resume.fo-state:focus-visible {
 .fo-side { background: var(--fo-bg); border-bottom-color: var(--fo-line); }
 /* The gate is drawn before the shell exists, so it carries the tokens it reads. */
 .fo-gate {
-  --fo-bg: #000000; --fo-panel: #0f0f0f; --fo-raised: #1b1b1b;
-  --fo-ink: #f3f3f3; --fo-dim: #b4b4b4;
-  --fo-accent: #f5f5f5; --fo-on-accent: #0d0d0d; --fo-accent-ring: rgb(255 255 255 / .5);
+  --fo-bg: #121212; --fo-panel: #181818; --fo-raised: #212121;
+  --fo-ink: #e3e3e3; --fo-dim: #ababab;
+  --fo-accent: #d6d6d6; --fo-on-accent: #0d0d0d; --fo-accent-ring: rgb(255 255 255 / .34);
   --fo-float: 0 0 0 1px rgb(255 255 255 / .08), 0 16px 48px -12px rgb(0 0 0 / .85);
   --fo-sans: "Segoe WPC", "Segoe UI", system-ui, -apple-system, sans-serif;
   --fo-display: "Bricolage Grotesque", var(--fo-sans);
@@ -5305,7 +5299,7 @@ button.fo-resume.fo-state:focus-visible {
   border-color: transparent; background: var(--fo-raised); color: var(--fo-dim);
   font: 600 12px/24px var(--fo-sans); padding: 0 10px;
 }
-.fo-rail-tag[aria-pressed="true"] { background: var(--fo-accent); color: var(--fo-on-accent); border-color: transparent; }
+.fo-rail-tag[aria-pressed="true"] { background: var(--fo-s4); color: var(--fo-ink); border-color: transparent; }
 .fo-row { border-radius: var(--fo-r-control); transition: background-color var(--fo-motion-fast) var(--fo-ease-hover); }
 .fo-row:hover, .fo-row:focus-within { background: var(--fo-hover); }
 .fo-row.fo-on { background: var(--fo-accent-soft); }
@@ -5737,12 +5731,6 @@ button.fo-resume.fo-state:focus-visible {
 .fo-plan-card[data-chip] > .fo-plan-card-head { padding-right: 170px; }
 .fo-log > .fo-outcome > .fo-who { text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
 /* Strips inside the frame: media, pages, the route -- each set apart by a hairline. */
-.fo-log > .fo-outcome > .fo-gallery, .fo-log > .fo-outcome > .fo-answer-pages {
-  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--fo-line);
-}
-.fo-log > .fo-outcome > .fo-gallery > .fo-gallery-head {
-  font: 600 11px/1.2 var(--fo-sans); letter-spacing: .07em; text-transform: uppercase; color: var(--fo-faint);
-}
 /* The decision strip: every button of the answer sits in a tinted band, never loose under the text. */
 .fo-log > .fo-outcome > .fo-actions, .fo-plan-card-actions {
   margin-top: 12px; padding: 9px 10px; border-radius: var(--fo-r-sm); background: var(--fo-s2);
@@ -5942,12 +5930,66 @@ button.fo-resume.fo-state:focus-visible {
 .fo-menu-panel .fo-toggle { background: transparent; font: 500 13px/1.2 var(--fo-sans); }
 .fo-menu-panel .fo-toggle:hover { background: var(--fo-hover); }
 .fo-menu-head { padding: 8px 10px 4px; font: 500 12px/1.3 var(--fo-sans); color: var(--fo-faint); }
+.fo-pick-level { color: var(--fo-faint); }
+.fo-pick-level:empty { display: none; }
 .fo-pick > .fo-menu-panel {
-  --fo-menu-w: min(320px, calc(100vw - 96px));
-  left: 0; transform: none; max-height: min(70vh, 600px); overflow-y: auto;
+  --fo-menu-w: min(300px, calc(100vw - 96px));
+  left: 0; transform: none; display: block; overflow: hidden; border-radius: 20px;
 }
-.fo-pick-group { display: grid; gap: 2px; }
-.fo-pick-group + .fo-pick-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--fo-line); }
+/* Two faces of one panel: the one not shown stands beside it and takes no height, so the panel is as tall as what is seen. */
+[data-pick-view] { transition: opacity var(--fo-motion-base) var(--fo-ease-out), translate 260ms var(--fo-ease-out), visibility 260ms; }
+[data-pick-view][inert] { position: absolute; inset: 6px 6px auto; opacity: 0; visibility: hidden; }
+[data-pick-view="dial"][inert] { translate: -28px 0; }
+[data-pick-view="list"][inert] { translate: 28px 0; }
+
+.fo-dial { display: grid; justify-items: center; gap: 10px; padding: 6px 6px 8px; }
+.fo-dial-name {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 7px 8px 7px 14px; border: 0; border-radius: 999px;
+  background: none; color: var(--fo-ink); font: 15px/1.3 var(--fo-sans); cursor: pointer;
+  transition: background-color var(--fo-motion-fast) var(--fo-ease-hover);
+}
+.fo-dial-name > b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fo-dial-name > span { color: var(--fo-dim); white-space: nowrap; }
+.fo-dial-name::after {
+  content: ''; flex: none; width: 14px; height: 14px; background: var(--fo-dim); rotate: -90deg;
+  -webkit-mask: var(--fo-glyph-chevron) no-repeat center / contain; mask: var(--fo-glyph-chevron) no-repeat center / contain;
+  transition: translate var(--fo-motion-base) var(--fo-ease-out);
+}
+.fo-dial-name:is(:hover, :focus-visible) { background: var(--fo-hover); }
+.fo-dial-name:hover::after { translate: 2px 0; }
+
+/* The slider: a groove with a stop for each level, and a thumb that travels between them. */
+.fo-dial-track { --h: 30px; position: relative; width: 100%; height: var(--h); border-radius: 999px; background: color-mix(in srgb, var(--fo-ink) 9%, transparent); }
+.fo-dial-track > i { position: absolute; top: 0; pointer-events: none; }
+.fo-dial-fill {
+  left: 0; width: calc(var(--h) + (100% - var(--h)) * var(--at, 0)); height: 100%; border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fo-ink) 14%, transparent), color-mix(in srgb, var(--fo-ink) 40%, transparent));
+  transition: width 260ms var(--fo-ease-out);
+}
+.fo-dial-dot { left: calc(var(--h) / 2 + (100% - var(--h)) * var(--at)); width: 4px; height: 4px; margin: calc(var(--h) / 2 - 2px) 0 0 -2px; border-radius: 50%; background: var(--fo-ink); opacity: .34; }
+.fo-dial-thumb {
+  left: calc((100% - var(--h)) * var(--at, 0)); width: var(--h); height: var(--h); border-radius: 50%;
+  background: #f4f4f4; border: 3px solid transparent; background-clip: padding-box;
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / .45));
+  transition: left 260ms var(--fo-ease-out), scale var(--fo-motion-base) var(--fo-ease-out);
+}
+.fo-dial-track:hover > .fo-dial-thumb { scale: 1.06; }
+.fo-dial-track:active > .fo-dial-thumb { scale: 1.16; }
+.fo-dial-track:has(:focus-visible) { outline: 2px solid var(--fo-accent-ring); outline-offset: 3px; }
+.fo-dial-track > input { position: absolute; inset: -7px 0; width: 100%; height: calc(100% + 14px); margin: 0; opacity: 0; cursor: pointer; touch-action: pan-y; }
+.fo-dial-note { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--fo-dim); text-align: center; }
+
+.fo-pick-back {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px 8px 6px; border: 0; border-radius: var(--fo-r-control);
+  background: none; color: var(--fo-dim); font: 500 13px/1.3 var(--fo-sans); text-align: left; cursor: pointer;
+}
+.fo-pick-back::before {
+  content: ''; width: 14px; height: 14px; background: currentColor; rotate: 90deg;
+  -webkit-mask: var(--fo-glyph-chevron) no-repeat center / contain; mask: var(--fo-glyph-chevron) no-repeat center / contain;
+}
+.fo-pick-back:is(:hover, :focus-visible) { color: var(--fo-ink); background: var(--fo-hover); }
+.fo-pick-rows { display: grid; gap: 2px; max-height: min(56vh, 440px); overflow-y: auto; overscroll-behavior: contain; }
+.fo-pick-under { display: grid; gap: 2px; margin: 0 0 4px 12px; padding-left: 8px; border-left: 1px solid var(--fo-line-strong); }
 .fo-pick-new { animation: fo-rise var(--fo-motion-base) var(--fo-ease-out); }
 .fo-pick-row {
   display: grid; grid-template-columns: minmax(0, 1fr) 16px; column-gap: 12px; align-items: center; align-content: center;
@@ -5968,13 +6010,44 @@ button.fo-resume.fo-state:focus-visible {
 .fo-pick-row:is(:hover, :focus-visible):not(:disabled) { background: var(--fo-hover); }
 .fo-pick-row:disabled { opacity: .45; cursor: default; }
 .fo-pick-wait { padding: 6px 10px 8px; font-size: 12px; color: var(--fo-dim); }
-@media (pointer: coarse) { .fo-pick-row { min-height: 44px; } }
-/* How long it thinks: one row of stops, not six lines, kept at the foot of the menu however long the list above it is. */
-.fo-pick-group[data-of="effort"] { grid-template-columns: repeat(6, minmax(0, 1fr)); position: sticky; bottom: -6px; padding-bottom: 6px; background: inherit; }
-.fo-pick-group[data-of="effort"] > .fo-menu-head { grid-column: 1 / -1; }
-.fo-pick-group[data-of="effort"] > .fo-pick-row { display: block; padding: 7px 0; border-radius: 999px; font-size: 12px; text-align: center; }
-.fo-pick-group[data-of="effort"] > .fo-pick-row::after { content: none; }
-.fo-pick-group[data-of="effort"] > .fo-pick-row[aria-checked="true"] { background: var(--fo-accent); color: var(--fo-on-accent); }
+@media (pointer: coarse) { .fo-pick-row, .fo-pick-back { min-height: 44px; } .fo-dial-track { --h: 36px; } }
+
+/* ---- dictation: the voice in place of the text (owner, 2026-12-26) */
+.fo-composer[data-dictating] :is(textarea, .fo-mic, .fo-attach-btn, .fo-voice-btn) { display: none; }
+.fo-dictate {
+  /* As tall as the one empty line it replaces, so the box does not move. */
+  display: flex; align-items: center; gap: 12px; height: calc(19px + 1.55 * 15px * var(--fo-text-scale)); min-height: 42px; padding: 8px 8px 0; color: var(--fo-ink);
+  animation: fo-dictate-in 260ms var(--fo-ease-out);
+}
+.fo-dictate[hidden] { display: none; }
+@keyframes fo-dictate-in { from { opacity: 0; scale: .985; } }
+.fo-dictate > canvas {
+  flex: 1; min-width: 0; height: 32px; transition: opacity var(--fo-motion-base) var(--fo-ease-out);
+  -webkit-mask: linear-gradient(90deg, transparent, #000 56px); mask: linear-gradient(90deg, transparent, #000 56px);
+}
+.fo-dictate-clock { font: 13px/1 var(--fo-sans); font-variant-numeric: tabular-nums; color: var(--fo-dim); }
+.fo-dictate-said:empty { display: none; }
+.fo-dictate-said {
+  font-size: 13px; white-space: nowrap; color: transparent;
+  background: linear-gradient(100deg, var(--fo-dim) 42%, var(--fo-ink) 50%, var(--fo-dim) 58%) 150% 0 / 200% 100%;
+  -webkit-background-clip: text; background-clip: text; animation: fo-shimmer 1.8s linear infinite;
+}
+:is(.fo-dictate-x, .fo-dictate-ok) {
+  flex: none; display: grid; place-items: center; height: 34px; padding: 0; border: 0; border-radius: 999px; cursor: pointer;
+  transition: background-color var(--fo-motion-fast) var(--fo-ease-hover), scale var(--fo-motion-fast) var(--fo-ease-out), opacity var(--fo-motion-fast);
+}
+:is(.fo-dictate-x, .fo-dictate-ok):active { scale: .94; }
+.fo-dictate-x { width: 34px; background: none; color: var(--fo-dim); }
+.fo-dictate-x::before { content: ''; width: 14px; height: 14px; background: linear-gradient(currentColor, currentColor) center / 100% 1.8px no-repeat, linear-gradient(currentColor, currentColor) center / 1.8px 100% no-repeat; rotate: 45deg; }
+.fo-dictate-x:is(:hover, :focus-visible) { background: var(--fo-hover); color: var(--fo-ink); }
+/* As wide as the microphone and the voice button it stands over: the second press there finishes. */
+.fo-dictate-ok { width: 62px; background: var(--fo-send); color: var(--fo-on-accent); }
+.fo-dictate-ok::before { content: ''; width: 18px; height: 18px; background: currentColor; -webkit-mask: var(--fo-glyph-check) no-repeat center / contain; mask: var(--fo-glyph-check) no-repeat center / contain; }
+.fo-dictate-ok:disabled { opacity: .45; cursor: default; }
+/* The picture stands still once nothing is heard any more. */
+.fo-dictate[data-busy] > canvas { opacity: .38; }
+.fo-dictate[data-busy] > .fo-dictate-clock { display: none; }
+
 /* The way out: the browser keeps a closed menu drawn for one short fade. Where it cannot, it just closes. */
 .fo-menu::details-content { transition: content-visibility var(--fo-motion-fast) allow-discrete; }
 .fo-menu:not([open]) > .fo-menu-panel {
@@ -6028,7 +6101,82 @@ button.fo-resume.fo-state:focus-visible {
 .fo-shell :is(input, textarea):-webkit-autofill { -webkit-text-fill-color: var(--fo-ink); box-shadow: inset 0 0 0 100px var(--fo-raised); }
 
 @media (prefers-reduced-motion: reduce) {
-  .fo-pick-new, .fo-pick-row::after, .fo-set-scrim, .fo-set-panel, .fo-shell dialog[open] { animation: none; }
-  .fo-menu::details-content, .fo-menu:not([open]) > .fo-menu-panel, .fo-menu-face::after, .fo-tobottom, .fo-dock { transition: none; }
-  .fo-working:not(.fo-err) > span { color: inherit; background: none; animation: none; }
+  .fo-pick-new, .fo-pick-row::after, .fo-dictate, .fo-set-scrim, .fo-set-panel, .fo-shell dialog[open] { animation: none; }
+  [data-pick-view], .fo-dial-fill, .fo-dial-thumb, .fo-menu::details-content, .fo-menu:not([open]) > .fo-menu-panel, .fo-menu-face::after, .fo-tobottom, .fo-dock { transition: none; }
+  .fo-working:not(.fo-err) > span, .fo-dictate-said { color: inherit; background: none; animation: none; }
+}
+
+/* ------------------------------------------------ media and pages (owner, 2026-12-26)
+   One bar of actions on every file, one player, and a named line over each
+   part that stands under an answer. */
+.fo-shell .fo-divider {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  margin: 22px 0 12px; padding: 0; border: 0; background: none;
+  font: 600 13px/1.4 var(--fo-sans); color: var(--fo-dim); text-align: start;
+}
+.fo-shell .fo-divider::after { content: ""; flex: 1; height: 1px; background: var(--fo-line-strong); }
+.fo-shell button.fo-divider::before {
+  content: ""; width: 6px; height: 6px; margin: 0 2px 0 3px;
+  border: solid currentColor; border-width: 0 1.6px 1.6px 0; rotate: -45deg;
+  transition: rotate var(--fo-motion-base) var(--fo-ease-out);
+}
+.fo-shell button.fo-divider[aria-expanded="true"]::before { rotate: 45deg; }
+.fo-shell button.fo-divider:hover { color: var(--fo-ink); }
+.fo-shell button.fo-divider:focus-visible { outline: 2px solid var(--fo-accent-ring); outline-offset: 4px; border-radius: 4px; }
+button.fo-card-open { width: 100%; font: inherit; text-align: start; cursor: pointer; }
+
+.fo-mbar { position: relative; display: flex; align-items: center; gap: 2px; }
+.fo-mbar-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 36px; height: 36px; padding: 0 8px; border: 0; border-radius: 10px;
+  background: none; color: var(--fo-dim); font: 500 13px/1 var(--fo-sans); cursor: pointer;
+  transition: background-color var(--fo-motion-fast) var(--fo-ease-hover), color var(--fo-motion-fast) var(--fo-ease-hover), scale var(--fo-motion-fast) var(--fo-ease-hover);
+}
+.fo-mbar-btn:hover { background: var(--fo-hover); color: var(--fo-ink); }
+.fo-mbar-btn:active { scale: .94; }
+.fo-mbar-btn:focus-visible { outline: 2px solid var(--fo-accent-ring); outline-offset: -1px; }
+.fo-mbar-edit { margin-inline-start: auto; }
+.fo-mbar-say {
+  position: absolute; inset-inline-start: 0; bottom: calc(100% + 6px); z-index: 1;
+  padding: 7px 10px; border-radius: 10px; background: var(--fo-s4, var(--fo-raised)); color: var(--fo-ink);
+  font: 500 12px/1.2 var(--fo-sans); white-space: nowrap; pointer-events: none;
+}
+.fo-mbar-say:empty { display: none; }
+.fo-card > .fo-mbar { padding: 0 6px 6px; }
+
+.fo-viewer:not([hidden]) { animation: fo-viewer-in var(--fo-motion-base) var(--fo-ease-out); }
+@keyframes fo-viewer-in { from { opacity: 0; } }
+.fo-viewer-bar { gap: 8px; padding: 10px 14px max(10px, env(safe-area-inset-bottom)); border-top-color: transparent; font-family: var(--fo-sans); }
+.fo-viewer-btn { min-width: 36px; height: 36px; border-color: transparent; border-radius: 10px; background: none; color: var(--fo-dim); transition: background-color var(--fo-motion-fast) var(--fo-ease-hover), color var(--fo-motion-fast) var(--fo-ease-hover); }
+.fo-viewer-btn:hover { border-color: transparent; background: var(--fo-hover); color: var(--fo-ink); }
+.fo-viewer-side { border-radius: 50%; background: color-mix(in srgb, var(--fo-panel) 88%, transparent); color: var(--fo-ink); }
+.fo-viewer-player { flex: 4; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.fo-viewer-player[hidden] { display: none; }
+.fo-viewer-name { line-height: 1.5; }
+.fo-viewer-time { flex: none; min-width: 84px; text-align: center; font-variant-numeric: tabular-nums; }
+.fo-viewer-line {
+  flex: 1; min-width: 80px; height: 28px; margin: 0 6px; background: none; cursor: pointer;
+  appearance: none; -webkit-appearance: none; touch-action: none;
+}
+.fo-viewer-line::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(to right, var(--fo-ink) var(--at, 0%), var(--fo-s4, var(--fo-line)) var(--at, 0%)); }
+.fo-viewer-line::-moz-range-track { height: 4px; border-radius: 4px; background: linear-gradient(to right, var(--fo-ink) var(--at, 0%), var(--fo-s4, var(--fo-line)) var(--at, 0%)); }
+.fo-viewer-line::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--fo-ink); transition: scale var(--fo-motion-fast) var(--fo-ease-hover); }
+.fo-viewer-line::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--fo-ink); }
+.fo-viewer-line:active::-webkit-slider-thumb { scale: 1.35; }
+.fo-viewer-line:focus-visible { outline: 2px solid var(--fo-accent-ring); outline-offset: 0; border-radius: 8px; }
+@media (max-width: 640px) {
+  .fo-mbar-btn, .fo-viewer-btn { min-width: 44px; height: 44px; }
+  /* Two tiles side by side leave room for the icons, not for a word. */
+  .fo-tile .fo-mbar { gap: 0; }
+  .fo-tile .fo-mbar-btn { min-width: 34px; padding: 0; }
+  .fo-tile .fo-mbar-edit span { display: none; }
+  /* The time line on a row of its own, the buttons on the next, what is done with the file on the last. */
+  .fo-viewer-player { flex: 1 0 100%; gap: 0; }
+  .fo-viewer-line { flex: 1 0 100%; margin: 0; height: 36px; }
+  .fo-viewer-count { flex: none; }
+  .fo-viewer-tools { margin-inline-start: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fo-viewer:not([hidden]) { animation: none; }
+  .fo-mbar-btn, .fo-shell button.fo-divider::before { transition: none; }
 }

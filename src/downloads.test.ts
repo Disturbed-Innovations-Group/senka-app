@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -188,4 +188,47 @@ test('every day\'s folder of a session is found, and a file rendered again is a 
   const f = join(days[0] as string, 'a.png');
   assert.notEqual(dlPath('k', root, f, 1), dlPath('k', root, f, 2));
   assert.equal(dlResolve('k', root, '2026-11-29/kuca-abc12345/a.png', new URL(`http://h${dlPath('k', root, f, 2)}`).searchParams.get('s') ?? ''), f);
+});
+
+test('a saved file is served in parts, so a video can be wound, and `download=1` saves it instead of opening it', async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'senka-dl-range-'));
+  const stateRoot = join(parent, 'state');
+  const { port, close } = await new Daemon({ port: 0, stateRoot, providers: [], system: 't' }).start();
+  t.after(async () => {
+    await close();
+    await rm(parent, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const root = downloadsRoot(stateRoot);
+  const file = join(root, '2026-12-26', 'x-abc12345', 'clip.mp4');
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, '0123456789');
+  const url = `http://127.0.0.1:${port}${dlPath('', root, file)}`;
+  const get = async (range?: string, extra = '') => {
+    const r = await fetch(url + extra, range === undefined ? {} : { headers: { range } });
+    return { status: r.status, body: await r.text(), at: r.headers.get('content-range'), size: r.headers.get('content-length'), how: r.headers.get('content-disposition'), parts: r.headers.get('accept-ranges') };
+  };
+  const whole = await get();
+  assert.deepEqual([whole.status, whole.body, whole.parts, whole.at], [200, '0123456789', 'bytes', null]);
+  assert.match(whole.how ?? '', /^inline;/);
+  assert.match((await get(undefined, '&download=1')).how ?? '', /^attachment; filename="clip\.mp4"$/);
+  const mid = await get('bytes=4-6');
+  assert.deepEqual([mid.status, mid.body, mid.at, mid.size], [206, '456', 'bytes 4-6/10', '3']);
+  assert.deepEqual([(await get('bytes=7-')).body, (await get('bytes=-2')).body, (await get('bytes=8-99')).body], ['789', '89', '89']);
+  const past = await get('bytes=10-');
+  assert.deepEqual([past.status, past.at], [416, 'bytes */10']);
+  assert.equal((await get('bytes=0-1,3-4')).status, 200, 'several parts at once: the whole file');
+});
+
+test('a file copied in from elsewhere is new here, though a Windows copy keeps the old times', async (t) => {
+  const { filesSince } = await import('./downloads.ts');
+  const root = await mkdtemp(join(tmpdir(), 'senka-dl-copy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const old = join(root, 'render.png');
+  const dir = join(root, 'dl', 'pod-abc12345');
+  await mkdir(dir, { recursive: true });
+  await writeFile(old, 'x');
+  await new Promise((r) => setTimeout(r, 120));
+  const since = Date.now();
+  await copyFile(old, join(dir, 'render.png'));
+  assert.equal((await filesSince(dir, since)).length, 1);
 });

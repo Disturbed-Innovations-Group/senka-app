@@ -16,6 +16,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { GALLERY_SECTION_CSS, gallerySections, saveLink, type Gallery } from './page-gallery.ts';
 import { BIDI_STYLE, markdownToHtml } from './pages.ts';
 import type { Step } from './plan.ts';
 import type { ReplyLang } from './reply-lang.ts';
@@ -43,7 +44,7 @@ const WORD: Readonly<Record<Step['state'], string>> = { done: 'done', running: '
 
 export interface DocMedia {
   readonly url: string;
-  readonly kind: 'image' | 'video';
+  readonly kind: 'image' | 'video' | 'audio';
   readonly title?: string;
 }
 
@@ -81,6 +82,8 @@ export interface PlanDocInput {
   readonly after?: string;
   /** The pictures and videos the reported work showed, fix rounds included. */
   readonly media?: readonly DocMedia[];
+  /** The before/after galleries that work published (page-gallery.ts): drawn here too, so this is the ONE page of the work (owner, 2026-12-26). */
+  readonly galleries?: readonly Gallery[];
   /**
    * The report is a plan-mode PROPOSAL the session waits on (sessionDocParts):
    * drawn under its own line, so the page says it waits for the person's
@@ -207,7 +210,7 @@ export function planPageHtml(p: PlanPageInput): string {
 <title>${esc(p.title)} — plan</title>
 <style>
 :root{color-scheme:light dark;--bg:#fbfaf8;--ink:#1f1c17;--dim:#6e675c;--line:#dad5cc;--run:#2e2a23;--card:#f4f2ee}
-@media (prefers-color-scheme:dark){:root{--bg:#000000;--ink:#f3f3f3;--dim:#a6a6a6;--line:rgb(255 255 255 / .14);--run:#f5f5f5;--card:#1b1b1b}${DARK_ACTION}}
+@media (prefers-color-scheme:dark){:root{--bg:#121212;--ink:#e3e3e3;--dim:#ababab;--line:rgb(255 255 255 / .14);--run:#d6d6d6;--card:#212121}${DARK_ACTION}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:720px;margin:0 auto;padding:20px 16px 48px}
 h1{font-size:1.35rem;margin:0 0 4px}
@@ -258,8 +261,12 @@ export const REPORT_PAGE_MIN_CHARS = 800;
 /** Turns Senka starts on its own: their `done` is a commit note or a fix, never the session's report. */
 const SYSTEM_TURN_BY = new Set(['auto-commit', 'supervisor']);
 
+/** The Senka pages among an answer's media, by id. */
+const pageIds = (media: readonly { readonly url: string; readonly kind: string }[] | undefined): string[] =>
+  (media ?? []).flatMap((m) => (m.kind === 'page' ? [/\/p\/([\w-]+)\/?(?:[?#]|$)/.exec(m.url)?.[1] ?? ''] : [])).filter((id) => id !== '');
+
 const pictures = (media: readonly { readonly url: string; readonly kind: string; readonly title?: string }[] | undefined): DocMedia[] =>
-  (media ?? []).flatMap((m) => (m.kind === 'image' || m.kind === 'video' ? [{ url: m.url, kind: m.kind, ...(m.title !== undefined ? { title: m.title } : {}) }] : []));
+  (media ?? []).flatMap((m) => (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio' ? [{ url: m.url, kind: m.kind, ...(m.title !== undefined ? { title: m.title } : {}) }] : []));
 
 /**
  * What the session page shows, read from the session's records: the latest
@@ -279,6 +286,8 @@ export function sessionDocParts(records: readonly Record_[]): {
   after: string | null;
   /** What the reported work showed, fix rounds included. */
   media: readonly DocMedia[];
+  /** The ids of the pages that work offered. */
+  pages: readonly string[];
   /** The report is a plan-mode proposal still waiting for the person's accept. */
   proposal: boolean;
   /**
@@ -329,6 +338,7 @@ export function sessionDocParts(records: readonly Record_[]): {
   let reportInPlanMode = false;
   let after: string | null = null;
   let media: readonly DocMedia[] = [];
+  let pages: readonly string[] = [];
   let planOnly = false;
   let turnPlanOnly = false;
   let plan: string | null = null;
@@ -355,12 +365,14 @@ export function sessionDocParts(records: readonly Record_[]): {
       reportInPlanMode = turnPlanOnly;
       after = null;
       media = pictures(r.media);
+      pages = pageIds(r.media);
     } else if (report !== null && by === 'supervisor' && r.t === 'outcome' && r.status === 'done' && r.provider !== 'supervisor' && hasReport(r.report)) {
       after = noActionMarks(r.report);
       media = [...media, ...pictures(r.media).filter((m) => !media.some((x) => x.url === m.url))];
+      pages = [...new Set([...pages, ...pageIds(r.media)])];
     }
   }
-  return { steps, report, evidence, after, media, proposal: report !== null && reportInPlanMode && planOnly, plan, turnContext, turnTiming };
+  return { steps, report, evidence, after, media, pages, proposal: report !== null && reportInPlanMode && planOnly, plan, turnContext, turnTiming };
 }
 
 /**
@@ -391,6 +403,7 @@ export function sessionDocFingerprint(p: Omit<PlanDocInput, 'at'>): string {
     // Same rule for the fix round's report and the pictures.
     ...(hasReport(p.after) ? { after: p.after } : {}),
     ...(p.media !== undefined && p.media.length > 0 ? { media: p.media.map((m) => m.url) } : {}),
+    ...(p.galleries !== undefined && p.galleries.length > 0 ? { galleries: p.galleries } : {}),
     proposal: hasReport(p.report) && p.proposal === true,
     steps: p.steps.map((s) => [s.text, s.state, s.note ?? null]),
   });
@@ -420,7 +433,8 @@ export function planDocHtml(p: PlanDocInput): string {
       : 'Work is following this plan';
   // Markdown is rendered by the page store's own renderer, which escapes
   // every character of the text: a report is words, never markup.
-  const report = hasReport(p.report) ? markdownToHtml(p.report) : null;
+  // The chat's pointer to this very page is left out of it.
+  const report = hasReport(p.report) ? markdownToHtml(p.report.replace(/^(?:Dokazi su na stranici sesije|The evidence is on the session page)\.[ \t]*$/gim, '')) : null;
   // The proof the chat answer points at ("Dokazi su na stranici sesije"),
   // named in the words that line uses, so the reader finds it at a glance.
   const evidence =
@@ -429,11 +443,25 @@ export function planDocHtml(p: PlanDocInput): string {
       : '';
   const after = report !== null && hasReport(p.after) ? `<h2 class="evidence">${p.lang === 'sr' ? 'Posle ispravki' : 'After fixes'}</h2>\n<section class="report">\n${markdownToHtml(p.after)}\n</section>\n` : '';
   // Senka's own saved files by path alone: the page then works on whatever address it is opened at.
-  const src = (u: string): string => esc(/^https?:\/\/[^/]+(\/dl\/.*)$/.exec(u)?.[1] ?? u);
-  const shown =
-    report !== null && p.media !== undefined && p.media.length > 0
-      ? `<section class="shots">\n${p.media.map((m) => `<figure>${m.kind === 'video' ? `<video src="${src(m.url)}" controls preload="metadata"></video>` : `<img src="${src(m.url)}" alt="${esc(m.title ?? '')}" loading="lazy">`}<figcaption>${esc(m.title ?? '')}</figcaption></figure>`).join('\n')}\n</section>\n`
+  const path = (u: string): string => /^https?:\/\/[^/]+(\/dl\/.*)$/.exec(u)?.[1] ?? u;
+  const src = (u: string): string => esc(path(u));
+  const galleries = report === null ? [] : (p.galleries ?? []);
+  // A picture the galleries already draw is not drawn twice.
+  const inGallery = new Set(galleries.flatMap((g) => g.items.flatMap((it) => [...it.now, ...(it.before ?? [])].map(path))));
+  const loose = report === null ? [] : (p.media ?? []).filter((m) => !inGallery.has(path(m.url)));
+  const drawn = (m: DocMedia): string =>
+    m.kind === 'video' ? `<video src="${src(m.url)}" controls preload="metadata"></video>`
+      : m.kind === 'audio' ? `<audio src="${src(m.url)}" controls preload="metadata"></audio>`
+        : `<img src="${src(m.url)}" alt="${esc(m.title ?? '')}" loading="lazy">`;
+  const shots =
+    loose.length > 0
+      ? `<section class="shots">\n${loose.map((m) => `<figure>${drawn(m)}<figcaption>${esc(m.title ?? '')}${saveLink(path(m.url), p.lang === 'sr')}</figcaption></figure>`).join('\n')}\n</section>\n`
       : '';
+  // What was made comes first, then the words about it, each part under its own named line (owner, 2026-12-26).
+  const shown =
+    galleries.length + loose.length === 0
+      ? ''
+      : `<h2 class="div">${p.lang === 'sr' ? 'Slike i mediji' : 'Pictures and media'}</h2>\n<div class="shown">${galleries.map((g) => gallerySections(g, path, p.lang === 'sr')).join('')}</div>\n${shots}<h2 class="div">${p.lang === 'sr' ? 'Izveštaj' : 'Report'}</h2>\n`;
   const context = report !== null && p.turnContext !== undefined ? turnContextHtml(p.turnContext, p.ruleTexts ?? new Map(), p.lang === 'sr', p.turnTiming) : '';
   const stamp = esc(p.at.replace('T', ' ').slice(0, 16));
   // A report with no plan behind it is the page alone: no "0/0 steps".
@@ -450,7 +478,7 @@ ${rows}
   const head =
     report === null
       ? ''
-      : `${proposal ? '<div class="sub proposal">Proposal — waiting for you to accept it in Senka</div>\n' : ''}<section class="report">\n${report}\n</section>\n${after}${shown}${evidence}${context}${p.steps.length > 0 ? `<h2 class="steps">${p.lang === 'sr' ? 'Koraci rada' : 'Steps'}</h2>\n` : ''}`;
+      : `${shown}${proposal ? '<div class="sub proposal">Proposal — waiting for you to accept it in Senka</div>\n' : ''}<section class="report">\n${report}\n</section>\n${after}${evidence}${context}${p.steps.length > 0 ? `<h2 class="steps">${p.lang === 'sr' ? 'Koraci rada' : 'Steps'}</h2>\n` : ''}`;
   // "Steps", not "Plan" (2026-10-16): the plan the person asked for has its
   // own page (planPageHtml); these are the worker's progress checklist.
   return `<!doctype html>
@@ -460,7 +488,7 @@ ${rows}
 <title>${esc(p.title)} — ${report === null ? 'plan' : proposal ? 'proposal' : 'report'}</title>
 <style>
 :root{color-scheme:light dark;--bg:#fbfaf8;--ink:#1f1c17;--dim:#6e675c;--line:#dad5cc;--ok:#1a7f4b;--run:#2e2a23;--card:#f4f2ee}
-@media (prefers-color-scheme:dark){:root{--bg:#000000;--ink:#f3f3f3;--dim:#a6a6a6;--line:rgb(255 255 255 / .14);--ok:#5fd08a;--run:#f5f5f5;--card:#1b1b1b}${DARK_ACTION}}
+@media (prefers-color-scheme:dark){:root{--bg:#121212;--ink:#e3e3e3;--dim:#ababab;--line:rgb(255 255 255 / .14);--ok:#5fd08a;--run:#d6d6d6;--card:#212121}${DARK_ACTION}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:720px;margin:0 auto;padding:20px 16px 48px}
 h1{font-size:1.35rem;margin:0 0 4px}
@@ -481,13 +509,16 @@ ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 ${BIDI_STYLE},.t,.n{unicode-bidi:plaintext}
 .report blockquote{margin:0;padding:0 14px;border-left:3px solid var(--line);color:var(--dim)}
 h2.steps{font-size:1.05rem;margin:0 0 4px}
-.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:0 0 28px}.shots figure{margin:0;min-width:0}.shots img,.shots video{display:block;width:100%;border-radius:8px}.shots figcaption{font-size:.85rem;color:var(--dim);overflow-wrap:anywhere}
+h2.div,h2.evidence{display:flex;align-items:center;gap:14px;margin:36px 0 16px;font-size:.95rem;font-weight:600;color:var(--dim)}h2.div::after,h2.evidence::after{content:"";flex:1;height:1px;background:var(--line)}
+${GALLERY_SECTION_CSS}
+main.wide{max-width:1040px}main.wide .report{max-width:720px}.shown section{margin:0 0 32px}.shown h2{font-size:1.12rem;margin:0 0 12px}figcaption,.notes h3{color:var(--dim)}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:0 0 28px}.shots figure{margin:0;min-width:0}.shots :is(img,video,audio){display:block;width:100%;border-radius:8px}.shots figcaption{font-size:.85rem;color:var(--dim);overflow-wrap:anywhere}
 table.ctx{border-collapse:collapse;width:100%;display:block;overflow-x:auto;margin-bottom:20px;font-size:.9rem}table.ctx th,table.ctx td{border:1px solid var(--line);padding:5px 8px;text-align:left}
 details.rule{border:1px solid var(--line);border-radius:8px;margin:6px 0;padding:6px 10px;background:var(--card)}details.rule summary{cursor:pointer;overflow-wrap:anywhere;font-size:.9rem}
 details.rule pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px ui-monospace,Consolas,monospace;max-height:480px;overflow:auto}
 .ctx-warn{border:1px solid #c8932f;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:.9rem}
 a.open{display:inline-block;margin-top:22px;padding:12px 18px;border-radius:10px;background:var(--run);color:#fff;text-decoration:none;font-weight:600}
-</style></head><body><main>
+</style></head><body><main${galleries.length > 0 ? ' class="wide"' : ''}>
 <h1>${esc(p.title)}</h1>
 ${head}${plan}<a class="open" href="/?session=${encodeURIComponent(p.sessionId)}" target="_blank" rel="noopener">${p.planOnly ? 'Open in Senka and accept the plan' : 'Open the session in Senka'}</a>
 </main></body></html>`;

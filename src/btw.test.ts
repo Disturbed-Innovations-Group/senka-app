@@ -103,7 +103,7 @@ test('the panel asks aside only while a turn runs, takes /btw, draws the answer,
   assert.match(settings, /key: 'preferAside'/);
 });
 
-test('Chat while a turn runs: answered on the stream with no tools and no step, the turn goes on untouched', async () => {
+test('Chat while a turn runs: answered on the stream with at most web search, the turn goes on untouched', async () => {
   const { liveText } = await import('./cli-live.ts');
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-btwchat-state-'));
   const work = await mkdtemp(join(tmpdir(), 'senka-btwchat-work-'));
@@ -111,7 +111,7 @@ test('Chat while a turn runs: answered on the stream with no tools and no step, 
   const held = new Promise<void>((r) => (release = r));
   let called!: () => void;
   const started = new Promise<void>((r) => (called = r));
-  const chats: { tools: number; system: string; said: string }[] = [];
+  const chats: { tools: string[]; system: string; said: string }[] = [];
   let first = true;
   const provider: Provider = {
     id: 'alpha',
@@ -123,7 +123,7 @@ test('Chat while a turn runs: answered on the stream with no tools and no step, 
         await held;
         return say('the task is done');
       }
-      chats.push({ tools: tools.length, system, said: messages.map((m) => String(m.content)).join('\n') });
+      chats.push({ tools: tools.map(t => t.name), system, said: messages.map((m) => String(m.content)).join('\n') });
       liveText.getStore()?.('Zdra');
       liveText.getStore()?.('vo.');
       return say('Zdravo.');
@@ -162,7 +162,7 @@ test('Chat while a turn runs: answered on the stream with no tools and no step, 
     const mine = events.filter((e) => String(e['type']).startsWith('aside'));
     assert.deepEqual(mine.map((e) => e['text'] ?? e['answer']), ['Zdra', 'vo.', 'Zdravo.', 'Zdra', 'vo.', 'Zdravo.']);
     assert.ok(!events.some((e) => ['tool', 'result', 'plan', 'outcome'].includes(String(e['type']))), 'no step, no tool, no plan');
-    assert.deepEqual(chats.map((c) => c.tools), [0, 0]);
+    assert.ok(chats.every(c => c.tools.every(name => name === 'web_search')));
     assert.match(chats[0]!.system, /CHAT MODE/);
     assert.match(chats[1]!.said, /prvo pitanje\nZdravo\.\ndrugo pitanje$/, 'the chat remembers what was said in it');
     assert.equal((await records()).filter((r) => r['t'] !== 'aside').length, before, 'nothing but the asides was written');

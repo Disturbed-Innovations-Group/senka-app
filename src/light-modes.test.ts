@@ -29,7 +29,7 @@ test('chat prioritizes risk and context over length, ranks verified options and 
   assert.deepEqual(chatOrder(pool, 'hard', {}).map(x => x.worker.id), ['a', 'b', 'c']);
 });
 
-const ctx = (mode: 'research' | 'review') => ({ workDir: process.cwd(), scope: [], onlyTools: LIGHT_TOOLS[mode] });
+const ctx = (mode: 'chat' | 'research' | 'review') => ({ workDir: process.cwd(), scope: [], onlyTools: LIGHT_TOOLS[mode] });
 
 test('review may read and search files, and the gate refuses every write, shell, merge and MCP call', () => {
   for (const tool of ['read', 'grep', 'glob']) {
@@ -38,6 +38,14 @@ test('review may read and search files, and the gate refuses every write, shell,
   for (const tool of ['write', 'edit', 'bash', 'powershell', 'remove', 'submit_merge', 'delegate', 'bg_start', 'mcp__senka__senka_start']) {
     const v = decide({ tool, input: { path: 'x.txt', content: 'x', command: 'echo x' } }, ctx('review'));
     assert.equal(v.kind, 'deny', tool);
+  }
+});
+
+test('chat can search the public web without approval and nothing else', () => {
+  assert.deepEqual([...LIGHT_TOOLS.chat], ['web_search']);
+  assert.equal(decide({ tool: 'web_search', input: { query: 'kurs' } }, ctx('chat')).kind, 'allow');
+  for (const tool of ['fetch', 'research', 'read', 'write', 'edit', 'remove', 'bash', 'bg_start', 'submit_merge', 'delegate']) {
+    assert.equal(decide({ tool, input: {} }, ctx('chat')).kind, 'deny', tool);
   }
 });
 

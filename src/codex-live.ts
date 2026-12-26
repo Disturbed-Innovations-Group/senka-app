@@ -389,8 +389,11 @@ export async function codexLiveStep(
   // On the hub (this computer has no usable Codex of its own) the process runs there: no CLI here to check.
   const hub = codexRunsOnHub(availability) ? hubTarget() : null;
   const bin = hub !== null ? { cmd: `hub:${hub.url}`, pre: [] as string[] } : await checkedCommand('codex', availability);
-  // Its sandbox is read-only by design; without this the model tells the person the SESSION is (measured 2026-11-23).
-  const task = dshTask(`${withPonytail(system)}\n\n${CODEX_LIVE_SANDBOX_NOTE}`, renderConversation(messages));
+  // Chat needs no coding instructions or directions to write files with unavailable tools.
+  const conversation = renderConversation(messages);
+  const task = liveText.getStore() !== undefined
+    ? `${system}\n\n${conversation}`
+    : dshTask(`${withPonytail(system)}\n\n${CODEX_LIVE_SANDBOX_NOTE}`, conversation);
   const images = promptImages(messages);
   // Chat on this computer: app-server, which streams the answer to the panel as it is written.
   const toChat = hub === null ? liveText.getStore() : undefined;
@@ -542,7 +545,7 @@ export function withCodexLive(step: Provider, rebuild: (t: Tuning) => Provider, 
     at: rebuild,
     async send(messages, tools, system, signal): Promise<Turn> {
       // A small model is refused in step.send (the no-small-models rule); it never reaches the live path.
-      // Chat has no tools but must stream (app-server does); the hub's live mode refuses an empty tool list, so there it stays plain.
+      // Local Chat streams through app-server even without search. The hub needs a nonempty tool list.
       const chat = liveText.getStore() !== undefined && !codexRunsOnHub(availability);
       if ((tools.length === 0 && !chat) || !codexLiveEnabled() || isSmallModel(model)) return step.send(messages, tools, system, signal);
       return codexLiveStep(model, effort, system, messages, tools, signal, CLI_STEP_TIMEOUT_MS, availability);

@@ -1,5 +1,5 @@
 /**
- * Escape while dictating throws the clip away; Escape otherwise is left alone.
+ * Escape or the X while dictating throws the clip away; Escape otherwise is left alone.
  * Runs the REAL recorder block of web/app.js (from `let recorder` to the wiring
  * section) with a fake document, microphone and host.
  */
@@ -50,16 +50,23 @@ async function harness() {
     }
   }
   const nav = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { calls.trackStops++; } }] }) } };
-  const make = new Function('root', 'document', 'navigator', 'MediaRecorder', 'micBtn', 'input', 'host', 'grow', 'turn', 'location',
+  // What is seen while it records (showVoice): open while the box is taken, and the X of the moment.
+  const seen = { open: 0, drop: null as (() => void) | null };
+  const showVoice = () => {
+    let open = true;
+    seen.open++;
+    return { busy: (onDrop: () => void) => { seen.drop = onDrop; }, close: () => { if (open) seen.open--; open = false; } };
+  };
+  const make = new Function('root', 'document', 'navigator', 'MediaRecorder', 'micBtn', 'input', 'host', 'grow', 'turn', 'location', 'showVoice',
     `${src.slice(a, b)}; return toggleMic;`);
-  const toggleMic = make(root, doc, nav, FakeRecorder, micBtn, input, host, () => {}, () => {}, {}) as () => Promise<void>;
+  const toggleMic = make(root, doc, nav, FakeRecorder, micBtn, input, host, () => {}, () => {}, {}, showVoice) as () => Promise<void>;
   const press = (key: string) => {
     let prevented = false;
     handler({ key, preventDefault: () => { prevented = true; } });
     return prevented;
   };
   const tick = () => new Promise((r) => setTimeout(r, 5));
-  return { toggleMic, press, cls, input, calls, tick, mute, active };
+  return { toggleMic, press, cls, input, calls, tick, mute, active, seen };
 }
 
 test('mute releases a pending or active dictation and drops a late transcript', async () => {
@@ -80,7 +87,20 @@ test('mute releases a pending or active dictation and drops a late transcript', 
     assert.equal(h.cls.has('fo-rec'), false);
     assert.equal(h.calls.api, at === 'answer' ? 1 : 0);
     assert.equal(h.input.value, 'abc');
+    assert.equal(h.seen.open, 0, 'the box is given back');
   }
+});
+
+test('the X while the words are being written drops them and gives the box back', async () => {
+  const h = await harness();
+  await h.toggleMic();
+  assert.equal(h.seen.open, 1);
+  void h.toggleMic();
+  h.seen.drop!();
+  await h.tick();
+  assert.equal(h.calls.api, 1);
+  assert.equal(h.input.value, 'abc');
+  assert.equal(h.seen.open, 0);
 });
 
 test('two late microphone grants leave one dictation and release both devices', async () => {
@@ -124,6 +144,7 @@ test('Escape cancel: a normal stop (click) still transcribes into the box', asyn
   assert.equal(h.calls.api, 1);
   assert.equal(h.calls.recordedBytes, 'recorded audio'.length);
   assert.equal(h.input.value, 'abc spoken');
+  assert.equal(h.seen.open, 0, 'the text is back in the box');
 });
 
 test('Escape cancel: a cancelled clip does not poison the next recording', async () => {

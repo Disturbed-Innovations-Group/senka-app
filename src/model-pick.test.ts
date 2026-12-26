@@ -100,3 +100,12 @@ test('a vendor is saved to the session it was picked in, not to the one opened m
   assert.deepEqual(p.posts, [{ url: '/api/session/a/mode', pick: { provider: 'claude' } }]);
   assert.deepEqual(p.shown(), ['gpt', 'sol', 'low']);
 });
+
+test('a model reads as a name, not as an id', async () => {
+  const src = await readFile(APP, 'utf8');
+  const body = /const modelLabel = ([\s\S]*?\n {2}\});/.exec(src)?.[1];
+  assert.ok(body, 'modelLabel is no longer in web/app.js');
+  const label = new Function(`return ${body}`)() as (id: string) => string;
+  const said = { 'claude-opus-5-6': 'Opus 5.6', 'gpt-6.2-sol': '6.2 Sol', 'claude-haiku-4-5-20251001': 'Haiku 4.5 20251001', 'k3.1-pro': 'K3.1 Pro', 'kimi-for-coding': 'Kimi For Coding', '': '' };
+  for (const [id, name] of Object.entries(said)) assert.equal(label(id), name);
+});
