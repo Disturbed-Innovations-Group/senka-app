@@ -124,7 +124,7 @@ test('the panel wires the hands as described: /mcp tools/call, the gate before t
   // One door for everything but the open conversation: Senka's own MCP server.
   assert.match(voice, /fetch\('\/mcp', \{[\s\S]{0,400}?method: 'tools\/call', params: \{ name, arguments: args \}/);
   // The approval gate must precede both the durable task and the stop.
-  assert.match(voice, /if \(!gate\.ok\) return gate\.why;\s*clearPending\(\);\s*if \(proposal\.kind === 'task'\) return sendFromVoice\(proposal\);\s*const action = planAction\(proposal, sourceSession\);/);
+  assert.match(voice, /if \(!gate\.ok\) return gate\.why;\s*clearPending\(\);\s*if \(proposal\.kind === 'task'\) \{\s*if \(proposal\.choices\) proposal\.task = proposal\.selected;\s*return sendFromVoice\(proposal\);\s*\}\s*const action = planAction\(proposal, sourceSession\);/);
   // A session the voice names must have been listed; a stop needs one seen running.
   assert.match(voice, /session !== 'current' && session !== 'new' && !sessionsSeen\.has\(session\)/);
   assert.match(voice, /if \(seen\.state !== 'running'\) return `failed:/);

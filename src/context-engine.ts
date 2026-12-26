@@ -20,6 +20,13 @@ import { describeSchema } from './playbook-result.ts';
 /** The run's form values and its result format, said under the brief (docs/PLAN-playbook-obrazac-i-format.md). */
 function withRunFacts(brief: string | undefined, snap: ContextInput['snap']): string | undefined {
   const lines: string[] = [];
+  if (snap.playbookPath === 'System > TODO max' && snap.movedTo !== undefined) {
+    lines.push(
+      'TODO max is already in its own worktree. Start processing entries now. Check the stop condition only with fresh git status in this worktree. A notice about the original folder is never a reason to stop here.',
+      'For each entry, run the affected proof and its DOKAZ, commit only on exit 0, submit_merge to the integration branch and verify the commit landed before the next change. Never ship from this run.',
+      'For a blocked entry or exhausted retries, leave the entry open for the owner, record the reason in docs/todo-max.md, and continue to the next entry unless a fuse applies. Keep failed edits out of the next commit. Finish the last pending merge check before reporting.',
+    );
+  }
   const params = Object.entries(snap.playbookParams ?? {});
   if (params.length > 0) lines.push(`Parameters of this run: ${params.map(([k, v]) => `${k} = ${v}`).join('; ')}`);
   if (snap.playbookResult !== undefined) lines.push(`When you call done, also give \`result\` in exactly this shape -- every required field filled from what you measured, never invented: ${describeSchema(snap.playbookResult)}`);

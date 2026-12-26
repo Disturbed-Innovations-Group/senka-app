@@ -253,11 +253,53 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   gemini[0]!({ transcript: { role: 'user', text: 'Proveri DeepSeek' } });
   await until('old proposal answered', () => sockets[0]!.sent.some(m => m.toolResponse?.functionResponses[0]?.id === 'one'));
   assert.match(part('[data-voice-pending-text]').textContent, /Drugi nalog/);
-  assert.deepEqual(orders, []);
+  assert.deepEqual(orders.slice(), []);
   root.senkaSessionId = 'elsewhere';
   part('[data-act="voice-send"]').click();
   await until('approved order sent to its source', () => orders.length === 1);
   assert.deepEqual(orders, [{ name: 'voice', arguments: { session: 'source', text: 'Drugi nalog' } }]);
+  // Drive the real voice panel with recorded turns and a fake job endpoint.
+  const say = (role: string, text: string) => gemini[0]!({ transcript: { role, text } });
+  const send = (id: string) => gemini[0]!({ toolCall: { functionCalls: [{ id, name: 'send_to_senka', args: {} }] } });
+  const answered = (id: string) => until(id, () => sockets[0]!.sent.some(m => m.toolResponse?.functionResponses[0]?.id === id));
+  const choices = [{ label: 'Mark', task: 'Pošalji Marku poziv' }, { label: 'Ana', task: 'Pošalji Ani poziv' }];
+  gemini[0]!({ toolCall: { functionCalls: [{ id: 'options', name: 'propose_task', args: { task: 'Poziv', choices } }] } });
+  say('assistant', 'Kome šaljem poziv, Mark ili Ana?');
+  say('user', 'Može Mark, čekaj, nemoj.');
+  send('cancelled');
+  await answered('cancelled');
+  assert.equal(orders.length, 1);
+  say('assistant', 'Mark ili Ana, koga biraš?');
+  say('user', 'Ajde uradi to');
+  send('ambiguous');
+  await answered('ambiguous');
+  assert.equal(orders.length, 1);
+  say('assistant', 'Mark ili Ana?');
+  say('user', 'Može Mark.');
+  send('chosen');
+  send('duplicate');
+  await answered('chosen');
+  await answered('duplicate');
+  assert.deepEqual(orders.slice(1), [{ name: 'voice', arguments: { session: 'source', text: choices[0]!.task } }]);
+  for (const reply of ['Pošalji', 'Ajde uradi to', 'Hajde, završi to']) {
+    proposal(reply, 'Proveri raspored', false);
+    say('assistant', 'Da proverim raspored?');
+    say('user', reply);
+    const count: number = orders.length;
+    send(reply);
+    await answered(reply);
+    assert.equal(orders.length, count + 1);
+    assert.equal(orders.at(-1)!.arguments.text, 'Proveri raspored');
+  }
+  proposal('old', 'Proveri stari zadatak', false);
+  say('assistant', 'Da proverim?');
+  say('user', 'Koliko je sati?');
+  say('assistant', 'Podne je.');
+  say('user', 'Pošalji.');
+  send('stale');
+  await answered('stale');
+  assert.equal(orders.length, 5, 'a different topic cannot authorize an old task');
+  orders.splice(1);
   // Owner, 2026-12-23: the button closes only her ear -- she stays in the talk and still speaks, press after press.
   for (let round = 0; round < 3; round++) {
     muteBtn.click();

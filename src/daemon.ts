@@ -5442,6 +5442,20 @@ export class Daemon {
       // Refused with the way out until Repair has given it a folder.
       const lost = lostFolder(snap);
       if (lost !== null) throw new Error(lostFolderSays(lost));
+
+      // TODO max checks for foreign changes on its first READ, before the
+      // usual write-time isolation. The prompt and tools need the same move.
+      if (snap.playbookPath === 'System > TODO max' && snap.movedTo === undefined && !snap.planOnly && !planOnce) {
+        if (writtenSinceLastMove(snap.records)) throw new Error('TODO max: previous work in the original folder needs review');
+        const top = await checkoutTop(snap.workDir);
+        const start = top === null ? null : await integrationBranch(top);
+        if (top === null || start === null || start === 'main' || start === 'master') {
+          throw new Error('TODO max needs a local integration branch separate from production');
+        }
+        const { dir, branch } = await this.addSessionWorktree(sessionId, snap.workDir, top, start);
+        snap = { ...snap, movedTo: { dir, branch } };
+        this.installDeps(sessionId, dir);
+      }
     } catch (e) {
       this.busy.delete(sessionId);
       this.turns.delete(sessionId);

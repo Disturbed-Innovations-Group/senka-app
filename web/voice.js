@@ -42,7 +42,7 @@
  */
 
 import { createVad, start as vadStart, feed as vadFeed, rmsOf } from './vad.js';
-import { briefAnswer, privateTalks, afterListen, stateLabel, speakableText, mouthFor, isGoWord, isStopWord, gateSend, isOwnersOrder, planAction, listText, statusText } from './voice-flow.js';
+import { briefAnswer, privateTalks, afterListen, stateLabel, speakableText, mouthFor, isGoWord, selectedTask, isStopWord, gateSend, isOwnersOrder, planAction, listText, statusText } from './voice-flow.js';
 import { openLive } from './voice-live.js';
 import { createWake } from './wake.js';
 
@@ -1201,7 +1201,7 @@ export function mount(root, host) {
     } else {
       const where =
         pendingTask.session === 'current' ? '' : pendingTask.session === 'new' ? ' → a new session' : ` → "${titleOf(pendingTask.session)}"`;
-      pendingTextEl.textContent = `Waiting for "send" (or "pošalji"): ${pendingTask.task}${where}`;
+      pendingTextEl.textContent = `${pendingTask.task}${where}`;
     }
   }
 
@@ -1240,7 +1240,14 @@ export function mount(root, host) {
       return 'failed: a child needs a parent session. Ask the owner to open one or propose a standalone session.';
     }
     const repo = String(args?.repo ?? '').trim();
-    propose({ kind: 'task', task: text, session, child: args?.child === true, ...(session === 'new' && repo !== '' ? { repo } : {}) });
+    const choices = args?.choices;
+    if (choices !== undefined && (!Array.isArray(choices) || !choices.length ||
+        choices.some(c => typeof c?.label !== 'string' || !c.label.trim() || typeof c.task !== 'string' || !c.task.trim()))) {
+      clearPending();
+      return 'Invalid choices. Supply a label and complete task for each option.';
+    }
+    propose({ kind: 'task', task: text, session, choices, child: args?.child === true, ...(session === 'new' && repo !== '' ? { repo } : {}) });
+    if (choices) return 'Ask which option to carry out. On a clear choice call send_to_senka once, without asking again.';
     const proposal = pendingTask;
     // A plain order of the owner (owner, 2026-12-19: "što joj kažem da radi, to mora da radi"): sent now,
     // through the same gate and the same door as a proposal the owner said "pošalji" to.
@@ -1256,7 +1263,7 @@ export function mount(root, host) {
     }
     const where = session === 'current' ? 'the open conversation' : session === 'new' ? 'a new session' : `the session "${titleOf(session)}"`;
     if (args?.direct === true) return `Proposed for ${where} and shown to the owner. NOTHING was sent: it is not the owner's own words, or you have read the screen, a note or a report since the owner last spoke, so this needs the owner's word. Say the task in one sentence, ask whether to send it, then wait.`;
-    return `Proposed for ${where} and shown to the owner. NOTHING was sent. Ask whether you understood it right and whether to send it, then wait.`;
+    return `Proposed for ${where}. If already presented, wait for the response. A clear order authorizes this task immediately via send_to_senka.`;
   }
 
   /** The voice proposes a stop; nothing stops. Only a session last seen running can be proposed. */
@@ -1285,7 +1292,10 @@ export function mount(root, host) {
     const gate = gateSend({ pending: pendingTask, approved });
     if (!gate.ok) return gate.why;
     clearPending();
-    if (proposal.kind === 'task') return sendFromVoice(proposal);
+    if (proposal.kind === 'task') {
+      if (proposal.choices) proposal.task = proposal.selected;
+      return sendFromVoice(proposal);
+    }
     const action = planAction(proposal, sourceSession);
     const r = await mcpCall(action.name, action.args);
     if (!r.ok) return 'failed: could not verify the stop.';
@@ -1572,10 +1582,14 @@ export function mount(root, host) {
             }
             tellFigure();
             if (pendingTask === null) return;
-            if (isStopWord(t)) approved = false;
-            // Only an utterance that began after Senka spoke about the
-            // proposal can carry the order, and only if it IS the order.
-            else if (voiceSpokeTurn !== null && ownerTurn > voiceSpokeTurn) approved = isGoWord(t, pendingTask.kind);
+            approved = false;
+            if (pendingTask.choices) pendingTask.selected = null;
+            if (complete === false || isStopWord(t) || voiceSpokeTurn === null || ownerTurn <= voiceSpokeTurn) return;
+            if (pendingTask.kind === 'stop') approved = isGoWord(t, 'stop');
+            else if (ownerTurn === voiceSpokeTurn + 1) {
+              pendingTask.selected = selectedTask(t, pendingTask);
+              approved = pendingTask.selected !== null;
+            }
           },
           said: (t) => {
             if (seq !== liveSeq || playingJob || !record('assistant', t, ownerTurn, false)) return;
@@ -1586,6 +1600,9 @@ export function mount(root, host) {
             // Senka has now spoken about the pending task (said it back,
             // asked): the owner's NEXT utterance may carry the order.
             if (pendingTask !== null && voiceSpokeTurn === null) voiceSpokeTurn = ownerTurn;
+            // A follow-up asking which option was meant opens a fresh reply for the same choices.
+            if (pendingTask?.choices && !approved && /\?\s*$/.test(t) &&
+                pendingTask.choices.every(c => t.toLowerCase().includes(c.label.toLowerCase()))) voiceSpokeTurn = ownerTurn;
           },
           level: (rms) => {
             if (seq === liveSeq && state === 'listening') {

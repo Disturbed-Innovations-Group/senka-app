@@ -246,6 +246,21 @@ test('only a bare order sends; agreeing, or a request that contains a go verb, d
   }
 });
 
+test('only a unique offered choice can authorize one of several tasks', () => {
+  const choices = [{ label: 'Mark', task: 'A' }, { label: 'Ana', task: 'B' }];
+  for (const reply of ['Može Mark', 'Mark', 'Prva', 'Biram prvu']) {
+    assert.equal(flow.selectedTask(reply, { choices }), 'A', reply);
+  }
+  assert.equal(flow.selectedTask('Može druga', { choices }), 'B');
+  for (const reply of ['pošalji', 'može', 'ok', 'može možda Mark', 'Mark ili Ana', 'ne Mark', 'Mark?', 'može Mark ali kasnije', 'ajde uradi to']) {
+    assert.equal(flow.selectedTask(reply, { choices }), null, reply);
+  }
+  assert.equal(flow.selectedTask('može Mark', { choices: [...choices, { label: 'MARK', task: 'C' }] }), null);
+  assert.equal(flow.selectedTask('može Mark', { task: 'Drugi posao' }), null);
+  assert.equal(flow.selectedTask('Ajde proveri to', { task: 'Proveri raspored' }), 'Proveri raspored');
+  assert.equal(flow.selectedTask('Ajde proveri to', { task: 'Pošalji poziv' }), null);
+});
+
 test('stop words take an order back', () => {
   for (const t of ['čekaj', 'Stani!', 'nemoj', 'ne to', 'wait', 'cancel that', 'pošalji... čekaj, nemoj']) {
     assert.equal(flow.isStopWord(t), true, t);
@@ -290,7 +305,7 @@ test('the panel wires the gate and the wake word as described', async () => {
   assert.match(voice, /const gate = gateSend\(\{ pending: pendingTask, approved \}\);\s*\n\s*if \(!gate\.ok\) return gate\.why;/);
   // An order counts only in an utterance that began after Senka spoke about
   // the proposal, it must BE the order, and a stop word takes it back.
-  assert.match(voice, /if \(isStopWord\(t\)\) approved = false;\s*[\s\S]{0,200}?else if \(voiceSpokeTurn !== null && ownerTurn > voiceSpokeTurn\) approved = isGoWord\(t, pendingTask\.kind\);/);
+  assert.match(voice, /if \(complete === false \|\| isStopWord\(t\) \|\| voiceSpokeTurn === null \|\| ownerTurn <= voiceSpokeTurn\) return;/);
   assert.match(voice, /if \(pendingTask !== null && voiceSpokeTurn === null\) voiceSpokeTurn = ownerTurn;/);
   assert.match(live, /if \(heard === ''\) ownerTurn\+\+;/);
   assert.match(live, /fc\.name === 'propose_task'/);

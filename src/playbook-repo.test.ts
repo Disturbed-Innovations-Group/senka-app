@@ -21,6 +21,7 @@ import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { Daemon } from './daemon.ts';
+import { Store } from './state.ts';
 import type { Provider, Turn } from './providers.ts';
 
 const app = (): Promise<string> => readFile(join(process.cwd(), 'web', 'app.js'), 'utf8');
@@ -107,6 +108,63 @@ test('a Playbook with no folder opens in the folder the picker sent; one with a 
     // A Playbook that names its repository is never moved by the picker.
     const fixed = await create({ playbookId: 'fixed', pickedWorkDir: stvorio });
     assert.match(lower(fixed.json['workDir']), new RegExp(lower(basename(senka))));
+  } finally {
+    await close();
+  }
+});
+
+test('System > TODO max sees a clean integration worktree before its first status check and reuses it', async () => {
+  const home = await repo('senka-todo-home-');
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(home, 'branch', 'development');
+  git(home, 'switch', '-qc', 'other-task');
+  await writeFile(join(home, 'a.txt'), 'other task');
+  git(home, 'commit', '-qam', 'other task');
+  await writeFile(join(home, 'a.txt'), 'unsaved work');
+  await writeFile(join(home, 'notes'), 'private draft');
+  const before = git(home, 'status', '--porcelain');
+  const state = await mkdtemp(join(tmpdir(), 'senka-todo-state-'));
+  await writeFile(join(state, 'playbooks.json'), JSON.stringify([
+    { id: 'system', name: 'System', parent: null },
+    { id: 'max', name: 'TODO max', parent: 'system', brief: 'Check status before writing.' },
+  ]));
+  const prompts: string[] = [];
+  const { base, close, create } = await start(state, {
+    ...quiet,
+    async send(_m, _t, system): Promise<Turn> {
+      prompts.push(system);
+      return { text: 'checked', toolCalls: [], stop: 'end' };
+    },
+  });
+  try {
+    const s = await create({ playbookId: 'max', pickedWorkDir: home });
+    assert.equal(s.status, 200);
+    const id = String(s.json['id']);
+    const store = new Store(state);
+    let first: string | undefined;
+    for (const text of ['Start the Playbook "System > TODO max" now.', 'continue']) {
+      const sent = await fetch(`${base}/api/session/${id}/send`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }),
+      });
+      assert.equal(sent.status, 200, await sent.text());
+      const moved = (await store.load(id))?.movedTo;
+      assert.ok(moved);
+      first ??= moved.dir;
+      assert.equal(moved.dir, first);
+      assert.match(moved.branch, /^wip\/session-/);
+      assert.equal(git(moved.dir, 'branch', '--show-current'), moved.branch);
+      assert.equal(git(moved.dir, 'rev-parse', 'HEAD'), git(home, 'rev-parse', 'development'));
+      assert.equal(git(moved.dir, 'status', '--porcelain'), '');
+      assert.ok(lower(prompts.at(-1)).includes(lower(moved.dir)));
+      assert.match(prompts.at(-1) ?? '', /leave the entry open for the owner/);
+    }
+    assert.equal(git(home, 'status', '--porcelain'), before);
+    assert.equal(await readFile(join(home, 'a.txt'), 'utf8'), 'unsaved work');
+    assert.equal(await readFile(join(home, 'notes'), 'utf8'), 'private draft');
   } finally {
     await close();
   }

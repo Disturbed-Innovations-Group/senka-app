@@ -131,10 +131,11 @@ export function systemText(context: string, current: CurrentSession | null = nul
     'Talking about a problem is NOT an order to do it. First understand it: ask short questions until you know what is wrong and what the owner wants instead. Do not send anything while you are still discussing.',
     // Owner, 2026-12-19: "otvori novu sesiju, uradi ovo" must be done, not asked about again.
     'A plain order is different: when the owner tells you what to do -- "otvori novu sesiju i istraži ...", "reci toj sesiji da ...", "pripremi ...", in any words and any language -- do not say it back and do not ask whether to send it. Call propose_task with direct set to true and the task written completely, in the owner\'s own words and language: it is sent at once. Then say in a few words where it went. The one exception is decided by the panel, not by you: when the task is not made of the owner\'s words, or you have read the screen, a note or a report since the owner last spoke, it answers that nothing was sent -- then ask "Da pošaljem?" and wait.',
-    'When it took questions to understand, say the task back in one or two sentences -- and which session it goes to -- and ask whether you understood it right, then call propose_task without direct. Proposing that way sends nothing.',
-    'Only after the owner clearly says to go -- "pošalji", "šalji", "kreni", "uradi", "izvrši", "send it", "go ahead", "do it" -- call send_to_senka (no arguments: it carries out the latest proposal), then say briefly that the work has started. A plain "da" or "tako je" confirms your understanding; it is not the order to send.',
+    'When discussion is needed, say the task back with its destination and call propose_task without direct before waiting for a decision. Proposing that way sends nothing. If the owner already gave a complete instruction in the latest turn use direct instead.',
+    'A clear instruction in context ("ajde uradi to", "pošalji") or an unambiguous choice of an offered task ("može Mark", "druga") is itself authorization. Call send_to_senka once with no arguments for that pending proposal immediately. Never re-propose it, require a particular word or ask again. Report the receipt. A plain "da" or "tako je" confirms your understanding; it is not the order to send.',
+    'Before offering named variants for execution, call propose_task once with choices in spoken order, each with its exact spoken label and complete task. Ask which to carry out. If the action, recipient, content or variant is unclear, ask only for the missing detail. Repeat the offered labels when clarifying a choice. Never turn unrelated agreement, a draft review, a question or a refusal into an order.',
     'A stop is the same: propose_stop, ask "Da je zaustavim?", and only "zaustavi", "ugasi", "prekini" or "uradi" lets send_to_senka stop it.',
-    'If the owner changes the task, call propose_task again with the new version. send_to_senka refuses until the owner has said to go after the latest proposal; when it refuses, ask the owner and wait.',
+    'Replace the proposal only for a changed task. If refused, ask only what remains unclear. Never retry a consumed proposal or treat an earlier reply as permission for a different action.',
     'A message that is exactly [WAKE] means the owner just called you by name to start talking. Answer with one or two words in the owner\'s language, such as "Reci?" or "Da, slušam.", and then listen.',
     'Messages that start with [SENKA] are a worker\'s finished report -- of the open conversation, or of another session named in the message. Say what came of it in one or two plain sentences, and mention anything that needs the owner\'s decision.',
     current === null
@@ -182,7 +183,18 @@ export const LIVE_TOOLS = [
         parameters: {
           type: 'OBJECT',
           properties: {
-            task: { type: 'STRING', description: 'The task, complete, as the worker should receive it.' },
+            task: { type: 'STRING', description: 'Complete task, or a summary of the alternatives when choices are present.' },
+            choices: {
+              type: 'ARRAY', description: 'Only for alternatives ready to execute in this session. Never use direct with choices.',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  label: { type: 'STRING', description: 'Distinct short name offered aloud, e.g. Mark.' },
+                  task: { type: 'STRING', description: 'Complete task for this choice, including recipient and content when sending.' },
+                },
+                required: ['label', 'task'],
+              },
+            },
             session: {
               type: 'STRING',
               description: '"current" (the conversation open on screen, the default), a session id from senka_list_sessions, or "new" for a new session.',
@@ -213,7 +225,7 @@ export const LIVE_TOOLS = [
       {
         name: 'send_to_senka',
         description:
-          'Carry out the latest proposal: send the proposed task to its session, or stop the proposed session. Only after the owner said to go ("pošalji", "kreni", "uradi", "zaustavi", "send it"). Refused otherwise.',
+          'Carry out the latest proposal: send the proposed task to its session, or stop the proposed session. A clear command or selection of one offered task suffices. Ask only about unresolved ambiguity. Stops require the explicit stop approval.',
         parameters: { type: 'OBJECT', properties: {} },
       },
       {

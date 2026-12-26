@@ -143,23 +143,12 @@ export function afterListen(result, failures) {
   return { action: 'relisten', failures: next, note: `${why} — listening again` };
 }
 
-/**
- * The owner's order to send (owner, 2026-10-14: "mora da ima lanac komande").
- * Explicit verbs only. "Da" or "tako je" confirms that Senka understood; it
- * is not the order -- the owner's own example was "da, pošalji", where the
- * verb is the order.
- */
-//
-// The WHOLE utterance must be the order -- a short phrase that is nothing but
-// it ("pošalji", "da, pošalji", "ok kreni", "uradi to sad", "send it").
-// A request that merely contains a go verb ("uradi backup baze", "pošalji mi
-// link", "I don't know how to do it") is a request, not an order: matching
-// verbs anywhere let the very words that caused a proposal approve it
-// (silent-failure-hunter 2026-10-14).
+// Match the whole reply: a new request like "pošalji mi link" cannot approve an older task.
 const LEAD = String.raw`(?:(?:da|ok|okej|okay|yes|može|moze|hajde|ajde|dobro|super|tako\s+je|važi|vazi)[\s,.!]*)*`;
 const VERB = String.raw`(?:pošalji|posalji|šalji|salji|kreni|uradi|izvrši|izvrsi|send(?:\s+it)?|go(?:\s+ahead)?|do\s+it)`;
 const TAIL = String.raw`(?:[\s,]+(?:to|ga|je|sad|sada|odmah|now|please|molim))*`;
 const GO_RE = new RegExp(`^\\s*${LEAD}${VERB}${TAIL}[\\s.!]*$`, 'iu');
+const TASK_RE = new RegExp(`^\\s*${LEAD}(?:to[ ,]+)?(?:odradi|izvedi|završi|zavrsi|sredi|obavi|pokreni|napravi|reši|resi|uradi|izvrši|izvrsi|učini|ucini)${TAIL}[\\s.!]*$`, 'iu');
 // A STOP proposal is also confirmed by the verbs that mean stopping ("da,
 // zaustavi je") -- and only a stop proposal: "zaustavi" said over a pending
 // TASK is not an order to send it. "stop" itself stays a stop word below.
@@ -170,7 +159,31 @@ const STOP_RE = /(^|[^\p{L}])(stani|stoj|čekaj|cekaj|nemoj|nemojte|ne|otkaži|o
 
 /** `kind` is the pending proposal's: 'task' (the default) or 'stop'. */
 export function isGoWord(text, kind = 'task') {
-  return (kind === 'stop' ? GO_STOP_RE : GO_RE).test(String(text ?? ''));
+  if (kind === 'stop') return GO_STOP_RE.test(text);
+  return GO_RE.test(text) || TASK_RE.test(text);
+}
+
+function fold(value) {
+  return String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
+// A choice authorizes only the task already paired with that label.
+export function selectedTask(text, proposal) {
+  const reply = fold(text).replace(/[.!]+$/, '').trim();
+  if (!reply || isStopWord(reply) || reply.includes('?')) return null;
+  if (!proposal.choices) {
+    if (isGoWord(text)) return proposal.task;
+    // "Ajde proveri to" can refer to "Proveri raspored", never to a different action.
+    const command = reply.match(/^(?:(?:h?ajde|aj|molim te)[ ,]+)?(\p{L}+) to(?: sad| odmah)?$/u);
+    return command && fold(proposal.task).split(/\s+/)[0] === command[1] ? proposal.task : null;
+  }
+  if (proposal.choices.length === 1 && isGoWord(text)) return proposal.choices[0].task;
+  const choice = reply.replace(/^(?:moze|biram|uzmi|salji|posalji|h?ajde)[ ,]+/, '');
+  if (/^(?:ok|okej|da|moze|vazi|mozda|ili)$/.test(choice)) return null;
+  const ordinal = ['prv', 'drug', 'trec', 'cetvrt', 'pet'].findIndex(stem =>
+    new RegExp('^' + stem + '[aiou](?: varijantu| varijanta| opciju| opcija)?$').test(choice));
+  const matches = proposal.choices.filter(({ label }, i) => fold(label) === choice || i === ordinal);
+  return matches.length === 1 ? matches[0].task : null;
 }
 
 export function isStopWord(text) {
@@ -187,10 +200,11 @@ export function gateSend({ pending, approved }) {
   if (pending === null || (pending.kind !== 'stop' && String(pending.task ?? '').trim() === '')) {
     return { ok: false, why: 'failed: nothing is proposed. Discuss the problem, say the task back, call propose_task, and wait for the owner to say to send it.' };
   }
+  if (pending.choices && !pending.selected) return { ok: false, why: 'Ask only which option the owner wants. A clear choice is authorization.' };
   if (!approved) {
     return pending.kind === 'stop'
       ? { ok: false, why: 'refused: the owner has not said to stop it since you proposed it. Ask whether to stop it ("Da je zaustavim?") and wait for "zaustavi", "ugasi", "prekini" or "uradi".' }
-      : { ok: false, why: 'refused: the owner has not said to send it since you proposed it. Ask whether to send it ("Da pošaljem?") and wait for "pošalji", "kreni" or "uradi".' };
+      : { ok: false, why: 'refused: the owner has not said to send it since you proposed it. Clarify only the unresolved action, content or destination. Accept a clear instruction without requiring a specific word.' };
   }
   return { ok: true, why: '' };
 }
@@ -203,7 +217,6 @@ export function gateSend({ pending, approved }) {
  * read -- does not pass, and waits for the owner's word like any proposal.
  */
 export function isOwnersOrder(task, said) {
-  const fold = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const heard = fold(said);
   if (isStopWord(heard) || /^(?:jesi li|da li|sta je|gde je|did you|have you)\b/.test(heard.trim()) || /\?\s*$/.test(heard) || /\b(mozda|eventualno|ako|maybe|perhaps)\b/.test(heard)) return false;
   // shortcut: a word counts by its first five letters ("istrazi" / "istrazivanje"); upgrade if real orders are refused.
