@@ -148,6 +148,51 @@ test('New session is not working, and a view with no session is freed by the sta
   assert.ok(freed >= 1, 'the other session sending does not keep THIS empty view locked');
 });
 
+// b23a4d89 asked for the Media list before the session's key had arrived, and never again:
+// the Media button stayed hidden in every session (owner, 2026-12-26).
+test('Media is asked for with the key of the session on screen, on open and on create', async () => {
+  // lift() counts braces, so the `{}` default is taken off the signature.
+  const src = (await readFile(APP, 'utf8')).replace('showSession(id, seq, opts = {})', 'showSession(id, seq, opts)');
+  const any: any = new Proxy(function () {}, { get: () => any, apply: () => any, set: () => true });
+  const asked: string[] = [];
+  const state: Record<string, unknown> = { sessionId: null, mediaKey: null, sessions: [] };
+  const known: Record<string, unknown> = {
+    state,
+    openSeq: 1,
+    OPEN_TIMEOUT_MS: 5000,
+    mediaRailItems: [],
+    mediaRailBtn: { hidden: true },
+    mediaRailCount: { textContent: '' },
+    mediaList: (x: unknown) => x,
+    mediaRailOpen: () => false,
+    startSession: async () => ({ id: 'new', mediaKey: 'key-new' }),
+    host: {
+      listen: () => any,
+      api: async (path: string) => {
+        if (!path.startsWith('/api/media-rail')) return { mediaKey: 'key-a', records: [] };
+        asked.push(path);
+        return { items: [{ url: 'https://h/1.png', kind: 'image' }] };
+      },
+    },
+  };
+  const scope = new Proxy(known, {
+    has: (_t, k) => typeof k === 'string' && !(k in globalThis),
+    get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : any),
+  });
+  const names = ['refreshMediaRail', 'showSession', 'createSession'];
+  const fns = new Function('scope', `with (scope) { ${names.map((n) => lift(src, n)).join(';')}; return { ${names.join(', ')} }; }`)(scope) as Record<string, (...a: unknown[]) => Promise<unknown>>;
+
+  // The replay after the key is not under test: only stubs draw it here.
+  await fns['showSession']!('a', 1, {}).catch(() => {});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(asked, ['/api/media-rail?session=a&key=key-a']);
+  assert.equal((known['mediaRailBtn'] as { hidden: boolean }).hidden, false, 'the button shows');
+
+  await fns['createSession']!();
+  await fns['refreshMediaRail']!();
+  assert.equal(asked.at(-1), '/api/media-rail?session=new&key=key-new', 'a session made here has its own key');
+});
+
 test('images are uploaded again into the session the message goes to', async () => {
   const src = await readFile(APP, 'utf8');
   const attach = lift(src, 'attach');

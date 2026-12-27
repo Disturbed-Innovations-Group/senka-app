@@ -18814,6 +18814,7 @@ This request comes from the person's Senka session, where they asked for the res
             reused: true,
             playbookPath: playbookPin.path,
             workDir: existing.workDir,
+            mediaKey: sessionMediaKey(this.opts.token ?? '', existing.id),
           });
         }
       }
@@ -18872,6 +18873,7 @@ This request comes from the person's Senka session, where they asked for the res
         id,
         ...(playbookPin === undefined ? {} : { playbookPath: playbookPin.path }),
         workDir,
+        mediaKey: sessionMediaKey(this.opts.token ?? '', id),
       });
     }
 

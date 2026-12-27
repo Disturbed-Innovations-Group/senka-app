@@ -2608,7 +2608,7 @@ export function mount(root, host) {
           <div class="fo-side-head fo-sys-head" role="tablist">
             <button type="button" class="fo-side-tab" role="tab" data-plan-tab="plan" aria-selected="true">Planning</button>
             <button type="button" class="fo-side-tab" role="tab" data-plan-tab="pages" aria-selected="false">Pages<span class="fo-pages-count" data-pages-count hidden></span></button>
-            <!-- Media (owner, 2026-12-22): not a tab of this card -- it slides a rail in from the right with every made file of every session. Hidden while there is none. -->
+            <!-- Media (owner, 2026-12-22): not a tab of this card -- it slides a rail in from the right with every made file of the open session. Hidden while there is none. -->
             <button type="button" class="fo-side-tab" data-media-rail-btn aria-expanded="false" hidden>Media<span class="fo-pages-count" data-media-count></span></button>
           </div>
           <p class="fo-side-empty">No plan in this session yet.</p>
@@ -10575,6 +10575,7 @@ export function mount(root, host) {
     if (snap === null || typeof snap !== 'object') throw new Error('the daemon sent an empty session');
     loading.remove();
     state.mediaKey = typeof snap.mediaKey === 'string' ? snap.mediaKey : null;
+    void refreshMediaRail(); // the switch above asked before the key was here
 
     // Page links are a convenience, not part of opening the conversation.
     // Look them up immediately but independently: listing published pages can
@@ -11119,6 +11120,7 @@ export function mount(root, host) {
       throw new Error(`the view changed while session ${id} was being created -- it is in the list; nothing was attached or sent to it`);
     }
     state.sessionId = id;
+    state.mediaKey = created.mediaKey ?? null;
     if (folder) void saveFolder({ action: 'move', session: id, folder });
     renderBrowserBtn();
     // The other path that creates a session. A session is born with no `mode`
@@ -11517,6 +11519,7 @@ export function mount(root, host) {
       throw new Error(`the view changed while session ${id} was being created -- it is in the list; nothing was attached or sent to it`);
     }
     state.sessionId = id;
+    state.mediaKey = created.mediaKey ?? null;
     state.planOnly = false;
     renderPlanMode();
     state.desktop = true;
