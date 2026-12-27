@@ -6,19 +6,36 @@ import { fileURLToPath } from 'node:url';
 import { audit, foundInCode, loadRegistry, ownerOf, type Registry } from './systems.ts';
 import { isExcluded } from './public-copy.ts';
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-function tracked(): string[] {
-  const r = spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 });
+function repositoryFiles(cwd: string): string[] {
+  const r = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd, encoding: 'utf8', maxBuffer: 1 << 26 });
   assert.equal(r.status, 0, r.stderr);
-  return r.stdout.split('\n').filter(Boolean);
+  return r.stdout.split('\0').filter(Boolean);
 }
+
+test('the audit sees an untracked file before staging and skips ignored files', (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'senka-systems-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const init = spawnSync('git', ['init', '--quiet'], { cwd: repo, encoding: 'utf8' });
+  assert.equal(init.status, 0, init.stderr);
+  writeFileSync(join(repo, '.gitignore'), 'ignored.ts\n');
+  writeFileSync(join(repo, 'ignored.ts'), '');
+  writeFileSync(join(repo, 'novi fajl.ts'), '');
+  const files = repositoryFiles(repo);
+  assert.ok(!files.includes('ignored.ts'));
+  const result = audit({ systems: [], izuzeci: [] }, files, { tabele: [], rute: [], tabovi: [] }, () => true);
+  assert.ok(result.unassigned.includes('novi fajl.ts'));
+});
 
 test('every part of the repository has exactly one place: TIM or KREATOR (config/systems.json)', () => {
   const reg = loadRegistry(root);
   for (const s of reg.systems) assert.ok(s.namena === 'TIM' || s.namena === 'KREATOR', `${s.id}: namena is TIM or KREATOR`);
   assert.equal(new Set(reg.systems.map((s) => s.id)).size, reg.systems.length, 'system ids are unique');
-  const a = audit(reg, tracked(), foundInCode(root), (p) => !isExcluded(p));
+  const a = audit(reg, repositoryFiles(root), foundInCode(root), (p) => !isExcluded(p));
   const say = 'Give it a place in config/systems.json in the same change; when the task does not say TIM or KREATOR, ask the owner.';
   assert.deepEqual(a.unassigned, [], `files with no system. ${say}`);
   assert.deepEqual(a.conflicts, [], 'files two systems claim equally');

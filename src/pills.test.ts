@@ -188,3 +188,22 @@ test('preview and meeting recording are two wordless icons, named on hover in bo
   const meeting = await read('web', 'meeting.js');
   assert.match(meeting, /startBtn.hidden = false;/, 'shown only where recording is wired');
 });
+
+test('commit, merge and ship sit behind one face, and the rail has one row of pills', async () => {
+  // Owner, 2026-12-26: one button that opens like the model menu; ship it only once the merge has landed.
+  const app = await read('web', 'app.js');
+  const at = app.indexOf('<details class="fo-menu fo-flow" name="fo-menu" data-menu="flow">');
+  assert.notEqual(at, -1, 'the one face exists');
+  const menu = app.slice(at, app.indexOf('</details>', at));
+  const order = ['pill-commit"', 'pill-commit-mode"', 'pill-merge"', 'pill-merge-mode"', 'pill-ship"'].map((a) => menu.indexOf(`data-act="${a}`));
+  assert.ok(order.every((x, i) => x !== -1 && (i === 0 || order[i - 1]! < x)), 'commit, merge, ship, in the order the work goes through them');
+  assert.match(menu, /data-act="pill-ship" hidden/, 'ship it starts hidden');
+  assert.match(app, /shipBtn\.hidden = dots !== null \? dots\.ship === 'off' : !v\.ship\.enabled;/, 'and shows once the merge has landed');
+  assert.ok(at < app.indexOf('<div class="fo-branch-row"'), 'outside the scrolling row, which would clip its panel');
+  // The rail: no row for Main Senka, the microphone and the job count; the logo opens Main Senka; pills at the foot.
+  assert.equal(/fo-rail-main|data-act="voice-mute"|data-voice-jobs/.test(app), false, 'the row is gone');
+  assert.match(app, /<button type="button" class="fo-brand-btn" data-main-senka-entry disabled>/, 'the logo is the way in');
+  assert.match(app, /class="fo-rail-pills" data-rail-pills/, 'one row of pills');
+  const css = await read('web', 'app.css');
+  assert.match(css, /\.fo-rail \.fo-isle-sessions > \.fo-rail-copilot:not\(\.fo-rail-copilot-open\),/, 'a closed segment takes no room');
+});

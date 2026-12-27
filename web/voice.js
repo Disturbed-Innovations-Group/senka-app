@@ -438,9 +438,7 @@ export function mount(root, host) {
    */
   let handsKey = null;
   let screenJob = null;
-  /** The mute button on her icon (figure.js): no ear and no voice, while the talk and the work go on. */
-  const muteBtn = root.querySelector('[data-act="voice-mute"]');
-  const jobsEl = root.querySelector('[data-voice-jobs]');
+  /** The mute button on her icon (figure.js) is the only one (owner, 2026-12-26): it closes her ear, the talk and the work go on. */
   const muteKey = 'senka.voice.off';
   function readMute() {
     try {
@@ -452,8 +450,6 @@ export function mount(root, host) {
   let microphone = new AbortController();
   if (hushed) microphone.abort();
   root.senkaMicrophone = () => microphone.signal;
-  const privacy = root.querySelector('[data-voice-privacy]');
-  if (privacy) privacy.hidden = false;
   let call;
   let jobs = 0;
   let handsBusy = false;
@@ -656,14 +652,6 @@ export function mount(root, host) {
       : captures.size ? tr('mic active', 'mikrofon aktivan')
       : active && state !== 'error' ? tr('listening', 'sluša')
       : wake?.armed ? tr('waiting for name', 'čeka ime') : tr('asleep', 'spava');
-    if (muteBtn) {
-      if (muteBtn.textContent !== mic) muteBtn.textContent = mic;
-      muteBtn.title = hushed ? tr('Turn the microphone on', 'Uključi mikrofon') : tr('Turn the microphone off: Senka stays and still speaks', 'Isključi mikrofon: Senka ostaje i dalje govori');
-      muteBtn.setAttribute('aria-label', muteBtn.title + ' · ' + mic);
-      muteBtn.setAttribute('aria-pressed', String(hushed));
-    }
-    const count = tr('Jobs ', 'Poslovi ') + jobs;
-    if (jobsEl && jobsEl.textContent !== count) jobsEl.textContent = count;
     if (figure === null) return;
     const asking = root.querySelector('[data-approval] button:not(:disabled)') !== null;
     const busy = stopBtn !== null && !stopBtn.hidden;
@@ -712,7 +700,6 @@ export function mount(root, host) {
     renderWake(wake?.armed ? 'armed' : 'off');
     tellFigure();
   }
-  muteBtn?.addEventListener('click', () => setHushed(!hushed));
   addEventListener('storage', (e) => {
     if (e.key === muteKey || e.key === null) setHushed(e.newValue === null || readMute(), false);
   });

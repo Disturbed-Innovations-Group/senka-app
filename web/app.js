@@ -1630,8 +1630,11 @@ export function mount(root, host) {
             console said "Unexpected identifier" rather than anything about
             a comment.)
           -->
-          <span class="fo-mark" role="img" aria-label="Senka"></span>
-          <span class="fo-title">Senka</span>
+          <!-- The logo opens Main Senka (owner, 2026-12-26): its row in the rail is gone. -->
+          <button type="button" class="fo-brand-btn" data-main-senka-entry disabled>
+            <span class="fo-mark" role="img" aria-label="Senka"></span>
+            <span class="fo-title">Senka</span>
+          </button>
           <!--
             Where you are, always visible: which session, which branch, what
             this conversation has cost.
@@ -1866,14 +1869,6 @@ export function mount(root, host) {
             Both narrow the same list and combine: a word AND a folder.
           -->
           <div class="fo-rail-filter">
-            <!-- One row: Main Senka left, the voice's ear and the running work right (owner, 2026-12-25). -->
-            <div class="fo-rail-main">
-              <button class="fo-btn fo-main-senka-entry" type="button" data-main-senka-entry hidden></button>
-              <div class="fo-voice-privacy" data-voice-privacy hidden>
-                <button type="button" class="fo-btn" data-act="voice-mute" aria-pressed="true"></button>
-                <span data-voice-jobs aria-live="polite"></span>
-              </div>
-            </div>
             <div class="fo-categories" data-categories role="group">
               <button type="button" data-kind="work"></button>
               <button type="button" data-kind="chat"></button>
@@ -2010,6 +2005,11 @@ export function mount(root, host) {
             </div>
             <div class="fo-rail-queue-list" id="merge-queue-list" data-jobs></div>
           </div>
+          <!--
+            One row of pills for the folded segments (owner, 2026-12-26): a name
+            and a count each; a press opens that segment above the row.
+          -->
+          <div class="fo-rail-pills" data-rail-pills role="group" aria-label="Sections"></div>
 
           <!--
             Who you are, and the way into settings, at the foot of the list.
@@ -2145,36 +2145,51 @@ export function mount(root, host) {
               a scrolling box clips what is positioned inside it, and the two
               panels below open upward out of the bar.
             -->
+            <!--
+              Commit, merge and ship behind ONE face (owner, 2026-12-26), opening
+              like the model menu. Outside the scrolling row, which would clip the
+              panel. Ship it shows only once the merge has landed.
+            -->
+            <details class="fo-menu fo-flow" name="fo-menu" data-menu="flow">
+              <summary class="fo-pill fo-menu-face" title="Commit, merge and ship this session's work">
+                <span class="fo-step-dot" data-flow-dot aria-hidden="true"></span>
+                <span>commit &middot; merge</span>
+                <span class="fo-flow-mode" data-flow-mode data-on="yes">auto</span>
+              </summary>
+              <div class="fo-menu-panel" role="group" aria-label="Commit, merge, ship">
+                <div class="fo-flow-step">
+                  <button type="button" class="fo-pill fo-step" data-act="pill-commit" disabled
+                          title="Commit this session's work">
+                    <span class="fo-step-dot" data-commit-dot aria-hidden="true"></span>
+                    <span data-face="commit" data-commit-label>commit</span><span class="fo-step-count" data-commit-count></span>
+                  </button>
+                  <button type="button" class="fo-pill fo-commit-mode" data-act="pill-commit-mode" data-on="yes"
+                          title="Auto-commit is ON: when a turn ends with work loose, the worker commits it. Click for manual.">auto</button>
+                </div>
+                <div class="fo-flow-step">
+                  <button type="button" class="fo-pill fo-step" data-act="pill-merge"
+                          title="Merge this session's branch into the integration branch">
+                    <span class="fo-step-dot" data-merge-dot aria-hidden="true"></span>
+                    <span data-face="merge" data-merge-label>merge</span><span class="fo-step-long" data-merge-long></span>
+                  </button>
+                  <button type="button" class="fo-pill fo-commit-mode" data-act="pill-merge-mode" data-on="no"
+                          title="Auto-merge is OFF: nothing is merged until you press merge. Click to turn it on for this session.">manual</button>
+                </div>
+                <button type="button" class="fo-pill fo-pill-ship" data-act="pill-ship" hidden
+                        title="Publish ticked branches to production">
+                  <span class="fo-step-dot" data-ship-dot aria-hidden="true"></span> ship<span class="fo-step-long"> it&hellip;</span>
+                </button>
+              </div>
+            </details>
             <div class="fo-branch-row" data-branch-row>
             <span class="fo-branch-name" data-branch-name title="The branch this session's work is on">
               <span aria-hidden="true">&#9095;</span>
               <span class="fo-branch-label" data-branch-label>no session</span>
             </span>
-            <button type="button" class="fo-pill fo-step" data-act="pill-commit" disabled
-                    title="Commit this session's work">
-              <span class="fo-step-dot" data-commit-dot aria-hidden="true"></span>
-              <span data-face="commit" data-commit-label>commit</span><span class="fo-step-count" data-commit-count></span>
-            </button>
-            <button type="button" class="fo-pill fo-commit-mode" data-act="pill-commit-mode" data-on="yes"
-                    title="Auto-commit is ON: when a turn ends with work loose, the worker commits it. Click for manual.">auto</button>
             <button type="button" class="fo-pill fo-step" data-act="pill-rewind" aria-label="Rewind"
                     title="Take the conversation and the files back to before one of your messages">&#8630;<span class="fo-step-long fo-step-extra"> rewind</span></button>
             <button type="button" class="fo-pill fo-step" data-act="pill-share"
                     aria-label="Share" title="Share this session: a read-only link, or send it to one teammate">&#9993;<span class="fo-step-long fo-step-extra"> share&hellip;</span></button>
-            <span class="fo-step-sep" aria-hidden="true">&#9656;</span>
-            <button type="button" class="fo-pill fo-step" data-act="pill-merge"
-                    title="Merge this session's branch into the integration branch">
-              <span class="fo-step-dot" data-merge-dot aria-hidden="true"></span>
-              <span data-face="merge" data-merge-label>merge</span><span class="fo-step-long" data-merge-long></span>
-            </button>
-            <button type="button" class="fo-pill fo-commit-mode" data-act="pill-merge-mode" data-on="no"
-                    title="Auto-merge is OFF: nothing is merged until you press merge. Click to turn it on for this session.">manual</button>
-            <span class="fo-step-sep" aria-hidden="true">&#9656;</span>
-            <span class="fo-branch-rule" aria-hidden="true"></span>
-            <button type="button" class="fo-pill fo-pill-ship" data-act="pill-ship"
-                    title="Publish ticked branches to production">
-              <span class="fo-step-dot" data-ship-dot aria-hidden="true"></span> ship<span class="fo-step-long"> it&hellip;</span>
-            </button>
             <!--
               Where this session's work stands, behind one mark.
 
@@ -6481,8 +6496,8 @@ export function mount(root, host) {
     labelIconPills();
     labelMulti();
     labelEmpty();
-    mainSenkaEntry.hidden = s.mainSenka !== true;
-    mainSenkaEntry.textContent = tr('Main Senka', 'Glavna Senka');
+    mainSenkaEntry.disabled = s.mainSenka !== true;
+    mainSenkaEntry.title = tr('Main Senka', 'Glavna Senka');
     void refreshMainSenka?.();
     if (railPoll > (state.railPollApplied ?? 0)) {
       state.railPollApplied = railPoll;
@@ -13712,7 +13727,7 @@ export function mount(root, host) {
   /** The line icons of the actions a media file carries. */
   const MEDIA_ICON = {
     download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
-    share: '<path d="M12 15V4M8 7.5l4-4 4 4M7 11H5v9h14v-9h-2"/>',
+    share: '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.3 10.8l7.4-4.1M8.3 13.2l7.4 4.1"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V4H4v11h5"/>',
     edit: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
   };
@@ -13801,13 +13816,14 @@ export function mount(root, host) {
       clearTimeout(timer);
       timer = setTimeout(() => { said.textContent = ''; }, 2400);
     };
-    const add = (icon, label, run) => {
+    const add = (icon, label, run, word = label) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'fo-mbar-btn';
       b.innerHTML = lineIcon(MEDIA_ICON[icon]);
       b.title = label;
       b.setAttribute('aria-label', label);
+      b.append(Object.assign(document.createElement('span'), { textContent: word }));
       b.onclick = (ev) => {
         ev.stopPropagation();
         void run();
@@ -13817,12 +13833,11 @@ export function mount(root, host) {
     };
     add('download', tr('Download', 'Preuzmi'), () => saveMedia(m, say));
     add('share', tr('Share', 'Podeli'), () => shareMedia(m, say));
-    if (m.prompt) add('copy', tr('Copy prompt', 'Kopiraj prompt'), async () => say((await copyText(m.prompt)) ? tr('Copied', 'Kopirano') : tr('Could not copy', 'Nije kopirano')));
+    if (m.prompt) add('copy', tr('Copy prompt', 'Kopiraj prompt'), async () => say((await copyText(m.prompt)) ? tr('Copied', 'Kopirano') : tr('Could not copy', 'Nije kopirano')), 'Prompt');
     bar.append(said);
     if (onEdit) {
       const b = add('edit', tr('Change', 'Ispravi'), onEdit);
       b.classList.add('fo-mbar-edit');
-      b.append(Object.assign(document.createElement('span'), { textContent: tr('Change', 'Ispravi') }));
     }
     return bar;
   }
@@ -16910,6 +16925,11 @@ export function mount(root, host) {
 
     shipBtn.disabled = !v.ship.enabled;
     shipBtn.title = v.ship.reason;
+    // Ship it shows only once the merge has landed (owner, 2026-12-26); an older daemon sends no dots.
+    shipBtn.hidden = dots !== null ? dots.ship === 'off' : !v.ship.enabled;
+    // The one face wears the busiest step's dot.
+    const tones = [dot.dataset['tone'], dots?.merge, dots?.ship];
+    q('[data-flow-dot]').dataset['tone'] = ['run', 'warn', 'ok'].find((t) => tones.includes(t)) ?? 'off';
 
     const scope = log.querySelector('[data-ship-scope]');
     if (scope !== null) showShipScope(scope);
@@ -18733,6 +18753,10 @@ export function mount(root, host) {
   root.querySelector('[data-menu="multi"]')?.addEventListener('click', (ev) => {
     if (ev.target.closest('[data-act]')) closeMenus();
   });
+  // Commit, merge and ship start a step, so their menu closes; the auto/manual switches keep it open.
+  root.querySelector('[data-menu="flow"]')?.addEventListener('click', (ev) => {
+    if (ev.target.closest('.fo-step, .fo-pill-ship')) closeMenus();
+  });
 
   /**
    * The switch reads the same whether it is on or off.
@@ -18901,6 +18925,14 @@ export function mount(root, host) {
     const btn = document.querySelector('[data-act="pill-commit-mode"]');
     if (!btn) return;
     const on = state.autoCommit !== false;
+    // The one face says both modes: a single word while they agree.
+    const face = document.querySelector('[data-flow-mode]');
+    if (face) {
+      const onMerge = state.autoMerge === true;
+      const word = (x) => (x ? 'auto' : 'manual');
+      face.textContent = on === onMerge ? word(on) : `${word(on)} / ${word(onMerge)}`;
+      face.dataset['on'] = on && onMerge ? 'yes' : 'no';
+    }
     btn.dataset['on'] = on ? 'yes' : 'no';
     btn.textContent = on ? 'auto' : 'manual';
     btn.title = on
@@ -19004,6 +19036,58 @@ export function mount(root, host) {
       apply(collapsed);
       try { localStorage.setItem(KEY, String(collapsed)); } catch {}
     };
+  })();
+
+  /**
+   * The pill row at the foot of the rail (owner, 2026-12-26). Each pill presses its segment's
+   * own head, so what is open, and where that is remembered, stays with the segment.
+   */
+  (() => {
+    const bar = $('[data-rail-pills]');
+    const rail = $('[data-rail-panel]');
+    if (!bar || !rail || typeof MutationObserver !== 'function') return;
+    const text = (sel) => String($(sel)?.textContent ?? '').trim();
+    const heads = () => {
+      if (rail.dataset['workspaceMode'] === 'creative') {
+        return [...rail.querySelectorAll('.fo-copilot-folds .fo-copilot-fold')]
+          .map((head) => ({ head, label: head.children[1]?.textContent ?? '', count: head.children[2]?.textContent ?? '' }));
+      }
+      return [
+        ['parked-toggle', 'Parked', text('[data-parked-count]')],
+        ['shared-toggle', 'Shared', String(parseInt(text('[data-shared-new]'), 10) || 0)],
+        ['copilot-toggle', 'Copilot', text('[data-copilot-count]')],
+        ['playbooks-toggle', 'Playbooks', String(state.playbooks?.length ?? 0)],
+        ['queue-toggle', 'Merge', String(parseInt(text('[data-queue-count]'), 10) || 0)],
+      ].map(([act, label, count]) => ({ head: $(`[data-act="${act}"]`), label, count }))
+        .filter((x) => x.head && !x.head.closest('[hidden]'));
+    };
+    const isOpen = (head) => head?.getAttribute('aria-expanded') === 'true';
+    let drawn = '';
+    const draw = () => {
+      const list = heads();
+      const now = list.map((x) => `${x.label}:${x.count}:${isOpen(x.head)}`).join('|');
+      if (now === drawn) return;
+      drawn = now;
+      bar.replaceChildren(...list.map((x, at) => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'fo-rail-pill';
+        pill.setAttribute('aria-expanded', String(isOpen(x.head)));
+        pill.title = x.label;
+        pill.append(Object.assign(document.createElement('span'), { textContent: x.label }),
+          Object.assign(document.createElement('b'), { textContent: x.count }));
+        pill.onclick = () => {
+          // One open at a time: the row is short so that the list above it stays long.
+          const wasOpen = isOpen(heads()[at]?.head);
+          for (const other of heads()) if (isOpen(other.head) && other.label !== x.label) other.head.click();
+          // The heads are drawn again on every press, so the one to press is looked up now.
+          if (isOpen(heads()[at]?.head) === wasOpen) heads()[at]?.head.click();
+        };
+        return pill;
+      }));
+    };
+    new MutationObserver(draw).observe(rail, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded', 'hidden', 'data-workspace-mode'] });
+    draw();
   })();
 
   /**

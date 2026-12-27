@@ -28,15 +28,30 @@ export function setupProcs(token) {
     return json;
   };
 
-  const btn = el(
-    'button',
-    'position:fixed;left:12px;bottom:12px;z-index:50;display:none;font:12px system-ui;padding:6px 10px;border-radius:8px;border:1px solid #444;background:#15181d;color:#ddd;cursor:pointer',
-  );
+  // An icon in the rail foot with the count on it: a floating pill covered the person's name (owner, 2026-12-26).
+  const foot = document.querySelector('.fo-rail-foot');
+  if (!foot) {
+    console.warn('procs: rail foot not found, no Processes button');
+    return;
+  }
+  const btn = el('button', 'display:none;position:relative');
+  btn.type = 'button';
+  btn.className = 'fo-icon';
+  btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"></path></svg>';
+  const count = el('span', 'position:absolute;top:-5px;right:-5px;min-width:15px;height:15px;padding:0 3px;box-sizing:border-box;border-radius:999px;background:var(--fo-accent);color:var(--fo-on-accent);font:600 10px/15px var(--fo-sans)');
+  btn.append(count);
+  const label = (text, badge) => {
+    btn.title = text;
+    btn.setAttribute('aria-label', text);
+    count.textContent = badge;
+    count.style.display = badge === '' ? 'none' : 'block';
+  };
   const panel = el(
     'div',
-    'position:fixed;left:12px;bottom:48px;z-index:50;display:none;width:min(560px,calc(100vw - 24px));max-height:60vh;overflow:auto;font:12px system-ui;border-radius:10px;border:1px solid #444;background:#0f1216;color:#ddd;padding:8px',
+    'position:fixed;left:12px;bottom:60px;z-index:50;display:none;width:min(560px,calc(100vw - 24px));max-height:60vh;overflow:auto;font:12px system-ui;border-radius:10px;border:1px solid #444;background:#0f1216;color:#ddd;padding:8px',
   );
-  document.body.append(btn, panel);
+  foot.insertBefore(btn, foot.querySelector('[data-keys]'));
+  document.body.append(panel);
   let open = false;
   let seen = false;
   btn.onclick = () => {
@@ -66,14 +81,13 @@ export function setupProcs(token) {
         btn.style.display = 'none';
         return 'stop';
       }
-      btn.textContent = 'Processes: unavailable';
-      btn.title = String(e.message || e);
+      label(`Processes: unavailable (${String(e.message || e)})`, '!');
       return;
     }
     const list = Array.isArray(data.processes) ? data.processes : [];
     if (data.running > 0) seen = true;
-    btn.style.display = seen ? 'block' : 'none';
-    btn.textContent = `Processes: ${data.running} running`;
+    btn.style.display = seen ? 'inline-flex' : 'none';
+    label(`Processes: ${data.running} running`, data.running > 0 ? String(data.running) : '');
     // The list is redrawn when opened or after a stop, not on every poll: a
     // redraw would close the tail someone is reading.
     if (!open || !render) return;

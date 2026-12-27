@@ -238,7 +238,6 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   capture(dictation, true);
   capture(dictation, false);
   await until('microphone in use', () => byId('nap').textContent === 'mic active · jobs 0');
-  assert.equal(part('[data-act="voice-mute"]').textContent, 'mic active');
   capture(meeting, false);
   await until('microphone released', () => byId('nap').textContent === 'asleep · jobs 0');
 
@@ -304,7 +303,6 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   for (let round = 0; round < 3; round++) {
     muteBtn.click();
     await pressed(true);
-    assert.equal(part('[data-act="voice-mute"]').textContent, 'microphone off');
     assert.match(byId('nap').textContent, /microphone off · jobs 0/);
     assert.equal(tracks[0]!.enabled, false, 'the microphone is closed');
     assert.equal(speakers[0]!.muted, false, 'she is still heard');
@@ -341,7 +339,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   speak();
   assert.ok(ws.sent.some((m) => m.realtimeInput?.audio?.data));
   for (let round = 0; round < 2; round++) {
-    part('[data-act="voice-mute"]').click();
+    muteBtn.click();
     await pressed(true);
     assert.equal(tracks[1]!.stopped, false);
     assert.equal(tracks[1]!.enabled, false);
@@ -416,7 +414,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   await pressed(true);
   const previousTracks = tracks.length;
   mount(root, { token: 'auth' });
-  assert.equal(part('[data-act="voice-mute"]').attrs['aria-pressed'], 'true');
+  assert.equal(muteBtn.attrs['aria-pressed'], 'true');
   assert.equal((root as any).senkaMicrophone().aborted, true);
   voiceBtn.click();
   await new Promise(resolve => setTimeout(resolve, 30));
