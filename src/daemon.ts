@@ -284,7 +284,7 @@ import { findProof, proofFoundNoRoom, runProof } from './proof.ts';
 import { parseProofCommand } from './proof-reuse.ts';
 import { mergeWaitFile } from './proof-wait.ts';
 import { drovesScene, isPerson, parseCreativeCommand, parseReviewCommand, proposalNote, proposedBefore, REVIEW_TASK } from './creative.ts';
-import { applyProposal, type FileProposal, type ToolResult } from './tools.ts';
+import { applyProposal, type FileProposal, type ToolDefinition, type ToolResult } from './tools.ts';
 import { Ledger, priceOf, type Usage } from './cost.ts';
 import { BalanceStore, wishWithinShare } from './balance.ts';
 import { planUsage } from './plan-usage.ts';
@@ -507,6 +507,13 @@ function pidAlive(pid: number): boolean {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
+
+type ChatPrompt = {
+  snap: SessionSnapshot;
+  lang: ReplyLang;
+  web: LoopOptions['webResearch'];
+  lookup?: { text: string; urls: string[] };
+};
 
 export interface DaemonOptions {
   readonly port: number;
@@ -10645,18 +10652,31 @@ export class Daemon {
   }
 
   /** A direct streaming answer, with one optional public lookup for Chat only. */
-  private async quickAnswer(sessionId: string, worker: Provider, messages: Message[], prompt: string | { snap: SessionSnapshot; lang: ReplyLang; web: LoopOptions['webResearch'] }, signal: AbortSignal, onText: (text: string) => void): Promise<Turn> {
-    const search = typeof prompt === 'string' ? undefined : searchFor(prompt.web, worker.id);
-    const system = typeof prompt === 'string' ? prompt : lightSystem('chat', { lang: replyLanguageName(prompt.lang), web: !!search });
-    const send = async () => {
+  private async quickAnswer(sessionId: string, worker: Provider, messages: Message[], prompt: string | ChatPrompt, signal: AbortSignal, onText: (text: string) => void): Promise<Turn> {
+    const lookup = typeof prompt === 'string' ? undefined : prompt.lookup;
+    const search = typeof prompt === 'string' || lookup ? undefined : searchFor(prompt.web, worker.id);
+    const system = typeof prompt === 'string' ? prompt : lightSystem('chat', { lang: replyLanguageName(prompt.lang), web: lookup ? 'result' : !!search });
+    const send = async (tools: readonly ToolDefinition[]) => {
       signal.throwIfAborted();
-      const turn = await liveText.run(onText, () => worker.send(messages, search ? [WEB_SEARCH_TOOL] : [], system, signal));
+      const turn = await liveText.run(onText, () => worker.send(messages, tools, system, signal));
       if (turn.usage) this.ledger.add(sessionId, priceOf(turn.model ?? worker.id, turn.usage, worker.id));
       if (turn.toolCalls.length) messages.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls, ...(turn.native && { native: turn.native }) });
       return turn;
     };
+    const answerFrom = async (text: string, urls: string[]): Promise<Turn> => {
+      const answer = await send([]);
+      // A live model can still request another tool. Keep the sourced result without running it.
+      if (answer.toolCalls.length || !answer.text.trim()) return { text, toolCalls: [], stop: 'end' };
+      if (urls.some(url => answer.text.includes(url))) return answer;
+      return { ...answer, text: answer.text + '\n\n' + urls.slice(0, 3).join('\n') };
+    };
     try {
-      const first = await send();
+      if (lookup) {
+        // Auto starts with fresh history. Pass only public data across providers, never signed tool calls.
+        messages.push({ role: 'user', content: JSON.stringify({ web_search: lookup.text }) });
+        return await answerFrom(lookup.text, lookup.urls);
+      }
+      const first = await send(search ? [WEB_SEARCH_TOOL] : []);
       const call = first.toolCalls.find(c => c.name === WEB_SEARCH_TOOL.name);
       if (!call || !search || typeof prompt === 'string') return first;
       signal.throwIfAborted();
@@ -10675,10 +10695,8 @@ export class Daemon {
       for (const c of first.toolCalls) {
         messages.push({ role: 'tool', toolCallId: c.id, content: c === call ? result.text : 'Refused. Only one web_search is available. Answer now.' });
       }
-      const answer = await send();
-      if (answer.toolCalls.length) throw new Error('Chat allows one web search per answer');
-      if (!answer.text.trim() || urls.some(url => answer.text.includes(url))) return answer;
-      return { ...answer, text: answer.text + '\n\n' + urls.slice(0, 3).join('\n') };
+      prompt.lookup = { text: result.text, urls };
+      return await answerFrom(result.text, urls);
     } catch (e) {
       const spent = takeSpent(e);
       if (spent) this.ledger.add(sessionId, priceOf(spent.model, spent, worker.id));

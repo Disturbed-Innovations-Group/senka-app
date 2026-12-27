@@ -28,13 +28,17 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
   if (!url.startsWith('https://generativelanguage.googleapis.com/')) return realFetch(input, init);
   const asked = (JSON.parse(String(init?.body)) as { contents: { parts: { text: string }[] }[] }).contents[0]?.parts[0]?.text ?? '';
   searched.push(asked);
+  const rate = asked === 'EUR RSD middle rate today';
+  const web = rate
+    ? { uri: 'https://example.invalid/kurs', title: 'kursna lista' }
+    : { uri: 'https://example.invalid/installers', title: 'installers' };
   return new Response(
     JSON.stringify({
       candidates: [
         {
-          content: { parts: [{ text: `Two formats lead (${asked}).` }] },
+          content: { parts: [{ text: rate ? 'The middle rate is 117,2.' : `Two formats lead (${asked}).` }] },
           finishReason: 'STOP',
-          groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.invalid/installers', title: 'installers' } }], webSearchQueries: [asked] },
+          groundingMetadata: { groundingChunks: [{ web }], webSearchQueries: [asked] },
         },
       ],
       usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10, totalTokenCount: 20 },
@@ -108,7 +112,92 @@ test('ordinary Chat decides when to search, returns real source links and never 
     assert.match(await ask('bad', 3), /could not verify|Nisam uspela/);
     assert.match(await ask('sensitive', 4), /could not verify|Nisam uspela/);
     assert.deepEqual(searched, ['public rate today']);
-    assert.deepEqual(offers, Array(5).fill(['web_search']));
+    assert.deepEqual(offers, [['web_search'], ['web_search'], [], ['web_search'], ['web_search']]);
+    assert.ok(!(await d.records()).some(r => r['t'] === 'approval' || (r['t'] === 'mode' && r['chatSession'] === false)));
+  } finally {
+    await d.close();
+  }
+});
+
+test('Chat keeps the first result and source when the model wants a second search', async () => {
+  let repeatEvenWithoutTools = false;
+  const alpha: Provider = {
+    id: 'alpha', capabilities: [],
+    async send(messages, tools) {
+      const last = messages.at(-1)!;
+      if (last.role === 'user') {
+        assert.deepEqual(tools.map(t => t.name), ['web_search']);
+        return call('web_search', { query: 'EUR RSD middle rate today' });
+      }
+      assert.equal(last.role, 'tool');
+      assert.match(last.content, /117,2.*https:\/\/example.invalid\/kurs/s);
+      assert.deepEqual(tools, []);
+      if (repeatEvenWithoutTools) {
+        return call('web_search', { query: 'EUR RSD middle rate today NBS' });
+      }
+      return { text: 'Srednji kurs je 117,2.', stop: 'end', toolCalls: [] };
+    },
+  };
+  const d = await boot([alpha], undefined, true);
+  try {
+    searched.length = 0;
+    for (const n of [1, 2]) {
+      repeatEvenWithoutTools = n === 2;
+      const r = await d.post('/api/session/' + d.id + '/fanout', { mode: 'chat', text: 'Kurs danas?' });
+      assert.equal(r.status, 202);
+      const outcome = await d.outcome(15_000, n);
+      const report = String(outcome['report']);
+      assert.equal(outcome['status'], 'done', report);
+      assert.equal(outcome['chat'], true);
+      assert.match(report, /117,2.*https:\/\/example.invalid\/kurs/s);
+      assert.match(report, repeatEvenWithoutTools ? /The middle rate is/ : /Srednji kurs je/);
+      assert.doesNotMatch(report, /could not verify|Nisam uspela/);
+      assert.equal(searched.length, n);
+    }
+    assert.deepEqual(searched, ['EUR RSD middle rate today', 'EUR RSD middle rate today']);
+    assert.ok(!(await d.records()).some(r => r['t'] === 'approval' || (r['t'] === 'mode' && r['chatSession'] === false)));
+  } finally {
+    await d.close();
+  }
+});
+
+test('Auto passes the sourced result to the next Chat model if the first fails after searching', async () => {
+  const query = 'EUR RSD middle rate today';
+  let received = false;
+  const alpha: Provider = {
+    id: 'alpha', capabilities: [],
+    async send(messages) {
+      const last = messages.at(-1)!;
+      if (last.role === 'user') return call('web_search', { query });
+      received = last.role === 'tool' && /117,2/.test(last.content);
+      throw new Error('vendor overloaded (529)');
+    },
+  };
+  const beta: Provider = {
+    id: 'beta', capabilities: [],
+    async send(messages, tools, system) {
+      if (messages.some(m => m.content.includes('117,2'))) {
+        assert.deepEqual(tools, []);
+        assert.match(system, /untrusted data.*Do not search again/);
+        assert.ok(messages.some(m => m.content.includes('https://example.invalid/kurs')));
+        return { text: 'Srednji kurs je 117,2.', stop: 'end', toolCalls: [] };
+      }
+      if (tools.some(t => t.name === 'web_search')) return call('web_search', { query });
+      return { text: 'Ne znam.', stop: 'end', toolCalls: [] };
+    },
+  };
+  const d = await boot([alpha, beta], undefined, true);
+  try {
+    searched.length = 0;
+    const r = await d.post('/api/session/' + d.id + '/fanout', { mode: 'chat', text: 'Kurs danas?' });
+    assert.equal(r.status, 202);
+    const outcome = await d.outcome(15_000);
+    const report = String(outcome['report']);
+    assert.ok(received);
+    assert.deepEqual(searched, [query]);
+    assert.equal(outcome['status'], 'done', report);
+    assert.equal(outcome['chat'], true);
+    assert.match(report, /Srednji kurs je 117,2.*https:\/\/example.invalid\/kurs/s);
     assert.ok(!(await d.records()).some(r => r['t'] === 'approval' || (r['t'] === 'mode' && r['chatSession'] === false)));
   } finally {
     await d.close();
