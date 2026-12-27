@@ -2369,6 +2369,11 @@ div.fo-copilot-group::before { content: none; }
 }
 /* The name takes the room; the gear keeps its own size at the end. */
 .fo-rail-foot .fo-me { flex: 1; min-width: 0; }
+/* Four icons stand beside the name: tight enough on the narrow rail that it is read whole (owner, 2026-12-26). */
+@media (min-width: 720px) {
+  .fo-rail-foot { gap: 4px; }
+  .fo-rail-foot .fo-icon { width: 30px; min-width: 30px; padding: 0; }
+}
 
 .fo-me {
   display: inline-flex; align-items: center; gap: 8px;
@@ -2403,9 +2408,6 @@ div.fo-copilot-group::before { content: none; }
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--fo-dim); font-size: calc(var(--fo-font-xs) - 1px);
 }
-
-/* On a phone the words go; the picture still says whose session this is. */
-@media (max-width: 520px) { .fo-me-who { display: none; } }
 
 /**
  * A parallel run: one lane per worker, side by side.
