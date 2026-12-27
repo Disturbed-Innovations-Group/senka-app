@@ -3570,6 +3570,17 @@ export class Daemon {
     attachments = waiting === undefined ? await this.cleanForCopilot(sessionId, attachments, input['local_files']) : [];
 
     const late = waiting;
+    const limitMs = 15 * 60_000;
+    if (late === undefined && this.copilot?.draining === true) {
+      // Nobody claims it before the restart, and the app expires it after 3 minutes. Not sent: the
+      // restart cuts this wait off and the resumed session sends the request itself.
+      console.log(`copilot dispatch ${sessionId}: not sent, Senka is waiting to restart; the session goes on after it`);
+      const until = Date.now() + limitMs;
+      await untilStopped(() => new Promise<never>(() => {}), () => this.cancelled.has(sessionId) || Date.now() >= until);
+      throw new Error(this.cancelled.has(sessionId)
+        ? 'Stopped by you while Senka was waiting to restart. The request was NOT sent to App Copilot; nothing was started or spent.'
+        : 'Senka is still waiting to restart, so the request was NOT sent to App Copilot; nothing was started or spent. Send it again when Senka is back.');
+    }
     const posting = late !== undefined ? Promise.resolve({ ok: true, ...late, decision: 'reuse' } as Record<string, unknown>) : post({
       action: 'dispatch',
       senkaSessionId: sessionId,
@@ -3623,7 +3634,6 @@ export class Daemon {
         b.pending = { turnId, threadId, projectId, generator, at: new Date(startedMs).toISOString(), targets };
       });
     }
-    const limitMs = 15 * 60_000;
     const deadline = Date.now() + limitMs;
     // A request that renders nothing waits only what is left of the message's one preparation limit
     // for an answer, taken by the room or not; a render waits its full limit. Plan: "ako alat cuti,
@@ -3666,9 +3676,12 @@ export class Daemon {
             images: [],
           };
         }
-        if (status === 'failed' || status === 'cancelled') {
+        // `expired`: the app gave up on it (not claimed in 3 minutes, or not finished in 10). It never changes again.
+        if (status === 'failed' || status === 'cancelled' || status === 'expired') {
           await settled();
-          throw new Error(`App Copilot ${status}: ${typeof state['error'] === 'string' ? state['error'] : 'no reason returned'}`);
+          const why = typeof state['error'] === 'string' ? state['error'] : 'no reason returned';
+          console.log(`copilot dispatch ${sessionId}: turn ${turnId} ${status}, no longer waited for: ${why}`);
+          throw new Error(`App Copilot ${status}: ${why}${late !== undefined ? ' -- this was the EARLIER request; your new one was NOT sent. Send it again.' : ''}`);
         }
         await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, Math.min(1_000, stopAt() - Date.now()))));
       }

@@ -1611,6 +1611,11 @@ export class CopilotBridge {
     return !this.busy && !this.ticking;
   }
 
+  /** A restart is on its way: a turn sent to the app now is claimed by nobody until the next process runs. */
+  get draining(): boolean {
+    return this.claimsStopped;
+  }
+
   /**
    * Stop taking new turns but keep saying "alive": used while a restart waits
    * for the answer in progress. The heartbeat must go on, or Stvorio reads the
