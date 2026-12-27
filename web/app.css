@@ -4010,6 +4010,12 @@ button.fo-gallery-head:not([aria-expanded="true"]) { margin-bottom: 0; }
 .fo-menu[data-menu="multi"] > .fo-menu-panel > *,
 .fo-menu[data-menu="multi"] > .fo-menu-panel button { text-align: left; }
 .fo-multi-item { display: grid; gap: 3px; padding: 7px 10px; white-space: normal; }
+/* A chat is the box alone (owner, 2026-12-27): no commit/rewind/share/preview/recording bar
+   above it, and of Multi only the modes that change nothing. */
+[data-chat] .fo-branch,
+[data-chat] [data-act="multi-off"],
+[data-chat] [data-multi-group="work"], [data-chat] [data-act="subtasks"], [data-chat] [data-act="fan-out"],
+[data-chat] [data-multi-group="check"], [data-chat] [data-act="light-review"], [data-chat] [data-act="light-verify"] { display: none; }
 .fo-multi-item > b { font-weight: 600; }
 .fo-multi-item > span { font-size: var(--fo-font-xs); line-height: 1.35; font-weight: 400; color: var(--fo-dim); }
 

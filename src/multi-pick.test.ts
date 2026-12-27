@@ -257,3 +257,24 @@ test('Chat stays armed after a send, like Split work; Verify fires with nothing 
   assert.deepEqual(r.asked, ['chat', 'verify'], 'an empty Verify still runs the check');
   assert.equal(r.armed(), null);
 });
+
+test('a chat is the box alone: no bar above it, and Multi keeps only the modes that change nothing', async () => {
+  const src = await readFile(APP, 'utf8');
+  const css = await readFile(join(dirname(APP), 'app.css'), 'utf8');
+  const hidden = /((?:\[data-chat\] [^,{]+,?\s*)+)\{ display: none; \}/.exec(css)?.[1] ?? '';
+  for (const gone of ['.fo-branch', 'multi-off', '"work"', 'subtasks', 'fan-out', '"check"', 'light-review', 'light-verify']) assert.ok(hidden.includes(gone), `${gone} is hidden in a chat`);
+  for (const kept of ['light-chat', 'plan-once', 'light-research', 'consensus', 'think']) assert.ok(!hidden.includes(kept), `${kept} stays`);
+
+  // The mark the rule hangs on follows the conversation, both ways.
+  const marks: boolean[] = [];
+  const state = { sessionId: 's1' };
+  new Function('state', 'root', 'setMultiNext', `let multiFor = null, multiNext = null; ${lift(src, 'setConversation')} setConversation(true); setConversation(false);`)(
+    state, { toggleAttribute: (_n: string, on: boolean) => marks.push(on) }, () => {});
+  assert.deepEqual(marks, [true, false]);
+
+  // Shift+Tab in a chat never arms a mode the menu no longer shows.
+  const seen: (string | null)[] = [];
+  const cycle = new Function('state', 'seen', `${/const MULTI_CYCLE = [^;]*;/.exec(src)![0]} let multiNext = 'chat'; function setMultiNext(m) { multiNext = m; seen.push(m); } ${lift(src, 'cycleMulti')} return cycleMulti;`)({ chatSession: true }, seen) as () => void;
+  for (let i = 0; i < 4; i++) cycle();
+  assert.deepEqual(seen, ['plan', 'research', 'consensus', 'chat']);
+});

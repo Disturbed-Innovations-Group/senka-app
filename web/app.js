@@ -7380,6 +7380,8 @@ export function mount(root, host) {
   function setConversation(chat) {
     state.chatSession = chat;
     state.chatPlanAt = null;
+    // A chat has no branch: the bar above the box and the modes that write or check code go (app.css, [data-chat]).
+    root.toggleAttribute('data-chat', chat);
     multiFor = chat ? state.sessionId : null;
     if (chat || multiNext === 'chat' || multiNext === 'subtasks') setMultiNext(chat ? 'chat' : null);
   }
@@ -16879,8 +16881,9 @@ export function mount(root, host) {
     input.setAttribute('placeholder', mode === null ? inputHint : multiHint(mode));
   }
   function cycleMulti() {
-    const i = MULTI_CYCLE.indexOf(multiNext);
-    setMultiNext(MULTI_CYCLE[(i + 1) % MULTI_CYCLE.length]);
+    // A chat walks only the modes its menu still offers.
+    const cycle = state.chatSession ? MULTI_CYCLE.slice(1, 5) : MULTI_CYCLE;
+    setMultiNext(cycle[(cycle.indexOf(multiNext) + 1) % cycle.length]);
   }
   /** Enter and the Send button: an ordinary turn, or the armed Multi mode. */
   async function sendFromComposer() {
