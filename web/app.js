@@ -1508,6 +1508,8 @@ export function mount(root, host) {
      */
     personal: { loaded: false, bookmarks: [], tags: {}, folders: [], folderBySession: {} },
     selectedFolder: null,
+    // The drawer open under the find row: 'folders', 'tags' or none. Never stored.
+    railDrawer: null,
     chats: false,
     chatSession: false,
     folderRevision: 0,
@@ -1870,15 +1872,44 @@ export function mount(root, host) {
           -->
           <div class="fo-rail-filter">
             <div class="fo-categories" data-categories role="group">
-              <button type="button" data-kind="work"></button>
-              <button type="button" data-kind="chat"></button>
+              <button type="button" data-kind="work">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>
+                <span></span>
+              </button>
+              <button type="button" data-kind="chat">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H7.5l-3 2.5v-2.5a2 2 0 0 1-2-2z"/></svg>
+                <span></span>
+              </button>
             </div>
-            <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
-                   name="senka-session-find" autocomplete="off"
-                   placeholder="Find a session or a word in it" aria-label="Find a session by name or by what was said" />
-            <div class="fo-rail-tags" data-rail-folders hidden></div>
+            <!-- One row: the find box, then Folders and Tags. Each opens the drawer under the row, on a click only (owner, 2026-12-26). -->
+            <div class="fo-rail-find-row" data-find-row>
+              <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
+                     name="senka-session-find" autocomplete="off"
+                     placeholder="Search sessions" aria-label="Find a session by name or by what was said" />
+              <span class="fo-rail-pill" data-drawer-pill="folders" hidden>
+                <button type="button" data-drawer-btn="folders" aria-expanded="false">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.7H13a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg>
+                  <span></span>
+                </button>
+                <button type="button" data-drawer-clear="folders" hidden>×</button>
+              </span>
+              <span class="fo-rail-pill" data-drawer-pill="tags" hidden>
+                <button type="button" data-drawer-btn="tags" aria-expanded="false">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6.5 2.5 5 13.5M11 2.5 9.5 13.5M3 6h10.5M2.5 10H13"/></svg>
+                  <span></span>
+                </button>
+              </span>
+            </div>
             <div data-folder-status role="status"></div>
-            <div class="fo-rail-tags" data-rail-tags hidden></div>
+            <div class="fo-rail-drawer" data-rail-drawer inert>
+              <div class="fo-rail-drawer-in">
+                <input class="fo-rail-find" data-drawer-find type="search" spellcheck="false"
+                       name="senka-drawer-find" autocomplete="off" />
+                <div class="fo-rail-tags" data-rail-folders hidden></div>
+                <div class="fo-rail-tags" data-rail-tags hidden></div>
+                <p class="fo-drawer-empty" data-drawer-empty hidden></p>
+              </div>
+            </div>
           </div>
           <div class="fo-rail-scroll">
             <!--
@@ -6776,12 +6807,10 @@ export function mount(root, host) {
     return said.hits?.get(id) ?? null;
   }
 
-  /** Your tags, the most used first: the chips under the find box and the suggestions. */
+  /** Every tag you use, the most used first: what the Tags drawer offers. */
   function allTags() {
     const count = new Map();
     for (const list of Object.values(state.personal.tags)) for (const t of list) count.set(t, (count.get(t) ?? 0) + 1);
-    // Keep the rail short. Every topic is searchable, even outside the most common suggestions.
-    const personal = new Set(count.keys());
     let showDone = false;
     try { showDone = localStorage.getItem(key('show-done')) === '1'; } catch {}
     for (const s of state.sessions) {
@@ -6790,8 +6819,13 @@ export function mount(root, host) {
         if (!state.personal.tags[s.id]?.includes(t)) count.set(t, (count.get(t) ?? 0) + 1);
       }
     }
-    const sorted = [...count.keys()].sort((a, b) => count.get(b) - count.get(a) || a.localeCompare(b));
-    return sorted.filter((t, i) => i < 8 || personal.has(t));
+    // Every one, not the eight most used: the drawer has its own find box (owner, 2026-12-26).
+    return [...count.keys()].sort((a, b) => count.get(b) - count.get(a) || a.localeCompare(b));
+  }
+
+  /** The `#tag` words in the find box: the tags the list is narrowed by. */
+  function chosenTags() {
+    return state.filterWord.toLowerCase().split(/\s+/).filter((w) => w.length > 1 && w.startsWith('#'));
   }
 
   /** Puts `#tag` in the find box, or takes it out when it is already there. */
@@ -6807,22 +6841,140 @@ export function mount(root, host) {
     renderSessions();
   }
 
-  /** The chips under the find box: every tag you use, a click filters by it. */
+  /** What is typed in the drawer's own find box while it shows `kind`, folded like a search word. */
+  function drawerWord(kind) {
+    return state.railDrawer === kind ? fold($('[data-drawer-find]')?.value.trim() ?? '') : '';
+  }
+
+  /**
+   * Folders and tags wait in one drawer under the find row (owner, 2026-12-26:
+   * two always-open rows of chips were too much on screen). A click on its
+   * button is the only way in -- never hover -- and which one is open is not
+   * remembered: every start shows the bare list.
+   */
+  function setDrawer(kind) {
+    state.railDrawer = kind;
+    const find = $('[data-drawer-find]');
+    // A word typed in the drawer belongs to that opening only.
+    find.value = '';
+    renderTagChips();
+    renderFolderChips();
+    renderDrawer();
+    // A phone would raise its keyboard over the list it just opened.
+    if (kind !== null && !matchMedia('(pointer: coarse)').matches) find.focus();
+  }
+
+  /** Escape takes the typed word first and the drawer second; Enter picks the first match; the arrows walk the choices. */
+  function drawerKey(e) {
+    const find = $('[data-drawer-find]');
+    const chips = [...$(state.railDrawer === 'tags' ? '[data-rail-tags]' : '[data-rail-folders]').children];
+    const at = chips.indexOf(e.target);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (find.value !== '') { find.value = ''; find.oninput(); find.focus(); return; }
+      const kind = state.railDrawer;
+      setDrawer(null);
+      $(`[data-drawer-btn="${kind}"]`)?.focus();
+    } else if (e.key === 'Enter' && e.target === find && find.value.trim() !== '') {
+      e.preventDefault();
+      chips.find((c) => c.dataset.pick !== undefined)?.click();
+    } else if (e.key === 'ArrowDown' && e.target === find) {
+      e.preventDefault();
+      chips[0]?.focus();
+    } else if (e.key === 'ArrowUp' && at !== -1) {
+      e.preventDefault();
+      find.focus();
+    } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && at !== -1) {
+      e.preventDefault();
+      chips[at + (e.key === 'ArrowRight' ? 1 : -1)]?.focus();
+    }
+  }
+
+  /** The drawer's shell and its two buttons: which is open, what the list is narrowed to, and the line for no match. */
+  function renderDrawer() {
+    const drawer = $('[data-rail-drawer]');
+    if (!drawer) return;
+    const bars = { folders: $('[data-rail-folders]'), tags: $('[data-rail-tags]') };
+    // Creative hides the folders: a drawer left open on them closes with them.
+    if (state.railDrawer != null && bars[state.railDrawer].hidden) state.railDrawer = null;
+    const open = state.railDrawer ?? null;
+    // The kind outlives the closing, so the drawer slides shut with its content still in it.
+    if (open !== null) drawer.dataset.kind = open;
+    drawer.dataset.open = open === null ? 'off' : 'on';
+    drawer.inert = open === null && !('drag' in drawer.dataset);
+    drawer.onkeydown = drawerKey;
+    const find = $('[data-drawer-find]');
+    find.oninput = () => { renderTagChips(); renderFolderChips(); renderDrawer(); };
+    const total = open === 'tags' ? Number(bars.tags.dataset.total) : state.personal.folders.length;
+    find.placeholder = open === 'tags' ? tr(`Find a tag (${total})`, `Pronađi tag (${total})`) : tr(`Find a folder (${total})`, `Pronađi folder (${total})`);
+    find.setAttribute('aria-label', find.placeholder);
+    const empty = $('[data-drawer-empty]');
+    const word = find.value.trim();
+    empty.hidden = open === null || word === '' || bars[open].querySelector('[data-pick]') !== null;
+    if (!empty.hidden) {
+      empty.textContent = open === 'tags'
+        ? tr(`No tag matches “${word}”. A tag is added on the session itself.`, `Nema taga „${word}“. Tag se dodaje na samoj sesiji.`)
+        : tr(`No folder matches “${word}”.`, `Nema foldera „${word}“.`);
+    }
+    const tags = chosenTags();
+    const folder = state.selectedFolder == null ? null
+      : state.selectedFolder === '' ? tr('No folder', 'Bez foldera')
+        : state.personal.folders.find((f) => f.id === state.selectedFolder)?.name ?? null;
+    const faces = {
+      folders: { name: tr('Folders', 'Folderi'), on: folder !== null, label: folder === null ? '' : (state.filterExclude ? '≠ ' : '') + folder, hidden: bars.folders.hidden },
+      tags: { name: tr('Tags', 'Tagovi'), on: tags.length > 0, label: '', hidden: bars.tags.hidden && tags.length === 0 },
+    };
+    for (const [kind, face] of Object.entries(faces)) {
+      const pill = $(`[data-drawer-pill="${kind}"]`);
+      const button = pill.firstElementChild;
+      pill.hidden = face.hidden;
+      pill.dataset.on = face.on ? 'on' : 'off';
+      button.lastElementChild.textContent = face.label || face.name;
+      // How many tags narrow the list, said beside the sign even when the name is folded away.
+      if (kind === 'tags' && face.on) button.dataset.count = String(tags.length); else delete button.dataset.count;
+      button.title = face.on ? `${face.name}: ${face.label || tags.join(' ')}` : face.name;
+      button.setAttribute('aria-label', button.title);
+      button.setAttribute('aria-expanded', String(open === kind));
+      button.onclick = () => setDrawer(state.railDrawer === kind ? null : kind);
+    }
+    // One click takes the folder off; chosen tags are words in the find box, cleared there.
+    const clear = $('[data-drawer-clear]');
+    clear.hidden = folder === null;
+    clear.title = tr('Show every folder again', 'Skini filter foldera');
+    clear.setAttribute('aria-label', clear.title);
+    clear.onclick = () => selectFolder(null);
+    // A word in the find box needs the room: the two buttons fold to their signs.
+    $('[data-find-row]').dataset.word = state.filterWord.trim() === '' ? 'off' : 'on';
+  }
+
+  /** The Tags drawer: every tag you use, narrowed by the drawer's find box; a click filters by it and the drawer stays open. */
   function renderTagChips() {
     const bar = $('[data-rail-tags]');
     if (!bar) return;
     const tags = allTags();
     bar.hidden = tags.length === 0;
-    const on = new Set(state.filterWord.toLowerCase().split(/\s+/));
-    bar.replaceChildren(...tags.map((t) => {
+    bar.dataset.total = String(tags.length);
+    const word = drawerWord('tags');
+    const shown = word === '' ? tags : tags.filter((t) => fold(t).includes(word));
+    const on = new Set(chosenTags());
+    // Drawn again only when it would differ: a poll must not take the focus off a tag reached with the keys.
+    const signature = JSON.stringify([shown, [...on]]);
+    if (bar.dataset.signature === signature) return;
+    bar.dataset.signature = signature;
+    const held = [...bar.children].find((c) => c.matches(':focus'))?.dataset.tag;
+    bar.replaceChildren(...shown.map((t) => {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'fo-rail-tag';
+      chip.dataset.tag = t;
+      chip.dataset.pick = '';
       chip.textContent = `#${t}`;
       chip.setAttribute('aria-pressed', on.has(`#${t}`) ? 'true' : 'false');
       chip.onclick = () => toggleFindTag(t);
       return chip;
     }));
+    [...bar.children].find((c) => c.dataset.tag === held)?.focus();
   }
 
   function sessionFolder(row, byId, membership) {
@@ -7213,11 +7365,14 @@ export function mount(root, host) {
     }
   }
 
-  /** The folder picked above the list; its chip takes the focus. */
+  /** The folder picked in the drawer: the drawer closes itself, and its button -- which now names the folder -- takes the focus. */
   function selectFolder(id) {
     state.selectedFolder = id;
+    state.railDrawer = null;
+    const find = $('[data-drawer-find]');
+    if (find) find.value = '';
     renderSessions();
-    [...($('[data-rail-folders]')?.children ?? [])].find((c) => c.getAttribute('aria-pressed') === 'true')?.focus();
+    $('[data-drawer-btn="folders"]')?.focus();
   }
 
   function chooseCategory(chats) {
@@ -7238,16 +7393,33 @@ export function mount(root, host) {
     const bar = $('[data-categories]');
     bar.hidden = state.workspaceMode === 'creative';
     bar.setAttribute('aria-label', tr('Conversations', 'Razgovori'));
-    $('[data-session-find]').placeholder = state.chats ? tr('Search chats', 'Pretraži četove') : tr('Find a session or a word in it', 'Pretraži sesije');
+    // The thumb slides under the chosen side.
+    bar.dataset.on = state.chats ? 'chat' : 'work';
+    // A chosen folder's name widens its button, so the find box says less rather than being cut short.
+    $('[data-session-find]').placeholder = state.selectedFolder != null ? tr('Search', 'Pretraži')
+      : state.chats ? tr('Search chats', 'Pretraži četove') : tr('Search sessions', 'Pretraži sesije');
     const add = $('[data-act="new"]');
     add.title = state.chats && !bar.hidden ? tr('New chat', 'Novi čet') : tr('New session', 'Nova sesija');
     add.setAttribute('aria-label', add.title);
     for (const button of bar.children) {
       const chats = button.dataset.kind === 'chat';
-      button.textContent = chats ? tr('Chat sessions', 'Četovi') : tr('Sessions', 'Sesije');
+      const name = chats ? tr('Chat sessions', 'Četovi') : tr('Sessions', 'Sesije');
+      // A green dot on the side you are NOT looking at while a turn runs there (owner, 2026-12-26):
+      // read from the same list the rows read, so it goes out with the poll that ends the turn.
+      const live = state.chats !== chats && state.sessions.some((s) => (s.chatSession === true) === chats && state.running.has(s.id));
+      button.lastElementChild.textContent = name;
+      button.dataset.live = live ? 'on' : 'off';
+      button.title = live ? `${name} — ${tr('working now', 'upravo radi')}` : '';
+      button.setAttribute('aria-label', button.title || name);
       button.setAttribute('aria-pressed', String(state.chats === chats));
       button.onclick = () => chooseCategory(chats);
     }
+    bar.onkeydown = (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      chooseCategory(e.key === 'ArrowRight');
+      bar.children[state.chats ? 1 : 0].focus();
+    };
   }
 
   function renderFolderChips() {
@@ -7256,7 +7428,8 @@ export function mount(root, host) {
     bar.hidden = !state.personal.loaded || state.workspaceMode === 'creative';
     if (bar.hidden) return;
     const { folders } = state.personal;
-    const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, state.chats, lang()]);
+    const word = drawerWord('folders');
+    const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, state.chats, lang(), word]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.replaceChildren();
@@ -7270,7 +7443,10 @@ export function mount(root, host) {
       return b;
     };
     const choose = (id, name) => {
+      // The drawer's find box narrows the choices, never the actions after them.
+      if (word !== '' && !fold(name).includes(word)) return;
       const b = button(name, () => selectFolder(id));
+      b.dataset.pick = '';
       b.setAttribute('aria-pressed', String(id === state.selectedFolder));
       if (id !== null) b.dataset.folderTarget = id;
     };
@@ -8160,6 +8336,9 @@ export function mount(root, host) {
     row.classList.add('fo-row-lifted');
     document.body.classList.add('fo-grabbing');
     bar?.classList.add('fo-folder-dragging');
+    // The targets live in the drawer: a session in the air shows them (and only them), and the drop puts them away.
+    const drawer = $('[data-rail-drawer]');
+    if (drawer) { drawer.dataset.drag = ''; drawer.inert = false; }
     for (const chip of bar?.children ?? []) chip.classList.toggle('fo-folder-home', chip.dataset.folderTarget === home);
     return {
       move(event, target) {
@@ -8182,14 +8361,17 @@ export function mount(root, host) {
         row.classList.remove('fo-row-lifted');
         document.body.classList.remove('fo-grabbing');
         bar?.classList.remove('fo-folder-dragging');
+        if (drawer) { delete drawer.dataset.drag; drawer.inert = (state.railDrawer ?? null) === null; }
         for (const chip of bar?.children ?? []) chip.classList.remove('fo-folder-home');
       },
     };
   }
 
-  /** The folder chip that just took a session lights up once. */
+  /** The folder chip that just took a session lights up once; with the drawer closed, its button does. */
   function flashFolder(id) {
-    const chip = [...($('[data-rail-folders]')?.children ?? [])].find((c) => c.dataset.folderTarget === id);
+    const chip = state.railDrawer === 'folders'
+      ? [...($('[data-rail-folders]')?.children ?? [])].find((c) => c.dataset.folderTarget === id)
+      : $('[data-drawer-pill="folders"]');
     chip?.classList.add('fo-folder-landed');
     setTimeout(() => chip?.classList.remove('fo-folder-landed'), 900);
   }
@@ -8217,6 +8399,7 @@ export function mount(root, host) {
     if (typeof renderTagChips === 'function') renderTagChips();
     if (typeof renderCategories === 'function') renderCategories();
     if (typeof renderFolderChips === 'function') renderFolderChips();
+    if (typeof renderDrawer === 'function') renderDrawer();
     // The composer resume button rides the same facts the rows do: a poll
     // (or the empty initial list) can flip the open session's state, and
     // the button must follow without a turn starting or ending. Guarded:

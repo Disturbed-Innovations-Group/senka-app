@@ -464,3 +464,165 @@ describe('the exclude button with a personal folder chosen', () => {
     assert.ok(src.includes('state.filterRepo, state.filterExclude && state.selectedFolder == null)'), 'the repository filter is inverted only when no personal folder is chosen');
   });
 });
+
+describe('the drawer under the find row (owner, 2026-12-26)', () => {
+  type El = {
+    dataset: Record<string, string>;
+    attrs: Record<string, string>;
+    children: El[];
+    textContent: string;
+    value: string;
+    title: string;
+    type: string;
+    className: string;
+    hidden: boolean;
+    focused: number;
+    onclick: unknown;
+    onkeydown: unknown;
+    setAttribute(k: string, v: string): void;
+    replaceChildren(...xs: El[]): void;
+    matches(): boolean;
+    focus(): void;
+    readonly lastElementChild: El | undefined;
+  };
+  const el = (): El => {
+    const e: El = {
+      dataset: {},
+      attrs: {},
+      children: [],
+      textContent: '',
+      value: '',
+      title: '',
+      type: '',
+      className: '',
+      hidden: false,
+      focused: 0,
+      onclick: null,
+      onkeydown: null,
+      setAttribute: (k, v) => void (e.attrs[k] = v),
+      replaceChildren: (...xs) => void (e.children = xs),
+      matches: () => false,
+      focus: () => void e.focused++,
+      get lastElementChild() {
+        return e.children[e.children.length - 1];
+      },
+    };
+    return e;
+  };
+  const lift = (src: string, name: string): string => {
+    const start = src.indexOf(`  function ${name}(`);
+    assert.notEqual(start, -1, `${name} exists in web/app.js`);
+    return src.slice(start, src.indexOf('\n  }', start) + 4);
+  };
+  const run = <T>(src: string, names: string[], give: string, env: Record<string, unknown>): T =>
+    new Function(...Object.keys(env), `${names.map((n) => lift(src, n)).join('\n')}\nreturn ${give};`)(...Object.values(env)) as T;
+
+  it('closes itself when a folder is picked, and never when a tag is', async () => {
+    const find = el();
+    find.value = 'kuc';
+    const button = el();
+    const state = { railDrawer: 'folders' as string | null, selectedFolder: null as string | null, filterWord: '' };
+    const { selectFolder, toggleFindTag } = run<{ selectFolder(id: string): void; toggleFindTag(tag: string): void }>(
+      await app(), ['selectFolder', 'toggleFindTag'], '{ selectFolder, toggleFindTag }', {
+        state,
+        $: (sel: string) => (sel === '[data-drawer-find]' ? find : sel === '[data-drawer-btn="folders"]' ? button : el()),
+        renderSessions: () => {},
+        localStorage: { setItem: () => {} },
+        key: (k: string) => k,
+        saveRail: () => {},
+      });
+    selectFolder('house');
+    assert.equal(state.selectedFolder, 'house');
+    assert.equal(state.railDrawer, null, 'the folder is chosen: the drawer is closed');
+    assert.equal(find.value, '', 'and the word typed in it is gone with it');
+    assert.equal(button.focused, 1, 'the button that now names the folder takes the focus');
+    state.railDrawer = 'tags';
+    toggleFindTag('kuća');
+    assert.equal(state.filterWord, '#kuća');
+    assert.equal(state.railDrawer, 'tags', 'tags are picked several at a time: the drawer stays open');
+  });
+
+  it('opens on a click of its button and by nothing else', async () => {
+    const src = await app();
+    const css = await readFile(join(process.cwd(), 'web', 'app.css'), 'utf8');
+    const opening = [...src.matchAll(/setDrawer\(([^)]*)\)/g)].map((m) => m[1]).filter((arg) => arg !== 'kind' && arg !== 'null');
+    assert.deepEqual(opening, ['state.railDrawer === kind ? null : kind'], 'one call can open it');
+    assert.match(src, /button\.onclick = \(\) => setDrawer\(state\.railDrawer === kind \? null : kind\);/, 'and that call is the click');
+    assert.deepEqual([...src.matchAll(/state\.railDrawer = ([^;]+);/g)].map((m) => m[1]).sort(), ['kind', 'null', 'null'], 'every other write closes it');
+    const drawer = src.slice(src.indexOf('  function drawerWord('), src.indexOf('  function renderTagChips('));
+    assert.doesNotMatch(drawer, /mouseenter|mouseover|pointerenter|pointerover|onmouse|onpointer/, 'no pointer passing over it is listened to');
+    const grows = [...css.matchAll(/([^{}]+)\{[^}]*grid-template-rows: 1fr/g)].map((m) => m[1]!.trim()).filter((sel) => sel.includes('fo-rail-drawer'));
+    assert.deepEqual(grows, [':is(.fo-rail-drawer[data-open="on"], .fo-rail-drawer[data-drag])'], 'the sheet opens it for that state alone, never for :hover');
+  });
+
+  it('lights a dot on the side that works out of sight, and puts it out when that work ends', async () => {
+    const side = (kind: string) => {
+      const b = el();
+      b.dataset['kind'] = kind;
+      b.children = [el(), el()];
+      return b;
+    };
+    const bar = el();
+    bar.children = [side('work'), side('chat')];
+    const state = {
+      chats: false,
+      workspaceMode: 'coding',
+      selectedFolder: null,
+      sessions: [{ id: 'w' }, { id: 'c', chatSession: true }],
+      running: new Set(['c']),
+    };
+    const draw = run<() => void>(await app(), ['renderCategories'], 'renderCategories', {
+      state,
+      $: (sel: string) => (sel === '[data-categories]' ? bar : el()),
+      tr: (en: string) => en,
+      chooseCategory: () => {},
+    });
+    const live = () => bar.children.map((b) => b.dataset['live']);
+    draw();
+    assert.deepEqual(live(), ['off', 'on'], 'a chat works while Sessions is on screen');
+    assert.equal(bar.dataset['on'], 'work', 'the thumb is under the chosen side');
+    state.running = new Set();
+    draw();
+    assert.deepEqual(live(), ['off', 'off'], 'its turn ended: the dot is out');
+    state.chats = true;
+    state.running = new Set(['w', 'c']);
+    draw();
+    assert.deepEqual(live(), ['on', 'off'], 'on Chats only Sessions is marked, never the side on screen');
+    state.running = new Set(['c']);
+    draw();
+    assert.deepEqual(live(), ['off', 'off'], 'the side on screen says its own work in its rows');
+  });
+
+  it('offers every tag, narrows them with its own find box, and keeps what was chosen', async () => {
+    const names = ['kuća', 'render', 'video', 'stvorio', 'senka', 'sajt', 'dizajn', 'ponuda', 'blender', 'modeli', 'provera', 'izveštaj'];
+    const bar = el();
+    const find = el();
+    const state = {
+      railDrawer: 'tags' as string | null,
+      filterWord: '#video',
+      sessionId: null,
+      sessions: names.map((t, i) => ({ id: `s${i}`, autoTags: [t] })),
+      personal: { tags: {} },
+    };
+    const draw = run<() => void>(await app(), ['fold', 'allTags', 'chosenTags', 'drawerWord', 'renderTagChips'], 'renderTagChips', {
+      state,
+      $: (sel: string) => (sel === '[data-rail-tags]' ? bar : find),
+      document: { createElement: el },
+      localStorage: { getItem: () => null },
+      key: (k: string) => k,
+      toggleFindTag: () => {},
+    });
+    const shown = () => bar.children.map((c) => c.textContent);
+    draw();
+    assert.equal(bar.children.length, names.length, 'all twelve, where the rail used to stop at the eight most used');
+    assert.equal(bar.dataset['total'], '12', 'and the count the find box shows');
+    find.value = 'Kuc';
+    draw();
+    assert.deepEqual(shown(), ['#kuća'], 'the drawer find narrows the offer, diacritics folded');
+    assert.equal(state.filterWord, '#video', 'narrowing the offer never touches the choice');
+    state.railDrawer = null;
+    draw();
+    assert.equal(bar.children.length, names.length, 'a closed drawer narrows nothing');
+    assert.equal(bar.children.find((c) => c.textContent === '#video')?.attrs['aria-pressed'], 'true', 'the chosen tag is still marked');
+  });
+});
