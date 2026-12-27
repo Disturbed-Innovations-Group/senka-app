@@ -193,7 +193,7 @@ test('each character in the icon menu is one the page knows, with all its pictur
   assert.deepEqual(ids, ['senka', 'iskra', 'kap', 'oblacko']);
   assert.ok((await readFile(join(WEB, 'figure.js'), 'utf8')).includes(`const LOOKS = ['${ids.join("', '")}'];`));
   for (const id of ids) {
-    for (const part of ['base', 'eyes-closed', 'mouth-1', 'mouth-2']) {
+    for (const part of ['base', 'asleep', 'eyes-closed', 'mouth-1', 'mouth-2']) {
       const file = `figure-${id}-${part}.png`;
       assert.ok(daemon.includes(`'/${file}': { file: '${file}'`), `${file} is not served`);
       assert.ok((await readFile(join(WEB, file))).length > 1000, `${file} is empty`);
@@ -204,6 +204,10 @@ test('each character in the icon menu is one the page knows, with all its pictur
 test('the icon hidden from its own menu comes back from the one beside the clock', async () => {
   const main = await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8');
   assert.match(main, /label: 'Prikaži ikonicu', click: showFigure/);
+  // Hidden for good: remembered across starts, offered only when the tray can bring it back, and that way back forgets it.
+  assert.match(main, /tray === null \? \[\] : \[\{ label: 'Sakrij ikonicu trajno'/);
+  assert.match(main, /if \(figure === null && cornerPrefs\(\)\.hidden !== true\) createFigure\(\);/);
+  assert.match(main, /function showFigure\(\) \{\s*saveCorner\(\{ hidden: undefined \}\);/);
   // Shown again it lets clicks through; only a page that reports every move takes them back.
   assert.match(await readFile(join(WEB, 'figure.js'), 'utf8'), /addEventListener\('mousemove', \(e\) => shell\.hover\(corner\.contains\(e\.target\)\)\)/);
   assert.match(main, /function showFigure\(\)[\s\S]*?figure\.showInactive\(\)/);
@@ -276,6 +280,9 @@ test('the icon sleeps while idle and is awake otherwise, and its line says whose
   assert.match(html, /<div id="corner" data-state="idle"/);
   assert.match(html, /<div id="fig" data-mouth="0" data-eyes="closed">/);
   assert.match(html, /#corner\[data-state="idle"\] #zzz \{ display: block; \}/);
+  // Asleep is told by the night layer, never by greying the character out.
+  assert.match(html, /#corner\[data-state="idle"\] #fig \.asleep \{ visibility: visible; \}/);
+  assert.doesNotMatch(html, /\[data-state="idle"\] #fig \{ filter/);
   assert.match(html, /#corner:not\(\[data-state="idle"\]\) #fig \{ animation: pulse/);
   assert.match(js, /fig\.dataset\.eyes = state === 'idle' \? 'closed' : 'open';/);
   assert.match(js, /if \(awake\(\)\) fig\.dataset\.eyes = 'closed';/, 'a blink never opens the eyes of a sleeping icon');

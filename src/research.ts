@@ -158,6 +158,12 @@ type GeminiReply = {
 /** The longest one grounded search may take. Without it a stalled connection held the turn until the OS gave up. */
 const SEARCH_TIMEOUT_MS = 20_000;
 
+function searchSignal(ms: number, stop?: AbortSignal): AbortSignal {
+  stop?.throwIfAborted();
+  const timeout = AbortSignal.timeout(ms);
+  return stop ? AbortSignal.any([stop, timeout]) : timeout;
+}
+
 async function geminiGenerateGrounded(prompt: string, key: string, signal?: AbortSignal): Promise<GeminiReply> {
   let res: Response;
   try {
@@ -209,10 +215,10 @@ function sourcesFrom(cand: GeminiCandidate | undefined): readonly SearchSource[]
  * page itself (measured 2026-12-23: a 302 to the real address); a worker cited
  * them as its source. Read the Location once, keep the redirect when that fails.
  */
-export async function resolveGroundingRedirect(s: SearchSource, fetcher: typeof fetch = fetch): Promise<SearchSource> {
+export async function resolveGroundingRedirect(s: SearchSource, fetcher: typeof fetch = fetch, stop?: AbortSignal): Promise<SearchSource> {
   if (!s.url.startsWith('https://vertexaisearch.cloud.google.com/grounding-api-redirect/')) return s;
   try {
-    const r = await fetcher(s.url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(3000) });
+    const r = await fetcher(s.url, { method: 'HEAD', redirect: 'manual', signal: searchSignal(3000, stop) });
     const to = r.headers.get('location');
     return to !== null && to.startsWith('https://') ? { ...s, url: to } : s;
   } catch {
@@ -251,7 +257,7 @@ const geminiBackend: SearchBackend = {
       throw new WebResearchUnavailable('rejected', `web search returned no answer: ${why}`);
     }
     const metadataPresent = cand?.groundingMetadata !== undefined;
-    const sources = await Promise.all(sourcesFrom(cand).slice(0, Math.max(1, max)).map((s) => resolveGroundingRedirect(s)));
+    const sources = await Promise.all(sourcesFrom(cand).slice(0, Math.max(1, max)).map((s) => resolveGroundingRedirect(s, fetch, signal)));
     return {
       answer,
       sources,
@@ -396,8 +402,9 @@ async function searchInOrder(query: string, max: number, signalFor?: () => Abort
   let last: unknown;
   for (const b of SEARCH_BACKENDS) {
     if (!b.available()) continue;
+    const signal = signalFor?.();
     try {
-      const r = await b.search(query, max, signalFor?.());
+      const r = await b.search(query, max, signal);
       return misses.length === 0 ? r : { ...r, fallback: misses.join('; ') };
     } catch (e) {
       last = e;
@@ -435,13 +442,13 @@ export const WEB_SEARCH_TOOL: ToolDefinition = {
  * text handed back to the model, rather than quoting a plain, unsearched answer
  * as if it were sourced.
  */
-export async function webSearch(query: string, max = 5): Promise<WebSearchResult> {
+export async function webSearch(query: string, max = 5, stop?: AbortSignal): Promise<WebSearchResult> {
   if (!anyBackendAvailable()) {
     throw new WebResearchUnavailable('no-key', webResearchUnavailableWhy() ?? 'no search backend is available');
   }
   const q = query.trim();
   if (q === '') throw new WebResearchUnavailable('rejected', 'a query is needed');
-  return searchInOrder(q, Math.max(1, Math.min(max, 10)));
+  return searchInOrder(q, Math.max(1, Math.min(max, 10)), stop && (() => searchSignal(SEARCH_TIMEOUT_MS, stop)));
 }
 
 function addUsage(cur: Usage | undefined, u: Usage): Usage {
@@ -461,7 +468,7 @@ export function deepSeekSearchAvailable(): boolean {
 }
 
 /** The Messages web_search tool used by DeepSeek Harness's own search provider. */
-export async function deepSeekWebSearch(query: string, max = 5): Promise<WebSearchResult> {
+export async function deepSeekWebSearch(query: string, max = 5, stop?: AbortSignal): Promise<WebSearchResult> {
   const key = mayUseKey('web-research') ? lookupKey('DEEPSEEK_API_KEY') : null;
   if (key === null) throw new WebResearchUnavailable('no-key', 'DeepSeek web search is unavailable');
   const q = query.trim();
@@ -471,7 +478,7 @@ export async function deepSeekWebSearch(query: string, max = 5): Promise<WebSear
   const res = await fetch('https://api.deepseek.com/anthropic/v1/messages', {
     method: 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+    signal: searchSignal(30_000, stop),
     headers: {
       'x-api-key': key,
       authorization: `Bearer ${key}`,
@@ -528,7 +535,7 @@ export function kimiSearchAvailable(): boolean {
  * plan -- measured 2026-12-23: HTTP 200 with `search_results`. No token count
  * comes back, so nothing is charged: it is part of the subscription.
  */
-export async function kimiWebSearch(query: string, max = 5): Promise<WebSearchResult> {
+export async function kimiWebSearch(query: string, max = 5, stop?: AbortSignal): Promise<WebSearchResult> {
   const key = mayUseKey('web-research') ? lookupKey('KIMI_CODING_API_KEY') : null;
   if (key === null) throw new WebResearchUnavailable('no-key', 'Kimi web search is unavailable');
   const q = query.trim();
@@ -538,7 +545,7 @@ export async function kimiWebSearch(query: string, max = 5): Promise<WebSearchRe
   const res = await fetch('https://api.kimi.com/coding/v1/search', {
     method: 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+    signal: searchSignal(30_000, stop),
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
     body: JSON.stringify({ text_query: q }),
   }).catch(() => { throw new WebResearchUnavailable('transport', 'Kimi web search request failed'); });
@@ -569,8 +576,8 @@ export async function kimiWebSearch(query: string, max = 5): Promise<WebSearchRe
 }
 
 /** Gemini's own Google Search grounding, first for a Gemini worker (not after Perplexity, as for the others). */
-export function geminiWebSearch(query: string, max = 5): Promise<WebSearchResult> {
-  return geminiBackend.search(query, Math.max(1, Math.min(max, 10)));
+export function geminiWebSearch(query: string, max = 5, stop?: AbortSignal): Promise<WebSearchResult> {
+  return geminiBackend.search(query, Math.max(1, Math.min(max, 10)), searchSignal(SEARCH_TIMEOUT_MS, stop));
 }
 
 export function geminiSearchAvailable(): boolean {

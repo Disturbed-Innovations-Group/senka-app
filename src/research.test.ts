@@ -515,6 +515,19 @@ test('Perplexity refused (429): Gemini answers, and the fallback names why -- ne
     }),
   ));
 
+test('Stop during Perplexity cancels the request without trying Gemini', t =>
+  withKeys({ gemini: true, perplexity: true }, async () => {
+    const stop = new AbortController();
+    const calls = t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+      stop.abort();
+      init.signal?.throwIfAborted();
+      throw new Error('request was not cancelled');
+    });
+    await assert.rejects(webSearch('today', 5, stop.signal), { name: 'AbortError' });
+    assert.equal(calls.mock.callCount(), 1);
+    assert.ok(calls.mock.calls[0]?.arguments[1]?.signal?.aborted);
+  }));
+
 test('both backends fail: the error names each one', () =>
   withKeys({ gemini: true, perplexity: true }, () =>
     withVendors({ status: 500, body: {} }, { status: 503, body: {} }, async () => {

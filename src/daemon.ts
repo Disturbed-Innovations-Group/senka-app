@@ -10603,13 +10603,13 @@ export class Daemon {
     const pick = usable.find((w) => w.id === pin?.provider) ?? usable[0];
     if (pick === undefined) throw new Error('no model is available for a side question right now');
     const at = new Date().toISOString();
+    const signal = AbortSignal.any([ask.signal, AbortSignal.timeout(chat !== undefined ? 180_000 : 60_000)]);
     const system =
       chat !== undefined
-        ? { snap, lang: await this.replyLangOf(turnPerson(chat.by, snap.records)), web: this.webResearchFor(sessionId, 1) }
+        ? { snap, lang: await this.replyLangOf(turnPerson(chat.by, snap.records)), web: this.webResearchFor(sessionId, 1, signal) }
         : 'You answer a side question about this session. You are NOT its worker: do not continue the task, do not propose next steps, do not call tools. Answer briefly (2-5 sentences), in the language the owner wrote in.';
     const asked = chat !== undefined ? question : `[The owner asks, while the main worker goes on in this session:]\n${question}`;
     try {
-      const signal = AbortSignal.any([ask.signal, AbortSignal.timeout(chat !== undefined ? 180_000 : 60_000)]);
       const turn = await this.quickAnswer(sessionId, tuned(pick), this.chatMessages(snap, pick.id, asked), system, signal, (text) =>
         this.broadcast(sessionId, { type: 'aside-delta', question, provider: pick.id, text }),
       );
@@ -10698,8 +10698,10 @@ export class Daemon {
         workDir: snap.workDir, scope: snap.scope, planOnly: true, onlyTools: LIGHT_TOOLS.chat,
         hooks: this.hooks, sessionId, onHookVerdict: this.hookRecorder(sessionId),
       });
-      signal.throwIfAborted();
+      // The lookup belongs to the turn even if this model timed out while it ran.
       const urls = result.sources.map(s => s.url);
+      if (urls.length) prompt.lookup = { text: result.text, urls };
+      signal.throwIfAborted();
       if (!urls.length) {
         const text = lang === 'sr' ? 'Nisam uspela da potvrdim odgovor iz javnih izvora.' : 'I could not verify the answer from public sources.';
         return { text, toolCalls: [], stop: 'end' };
@@ -10708,7 +10710,6 @@ export class Daemon {
       for (const c of first.toolCalls) {
         messages.push({ role: 'tool', toolCallId: c.id, content: c === call ? result.text : 'Refused. Only one web_search is available. Answer now.' });
       }
-      prompt.lookup = { text: result.text, urls };
       return await answerFrom(result.text, urls);
     } catch (e) {
       const spent = takeSpent(e);
@@ -10720,7 +10721,7 @@ export class Daemon {
   }
 
   /** `web_search` / `research` for one turn, with a fresh search budget; undefined without a key. */
-  private webResearchFor(sessionId: string, limit?: number): LoopOptions['webResearch'] {
+  private webResearchFor(sessionId: string, limit?: number, stop?: AbortSignal): LoopOptions['webResearch'] {
     const generic = webResearchUnavailableWhy() === null;
     const deepseek = deepSeekSearchAvailable();
     const kimi = kimiSearchAvailable();
@@ -10757,24 +10758,24 @@ export class Daemon {
       nativeSearch: {
         ...(deepseek ? { deepseek: async (query: string, max?: number) => {
           budget.spend();
-          const r = await deepSeekWebSearch(query, max);
+          const r = await deepSeekWebSearch(query, max, stop);
           charge(r.usage, undefined, true);
           return r;
         } } : {}),
         ...(kimi ? { kimi: async (query: string, max?: number) => {
           budget.spend();
-          return kimiWebSearch(query, max);
+          return kimiWebSearch(query, max, stop);
         } } : {}),
         ...(gemini ? { gemini: async (query: string, max?: number) => {
           budget.spend();
-          const r = await geminiWebSearch(query, max);
+          const r = await geminiWebSearch(query, max, stop);
           charge(r.usage);
           return r;
         } } : {}),
       },
       search: async (query: string, max?: number) => {
         budget.spend();
-        const r = await webSearch(query, max);
+        const r = await webSearch(query, max, stop);
         charge(r.usage, r.backend === 'perplexity' ? { usd: r.usd } : undefined);
         return r;
       },
@@ -10879,7 +10880,7 @@ export class Daemon {
           if (!choices.length) throw new Error('no eligible model is available right now');
           let depth: ChatLevel = deeper || routes[level]?.length ? level : 'light';
           // A retry on another model shares the same one-search allowance.
-          const system = { snap, lang: replyLang, web: this.webResearchFor(sessionId, 1) };
+          const system = { snap, lang: replyLang, web: this.webResearchFor(sessionId, 1, ctrl.signal) };
           const cold = !snap.records.some(r => r.t === 'outcome' && r.chat);
           const chosen = Date.now();
           for (const [index, candidate] of choices.entries()) {
@@ -19809,18 +19810,22 @@ This request comes from the person's Senka session, where they asked for the res
       '/figure.html': { file: 'figure.html', type: 'text/html; charset=utf-8' },
       '/figure.js': { file: 'figure.js', type: 'text/javascript; charset=utf-8' },
       '/figure-senka-base.png': { file: 'figure-senka-base.png', type: 'image/png' },
+      '/figure-senka-asleep.png': { file: 'figure-senka-asleep.png', type: 'image/png' },
       '/figure-senka-eyes-closed.png': { file: 'figure-senka-eyes-closed.png', type: 'image/png' },
       '/figure-senka-mouth-1.png': { file: 'figure-senka-mouth-1.png', type: 'image/png' },
       '/figure-senka-mouth-2.png': { file: 'figure-senka-mouth-2.png', type: 'image/png' },
       '/figure-iskra-base.png': { file: 'figure-iskra-base.png', type: 'image/png' },
+      '/figure-iskra-asleep.png': { file: 'figure-iskra-asleep.png', type: 'image/png' },
       '/figure-iskra-eyes-closed.png': { file: 'figure-iskra-eyes-closed.png', type: 'image/png' },
       '/figure-iskra-mouth-1.png': { file: 'figure-iskra-mouth-1.png', type: 'image/png' },
       '/figure-iskra-mouth-2.png': { file: 'figure-iskra-mouth-2.png', type: 'image/png' },
       '/figure-kap-base.png': { file: 'figure-kap-base.png', type: 'image/png' },
+      '/figure-kap-asleep.png': { file: 'figure-kap-asleep.png', type: 'image/png' },
       '/figure-kap-eyes-closed.png': { file: 'figure-kap-eyes-closed.png', type: 'image/png' },
       '/figure-kap-mouth-1.png': { file: 'figure-kap-mouth-1.png', type: 'image/png' },
       '/figure-kap-mouth-2.png': { file: 'figure-kap-mouth-2.png', type: 'image/png' },
       '/figure-oblacko-base.png': { file: 'figure-oblacko-base.png', type: 'image/png' },
+      '/figure-oblacko-asleep.png': { file: 'figure-oblacko-asleep.png', type: 'image/png' },
       '/figure-oblacko-eyes-closed.png': { file: 'figure-oblacko-eyes-closed.png', type: 'image/png' },
       '/figure-oblacko-mouth-1.png': { file: 'figure-oblacko-mouth-1.png', type: 'image/png' },
       '/figure-oblacko-mouth-2.png': { file: 'figure-oblacko-mouth-2.png', type: 'image/png' },

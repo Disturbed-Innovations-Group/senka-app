@@ -649,7 +649,7 @@ function createWindow(offline = false) {
     // Without the page nothing would speak through the figure, and it would keep the app alive.
     if (figure !== null && !figure.isDestroyed()) figure.close();
   });
-  if (figure === null) createFigure();
+  if (figure === null && cornerPrefs().hidden !== true) createFigure();
 }
 
 // ---------------------------------------------------------------- the figure in the corner
@@ -660,7 +660,7 @@ const CORNER_HEIGHT = 180;
 /** The characters (web/figure.js LOOKS, web/figure-<id>-*.png). A look saved before them opens as Senka. */
 const CORNER_LOOKS = { senka: 'Senka', iskra: 'Iskra', kap: 'Kap', oblacko: 'Oblačko' };
 const HOTKEYS = ['Control+Shift+Space', 'Control+Alt+Space'];
-/** Where the owner put it (its bottom-right corner) and the look he picked. */
+/** Where the owner put it (its bottom-right corner), the look he picked, and whether he hid it for good. */
 const cornerFile = () => join(app.getPath('userData'), 'corner.json');
 let corner = null;
 let cornerDrag = null;
@@ -728,6 +728,8 @@ function cornerMenu() {
     },
     { label: 'Vrati u donji desni ugao', click: () => (saveCorner({ right: undefined, bottom: undefined }), placeFigure()) },
     { label: 'Sakrij ikonicu do sledećeg paljenja', click: () => figure?.hide() },
+    // Only with the icon beside the clock: it is the way back.
+    ...(tray === null ? [] : [{ label: 'Sakrij ikonicu trajno', click: () => (saveCorner({ hidden: true }), figure?.close()) }]),
   ]).popup({ window: figure });
 }
 
@@ -1406,6 +1408,7 @@ async function askDaemon() {
 
 /** Bring the figure back through the app: a window shown from outside takes no clicks. */
 function showFigure() {
+  saveCorner({ hidden: undefined });
   if (figure === null || figure.isDestroyed()) {
     figure = null;
     createFigure();

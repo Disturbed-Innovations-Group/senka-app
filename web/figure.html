@@ -9,7 +9,7 @@
   full-frame mouth and blink layers of the SAME size so a layer can never sit a
   pixel off the face beneath it. What it shows comes from the main page
   (figure.js), and the two looks follow that state and nothing else:
-    asleep  (data-state="idle": the voice is off) eyes shut, dimmed, "z z z" and the word "spava";
+    asleep  (data-state="idle": the voice is off) eyes shut, a night background and frame, "z z z" and the word "spava";
     awake   (every other state) eyes open and blinking, the outline glowing and
             pulsing in the state's colour, and under her a green light with what
             she is doing -- the sign that she is on (owner, 2026-12-19).
@@ -47,7 +47,8 @@
   }
 
   /* Asleep. */
-  #corner[data-state="idle"] #fig { filter: saturate(.5) brightness(.78); }
+  /* Full colour (owner, 2026-12-26: greyed out looked ugly); the night background and frame tell the state. */
+  #corner[data-state="idle"] #fig .asleep { visibility: visible; }
   #zzz { position: absolute; right: 10px; top: 0; width: 46px; height: 46px; display: none; font-weight: 700; color: #f3e6cf; text-shadow: 0 1px 3px #000, 0 0 2px #000; }
   #corner[data-state="idle"] #zzz { display: block; }
   #zzz span { position: absolute; opacity: 0; animation: 3.6s step-end infinite; }
@@ -101,6 +102,7 @@
 <div id="corner" data-state="idle" role="button" aria-label="Senka: razgovaraj">
   <div id="fig" data-mouth="0" data-eyes="closed">
     <img data-part="base" src="/figure-senka-base.png" alt="">
+    <img data-part="asleep" class="layer asleep" src="/figure-senka-asleep.png" alt="">
     <img data-part="eyes-closed" class="layer eyes-closed" src="/figure-senka-eyes-closed.png" alt="">
     <img data-part="mouth-1" class="layer mouth-1" src="/figure-senka-mouth-1.png" alt="">
     <img data-part="mouth-2" class="layer mouth-2" src="/figure-senka-mouth-2.png" alt="">

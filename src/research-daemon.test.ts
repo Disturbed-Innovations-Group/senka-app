@@ -11,6 +11,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Daemon } from './daemon.ts';
+import { liveText } from './cli-live.ts';
+import type { ChatRoutes } from './light-modes.ts';
 import { useSealedKeys } from './research.ts';
 import type { ResearchClock } from './research-mode.ts';
 import type { Provider, Turn } from './providers.ts';
@@ -22,12 +24,14 @@ for (const n of ['GOOGLE_AI_API_KEY', 'GEMINI_API_KEY', 'PERPLEXITY_API_KEY']) d
 process.env['GOOGLE_AI_API_KEY'] = 'test-key';
 useSealedKeys({});
 const searched: string[] = [];
+let duringSearch: ((signal?: AbortSignal | null) => Promise<void>) | undefined;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   if (!url.startsWith('https://generativelanguage.googleapis.com/')) return realFetch(input, init);
   const asked = (JSON.parse(String(init?.body)) as { contents: { parts: { text: string }[] }[] }).contents[0]?.parts[0]?.text ?? '';
   searched.push(asked);
+  await duringSearch?.(init?.signal);
   const rate = asked === 'EUR RSD middle rate today';
   const web = rate
     ? { uri: 'https://example.invalid/kurs', title: 'kursna lista' }
@@ -50,10 +54,10 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
 type Rec = Record<string, unknown>;
 const call = (name: string, input: Record<string, unknown>): Turn => ({ text: '', toolCalls: [{ id: `c${Math.random()}`, name, input }], stop: 'tools' });
 
-async function boot(providers: readonly Provider[], researchClock?: ResearchClock, chatSession = false) {
+async function boot(providers: readonly Provider[], researchClock?: ResearchClock, chatSession = false, chatRoutes: ChatRoutes = {}) {
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-rsd-'));
   const work = await mkdtemp(join(tmpdir(), 'senka-rsw-'));
-  const daemon = new Daemon({ port: 0, stateRoot, providers, system: 'test system', ...(researchClock !== undefined ? { researchClock } : {}) });
+  const daemon = new Daemon({ port: 0, stateRoot, providers, chatRoutes, system: 'test system', ...(researchClock !== undefined ? { researchClock } : {}) });
   const { port, close } = await daemon.start();
   const base = `http://127.0.0.1:${port}`;
   const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -203,6 +207,88 @@ test('Auto passes the sourced result to the next Chat model if the first fails a
     await d.close();
   }
 });
+
+for (const phase of ['timeout', 'stop in search', 'stop at handover', 'stop in stream']) {
+  test(`Auto Chat: ${phase} during a slow search and retry`, async t => {
+    const query = 'EUR RSD middle rate today';
+    const url = 'https://example.invalid/kurs';
+    const sends: string[] = [];
+    let first: AbortSignal | undefined;
+    let searchStopped = false;
+    let streamStopped = false;
+    let stopStatus = 0;
+    const alpha: Provider = {
+      id: 'alpha', capabilities: [],
+      async send(messages, _tools, _system, signal) {
+        sends.push('alpha');
+        first = signal;
+        if (phase === 'stop at handover' && messages.at(-1)?.role === 'tool') {
+          // The retry retires the failed attempt just before it starts the next one.
+          signal?.addEventListener('abort', () => d.daemon.stop(d.id), { once: true });
+          throw new Error('vendor overloaded');
+        }
+        return call('web_search', { query });
+      },
+    };
+    const beta: Provider = {
+      id: 'beta', capabilities: [],
+      async send(messages, tools, _system, signal) {
+        sends.push('beta');
+        assert.deepEqual(tools, []);
+        assert.ok(messages.some(m => m.content.includes('117,2') && m.content.includes(url)));
+        if (phase === 'stop in stream') {
+          liveText.getStore()!('Kurs ');
+          stopStatus = (await d.post('/api/session/' + d.id + '/stop', {})).status;
+          streamStopped = !!signal?.aborted;
+          liveText.getStore()!('late');
+        }
+        return { text: 'Srednji kurs je 117,2.', stop: 'end', toolCalls: [] };
+      },
+    };
+    const d = await boot([alpha, beta], undefined, true, {
+      standard: [
+        { provider: 'alpha', firstMs: 1, timeoutMs: phase === 'stop at handover' ? 0 : 250 },
+        { provider: 'beta', firstMs: 2, timeoutMs: 0 },
+      ],
+    });
+    try {
+      searched.length = 0;
+      const events = t.mock.method(d.daemon as unknown as { broadcast(id: string, event: Rec): void }, 'broadcast');
+      duringSearch = async signal => {
+        if (phase === 'stop in search') {
+          stopStatus = (await d.post('/api/session/' + d.id + '/stop', {})).status;
+          searchStopped = !!signal?.aborted;
+          signal?.throwIfAborted();
+        } else if (phase !== 'stop at handover') {
+          await new Promise(resolve => setTimeout(resolve, 400));
+          signal?.throwIfAborted();
+        }
+      };
+      const r = await d.post('/api/session/' + d.id + '/fanout', { mode: 'chat', text: 'Kurs danas?' });
+      assert.equal(r.status, 202);
+      const outcome = await d.outcome(10_000);
+      assert.ok(first?.aborted);
+      assert.deepEqual(searched, [query]);
+      const expected = phase === 'stop in search' ? ['alpha'] : ['alpha', phase === 'stop at handover' ? 'alpha' : 'beta'];
+      assert.deepEqual(sends, expected);
+      const deltas = events.mock.calls.map(c => c.arguments[1]).filter(e => e['type'] === 'delta');
+      assert.deepEqual(deltas.map(e => e['text']), phase === 'stop in stream' ? ['Kurs '] : []);
+      if (phase === 'timeout') {
+        assert.equal(outcome['status'], 'done', String(outcome['report']));
+        assert.equal(outcome['report'], 'Srednji kurs je 117,2.\n\n' + url);
+      } else {
+        assert.equal(outcome['status'], 'stopped');
+        assert.equal(outcome['report'], 'chat stopped.');
+        if (phase !== 'stop at handover') assert.equal(stopStatus, 200);
+        if (phase === 'stop in search') assert.ok(searchStopped);
+        if (phase === 'stop in stream') assert.ok(streamStopped);
+      }
+    } finally {
+      duringSearch = undefined;
+      await d.close();
+    }
+  });
+}
 
 test('Research keeps its three levels: the plan beside the report, the proof, and every search in the session', async () => {
   const offered: string[] = [];
