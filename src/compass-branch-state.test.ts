@@ -187,8 +187,12 @@ test('Gde je rad keeps only the latest measurement across turns, replay and live
       return el;
     },
   };
-  const draw = new Function('log', 'document', source + '\nreturn drawBranchState;')(log, document);
+  const state = { chatSession: true };
+  const draw = new Function('log', 'document', 'state', source + '\nreturn drawBranchState;')(log, document, state);
   const dev = { state: 'in-development', text: 'In development', partial: true };
+  draw(dev);
+  assert.equal(rows.length, 0, 'a chat hides even an old measurement');
+  state.chatSession = false;
   draw(dev);
   rows.push({ className: 'fo-user', textContent: 'next message', dataset: {} });
   draw(dev);

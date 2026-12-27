@@ -298,7 +298,7 @@ import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
 import { toLatin } from './latin.ts';
 import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, runsPlan, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, PLAN_RUNG, type Rung, type TaskClass } from './classify.ts';
-import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, chatApproval, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
+import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, chatApproval, chatDirective, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
 import { openPermanentFix as openPermanentFixWith, type PermanentFixDeps, type PermanentFixResult } from './permanent-fix.ts';
 import type { Plan } from './plan.ts';
 import { scanWorkspaceRot, fixWorkspaceRot, type RotScan, type Rehome } from './workspace-rot.ts';
@@ -5362,7 +5362,7 @@ export class Daemon {
      */
     planOnce?: boolean,
     voiceOrder?: string,
-    approvedChatAt?: string,
+    chatPlan?: ReturnType<typeof chatApproval>,
   ): Promise<void> {
     /** A person asked for the reviewer on this turn (`/review`): in a creative session the only way it runs. */
     let reviewAsked = false;
@@ -5405,7 +5405,7 @@ export class Daemon {
       // turn instead of being refused. Everything Senka starts by itself (a
       // fix round, a commit, a flush) still needs a free session.
       // Not a Plan message: joined to a running turn it would lose its mode.
-      if (!approvedChatAt && this.turns.has(sessionId) && fixRound === undefined && kind === undefined && klassFloor === undefined && queuedAts === undefined && planOnce !== true) {
+      if (this.turns.has(sessionId) && fixRound === undefined && kind === undefined && klassFloor === undefined && queuedAts === undefined && planOnce !== true) {
         await this.enqueue(sessionId, text, by, images, voiceOrder);
         return;
       }
@@ -5457,9 +5457,7 @@ export class Daemon {
     try {
       snap = await this.store.load(sessionId);
       if (snap === null) throw new Error(`no such session: ${sessionId}`);
-      if (approvedChatAt && (!snap.chatSession || chatApproval(snap.records, text)?.at !== approvedChatAt))
-        throw new Error('This proposal changed or already started. Open the latest plan.');
-      if (snap.chatSession && !approvedChatAt) planOnce = true;
+      if (snap.chatSession) planOnce = true;
       // Its worktree deleted since the move: a turn would fall back to the
       // shared checkout (hydrateWorkRoot) and write -- and commit from its own
       // shell -- on whatever branch another session has there (2026-10-01).
@@ -5489,7 +5487,7 @@ export class Daemon {
       throw e;
     }
     // Everything below reads the mode off `snap`: the gate, the tools offered, what is said to the model.
-    if (planOnce === true || approvedChatAt) snap = { ...snap, planOnly: !approvedChatAt };
+    if (planOnce === true) snap = { ...snap, planOnly: true };
     // Every turn in a Copilot session IS a Copilot turn, however it was
     // started -- the panel's send, a flushed inbox, senka_send over MCP, a
     // resume. Decided by the session's folder in code, not by the caller:
@@ -5529,9 +5527,9 @@ export class Daemon {
     const routeFloor = resume.floor === undefined ? klassFloor : highest(resume.floor, klassFloor);
     const continues = fixRound !== undefined || resume.continuing === true || text.startsWith(FIX_MARK);
     const execution = kind === undefined && snap.planOnly !== true
-      ? approvedChatAt ? chatApproval(snap.records, text) : approvedPlanFor(snap.records, text, continues || text.startsWith(APPROVAL_NUDGE))
+      ? chatPlan ?? approvedPlanFor(snap.records, text, continues || text.startsWith(APPROVAL_NUDGE))
       : null;
-    const chatTask = snap.chatSession && snap.planOnly ? [
+    const chatTask = snap.planOnly && (snap.chatSession || (planOnce && snap.parent)) ? [
       'Multiplan: prepare or revise the proposal only. Start with the goal, agreed decisions, exclusions and open questions. Check original offers and later corrections. If a choice is ambiguous ask one precise question. Wait for explicit execution approval.',
       text,
     ].join('\n') : null;
@@ -5617,16 +5615,7 @@ export class Daemon {
         }
       }
       toolCalls.clear();
-      // Acceptance and routing can both precede a failed start. Wait for actual worker output.
-      let promotion: Promise<void> | undefined;
-      const startedWork = () => {
-        if (!approvedChatAt || promotion) return;
-        promotion = this.store.append(sessionId, { t: 'mode', at: new Date().toISOString(), chatSession: false, planOnly: false })
-          .then(() => this.broadcast(sessionId, { type: 'chat-started' }));
-        void promotion.catch(e => console.error('could not move the started chat to Sessions', e));
-      };
       const onEvent = (e: LoopEvent): void => {
-        if (e.type === 'tool' || e.type === 'plan' || (e.type === 'text' && e.detail.trim())) startedWork();
         if (e.type === 'tool') {
           if (e.toolName === 'bg_start') startedBackground = true;
           if (appTool(e.toolName)) copilotToolSeen = true;
@@ -7133,8 +7122,7 @@ export class Daemon {
         }),
       }));
 
-      if (result.kind === 'completed' && result.outcome.status === 'done') startedWork();
-      await promotion;
+
       const backgroundAtAnswer = new Set(this.bg.running().filter((p) => p.rec.sessionId === sessionId).map((p) => p.rec.id));
 
       // The gate's record lands BEFORE the outcome. A turn that ended in `done`
@@ -8150,7 +8138,7 @@ export class Daemon {
       console.error(`session ${sessionId}: unfinished note not written -- ${String(e)}`);
       return;
     }
-    if (snap === null || !snap.autoCommit || snap.planOnly) return;
+    if (snap === null || snap.chatSession || !snap.autoCommit || snap.planOnly) return;
     const why = u.status === 'asked' ? 'stopped to ask you' : `ended ${u.status}`;
     const list = u.files > u.names.length ? `${u.names.join(', ')}, and ${u.files - u.names.length} more` : u.names.join(', ');
     const where = u.branch === null ? '' : ` on ${u.branch}`;
@@ -8205,7 +8193,7 @@ export class Daemon {
     } catch (e) {
       return skipped(`the session could not be read (${String(e)})`);
     }
-    if (snap === null || !snap.autoCommit || snap.planOnly) return true;
+    if (snap === null || snap.chatSession || !snap.autoCommit || snap.planOnly) return true;
     if (this.busy.has(sessionId)) return true;
 
     const facts = await this.branchFacts(snap).catch((e: unknown) => ({ failed: String(e) }));
@@ -10648,6 +10636,29 @@ export class Daemon {
   }
 
   /** The session so far, what was asked beside it (no worker ever sees that, the next question must), then this message. */
+  private async createChatWork(chat: SessionSnapshot, text: string, images: readonly { id: string }[]): Promise<string> {
+    const child = await this.store.create(
+      text.trim().split('\n')[0]!.slice(0, 100), chat.workDir, chat.scope, chat.reviewWrites, chat.autoApprove,
+      chat.proveBeforeDone, undefined, undefined, undefined, chat.id, undefined, chat.localOwner,
+    );
+    this.parentOf.set(child, chat.id);
+    // Carry the conversation and proposal, never the chat's modes, permissions or tool runs.
+    for (const r of chat.records) {
+      if (r.t === 'user') await this.store.append(child, { t: 'user', at: r.at, text: r.text });
+      if (r.t === 'outcome' && r.status === 'done')
+        await this.store.append(child, { t: 'outcome', at: r.at, status: r.status, provider: r.provider, report: r.report, ...(r.plan ? { plan: r.plan } : {}) });
+      if (r.t === 'plan') await this.store.append(child, r);
+    }
+    if (images.length) {
+      const root = this.opts.stateRoot;
+      await mkdir(dirname(imagePath(root, child, 'x')), { recursive: true });
+      for (const image of images) {
+        for (const suffix of ['', '.type']) await copyFile(imagePath(root, chat.id, image.id) + suffix, imagePath(root, child, image.id) + suffix);
+      }
+    }
+    return child;
+  }
+
   private chatMessages(snap: SessionSnapshot, providerId: string, text: string): Message[] {
     // 50 KB, not the 400 KB a worker gets: a chat answer should start at once.
     const original = toMessages(snap, providerId);
@@ -15243,7 +15254,7 @@ This request comes from the person's Senka session, where they asked for the res
     this.branchReporting.add(sessionId);
     try {
       const snap = await this.store.load(sessionId);
-      if (snap === null || snap.done) return;
+      if (snap === null || snap.done || snap.chatSession) return;
       const facts = await this.branchFacts(snap);
       if (facts.state === undefined || facts.line === undefined) return;
       // Also when nothing changed: the record's time is "first seen", this is "last checked".
@@ -15348,7 +15359,7 @@ This request comes from the person's Senka session, where they asked for the res
     if (this.branchWatchBusy) return;
     this.branchWatchBusy = true;
     try {
-      const active = (await this.store.list()).filter((s) => s.done !== true);
+      const active = (await this.store.list()).filter((s) => s.done !== true && !s.chatSession);
       const joined = this.branchWatcher.track(active.map((s) => s.id));
       const tracked: TrackedSession[] = [];
       for (const s of active) {
@@ -18361,6 +18372,7 @@ This request comes from the person's Senka session, where they asked for the res
       const id = path.split('/')[3] ?? '';
       const snap = id === '' ? null : await this.store.load(id).catch(() => null);
       if (snap === null) return this.json(res, 404, { ok: false, error: 'unknown session' });
+      if (snap.chatSession) return this.json(res, 200, { ok: true });
       // Keyed on the record count as well as the id: anything the session
       // does -- a tool result, a commit -- is a new record, and asks afresh.
       const facts = await this.branchMemo.get(`${id}:${snap.records.length}`, () => this.branchFacts(snap));
@@ -19096,11 +19108,21 @@ This request comes from the person's Senka session, where they asked for the res
         }
         const chat = target?.chatSession === true;
         const approval = chat && b['plan'] !== true ? chatApproval(target.records, String(b['text'] ?? '')) : null;
-        if (b['chatPlanAt'] !== undefined && (!approval || b['chatPlanAt'] !== approval.at))
+        if (approval?.started || (b['chatPlanAt'] !== undefined && (!approval || b['chatPlanAt'] !== approval.at)))
           return this.json(res, 409, { error: 'Open the latest plan before starting it.' });
         if (chat && (this.busy.has(id) || this.restartSince !== null || this.consensusWaiting.has(id)))
           return this.json(res, 409, { error: 'This chat cannot start another turn now.' });
-        const planOnce = b['plan'] === true || (chat && !approval);
+        const directive = chat && b['plan'] !== true ? chatDirective(String(b['text'] ?? '')) : null;
+        const openChild = chat && !copilotSend && (approval !== null || directive !== null);
+        const planOnce = b['plan'] === true || directive === 'plan';
+        if (chat && !copilotSend && !openChild && !planOnce && !voiceOrder && (!Array.isArray(b['images']) || !b['images'].length)) {
+          const text = String(b['text'] ?? '').trim();
+          if (!text) return this.json(res, 400, { error: 'empty message' });
+          void this.light(id, text, 'chat', actor, composerPick(b)).catch((e: unknown) => {
+            this.broadcast(id, { type: 'outcome', provider: 'chat', status: 'failed', report: String(e), plan: null, media: [] });
+          });
+          return this.json(res, 202, { ok: true, mode: 'chat' });
+        }
         if (planOnce) {
           const why = this.busy.has(id)
             ? 'a turn is running in this session'
@@ -19186,60 +19208,95 @@ This request comes from the person's Senka session, where they asked for the res
         // A Copilot session's own turn from this panel carries the generator's state and references, as a Copilot panel turn does.
         const panel = copilotSend !== undefined && !joins ? await this.copilotPanelTurn(id, typed) : null;
         const sendImages = [...bodyImages, ...(panel?.images ?? [])];
-        const run = this.send(
-          id,
-          panel?.text ?? typed,
-          typeof b['prefer'] === 'string' ? b['prefer'] : undefined,
-          // From the verdict, never from the body. A name the sender supplies
-          // is a claim about themselves; this is what their secret matched.
-          actor,
-          // The ids come from the body because the client just uploaded them
-          // and knows which ones it wants on THIS message. They are ids, not
-          // bytes, and every one is re-checked against the session's own
-          // folder before anything is read.
-          sendImages.length > 0 ? sendImages : undefined,
-          undefined,
-          copilotSend,
-          undefined,
-          undefined,
-          // The panel shows what the person typed; the state rides only in the brief.
-          panel !== null && panel.text !== typed ? { shown: typed, ...(panel.generator !== undefined ? { generator: panel.generator } : {}) } : undefined,
-          detach ? markAccepted : undefined,
-          preferredModel,
-          preferredEffort,
-          planOnce,
-          voiceOrder,
-          approval?.at,
-        );
-        if (detach) {
-          // A failure after the answer has no reply left to carry it. Before
-          // the answer it rejects the race below and IS the reply.
-          run.catch(async (e: unknown) => {
-            const at = acceptedAt;
-            if (at === null) return;
-            console.error(`send: the turn of ${id} failed after it was accepted: ${String(e)}`);
-            // Broke before its outcome: one is written, as the MCP route does,
-            // so the panel ends the turn and a reload reads "failed" -- an
-            // event alone left Stop on screen and nothing in the log. Broke
-            // after it (auto-commit, auto-merge, a fix round): the turn's own
-            // outcome stands and this is said as what came after it. Judged by
-            // THIS turn's record (turnEnded), not the newest turn's.
-            const snap = await this.store.load(id).catch(() => null);
-            if (snap === null || turnEnded(snap.records, at)) {
-              this.broadcast(id, { type: 'error', detail: `after the turn: ${String(e)}` });
-              return;
+        let turnId = id;
+        if (openChild) {
+          // Reserve the chat only until dispatch. The child owns the running turn.
+          if (this.busy.has(id)) return this.json(res, 409, { error: 'Chat is busy.' });
+          this.busy.add(id);
+          try {
+            const latest = await this.store.load(id);
+            if (!latest?.chatSession || latest.records.length !== target?.records.length) {
+              this.busy.delete(id);
+              return this.json(res, 409, { error: 'Chat changed. Open the latest message.' });
             }
-            const report = `the turn failed: ${String(e)}`;
-            await this.store
-              .append(id, { t: 'outcome', at: new Date().toISOString(), provider: '-', status: 'failed', report })
-              .catch((w: unknown) => console.error(`send: failure of the turn in ${id} not stored -- ${String(w)}`));
-            this.broadcast(id, { type: 'outcome', provider: '-', status: 'failed', report, pending: null, tokens: null });
-          });
-          await Promise.race([run, acceptedP]);
-        } else {
-          await run;
+            turnId = await this.createChatWork(latest, typed, sendImages);
+          } catch (err) {
+            this.busy.delete(id);
+            throw err;
+          }
         }
-        return this.json(res, 200, joins ? { ok: true, queued: true } : { ok: true });
+        try {
+          const run = this.send(
+            turnId,
+            panel?.text ?? typed,
+            typeof b['prefer'] === 'string' ? b['prefer'] : undefined,
+            // From the verdict, never from the body. A name the sender supplies
+            // is a claim about themselves; this is what their secret matched.
+            actor,
+            // The ids come from the body because the client just uploaded them
+            // and knows which ones it wants on THIS message. They are ids, not
+            // bytes, and every one is re-checked against the session's own
+            // folder before anything is read.
+            sendImages.length > 0 ? sendImages : undefined,
+            undefined,
+            copilotSend,
+            undefined,
+            undefined,
+            // The panel shows what the person typed; the state rides only in the brief.
+            panel !== null && panel.text !== typed ? { shown: typed, ...(panel.generator !== undefined ? { generator: panel.generator } : {}) } : undefined,
+            detach || turnId !== id ? markAccepted : undefined,
+            preferredModel,
+            preferredEffort,
+            planOnce,
+            voiceOrder,
+            approval,
+          );
+          if (detach || turnId !== id) {
+            // A failure after the answer has no reply left to carry it. Before
+            // the answer it rejects the race below and IS the reply.
+            run.catch(async (e: unknown) => {
+              const at = acceptedAt;
+              if (at === null) return;
+              console.error(`send: the turn of ${turnId} failed after it was accepted: ${String(e)}`);
+              // Broke before its outcome: one is written, as the MCP route does,
+              // so the panel ends the turn and a reload reads "failed" -- an
+              // event alone left Stop on screen and nothing in the log. Broke
+              // after it (auto-commit, auto-merge, a fix round): the turn's own
+              // outcome stands and this is said as what came after it. Judged by
+              // THIS turn's record (turnEnded), not the newest turn's.
+              const snap = await this.store.load(turnId).catch(() => null);
+              if (snap === null || turnEnded(snap.records, at)) {
+                this.broadcast(turnId, { type: 'error', detail: `after the turn: ${String(e)}` });
+                return;
+              }
+              const report = `the turn failed: ${String(e)}`;
+              await this.store
+                .append(turnId, { t: 'outcome', at: new Date().toISOString(), provider: '-', status: 'failed', report })
+                .catch((w: unknown) => console.error(`send: failure of the turn in ${turnId} not stored -- ${String(w)}`));
+              this.broadcast(turnId, { type: 'outcome', provider: '-', status: 'failed', report, pending: null, tokens: null });
+            });
+            await Promise.race([run, acceptedP]);
+          } else {
+            await run;
+          }
+          if (turnId !== id) {
+            const at = new Date().toISOString();
+            const user = { text: typed, ...(actor !== undefined ? { by: actor } : {}), ...(bodyImages.length ? { images: bodyImages } : {}) };
+            const outcome = {
+              provider: 'Senka', status: 'done', chat: true as const, chatChild: turnId,
+              report: planOnce ? 'Pokrenula sam izradu plana.' : 'Pokrenula sam radnu sesiju.',
+              ...(approval ? { chatPlanAt: approval.at } : {}),
+            };
+            await this.store.append(id, { t: 'user', at, ...user });
+            await this.store.append(id, { t: 'outcome', at: new Date().toISOString(), ...outcome });
+            this.broadcast(id, { type: 'user', ...user });
+            this.broadcast(id, { type: 'outcome', ...outcome, pending: null, tokens: null });
+            return this.json(res, 200, { ok: true, childId: turnId });
+          }
+          return this.json(res, 200, joins ? { ok: true, queued: true } : { ok: true });
+        } finally {
+          if (turnId !== id) this.busy.delete(id);
+        }
       }
 
       /**

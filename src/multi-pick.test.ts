@@ -46,7 +46,7 @@ interface Rig {
   state: { busy: boolean; sessionId: string; chatSession?: boolean };
 }
 
-test('in Chats only an explicit request to execute goes to work', async () => {
+test('Chat sends free text for server routing and keeps explicit plan mode', async () => {
   const r = await rig();
   r.state.chatSession = true;
   for (const message of ['kreni', 'Prebaci na Multiplan i kreni', 'My answers to your questions: B', 'sprovedi plan']) {
@@ -56,9 +56,9 @@ test('in Chats only an explicit request to execute goes to work', async () => {
   r.pickMulti('plan');
   r.input.value = 'kreni';
   await r.sendFromComposer();
-  assert.deepEqual(r.asked, ['chat']);
+  assert.deepEqual(r.asked, []);
   assert.deepEqual(r.planned, ['Prebaci na Multiplan i kreni', 'My answers to your questions: B', 'kreni']);
-  assert.deepEqual(r.sent, ['sprovedi plan']);
+  assert.deepEqual(r.sent, ['kreni', 'sprovedi plan']);
   assert.equal(r.armed(), 'chat');
 });
 

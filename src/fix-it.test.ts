@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import type { Record_ } from './state.ts';
-import { chatApproval, FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
+import { chatApproval, chatDirective, FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
 
 const at = '2026-10-02T12:00:00.000Z';
 const STALL =
@@ -21,6 +21,12 @@ const REPEAT =
 const user = (text: string): Record_ => ({ t: 'user', at, text });
 const outcome = (status: string, provider: string, report = '', extra: object = {}): Record_ =>
   ({ t: 'outcome', at, provider, status, report, ...extra }) as Record_;
+
+test('Chat routes direct orders and keeps questions, quotations and negatives in the conversation', () => {
+  for (const text of ['promeni', 'Primeni!', 'Hajde uradi', 'Ajde, promeni naslov', 'ukloni tu rečenicu', 'dodaj dugme']) assert.equal(chatDirective(text), 'work', text);
+  for (const text of ['Hajde napravi mi plan', 'Napiši mi detaljan plan za sutra']) assert.equal(chatDirective(text), 'plan', text);
+  for (const text of ['Kako bi ovo primenio?', 'Uradi to?', 'Ne primeni ovo', 'On kaže „uradi“', 'Samo pričamo', 'Ako kažem primeni', 'Možda da krenemo', 'Uradi to ako se složimo', 'Primeni ili odustani', 'Hajde, nemoj još']) assert.equal(chatDirective(text), null, text);
+});
 
 test('chat approval binds only explicit execution to the newest proposal, even after a chat reply', () => {
   const history = [user('plan'), outcome('done', 'gpt', '', { plan: 'old' }), user('ispravka'),

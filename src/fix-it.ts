@@ -210,13 +210,23 @@ export function openPlanOf(records: readonly SessionRecord[], at: number): Plan 
   return plan?.steps.some((s) => s.state !== 'done') ? plan : null;
 }
 
+/** Only a direct order at the start of the message can leave Chat. */
+export function chatDirective(text: string): 'plan' | 'work' | null {
+  const order = text.trim().replace(/^(?:(?:ok|okej|u redu|molim te|hajde|ajde|hajmo|sad|sada|onda)[,\s]+)+/iu, '');
+  if (order.includes('?') || /(?:^|[\s,])(?:ako|ukoliko|ili|možda|mozda|da li)(?=$|[\s,])/iu.test(order)) return null;
+  if (/^(?:napravi|sastavi|napiši|napisi|izradi|pripremi|daj|razradi|uradi|osmisli|kreiraj)\s+(?:mi\s+)?(?:[\p{L}-]+\s+){0,3}plan(?=$|[\s,.!:])/iu.test(order)) return 'plan';
+  if (/^(?:promeni|primeni|uradi|napravi|izmeni|ispravi|popravi|dodaj|ukloni|skloni|sredi|izmeni|izvršavaj|završi|zavrsi|ubaci|podesi|odradi|proveri|testiraj|analiziraj|dizajniraj|prebaci u (?:rad|sesiju)|izbaci|osmisli|kreiraj|izradi|napiši|napisi|prepravi|zameni|ažuriraj|azuriraj|sprovedi|pokreni|izvedi|izvrši|izvrsi|implementiraj|kreni|započni|zapocni|pređi na (?:rad|izvršenje)|predji na (?:rad|izvrsenje))(?=$|[\s,.!:])/iu.test(order)) return 'work';
+  return null;
+}
+
 /** Chat replies between a proposal and the owner's decision do not replace the proposal. */
 export function chatApproval(records: readonly SessionRecord[], text: string) {
   if (!/^(?:(?:sprovedi|pokreni|izvedi|izvrši|primeni|implementiraj) (?:ovaj |taj |ceo )?plan[.!]?|Pokreni plan\. Izvedi ga ceo, fazu po fazu, do kraja\.|Plan approved\. Carry it out to the end\.)$/iu.test(text.trim())) return null;
   const i = records.findLastIndex(r => r.t === 'outcome' && r.status === 'done' && !!r.plan?.trim());
   const o = records[i];
   if (o?.t !== 'outcome' || !o.plan) return null;
-  return { at: o.at, brief: o.plan, plan: proposalSteps(records, i) };
+  const started = records.some(r => r.t === 'outcome' && r.chatPlanAt === o.at);
+  return { at: o.at, brief: o.plan, plan: proposalSteps(records, i), started };
 }
 
 /** Keep an approved proposal tied to its execution turns, including answers to blockers. */

@@ -8314,7 +8314,9 @@ export function mount(root, host) {
     // The app's Copilot sessions (the daemon flags them `copilot: true`) live
     // in their own section under this list, never in it: drawn first, so the
     // early returns below (an empty or filtered-out list) cannot skip it.
-    let notCopilot = state.sessions.filter((s) => s.copilot !== true && (s.chatSession === true) === (state.chats === true));
+    const chatIds = new Set(state.sessions.filter(s => s.chatSession === true).map(s => s.id));
+    let notCopilot = state.sessions.filter(s => s.copilot !== true &&
+      ((s.chatSession === true) === (state.chats === true) || (state.chats && chatIds.has(s.parent))));
     if (state.selectedFolder != null) {
       const byId = new Map(state.sessions.map((s) => [s.id, s]));
       notCopilot = notCopilot.filter((s) => (sessionFolder(s, byId, state.personal.folderBySession) === state.selectedFolder) !== state.filterExclude);
@@ -10895,7 +10897,8 @@ export function mount(root, host) {
         appendApps(box, r.apps);
         appendMedia(box, r.media);
         appendSessionPages(box, r);
-        if (r.chat && !r.plan && replayQuestion) chatActions(box, replayQuestion);
+        if (r.chatChild) chatWorkLink(box, r.chatChild);
+        else if (r.chat && !r.plan && replayQuestion) chatActions(box, replayQuestion);
         if (r.status === 'done') drawCheck(box, r);
         if (r.reviewDue === true) holdForReview(box);
         const waiting = pendingOf.get(r);
@@ -11808,6 +11811,7 @@ export function mount(root, host) {
       case 'branch-state':
         // Where the work stands moved: a line in the conversation, and the
         // branch badge re-reads the same measurement.
+        if (state.chatSession) return;
         drawBranchState(e);
         void refreshBranch();
         void refreshStatus();
@@ -11904,13 +11908,7 @@ export function mount(root, host) {
           chatDraft = null;
         }
         return;
-      case 'chat-started':
-        setConversation(false);
-        state.planOnly = false;
-        renderPlanMode();
-        chooseCategory(false);
-        void refreshStatus();
-        return;
+
       case 'delta': {
         // Chat only: the answer while the model writes it, as plain text. The
         // step's own text, a tool line or the outcome replaces it (dropDraft).
@@ -13118,6 +13116,7 @@ export function mount(root, host) {
 
   /** Live and replay share one "Gde je rad" line per conversation, at the latest measurement. */
   function drawBranchState(r) {
+    if (state.chatSession) return;
     log.querySelector('.fo-branch-state')?.remove();
     const el = document.createElement('div');
     el.className = 'fo-branch-state';
@@ -14276,7 +14275,8 @@ export function mount(root, host) {
     appendApps(el, e.apps);
     appendMedia(el, e.media);
     appendSessionPages(el, e);
-    if (e.chat && !e.plan && chatClock?.id === state.sessionId) chatActions(el, chatClock.text);
+    if (e.chatChild) chatWorkLink(el, e.chatChild);
+    else if (e.chat && !e.plan && chatClock?.id === state.sessionId) chatActions(el, chatClock.text);
     if (e.reviewDue === true) holdForReview(el);
     if (e.status === 'done' && e.reviewDue !== true && e.chat !== true && !(typeof e.report === 'string' && e.report.startsWith(ASK_MARK))) addRedoButton(el);
 
@@ -15871,6 +15871,15 @@ export function mount(root, host) {
     }));
   }
 
+  function chatWorkLink(box, id) {
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'fo-btn';
+    open.textContent = tr('Open work session', 'Otvori radnu sesiju');
+    open.onclick = () => void openSession(id);
+    box.append(open);
+  }
+
   function chatActions(box, text) {
     const row = document.createElement('div');
     row.className = 'fo-actions';
@@ -16601,7 +16610,7 @@ export function mount(root, host) {
   }
   /** What the box says while a mode is armed. */
   function multiHint(mode) {
-    if (mode === 'chat' && state.chatSession) return tr('Ask a question or switch to Multi → Plan.', 'Postavi pitanje ili izaberi Multi → Plan.');
+    if (mode === 'chat' && state.chatSession) return tr('Ask a question or say what to do.', 'Postavi pitanje ili reci šta da uradim.');
     const empty = mode === 'review' || mode === 'verify' ? tr(' Send works with an empty box.', ' Slanje radi i sa praznim poljem.') : '';
     return `${MULTI_LABEL[mode]}: ${multiWhen(mode)}${empty}`;
   }
@@ -16644,8 +16653,7 @@ export function mount(root, host) {
       if (state.busy) return false;
       const message = input.value.trim();
       if (/^(?:prebaci|pređi|predji) (?:se )?na multi\s*plan(?: i kreni)?[.!]?$/iu.test(message) || /^My answers to your questions?:/i.test(message)) setMultiNext('plan');
-      if (/^(?:sprovedi|pokreni|izvedi|izvrši|primeni|implementiraj) (?:ovaj |taj |ceo )?plan[.!]?$/iu.test(message)) return send();
-      if (multiNext === null) setMultiNext('chat');
+      else return send();
     }
     if (multiNext === null) return send();
     // Chat while a turn runs is answered at once, beside it (askAside): it used to stay in the box with no word.
@@ -16818,7 +16826,7 @@ export function mount(root, host) {
   async function refreshBranch() {
     const id = state.sessionId;
     const seq = ++branchSeq;
-    if (!id) {
+    if (!id || state.chatSession) {
       state.branchInfo = null;
       renderBranch();
       return;

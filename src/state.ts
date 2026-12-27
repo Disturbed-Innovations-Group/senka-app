@@ -277,6 +277,8 @@ export type Record_ =
       readonly productionAfter?: number;
       /** A Chat-mode answer: the panel draws no redo button and no Workflow strip under it. */
       readonly chat?: true;
+      readonly chatChild?: string;
+      readonly chatPlanAt?: string;
       /** Where the turn's wall time went (turn-timing.ts). Absent before 2026-10-23. */
       readonly timing?: import('./turn-timing.ts').TurnTiming;
       /**

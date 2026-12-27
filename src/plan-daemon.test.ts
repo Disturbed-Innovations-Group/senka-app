@@ -526,7 +526,59 @@ test('a plan-mode turn puts its proposal on the session page while the session w
   }
 });
 
-test('a chat waits through planning and dispatch, rejects duplicate approval and moves on worker output', async () => {
+test('a direct Chat order starts work with context, while discussion stays in Chat', async () => {
+  const work = await mkdtemp(join(tmpdir(), 'senka-chat-work-'));
+  const prompts: string[] = [];
+  const { base, close } = await boot([{
+    ...scripted('alpha', []),
+    async send(messages) {
+      prompts.push(messages.map(m => m.content).join('\n'));
+      return { text: 'Dogovoreno.', stop: 'end', toolCalls: [] };
+    },
+  }]);
+  try {
+    const { id } = await post<{ id: string }>(base + '/api/session', { workDir: work, chatSession: true });
+    const path = base + '/api/session/' + id;
+    const read = () => get<SessionJson & { chatSession: boolean }>(path);
+    assert.deepEqual(await get(path + '/branch'), { ok: true });
+    for (const text of ['Naslov treba da bude plav.', 'Kako bi napravio plan?']) {
+      const before = (await read()).records.length;
+      const reply = await post<{ mode: string }>(path + '/send', { text });
+      assert.equal(reply.mode, 'chat');
+      for (let i = 0; i < 150; i++) {
+        const latest = (await read()).records.slice(before);
+        if (latest.some(r => r['t'] === 'outcome')) break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal((await read()).records.some(r => r['chatChild']), false);
+    }
+    const planning = await post<{ childId: string }>(path + '/send', { text: 'Napravi mi plan' });
+    assert.ok(planning.childId, 'the first send opens the planning session without approval');
+    const planned = await get<SessionJson & { parent: string }>(base + '/api/session/' + planning.childId);
+    assert.equal(planned.parent, id);
+    const chat = await read();
+    assert.equal(chat.chatSession, true);
+    assert.deepEqual(chat.records.filter(r => r['chatChild']).map(r => r['chatChild']), [planning.childId]);
+    for (let i = 0; i < 100 && prompts.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.match(prompts[2]!, /Naslov treba da bude plav/);
+    assert.match(prompts[2]!, /Napravi mi plan/);
+    assert.match(prompts[2]!, /Multiplan: prepare/);
+    const { childId } = await post<{ childId: string }>(path + '/send', { text: 'Hajde uradi.' });
+    assert.ok(childId);
+    const child = await get<SessionJson & { parent: string }>(base + '/api/session/' + childId);
+    assert.equal(child.parent, id);
+    assert.equal((await read()).chatSession, true);
+    for (let i = 0; i < 100 && prompts.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.match(prompts[3]!, /Naslov treba da bude plav/);
+    assert.match(prompts[3]!, /Hajde uradi/);
+    assert.doesNotMatch(prompts[3]!, /Multiplan: prepare/);
+    assert.ok(!(await read()).records.some(r => r['t'] === 'branch-state'));
+  } finally {
+    await close();
+  }
+});
+
+test('a chat starts its approved plan once in a child and remains open during and after work', async () => {
   const work = await mkdtemp(join(tmpdir(), 'senka-chat-start-'));
   const plan = '1. Apply the phone title only.';
   let release!: () => void;
@@ -555,14 +607,20 @@ test('a chat waits through planning and dispatch, rejects duplicate approval and
     const approve = { text: 'sprovedi plan', chatPlanAt: proposal['at'], detach: true };
     const request = (body: object) => fetch(path + '/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal((await request({ ...approve, chatPlanAt: 'stale' })).status, 409);
-    assert.ok((await request(approve)).ok);
+    const response = await request(approve);
+    assert.ok(response.ok);
+    const { childId } = await response.json() as { childId: string };
+    const child = await get<SessionJson & { parent: string }>(base + '/api/session/' + childId);
+    assert.equal(child.parent, id);
+    assert.equal(child.records.filter(r => r['approvedPlanAt']).length, 1);
+    assert.ok((await read()).records.some(r => r['chatChild'] === childId));
     assert.equal((await read()).chatSession, true);
     assert.equal((await request(approve)).status, 409);
+    assert.equal((await request({ text: 'sprovedi plan' })).status, 409);
     release();
-    for (let i = 0; i < 100 && (await read()).chatSession; i++) await new Promise(resolve => setTimeout(resolve, 50));
-    const after = await read();
-    assert.equal(after.chatSession, false);
-    assert.equal(after.records.filter(r => r['approvedPlanAt']).length, 1);
+    for (let i = 0; i < 100 && calls < 2; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(calls >= 2);
+    assert.equal((await read()).chatSession, true);
     assert.equal((await request(approve)).status, 409);
   } finally {
     release();
