@@ -343,6 +343,24 @@ function readDurations() {
   }
 }
 
+/**
+ * Put `tmp` in place of `file`. Windows refuses the rename (EPERM, EBUSY, EACCES) for the instant another
+ * check or the antivirus holds the file: tried again briefly, and the temp file never stays (TODO -667).
+ */
+export function replaceFile(tmp, file, rename = renameSync, pause = (ms) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
+  for (let i = 0; ; i++) {
+    try {
+      return rename(tmp, file);
+    } catch (e) {
+      if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
+        rmSync(tmp, { force: true });
+        throw e;
+      }
+      pause(40 * (i + 1));
+    }
+  }
+}
+
 // shortcut: read-modify-write without a lock -- two checks ending in the same
 // instant keep one's update; the next run corrects it. Lock it if estimates drift.
 function saveDurations(update) {
@@ -352,7 +370,7 @@ function saveDurations(update) {
     const store = update(readDurations());
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(store), 'utf8');
-    renameSync(tmp, file);
+    replaceFile(tmp, file);
   } catch (e) {
     console.error(`check: what this check took was not saved (${e.message}) -- the next estimate will not have it`);
   }

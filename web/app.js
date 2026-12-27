@@ -336,6 +336,26 @@ function shortBranch(name) {
   return name === 'development' ? 'dev' : String(name ?? '');
 }
 
+/**
+ * What the closed Commit / Merge / Ship button says: the ONE step this work
+ * waits for (owner, 2026-12-27), or where it is when nothing waits.
+ */
+function flowFace(b, v, { has, err, shipping }) {
+  if (!has) return { text: 'Commit', tone: 'off' };
+  if (err !== null) return { text: 'Git unavailable', tone: 'off' };
+  if (b === null) return { text: '…', tone: 'off' };
+  if (shipping) return { text: 'Shipping…', tone: 'run' };
+  // An older daemon sends no dots: the loose files and the unmerged commits still say the step.
+  const d = b.dots ?? { commit: b.dirty > 0 ? 'warn' : 'off', merge: v.merge.ready ? 'warn' : 'off', ship: 'off' };
+  if (d.commit === 'warn') return { text: 'Commit', tone: 'warn' };
+  if (d.merge === 'run') return { text: 'Merging…', tone: 'run' };
+  if (d.merge === 'warn') return { text: 'Merge', tone: 'warn' };
+  // Merged where there is nothing to ship to: no step is named that cannot be pressed.
+  if (d.ship === 'warn') return v.ship.enabled ? { text: 'Ship it', tone: 'warn' } : { text: 'Merged', tone: 'ok' };
+  if (d.ship === 'ok') return { text: 'Live', tone: 'ok' };
+  return { text: b.state === 'no-work' ? 'No changes' : 'Commit', tone: 'off' };
+}
+
 function branchVerdict(info, ctx) {
   const has = ctx?.has === true;
   const busy = ctx?.busy === true;
@@ -1508,8 +1528,8 @@ export function mount(root, host) {
      */
     personal: { loaded: false, bookmarks: [], tags: {}, folders: [], folderBySession: {} },
     selectedFolder: null,
-    // The drawer open under the find row: 'folders', 'tags' or none. Never stored.
-    railDrawer: null,
+    // Whether search, folders and tags are open above the list. Never stored.
+    findOpen: false,
     chats: false,
     chatSession: false,
     folderRevision: 0,
@@ -1798,6 +1818,13 @@ export function mount(root, host) {
             <select class="fo-rail-repo fo-rail-ctl" data-session-repo aria-label="Show only one folder">
               <option value="">All</option>
             </select>
+            <!-- Search, folders and tags wait behind this one button (owner, 2026-12-27). -->
+            <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="find" aria-expanded="false"
+                    title="Search, folders and tags" aria-label="Search, folders and tags">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="10.5" cy="10.5" r="6"></circle><path d="M15 15l5 5"></path>
+              </svg>
+            </button>
             <!--
               Two drawings, one shown at a time by aria-pressed: an open eye
               when completed sessions are on the list, a struck-through one
@@ -1881,28 +1908,12 @@ export function mount(root, host) {
                 <span></span>
               </button>
             </div>
-            <!-- One row: the find box, then Folders and Tags. Each opens the drawer under the row, on a click only (owner, 2026-12-26). -->
-            <div class="fo-rail-find-row" data-find-row>
-              <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
-                     name="senka-session-find" autocomplete="off"
-                     placeholder="Search sessions" aria-label="Find a session by name or by what was said" />
-              <span class="fo-rail-pill" data-drawer-pill="folders" hidden>
-                <button type="button" data-drawer-btn="folders" aria-expanded="false">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.7H13a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg>
-                  <span></span>
-                </button>
-                <button type="button" data-drawer-clear="folders" hidden>×</button>
-              </span>
-              <span class="fo-rail-pill" data-drawer-pill="tags" hidden>
-                <button type="button" data-drawer-btn="tags" aria-expanded="false">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6.5 2.5 5 13.5M11 2.5 9.5 13.5M3 6h10.5M2.5 10H13"/></svg>
-                  <span></span>
-                </button>
-              </span>
-            </div>
             <div data-folder-status role="status"></div>
             <div class="fo-rail-drawer" data-rail-drawer inert>
               <div class="fo-rail-drawer-in">
+                <input class="fo-rail-find" data-session-find type="search" spellcheck="false"
+                       name="senka-session-find" autocomplete="off"
+                       placeholder="Search sessions" aria-label="Find a session by name or by what was said" />
                 <input class="fo-rail-find" data-drawer-find type="search" spellcheck="false"
                        name="senka-drawer-find" autocomplete="off" />
                 <div class="fo-rail-tags" data-rail-folders hidden></div>
@@ -2179,13 +2190,12 @@ export function mount(root, host) {
             <!--
               Commit, merge and ship behind ONE face (owner, 2026-12-26), opening
               like the model menu. Outside the scrolling row, which would clip the
-              panel. Ship it shows only once the merge has landed.
+              panel. The face names the next step; open, all three say where they are.
             -->
             <details class="fo-menu fo-flow" name="fo-menu" data-menu="flow">
               <summary class="fo-pill fo-menu-face" title="Commit, merge and ship this session's work">
                 <span class="fo-step-dot" data-flow-dot aria-hidden="true"></span>
-                <span>commit &middot; merge</span>
-                <span class="fo-flow-mode" data-flow-mode data-on="yes">auto</span>
+                <span data-flow-label>Commit</span>
               </summary>
               <div class="fo-menu-panel" role="group" aria-label="Commit, merge, ship">
                 <div class="fo-flow-step">
@@ -2206,17 +2216,15 @@ export function mount(root, host) {
                   <button type="button" class="fo-pill fo-commit-mode" data-act="pill-merge-mode" data-on="no"
                           title="Auto-merge is OFF: nothing is merged until you press merge. Click to turn it on for this session.">manual</button>
                 </div>
-                <button type="button" class="fo-pill fo-pill-ship" data-act="pill-ship" hidden
-                        title="Publish ticked branches to production">
-                  <span class="fo-step-dot" data-ship-dot aria-hidden="true"></span> ship<span class="fo-step-long"> it&hellip;</span>
-                </button>
+                <div class="fo-flow-step">
+                  <button type="button" class="fo-pill fo-step fo-pill-ship" data-act="pill-ship" disabled
+                          title="Publish this session's work to production">
+                    <span class="fo-step-dot" data-ship-dot aria-hidden="true"></span><span data-ship-label>ship it</span>
+                  </button>
+                </div>
               </div>
             </details>
             <div class="fo-branch-row" data-branch-row>
-            <span class="fo-branch-name" data-branch-name title="The branch this session's work is on">
-              <span aria-hidden="true">&#9095;</span>
-              <span class="fo-branch-label" data-branch-label>no session</span>
-            </span>
             <button type="button" class="fo-pill fo-step" data-act="pill-rewind" aria-label="Rewind"
                     title="Take the conversation and the files back to before one of your messages">&#8630;<span class="fo-step-long fo-step-extra"> rewind</span></button>
             <button type="button" class="fo-pill fo-step" data-act="pill-share"
@@ -5236,15 +5244,29 @@ export function mount(root, host) {
       const wrap = document.createElement('div');
       if (m === null) {
         wrap.className = 'fo-point-foot';
+        const line = b.trim();
         // The closing line points at the session page: make it open that page (owner, 2026-10-22).
-        if (/^(Dokazi su na stranici sesije\.|The evidence is on the session page\.)$/i.test(b.trim())) {
+        // The worker writes it in the reply language, so in any other one it is known by its place:
+        // the last block after the points, one short plain sentence (TODO -791).
+        const closing = b === blocks[blocks.length - 1] && hits >= 5 && !line.includes('\n') && line.length <= 90 && !/[<>[\]`*:]|^- /.test(line);
+        if (closing || /^(Dokazi su na stranici sesije\.|The evidence is on the session page\.)$/i.test(line)) {
           const a = document.createElement('a');
           a.className = 'fo-ref fo-evidence-ref';
           a.href = '#';
           a.textContent = b.trim();
           a.onclick = (e) => { e.preventDefault(); void openPlanDoc(false); };
           wrap.append(a);
-        } else renderAnswerText(wrap, b.trim());
+        } else if (line.startsWith('- ')) {
+          // A list under a point: one row per item, as the point's own text, not dashes run together in a line (TODO -811).
+          wrap.className = 'fo-point-b';
+          const ul = document.createElement('ul');
+          for (const item of line.slice(2).split(/\n\s*- /)) {
+            const li = document.createElement('li');
+            renderAnswerText(li, item.trim());
+            ul.append(li);
+          }
+          wrap.append(ul);
+        } else renderAnswerText(wrap, line);
       } else {
         wrap.className = 'fo-point';
         wrap.dir = 'auto'; // the point's bar follows its text to the right in Arabic
@@ -5283,8 +5305,8 @@ export function mount(root, host) {
 
   function renderAnswerText(node, text, headings = true) {
     const tokens = headings
-      ? /^ {0,3}(```+|~~~+)[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))|^ {0,3}(#{1,6})[ \t]+(.+)\n?|\*\*([^*\n]+)\*\*/gm
-      : /\*\*([^*\n]+)\*\*/g;
+      ? /^ {0,3}(```+|~~~+)[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))|^ {0,3}(#{1,6})[ \t]+(.+)\n?|\*\*([^*\n]+)\*\*|`([^`\n]+)`/gm
+      : /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
     let last = 0;
     for (const match of text.matchAll(tokens)) {
       renderText(node, text.slice(last, match.index));
@@ -5295,6 +5317,11 @@ export function mount(root, host) {
         heading.className = 'fo-point-h';
         renderAnswerText(heading, match[3].trim(), false);
         node.append(heading);
+      } else if ((headings ? match[5] : match[2]) !== undefined) {
+        // `code` is drawn as code, without its backticks; a file name in it still opens (TODO -811).
+        const code = document.createElement('code');
+        renderText(code, headings ? match[5] : match[2]);
+        node.append(code);
       } else {
         const strong = document.createElement('strong');
         renderText(strong, headings ? match[4] : match[1]);
@@ -6841,41 +6868,38 @@ export function mount(root, host) {
     renderSessions();
   }
 
-  /** What is typed in the drawer's own find box while it shows `kind`, folded like a search word. */
-  function drawerWord(kind) {
-    return state.railDrawer === kind ? fold($('[data-drawer-find]')?.value.trim() ?? '') : '';
+  /** What is typed in the folder-and-tag find box while the panel is open, folded like a search word. */
+  function drawerWord() {
+    return state.findOpen ? fold($('[data-drawer-find]')?.value.trim() ?? '') : '';
   }
 
   /**
-   * Folders and tags wait in one drawer under the find row (owner, 2026-12-26:
-   * two always-open rows of chips were too much on screen). A click on its
-   * button is the only way in -- never hover -- and which one is open is not
-   * remembered: every start shows the bare list.
+   * Search, folders and tags wait in one panel above the list, behind the
+   * magnifier in the top row (owner, 2026-12-27). It pushes the list down,
+   * opens on a click only, and every start shows the bare list.
    */
-  function setDrawer(kind) {
-    state.railDrawer = kind;
-    const find = $('[data-drawer-find]');
-    // A word typed in the drawer belongs to that opening only.
-    find.value = '';
+  function setFind(open) {
+    state.findOpen = open;
+    // A word typed in the folder-and-tag box belongs to that opening only; the session word stays.
+    $('[data-drawer-find]').value = '';
     renderTagChips();
     renderFolderChips();
     renderDrawer();
     // A phone would raise its keyboard over the list it just opened.
-    if (kind !== null && !matchMedia('(pointer: coarse)').matches) find.focus();
+    if (open && !matchMedia('(pointer: coarse)').matches) $('[data-session-find]').focus();
   }
 
-  /** Escape takes the typed word first and the drawer second; Enter picks the first match; the arrows walk the choices. */
+  /** Escape takes the typed word first and the panel second; Enter picks the first match; the arrows walk the choices. */
   function drawerKey(e) {
     const find = $('[data-drawer-find]');
-    const chips = [...$(state.railDrawer === 'tags' ? '[data-rail-tags]' : '[data-rail-folders]').children];
+    const chips = [...$('[data-rail-folders]').children, ...$('[data-rail-tags]').children];
     const at = chips.indexOf(e.target);
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      if (find.value !== '') { find.value = ''; find.oninput(); find.focus(); return; }
-      const kind = state.railDrawer;
-      setDrawer(null);
-      $(`[data-drawer-btn="${kind}"]`)?.focus();
+      if (at === -1 && e.target.value) { e.target.value = ''; e.target.oninput({ target: e.target }); e.target.focus(); return; }
+      setFind(false);
+      $('[data-act="find"]').focus();
     } else if (e.key === 'Enter' && e.target === find && find.value.trim() !== '') {
       e.preventDefault();
       chips.find((c) => c.dataset.pick !== undefined)?.click();
@@ -6891,61 +6915,37 @@ export function mount(root, host) {
     }
   }
 
-  /** The drawer's shell and its two buttons: which is open, what the list is narrowed to, and the line for no match. */
+  /** The panel and its magnifier: open or shut, what the list is narrowed to, and the line for no match. */
   function renderDrawer() {
     const drawer = $('[data-rail-drawer]');
     if (!drawer) return;
     const bars = { folders: $('[data-rail-folders]'), tags: $('[data-rail-tags]') };
-    // Creative hides the folders: a drawer left open on them closes with them.
-    if (state.railDrawer != null && bars[state.railDrawer].hidden) state.railDrawer = null;
-    const open = state.railDrawer ?? null;
-    // The kind outlives the closing, so the drawer slides shut with its content still in it.
-    if (open !== null) drawer.dataset.kind = open;
-    drawer.dataset.open = open === null ? 'off' : 'on';
-    drawer.inert = open === null && !('drag' in drawer.dataset);
+    const open = state.findOpen === true;
+    drawer.dataset.open = open ? 'on' : 'off';
+    drawer.inert = !open && !('drag' in drawer.dataset);
     drawer.onkeydown = drawerKey;
     const find = $('[data-drawer-find]');
     find.oninput = () => { renderTagChips(); renderFolderChips(); renderDrawer(); };
-    const total = open === 'tags' ? Number(bars.tags.dataset.total) : state.personal.folders.length;
-    find.placeholder = open === 'tags' ? tr(`Find a tag (${total})`, `Pronađi tag (${total})`) : tr(`Find a folder (${total})`, `Pronađi folder (${total})`);
+    // Creative has no folders and a new list has no tags: nothing to find, no box.
+    find.hidden = bars.folders.hidden && bars.tags.hidden;
+    find.placeholder = tr('Find a folder or tag', 'Pronađi folder ili tag');
     find.setAttribute('aria-label', find.placeholder);
     const empty = $('[data-drawer-empty]');
     const word = find.value.trim();
-    empty.hidden = open === null || word === '' || bars[open].querySelector('[data-pick]') !== null;
-    if (!empty.hidden) {
-      empty.textContent = open === 'tags'
-        ? tr(`No tag matches “${word}”. A tag is added on the session itself.`, `Nema taga „${word}“. Tag se dodaje na samoj sesiji.`)
-        : tr(`No folder matches “${word}”.`, `Nema foldera „${word}“.`);
-    }
-    const tags = chosenTags();
-    const folder = state.selectedFolder == null ? null
-      : state.selectedFolder === '' ? tr('No folder', 'Bez foldera')
-        : state.personal.folders.find((f) => f.id === state.selectedFolder)?.name ?? null;
-    const faces = {
-      folders: { name: tr('Folders', 'Folderi'), on: folder !== null, label: folder === null ? '' : (state.filterExclude ? '≠ ' : '') + folder, hidden: bars.folders.hidden },
-      tags: { name: tr('Tags', 'Tagovi'), on: tags.length > 0, label: '', hidden: bars.tags.hidden && tags.length === 0 },
-    };
-    for (const [kind, face] of Object.entries(faces)) {
-      const pill = $(`[data-drawer-pill="${kind}"]`);
-      const button = pill.firstElementChild;
-      pill.hidden = face.hidden;
-      pill.dataset.on = face.on ? 'on' : 'off';
-      button.lastElementChild.textContent = face.label || face.name;
-      // How many tags narrow the list, said beside the sign even when the name is folded away.
-      if (kind === 'tags' && face.on) button.dataset.count = String(tags.length); else delete button.dataset.count;
-      button.title = face.on ? `${face.name}: ${face.label || tags.join(' ')}` : face.name;
-      button.setAttribute('aria-label', button.title);
-      button.setAttribute('aria-expanded', String(open === kind));
-      button.onclick = () => setDrawer(state.railDrawer === kind ? null : kind);
-    }
-    // One click takes the folder off; chosen tags are words in the find box, cleared there.
-    const clear = $('[data-drawer-clear]');
-    clear.hidden = folder === null;
-    clear.title = tr('Show every folder again', 'Skini filter foldera');
-    clear.setAttribute('aria-label', clear.title);
-    clear.onclick = () => selectFolder(null);
-    // A word in the find box needs the room: the two buttons fold to their signs.
-    $('[data-find-row]').dataset.word = state.filterWord.trim() === '' ? 'off' : 'on';
+    empty.hidden = !open || word === '' || [bars.folders, bars.tags].some((bar) => !bar.hidden && bar.querySelector('[data-pick]') !== null);
+    if (!empty.hidden) empty.textContent = tr(`No folder or tag matches “${word}”.`, `Nema foldera ni taga „${word}“.`);
+    // A list narrowed while the panel is shut must say so on the button.
+    const folder = state.selectedFolder == null ? ''
+      : (state.filterExclude ? '≠ ' : '') + (state.selectedFolder === '' ? tr('No folder', 'Bez foldera')
+        : state.personal.folders.find((f) => f.id === state.selectedFolder)?.name ?? '');
+    const narrowed = [state.filterWord.trim(), folder].filter((x) => x !== '').join(' · ');
+    const button = $('[data-act="find"]');
+    const name = tr('Search, folders and tags', 'Pretraga, folderi i tagovi');
+    button.title = narrowed === '' ? name : `${name}: ${narrowed}`;
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-expanded', String(open));
+    button.dataset.on = narrowed === '' ? 'off' : 'on';
+    button.onclick = () => setFind(!state.findOpen);
   }
 
   /** The Tags drawer: every tag you use, narrowed by the drawer's find box; a click filters by it and the drawer stays open. */
@@ -6955,7 +6955,7 @@ export function mount(root, host) {
     const tags = allTags();
     bar.hidden = tags.length === 0;
     bar.dataset.total = String(tags.length);
-    const word = drawerWord('tags');
+    const word = drawerWord();
     const shown = word === '' ? tags : tags.filter((t) => fold(t).includes(word));
     const on = new Set(chosenTags());
     // Drawn again only when it would differ: a poll must not take the focus off a tag reached with the keys.
@@ -7365,14 +7365,9 @@ export function mount(root, host) {
     }
   }
 
-  /** The folder picked in the drawer: the drawer closes itself, and its button -- which now names the folder -- takes the focus. */
   function selectFolder(id) {
     state.selectedFolder = id;
-    state.railDrawer = null;
-    const find = $('[data-drawer-find]');
-    if (find) find.value = '';
     renderSessions();
-    $('[data-drawer-btn="folders"]')?.focus();
   }
 
   function chooseCategory(chats) {
@@ -7395,9 +7390,7 @@ export function mount(root, host) {
     bar.setAttribute('aria-label', tr('Conversations', 'Razgovori'));
     // The thumb slides under the chosen side.
     bar.dataset.on = state.chats ? 'chat' : 'work';
-    // A chosen folder's name widens its button, so the find box says less rather than being cut short.
-    $('[data-session-find]').placeholder = state.selectedFolder != null ? tr('Search', 'Pretraži')
-      : state.chats ? tr('Search chats', 'Pretraži četove') : tr('Search sessions', 'Pretraži sesije');
+    $('[data-session-find]').placeholder = state.chats ? tr('Search chats', 'Pretraži četove') : tr('Search sessions', 'Pretraži sesije');
     const add = $('[data-act="new"]');
     add.title = state.chats && !bar.hidden ? tr('New chat', 'Novi čet') : tr('New session', 'Nova sesija');
     add.setAttribute('aria-label', add.title);
@@ -7428,7 +7421,7 @@ export function mount(root, host) {
     bar.hidden = !state.personal.loaded || state.workspaceMode === 'creative';
     if (bar.hidden) return;
     const { folders } = state.personal;
-    const word = drawerWord('folders');
+    const word = drawerWord();
     const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, state.chats, lang(), word]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
@@ -8361,17 +8354,17 @@ export function mount(root, host) {
         row.classList.remove('fo-row-lifted');
         document.body.classList.remove('fo-grabbing');
         bar?.classList.remove('fo-folder-dragging');
-        if (drawer) { delete drawer.dataset.drag; drawer.inert = (state.railDrawer ?? null) === null; }
+        if (drawer) { delete drawer.dataset.drag; drawer.inert = !state.findOpen; }
         for (const chip of bar?.children ?? []) chip.classList.remove('fo-folder-home');
       },
     };
   }
 
-  /** The folder chip that just took a session lights up once; with the drawer closed, its button does. */
+  /** The folder chip that just took a session lights up once; with the panel closed, the magnifier does. */
   function flashFolder(id) {
-    const chip = state.railDrawer === 'folders'
+    const chip = state.findOpen
       ? [...($('[data-rail-folders]')?.children ?? [])].find((c) => c.dataset.folderTarget === id)
-      : $('[data-drawer-pill="folders"]');
+      : $('[data-act="find"]');
     chip?.classList.add('fo-folder-landed');
     setTimeout(() => chip?.classList.remove('fo-folder-landed'), 900);
   }
@@ -9220,6 +9213,19 @@ export function mount(root, host) {
       end.append(meta);
       line1.append(end);
       open.append(line1);
+      // Hovered: the branch it works on, then the date (owner, 2026-12-27; it stood in the composer's bar before).
+      const where = document.createElement('div');
+      where.className = 'fo-row-where';
+      if (s.branch) {
+        const name = document.createElement('span');
+        name.className = 'fo-row-branch';
+        name.textContent = s.branch;
+        where.append(name);
+      }
+      const day = document.createElement('span');
+      day.textContent = meta.textContent;
+      where.append(day);
+      open.append(where);
       // What it waits on, in one line, so the row says it without opening the session.
       if (s.pendingPrompt && !busy) {
         const pq = document.createElement('div');
@@ -9265,6 +9271,7 @@ export function mount(root, host) {
       open.title = busy
         ? `${new Date(s.at).toLocaleString()} — running now${used !== '' ? `, ${used} so far` : ''}`
         : `${new Date(s.at).toLocaleString()}${used !== '' ? ` — ${used}` : ''}`;
+      if (s.branch) open.title = `${s.branch}\n${open.title}`;
       open.onclick = () => {
         const hit = typeof textHitOf === 'function' ? textHitOf(s.id) : null;
         if (hit === null) void openSession(s.id);
@@ -13058,12 +13065,45 @@ export function mount(root, host) {
     if (stick) pinLog();
     return el;
   }
+  // Chat, side answers and older records may still carry the file in the prose.
+  // Never probe ordinary links. Only a visual path, declared type or known result loads.
+  function answerPictures(text, media = []) {
+    const byUrl = new Map();
+    for (const m of Array.isArray(media) ? media : []) {
+      if (m?.url) byUrl.set(m.url, m);
+    }
+    const take = (match, label, raw) => {
+      const url = label === undefined ? raw.replace(/[.,;:!?…]+$/, '') : raw;
+      let u;
+      try { u = new URL(url); } catch { return match; }
+      if (u.protocol !== 'https:' || u.username || u.password) return match;
+      const known = byUrl.get(url);
+      const mime = u.searchParams.get('response-content-type') || u.searchParams.get('content-type') || '';
+      let kind = known?.kind;
+      if (!kind || kind === 'link') {
+        if (/\.(mp4|webm|mov|m4v)$/i.test(u.pathname) || /^video\//i.test(mime)) kind = 'video';
+        else if (/\.(png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(u.pathname) || /^image\//i.test(mime) || match.startsWith('![')) kind = 'image';
+      }
+      if (kind !== 'image' && kind !== 'video') return match;
+      byUrl.set(url, { ...known, url, kind });
+      if (label !== undefined) return label === url ? '' : label;
+      return raw.slice(url.length);
+    };
+    const report = text.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|!?\[([^\]\n]*)\]\(\s*<?(https?:\/\/[^\s)>]+)>?\s*\)|<?(https?:\/\/[^\s<>()[\]{}"'`]+)>?/gi,
+      (match, label, target, bare) => target || bare ? take(match, label, target || bare) : match);
+    // Old reports also stored signed addresses as plain link cards.
+    for (const m of byUrl.values()) if (m.kind === 'link' && typeof m.url === 'string') take(m.url, '', m.url);
+    return { report: report === text ? text : report.replace(/\n{3,}/g, '\n\n').trim(), media: [...byUrl.values()] };
+  }
+
   function settleAside(el, who, answer, failed) {
     el.querySelector('.fo-who').textContent = who;
     const words = el.querySelector('.fo-aside');
     words.classList.toggle('fo-err', failed);
     words.replaceChildren();
-    renderText(words, answer);
+    const { report, media } = answerPictures(answer);
+    renderText(words, report);
+    appendMedia(words, media);
   }
 
   function renderPlan(steps, into) {
@@ -13435,6 +13475,11 @@ export function mount(root, host) {
         text = said;
         prose.remove();
       }
+    }
+    if (status === 'done' && typeof answerPictures === 'function') {
+      const clean = answerPictures(text, outcome?.media);
+      text = clean.report;
+      if (outcome) outcome.media = clean.media;
     }
     const card = taskCard(log);
     if (card !== null) {
@@ -13913,6 +13958,7 @@ export function mount(root, host) {
   const MEDIA_ICON = {
     download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
     share: '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.3 10.8l7.4-4.1M8.3 13.2l7.4 4.1"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V4H4v11h5"/>',
     edit: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
   };
@@ -13926,7 +13972,8 @@ export function mount(root, host) {
   }
   function mediaName(m) {
     if (m.url.startsWith('blob:')) return m.title || 'senka';
-    return decodeURIComponent(new URL(m.url, location.href).pathname.split('/').pop() || '') || 'senka';
+    const name = new URL(m.url, location.href).pathname.split('/').pop() || 'senka';
+    try { return decodeURIComponent(name); } catch { return name; }
   }
   /** The last file read for saving or sharing: a share that needs a second tap finds it ready. */
   let heldFile = null;
@@ -14018,6 +14065,7 @@ export function mount(root, host) {
     };
     add('download', tr('Download', 'Preuzmi'), () => saveMedia(m, say));
     add('share', tr('Share', 'Podeli'), () => shareMedia(m, say));
+    if (/^https?:\/\//i.test(m.url)) add('link', tr('Copy link', 'Kopiraj link'), async () => say((await copyText(m.url)) ? tr('Link copied', 'Link je kopiran') : tr('Could not copy', 'Nije kopirano')), 'Link');
     if (m.prompt) add('copy', tr('Copy prompt', 'Kopiraj prompt'), async () => say((await copyText(m.prompt)) ? tr('Copied', 'Kopirano') : tr('Could not copy', 'Nije kopirano')), 'Prompt');
     bar.append(said);
     if (onEdit) {
@@ -14238,7 +14286,7 @@ export function mount(root, host) {
       box.append(wrap);
       return;
     }
-    // Only the newest gallery stands open; its tabs call the earlier turns' pictures down here.
+    // Only the newest gallery offers tabs for earlier turns.
     for (const g of earlier) g.senkaFold();
     const sets = [list, ...earlier.map((g) => g.senkaPics)];
     const body = document.createElement('div');
@@ -14246,6 +14294,7 @@ export function mount(root, host) {
     tabs.className = 'fo-gallery-tabs';
     const show = (k) => {
       [...tabs.children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === k)));
+      wrap.dataset.tab = String(k);
       wrap.dataset.count = String(Math.min(sets[k].length, 3));
       body.replaceChildren(mediaGrid(sets[k]));
     };
@@ -14270,10 +14319,11 @@ export function mount(root, host) {
     head.onclick = () => open(head.getAttribute('aria-expanded') !== 'true');
     wrap.senkaPics = list;
     wrap.senkaFold = () => {
-      // An older answer keeps only its own pictures, behind its heading.
+      // Keep each answer visible when scrolling back through a session.
+      if (sets.length === 1) return;
       sets.length = 1;
       tabs.replaceChildren();
-      open(false);
+      if (head.getAttribute('aria-expanded') === 'true' && wrap.dataset.tab !== '0') show(0);
     };
     wrap.append(tabs, body);
     open(true);
@@ -14299,6 +14349,7 @@ export function mount(root, host) {
         el.muted = true;
         el.playsInline = true;
         el.preload = 'metadata';
+        el.referrerPolicy = 'no-referrer';
         if (m.poster) el.poster = m.poster;
         // #t= asks for the first frame to be drawn, without playing anything.
         el.src = `${m.url}#t=0.1`;
@@ -14313,6 +14364,7 @@ export function mount(root, host) {
         el.alt = items[i].name;
         el.loading = 'lazy';
         el.decoding = 'async';
+        el.referrerPolicy = 'no-referrer';
         el.src = m.url;
         el.addEventListener('load', () => ready(el.naturalWidth, el.naturalHeight), { once: true });
         frame.append(el);
@@ -14327,7 +14379,7 @@ export function mount(root, host) {
         const link = document.createElement('a');
         link.href = m.url;
         link.target = '_blank';
-        link.rel = 'noopener';
+        link.rel = 'noopener noreferrer';
         link.textContent = tr('Open original', 'Otvori original');
         link.onclick = (ev) => ev.stopPropagation();
         why.append(document.createElement('br'), link);
@@ -14398,7 +14450,7 @@ export function mount(root, host) {
     const was = early;
     early = null;
     if (was === null) return null;
-    if (status === 'done' && was.text === text && was.el.isConnected) return was.el;
+    if (status === 'done' && was.text === text && was.el.isConnected && !/https?:\/\//i.test(text)) return was.el;
     was.el.remove();
     lastProse ??= was.prose;
     return null;
@@ -17055,23 +17107,10 @@ export function mount(root, host) {
     const commitBtn = q('[data-act="pill-commit"]');
     const mergeBtn = q('[data-act="pill-merge"]');
     const shipBtn = q('[data-act="pill-ship"]');
-    const label = q('[data-branch-label]');
 
     // An error belongs to the session it was read for; a stale one from the
     // previous session is not shown under this one's name.
     const err = has && branchError !== null && branchError.id === state.sessionId ? branchError.text : null;
-    label.textContent = !has
-      ? 'no session'
-      : err !== null
-        ? 'branch state unavailable'
-        : b === null
-          ? '…'
-          : (b.branch ?? 'no git repository');
-    q('[data-branch-name]').title = err !== null
-      ? err
-      : b?.branch
-        ? `This session's work is on ${b.branch}`
-        : 'The branch this session\'s work is on';
 
     // Commit: how many files are loose, or that nothing is.
     const count = q('[data-commit-count]');
@@ -17117,13 +17156,31 @@ export function mount(root, host) {
     mergeBtn.disabled = !v.merge.enabled;
     mergeBtn.title = v.merge.merged ? `${v.merge.reason} (merged${mergedAgo})` : v.merge.reason;
 
-    shipBtn.disabled = !v.ship.enabled;
-    shipBtn.title = v.ship.reason;
-    // Ship it shows only once the merge has landed (owner, 2026-12-26); an older daemon sends no dots.
-    shipBtn.hidden = dots !== null ? dots.ship === 'off' : !v.ship.enabled;
-    // The one face wears the busiest step's dot.
-    const tones = [dot.dataset['tone'], dots?.merge, dots?.ship];
-    q('[data-flow-dot]').dataset['tone'] = ['run', 'warn', 'ok'].find((t) => tones.includes(t)) ?? 'off';
+    // A ship of this session's work that is still in the queue.
+    const shipping = lastMerge !== null && !MERGE_DONE.has(lastMerge.state) && typeof b?.production === 'string' &&
+      lastMerge.target === b.production && b.production !== target;
+    const notYet = dots?.ship === 'off';
+    shipBtn.disabled = !v.ship.enabled || notYet || shipping;
+    shipBtn.title = shipping ? 'Senka is shipping it: follow it in the merge queue'
+      : v.ship.enabled && notYet ? 'Ship it comes after the merge' : v.ship.reason;
+    q('[data-ship-label]').textContent = shipping ? 'shipping…' : dots?.ship === 'ok' ? 'live' : 'ship it';
+    if (shipping) q('[data-ship-dot]').dataset['tone'] = 'run';
+    for (const [btn, sel] of [[commitBtn, '[data-commit-dot]'], [mergeBtn, '[data-merge-dot]'], [shipBtn, '[data-ship-dot]']]) {
+      btn.dataset['tone'] = q(sel).dataset['tone'];
+    }
+
+    const face = flowFace(b, v, { has, err, shipping });
+    const summary = q('[data-flow-dot]').parentElement;
+    q('[data-flow-dot]').dataset['tone'] = face.tone;
+    summary.dataset['tone'] = face.tone;
+    summary.title = err ?? `${face.text}: commit, merge and ship this session's work`;
+    const word = q('[data-flow-label]');
+    if (word.textContent !== face.text) {
+      const next = document.createElement('span');
+      next.className = 'fo-flow-word';
+      next.textContent = face.text;
+      word.replaceChildren(next);
+    }
 
     const scope = log.querySelector('[data-ship-scope]');
     if (scope !== null) showShipScope(scope);
@@ -17441,12 +17498,22 @@ export function mount(root, host) {
     }
     const sid = state.sessionId;
     btn.disabled = true;
+    // On screen before the daemon is asked: a press that shows nothing reads as a press that did nothing.
+    let sheet = openShipFrame();
+    let queued = false;
+    // `mine`: this session's own rows only, quick; everybody else's are read when More is pressed.
+    const ask = (mine) => host.api(`/api/session/${sid}/ship-it/waiting${mine ? '?mine=1' : ''}`, { timeoutMs: LONG_READ_MS });
     try {
       let w;
       try {
-        w = await host.api(`/api/session/${sid}/ship-it/waiting`, { timeoutMs: LONG_READ_MS });
+        w = await ask(true);
       } catch (e) {
         turn('trace', '', `could not ask the daemon what is waiting to ship: ${String(e)}`, 'fo-err');
+        showShipRefusal(`could not ask the daemon what is waiting to ship: ${String(e)}`);
+        return;
+      }
+      if (sheet.closed) {
+        turn('trace', '', 'not shipped');
         return;
       }
       // Asking what is waiting also re-measured this session's merge status;
@@ -17455,6 +17522,7 @@ export function mount(root, host) {
 
       // A task in several repositories ships as one: this session's work in each, no ticking (src/session-ship.ts).
       if (Array.isArray(w?.session) && w.session.length > 1) {
+        sheet.wait(sheet.go, 'Shipping…');
         await shipSession(sid, w.session);
         return;
       }
@@ -17468,6 +17536,7 @@ export function mount(root, host) {
         else if (s) turn('trace', '', `${name}: ${String(s.error ?? 'could not read what is waiting')}`);
       }
       const busy = sections.filter((s) => (Array.isArray(s.w.waiting) && s.w.waiting.length > 0) || (Array.isArray(s.w.mergeWaiting) && s.w.mergeWaiting.length > 0));
+      if (busy.length > 1) sheet.close();
       const section = busy.length === 1 ? busy[0] : busy.length === 0 ? sections[0] : await openRepoChoice(busy);
       if (section === null) {
         turn('trace', '', 'not shipped');
@@ -17475,15 +17544,18 @@ export function mount(root, host) {
       }
       if (section === undefined) {
         turn('trace', '', String(w?.error ?? 'could not read what is waiting to ship'), 'fo-err');
+        showShipRefusal(String(w?.error ?? 'could not read what is waiting to ship'));
         return;
       }
       const repo = section.repo;
       w = section.w;
+      if (sheet.closed) sheet = openShipFrame();
 
       // One branch is both integration and production: nothing to tick, it all goes to GitHub.
       if (w.single === true) {
         const ahead = Number(w.aheadCount) || 0;
         const redeploy = typeof w.redeploy === 'string' ? w.redeploy : null;
+        sheet.close();
         if (ahead === 0 && redeploy === null) {
           turn('trace', '', `Already published: GitHub and the site hold everything on ${w.integration}, so there is nothing new to ship.`);
           return;
@@ -17500,6 +17572,7 @@ export function mount(root, host) {
           turn('trace', '', 'not shipped');
           return;
         }
+        sheet = openShipFrame('Shipping…');
         const r = await host.api(`/api/session/${sid}/ship-it`, { method: 'POST', body: JSON.stringify({ branches: [] }) });
         if (r.ok === true) turn('trace', '', `ship it: ${String(r.said ?? 'pushed')}`);
         else {
@@ -17512,11 +17585,12 @@ export function mount(root, host) {
       // No "Ship only this" submenu any more (owner, 2026-11-16): a ticked branch that conflicts
       // with production is combined through integration by the queue (src/ship-heal.ts).
       const only = false;
-      let picked;
-      // Exactly one thing waiting: it ships, no list (owner's rule, 2026-09-14).
-      const waitingNow = Array.isArray(w.waiting) ? w.waiting : [];
-      if (picked === undefined && waitingNow.length === 1 && !(Array.isArray(w.mergeWaiting) && w.mergeWaiting.length > 0)) picked = [String(waitingNow[0].branch)];
-      if (picked === undefined) picked = await openShipSheet(w);
+      const loadMore = repo !== undefined || !Number.isFinite(w.others) ? null : async () => {
+        const full = await ask(false);
+        if (full?.ok !== true) throw new Error(String(full?.error ?? 'could not read the other branches'));
+        return full;
+      };
+      const picked = await openShipSheet(w, loadMore, sheet);
       if (picked === null || picked.length === 0) {
         turn('trace', '', 'not shipped');
         return;
@@ -17531,7 +17605,10 @@ export function mount(root, host) {
       }
       if (r.ok === true) {
         turn('trace', '', `ship it is queued for ${picked.join(', ')}${only ? ' (its own commits only)' : ''} — job ${r.jobId}. Watch it in the merge queue.`);
+        queued = true;
+        sheet.said('Shipping has started. Follow it in the merge queue.');
         void refreshJobs();
+        void refreshStatus();
       } else {
         turn('trace', '', String(r.error ?? 'ship it was not queued'), 'fo-err');
         showShipRefusal(String(r.error ?? 'ship it was not queued'));
@@ -17540,6 +17617,7 @@ export function mount(root, host) {
       turn('trace', '', `could not reach the daemon to ship: ${String(e)}`, 'fo-err');
       showShipRefusal(`could not reach the daemon to ship: ${String(e)}`);
     } finally {
+      if (!queued) sheet.close();
       btn.disabled = false;
       void refreshBranch();
     }
@@ -17902,210 +17980,230 @@ export function mount(root, host) {
   }
 
   /**
-   * The ship sheet: one row per branch waiting in the integration branch.
-   *
-   * Built like the settings panel (a scrim over the shell, a centred panel)
-   * and for the same reason -- it has to work inside the editor's webview,
-   * where there is no dialog to borrow. What is ticked for the owner: this
-   * session's own rows (green, owner 2026-10-15), or the only row when there
-   * is exactly one -- then the choice is already made, and making him tick it
-   * would be ceremony. Every other row waits unticked, in yellow. Every name is drawn with textContent; branch
-   * names and merge subjects come from git and are never markup.
-   *
-   * Resolves the ticked names, or null when closed without shipping.
+   * The Ship it window, up at once and still loading: a scrim over the shell
+   * and a centred panel, because the editor's webview has no dialog to borrow.
+   * Its two buttons are Ship it and, under it, More; each says so while it waits.
    */
-  function openShipSheet(w) {
-    return new Promise((resolve) => {
-      const mountPoint = root.querySelector('.fo-shell') ?? root;
-      const make = (tag, cls, text) => {
-        const n = document.createElement(tag);
-        if (cls) n.className = cls;
-        if (text !== undefined) n.textContent = text;
-        return n;
-      };
-      const waiting = Array.isArray(w.waiting) ? w.waiting : [];
+  function openShipFrame(words = 'Looking at what this session has ready…') {
+    const make = (tag, cls, text) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      return n;
+    };
+    const scrim = make('div', 'fo-set-scrim');
+    const panel = make('div', 'fo-set-panel fo-ship-panel fo-ship-sheet');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Ship it');
+    const head = make('div', 'fo-set-bar');
+    head.append(make('h2', 'fo-set-heading', 'Ship it'));
+    const close = make('button', 'fo-icon', '✕');
+    close.type = 'button';
+    close.title = 'Close';
+    head.append(close);
+    const body = make('div', 'fo-set-body');
+    const loading = make('div', 'fo-ship-loading', words);
+    loading.setAttribute('role', 'status');
+    body.append(loading);
+    const foot = make('div', 'fo-ship-foot');
+    const warn = make('p', 'fo-ship-note');
+    warn.hidden = true;
+    const go = make('button', 'fo-btn fo-ship-go');
+    const more = make('button', 'fo-btn fo-btn-quiet fo-ship-more');
+    go.type = more.type = 'button';
+    more.hidden = true;
+    foot.append(warn, go, more);
+    panel.append(head, body, foot);
+    scrim.append(panel);
+    (root.querySelector('.fo-shell') ?? root).append(scrim);
+    const sheet = {
+      make, body, warn, go, more, closed: false, onclose: null,
+      wait(btn, text) {
+        btn.disabled = true;
+        btn.dataset['busy'] = 'yes';
+        btn.textContent = text;
+      },
+      ready(btn, text, enabled = true) {
+        delete btn.dataset['busy'];
+        btn.disabled = !enabled;
+        btn.textContent = text;
+      },
+      /** The last word, then out of the way by itself. */
+      said(text) {
+        const done = make('p', 'fo-ship-done', text);
+        done.setAttribute('role', 'status');
+        body.replaceChildren(done);
+        foot.hidden = true;
+        setTimeout(() => sheet.close(), 2200);
+      },
+      close() {
+        if (sheet.closed) return;
+        sheet.closed = true;
+        scrim.remove();
+        document.removeEventListener('keydown', onKey);
+        sheet.onclose?.();
+      },
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') sheet.close();
+    };
+    close.onclick = () => sheet.close();
+    scrim.onclick = (e) => {
+      if (e.target === scrim) sheet.close();
+    };
+    document.addEventListener('keydown', onKey);
+    sheet.wait(go, 'Loading…');
+    close.focus();
+    return sheet;
+  }
 
-      const scrim = make('div', 'fo-set-scrim');
-      const panel = make('div', 'fo-set-panel fo-ship-panel');
-      panel.setAttribute('role', 'dialog');
-      panel.setAttribute('aria-label', 'Ship it');
-
-      const head = make('div', 'fo-set-bar');
-      head.append(make('h2', 'fo-set-heading', `Ship to ${w.production}`));
-      const close = make('button', 'fo-icon', '✕');
-      close.type = 'button';
-      close.title = 'Close without shipping';
-      head.append(close);
-      panel.append(head);
-
-      const body = make('div', 'fo-set-body');
-      const foot = make('div', 'fo-ship-foot');
-      const cancel = make('button', 'fo-btn', 'Close');
-      cancel.type = 'button';
-      foot.append(cancel);
-
-      const boxes = [];
-      let go = null;
-
-      const mergeWaiting = Array.isArray(w.mergeWaiting) ? w.mergeWaiting : [];
-      if (mergeWaiting.length > 0) {
-        body.append(make('h3', 'fo-ship-group', `Not in ${w.integration} yet`));
-        const list = make('div', 'fo-ship-list');
-        const reasons = {
-          rejected: 'The supervisor did not accept this work. You can merge it anyway.',
-          'fix-skipped': 'Requested fixes were skipped. You can merge this work anyway.',
-          stopped: 'The previous merge stopped.',
-          'not-merged': 'This work has not been merged yet.',
-        };
-        for (const row of mergeWaiting) {
-          const item = make('div', 'fo-ship-row fo-merge-waiting-row');
-          const text = make('div', 'fo-ship-text');
-          text.append(make('span', 'fo-merge-waiting-title', String(row.title ?? row.branch)));
-          text.append(make('span', 'fo-ship-branch', String(row.branch)));
-          const reason = Object.hasOwn(reasons, String(row.why)) ? reasons[String(row.why)] : reasons['not-merged'];
-          text.append(make('span', 'fo-ship-meta', reason + (row.words ? ` ${String(row.words)}` : '')));
-          const status = make('span', 'fo-ship-meta');
-          status.setAttribute('role', 'status');
-          status.setAttribute('aria-live', 'polite');
-          text.append(status);
-          const merge = make('button', 'fo-btn', 'Merge');
-          merge.type = 'button';
-          merge.setAttribute('aria-label', `Merge ${String(row.title ?? row.branch)} into ${w.integration}`);
-          merge.onclick = async () => {
-            if (merge.disabled) return;
-            merge.disabled = true;
-            merge.textContent = 'Merging…';
-            status.className = 'fo-ship-meta';
-            status.textContent = '';
-            const result = await requestSessionMerge(String(row.sessionId));
-            status.textContent = result.inline;
-            for (const note of result.notes) {
-              status.append(make('span', note.error ? 'fo-err' : '', ` ${note.text}`));
-            }
-            if (result.kind === 'error') {
-              status.className = 'fo-ship-meta fo-err';
-              merge.disabled = false;
-              merge.textContent = 'Merge';
-            } else {
-              merge.textContent = result.kind === 'queued' ? 'Queued' : 'Merged';
-            }
-          };
-          item.append(text, merge);
-          list.append(item);
+  /** Work of other sessions that is not in the integration branch yet, each with its own Merge. */
+  function shipMergeWaiting(w, make) {
+    const box = make('div', 'fo-ship-list');
+    box.append(make('h3', 'fo-ship-group', `Not in ${w.integration} yet`));
+    const reasons = {
+      rejected: 'The supervisor did not accept this work. You can merge it anyway.',
+      'fix-skipped': 'Requested fixes were skipped. You can merge this work anyway.',
+      stopped: 'The previous merge stopped.',
+      'not-merged': 'This work has not been merged yet.',
+    };
+    for (const row of w.mergeWaiting) {
+      const item = make('div', 'fo-ship-row fo-merge-waiting-row');
+      const text = make('div', 'fo-ship-text');
+      text.append(make('span', 'fo-merge-waiting-title', String(row.title ?? row.branch)));
+      text.append(make('span', 'fo-ship-branch', String(row.branch)));
+      const reason = Object.hasOwn(reasons, String(row.why)) ? reasons[String(row.why)] : reasons['not-merged'];
+      text.append(make('span', 'fo-ship-meta', reason + (row.words ? ` ${String(row.words)}` : '')));
+      const status = make('span', 'fo-ship-meta');
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      text.append(status);
+      const merge = make('button', 'fo-btn', 'Merge');
+      merge.type = 'button';
+      merge.setAttribute('aria-label', `Merge ${String(row.title ?? row.branch)} into ${w.integration}`);
+      merge.onclick = async () => {
+        if (merge.disabled) return;
+        merge.disabled = true;
+        merge.textContent = 'Merging…';
+        status.className = 'fo-ship-meta';
+        status.textContent = '';
+        const result = await requestSessionMerge(String(row.sessionId));
+        status.textContent = result.inline;
+        for (const note of result.notes) {
+          status.append(make('span', note.error ? 'fo-err' : '', ` ${note.text}`));
         }
-        body.append(list);
-      }
+        if (result.kind === 'error') {
+          status.className = 'fo-ship-meta fo-err';
+          merge.disabled = false;
+          merge.textContent = 'Merge';
+        } else {
+          merge.textContent = result.kind === 'queued' ? 'Queued' : 'Merged';
+        }
+      };
+      item.append(text, merge);
+      box.append(item);
+    }
+    return box;
+  }
+
+  /**
+   * What Ship it offers: this session's own work, ticked, with what goes along
+   * with it. Everybody else's branches come only after More (owner, 2026-12-27):
+   * reading them is what made every press wait. Every name is drawn with
+   * textContent; branch names and merge subjects come from git and are never markup.
+   *
+   * `loadMore` is null when `w` is already the whole list. Resolves the ticked
+   * names, or null when closed without shipping; the window stays up, saying
+   * "Shipping…", until the caller closes it.
+   */
+  function openShipSheet(w, loadMore, sheet) {
+    return new Promise((resolve) => {
+      const { make, body, go, more } = sheet;
+      const explicit = new Set();
+      const rows = [];
+      let order = [];
+      let sent = false;
+      sheet.onclose = () => resolve(null);
 
       /**
-       * Work the list cannot name. A merge git did not word, or commits that
-       * reached the integration branch without a merge, are waiting too --
-       * and "nothing is waiting" over them would be false. Said plainly, with
-       * where to go instead.
+       * Ancestor drag, shown before it happens. Promoting a branch promotes
+       * everything its tip holds, so a row that carries others ticks and
+       * LOCKS them, with the reason under each. Unticking the carrier gives
+       * them back to whatever was chosen for them. The daemon refuses a request
+       * that carries an unticked branch anyway; this makes that refusal rare.
        */
-      const ahead = Number(w.aheadCount) || 0;
-      const skipped = Number(w.skippedMerges) || 0;
-      const unnamed =
-        waiting.length === 0 && ahead > 0
-          ? `${ahead} commit${ahead === 1 ? '' : 's'} in ${w.integration} ${ahead === 1 ? 'is' : 'are'} not named by a merge commit and cannot be ticked here — use ship it in a session.`
-          : skipped > 0
-            ? `${skipped} merge${skipped === 1 ? '' : 's'} in ${w.integration} ${skipped === 1 ? 'does' : 'do'} not name a branch and cannot be ticked here — use ship it in a session.`
-            : null;
-
-      if (waiting.length === 0) {
-        body.append(make('p', 'fo-set-note', unnamed ?? `Already published, or not merged yet: nothing new is waiting in ${w.integration}.`));
-      } else {
-        if (unnamed !== null) body.append(make('p', 'fo-set-help fo-ship-warn', unnamed));
-        body.append(
-          make(
-            'p',
-            'fo-set-help fo-ship-warn',
-            `Ticked branches are promoted to ${w.production} one by one, then pending migrations, ` +
-              'changed edge functions and the frontend go to PRODUCTION. None of it is undone by ' +
-              'pressing again. Nothing is ever deleted.',
-          ),
-        );
-        /**
-         * Ancestor drag, shown before it happens. Promoting a branch promotes
-         * everything its tip holds, so a row that carries others ticks and
-         * LOCKS them, with the reason under each -- the owner sees exactly
-         * what will go. Unticking the carrier releases them back to whatever
-         * he had chosen for them himself. The daemon refuses a request that
-         * carries an unticked branch anyway; this makes that refusal rare.
-         */
-        /**
-         * This session's own rows (the daemon's `origin: 'current'`, decided
-         * from recorded merges and the session's own worktree -- never from a
-         * name) come first, green and TICKED: pressing Ship without touching
-         * anything ships exactly the work this session was about. Every other
-         * row is yellow, unticked, under "Also offered" -- added only by a
-         * deliberate tick. The words say it too, not only the colour.
-         */
-        const isOwn = (row) => row?.origin === 'current';
-        const ownRows = waiting.filter(isOwn);
-        const otherRows = waiting.filter((r) => !isOwn(r));
-        const explicit = new Set(
-          waiting.length === 1 ? [String(waiting[0].branch)] : ownRows.map((r) => String(r.branch)),
-        );
-        if (ownRows.length === 0 && otherRows.length > 0) {
-          body.append(make('p', 'fo-set-note', 'Nothing from this session is waiting: its work is already published (or not merged yet). Below are branches of other sessions.'));
+      const paint = () => {
+        const carriedBy = new Map();
+        for (const r of rows) {
+          if (!explicit.has(r.name)) continue;
+          for (const c of r.carries) if (!carriedBy.has(c)) carriedBy.set(c, r.name);
         }
-        const rows = [];
+        for (const r of rows) {
+          const by = carriedBy.get(r.name);
+          r.box.checked = explicit.has(r.name) || by !== undefined;
+          r.box.disabled = by !== undefined;
+          r.why.hidden = by === undefined;
+          r.why.textContent = by === undefined ? '' : `goes along: ${by} was built on it`;
+        }
+        const n = rows.filter((r) => r.box.checked).length;
+        sheet.ready(go, n > 1 ? `Ship ${n} branches` : 'Ship it', n > 0);
+        sheet.warn.hidden = rows.length === 0;
+      };
+
+      const addRows = (title, group, before = null) => {
+        if (group.length === 0) return;
         const list = make('div', 'fo-ship-list');
-        const groups =
-          ownRows.length > 0
-            ? [
-                ['From this session — ticked', ownRows],
-                ['Also offered — tick to add', otherRows],
-              ]
-            : [[null, otherRows]];
-        for (const [title, group] of groups) {
-          if (group.length === 0) continue;
-          if (title !== null) list.append(make('div', `fo-ship-group ${group === ownRows ? 'fo-ship-group-own' : 'fo-ship-group-other'}`, title));
+        if (title !== null) list.append(make('div', 'fo-ship-group', title));
+        if (before !== null) list.append(before);
         for (const row of group) {
           const name = String(row.branch);
-          const own = isOwn(row);
-          const carries = Array.isArray(row.carries) ? row.carries.map(String) : [];
+          const own = row.origin === 'current';
           const label = make('label', `fo-ship-row ${own ? 'fo-ship-own' : 'fo-ship-other'}`);
           const box = make('input');
           box.type = 'checkbox';
           box.value = name;
           const text = make('span', 'fo-ship-text');
-          const line = make('span', 'fo-ship-line');
-          line.append(make('span', 'fo-ship-branch', name));
-          line.append(make('span', `fo-ship-tag ${own ? 'fo-ship-tag-own' : 'fo-ship-tag-other'}`, own ? 'this session' : 'offered'));
-          text.append(line);
           // The session this branch came from, in words (daemon: from merge records, never the branch name).
-          if (typeof row.sessionTitle === 'string' && row.sessionTitle !== '') {
-            text.append(make('span', 'fo-ship-session', row.sessionTitle));
-          }
-          text.append(
-            make(
-              'span',
-              'fo-ship-meta',
-              `${String(row.subject ?? '')}${agoSuffix(row.at) ? ` ·${agoSuffix(row.at)}` : ''}` +
-                (row.unverified === true ? ' (could not check whether this already shipped)' : ''),
-            ),
-          );
-          if (carries.length > 0) text.append(make('span', 'fo-ship-meta', `also carries: ${carries.join(', ')}`));
+          if (typeof row.sessionTitle === 'string' && row.sessionTitle !== '') text.append(make('span', 'fo-ship-session', row.sessionTitle));
+          text.append(make('span', 'fo-ship-branch', name));
+          const ago = agoSuffix(row.at).trim();
+          const said = [ago === '' ? '' : `merged ${ago}`, row.unverified === true ? 'could not check whether this already shipped' : ''].filter(Boolean).join(' · ');
+          if (said !== '') text.append(make('span', 'fo-ship-meta', said));
           const why = make('span', 'fo-ship-meta fo-ship-locked');
           why.hidden = true;
           text.append(why);
           label.append(box, text);
           list.append(label);
-          boxes.push(box);
-          rows.push({ name, carries, box, why });
+          rows.push({ name, carries: Array.isArray(row.carries) ? row.carries.map(String) : [], box, why });
           box.addEventListener('change', () => {
             if (box.checked) explicit.add(name);
             else explicit.delete(name);
             paint();
           });
         }
-        }
         body.append(list);
+      };
 
+      const show = (now, first) => {
+        const waiting = Array.isArray(now.waiting) ? now.waiting : [];
+        order = waiting.map((r) => String(r.branch));
+        const fresh = waiting.filter((r) => !rows.some((x) => x.name === String(r.branch)));
+        const own = fresh.filter((r) => r.origin === 'current');
+        const taken = new Set(own.flatMap((r) => (Array.isArray(r.carries) ? r.carries.map(String) : [])));
+        const along = fresh.filter((r) => r.origin !== 'current' && taken.has(String(r.branch)));
+        const others = fresh.filter((r) => !own.includes(r) && !along.includes(r));
+        // Ticked for the owner: this session's work, or the only row there is. The rest waits for his tick.
+        for (const r of first && waiting.length === 1 ? waiting : own) explicit.add(String(r.branch));
+        const whole = now.others === undefined;
+        if (first && own.length === 0) {
+          body.append(make('p', 'fo-ship-note', `Nothing from this session is waiting: it is already published, or not merged into ${now.integration} yet.`));
+        }
+        addRows(null, own);
+        addRows('Goes along with it', along);
         // Work done on several branches at once needs all of them: one press ticks every row.
-        if (rows.length > 1) {
-          const all = make('button', 'fo-btn', 'Tick all');
+        let all = null;
+        if (whole && rows.length + others.length > 1) {
+          all = make('button', 'fo-btn fo-btn-quiet fo-ship-all', 'Tick all');
           all.type = 'button';
           all.onclick = () => {
             const every = rows.every((r) => explicit.has(r.name));
@@ -18116,63 +18214,60 @@ export function mount(root, host) {
             all.textContent = every ? 'Tick all' : 'Untick all';
             paint();
           };
-          body.insertBefore(all, list);
         }
-
-        go = make('button', 'fo-btn fo-ship-go');
-        go.type = 'button';
-        function paint() {
-          const carriedBy = new Map();
-          for (const r of rows) {
-            if (!explicit.has(r.name)) continue;
-            for (const c of r.carries) if (!carriedBy.has(c)) carriedBy.set(c, r.name);
-          }
-          for (const r of rows) {
-            const by = carriedBy.get(r.name);
-            r.box.checked = explicit.has(r.name) || by !== undefined;
-            r.box.disabled = by !== undefined;
-            r.why.hidden = by === undefined;
-            r.why.textContent = by === undefined ? '' : `ticked because ${by} carries it — promoting ${by} promotes this too`;
-          }
-          const n = boxes.filter((b) => b.checked).length;
-          go.textContent = `Ship ${n} branch${n === 1 ? '' : 'es'}`;
-          go.disabled = n === 0;
-        }
+        addRows('Other branches', others, all);
+        if (Array.isArray(now.mergeWaiting) && now.mergeWaiting.length > 0) body.append(shipMergeWaiting(now, make));
+        else if (!first && others.length === 0) body.append(make('p', 'fo-ship-note', 'No other branch is waiting.'));
+        // Work the list cannot name is waiting too, and silence over it would be false.
+        const ahead = Number(now.aheadCount) || 0;
+        const skipped = Number(now.skippedMerges) || 0;
+        const unnamed = !whole ? null
+          : waiting.length === 0 && ahead > 0
+            ? `${ahead} commit${ahead === 1 ? '' : 's'} in ${now.integration} ${ahead === 1 ? 'is' : 'are'} not named by a merge commit and cannot be ticked here — use ship it in a session.`
+            : skipped > 0
+              ? `${skipped} merge${skipped === 1 ? '' : 's'} in ${now.integration} ${skipped === 1 ? 'does' : 'do'} not name a branch and cannot be ticked here — use ship it in a session.`
+              : null;
+        if (unnamed !== null) body.append(make('p', 'fo-ship-note', unnamed));
         paint();
-        foot.append(go);
+      };
+
+      body.replaceChildren();
+      sheet.warn.textContent = `Goes to PRODUCTION: into ${w.production}, then pending migrations, changed edge functions and the site. ` +
+        'Pressing again does not undo it. No data is deleted.';
+      show(w, true);
+
+      if (loadMore !== null) {
+        more.hidden = false;
+        sheet.ready(more, Number(w.others) > 0 ? `More (${w.others})` : 'More');
+        const failed = make('p', 'fo-ship-note fo-err');
+        more.onclick = async () => {
+          failed.remove();
+          sheet.wait(more, 'Loading…');
+          try {
+            const full = await loadMore();
+            if (sent || sheet.closed) return;
+            more.hidden = true;
+            show(full, false);
+          } catch (e) {
+            if (sent || sheet.closed) return;
+            failed.textContent = `The other branches could not be read: ${String(e?.message ?? e)}`;
+            body.append(failed);
+            sheet.ready(more, 'Try again');
+          }
+        };
       }
 
-      panel.append(body, foot);
-      scrim.append(panel);
-      mountPoint.append(scrim);
-
-      const finish = (value) => {
-        scrim.remove();
-        document.removeEventListener('keydown', onKey);
-        resolve(value);
+      go.onclick = () => {
+        sent = true;
+        // In the daemon's own order, not the sheet's: drawing own rows first must not change the order of promotion.
+        const picked = rows.filter((r) => r.box.checked).map((r) => r.name).sort((x, y) => order.indexOf(x) - order.indexOf(y));
+        for (const r of rows) r.box.disabled = true;
+        more.hidden = true;
+        sheet.wait(go, 'Shipping…');
+        sheet.onclose = null;
+        resolve(picked);
       };
-      const onKey = (e) => {
-        if (e.key === 'Escape') finish(null);
-      };
-      close.onclick = () => finish(null);
-      cancel.onclick = () => finish(null);
-      scrim.onclick = (e) => {
-        if (e.target === scrim) finish(null);
-      };
-      // In the daemon's own order, not the sheet's: own rows are drawn first,
-      // and drawing them first must not change the order they are promoted in.
-      const order = waiting.map((r) => String(r.branch));
-      if (go !== null) {
-        go.onclick = () =>
-          finish(
-            boxes
-              .filter((b) => b.checked)
-              .map((b) => b.value)
-              .sort((a, b) => order.indexOf(a) - order.indexOf(b)),
-          );
-      }
-      document.addEventListener('keydown', onKey);
-      (go ?? cancel).focus();
+      (go.disabled ? more : go).focus();
     });
   }
 
@@ -19119,14 +19214,6 @@ export function mount(root, host) {
     const btn = document.querySelector('[data-act="pill-commit-mode"]');
     if (!btn) return;
     const on = state.autoCommit !== false;
-    // The one face says both modes: a single word while they agree.
-    const face = document.querySelector('[data-flow-mode]');
-    if (face) {
-      const onMerge = state.autoMerge === true;
-      const word = (x) => (x ? 'auto' : 'manual');
-      face.textContent = on === onMerge ? word(on) : `${word(on)} / ${word(onMerge)}`;
-      face.dataset['on'] = on && onMerge ? 'yes' : 'no';
-    }
     btn.dataset['on'] = on ? 'yes' : 'no';
     btn.textContent = on ? 'auto' : 'manual';
     btn.title = on

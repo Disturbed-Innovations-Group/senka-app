@@ -23,7 +23,8 @@ function withRunFacts(brief: string | undefined, snap: ContextInput['snap']): st
   if (snap.playbookPath === 'System > TODO max' && snap.movedTo !== undefined) {
     lines.push(
       'TODO max is already in its own worktree. Start processing entries now. Check the stop condition only with fresh git status in this worktree. A notice about the original folder is never a reason to stop here.',
-      'For each entry, run the affected proof and its DOKAZ, commit only on exit 0, submit_merge to the integration branch and verify the commit landed before the next change. Never ship from this run.',
+      'For each entry, run the affected proof and its DOKAZ, commit only on exit 0, submit_merge to the integration branch and start the next entry at once. The merge lands on its own, often after 10-20 minutes: never wait for it or poll it. Ask whether an earlier commit landed when a new entry starts, with a command that exits 0 either way (git merge-base --is-ancestor <sha> development && echo landed || echo waiting). Never ship from this run.',
+      'The run is finished only when every open entry of this repository has its row in docs/todo-max.md. Senka measures that at done and sends the run back while entries are left, so a plan step marked blocked does not end it.',
       'For a blocked entry or exhausted retries, leave the entry open for the owner, record the reason in docs/todo-max.md, and continue to the next entry unless a fuse applies. Keep failed edits out of the next commit. Finish the last pending merge check before reporting.',
     );
   }

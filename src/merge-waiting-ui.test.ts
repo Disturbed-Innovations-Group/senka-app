@@ -33,7 +33,7 @@ test('the pill and the sheet rows merge through the same request and the same re
   assert.match(pill, /await requestSessionMerge\(state\.sessionId\)/, 'the pill goes through it');
   assert.doesNotMatch(pill, /host\.api\(/, 'and has no request of its own any more');
 
-  const sheet = lift(src, 'function openShipSheet(w) {');
+  const sheet = lift(src, 'function shipMergeWaiting(w, make) {');
   assert.match(sheet, /await requestSessionMerge\(String\(row\.sessionId\)\)/, 'so does a sheet row');
   assert.doesNotMatch(sheet, /host\.api\(/);
   assert.match(sheet, /`Not in \$\{w\.integration\} yet`/, 'the section is named after the measured integration branch');
@@ -42,10 +42,10 @@ test('the pill and the sheet rows merge through the same request and the same re
 });
 
 test('a sheet row disables its button before asking and gives it back only on an error', async () => {
-  const sheet = lift(await app(), 'function openShipSheet(w) {');
+  const sheet = lift(await app(), 'function shipMergeWaiting(w, make) {');
   const start = sheet.indexOf('merge.onclick = async () => {');
   assert.notEqual(start, -1, 'the row has a Merge handler');
-  const handler = sheet.slice(start, sheet.indexOf('\n          };', start));
+  const handler = sheet.slice(start, sheet.indexOf('\n      };', start));
   let last = -1;
   for (const step of ['if (merge.disabled) return;', 'merge.disabled = true;', 'await requestSessionMerge(', "if (result.kind === 'error') {", 'merge.disabled = false;']) {
     const i = handler.indexOf(step);

@@ -216,6 +216,17 @@ test('the waiting list marks the session\'s own branch; shipping only it leaves 
     const named = Object.fromEntries((w['waiting'] as { branch: string; sessionTitle?: string }[]).map((r) => [r.branch, r.sessionTitle ?? null]));
     assert.deepEqual(named, { 'feat/mine': 'ship origin', 'feat/other-1': null, 'feat/other-2': null }, 'own row named, rows of no session left unnamed');
 
+    // The press itself asks for this session's own work only, and is told how much More would add.
+    const mine = await get(`/api/session/${sid}/ship-it/waiting?mine=1`);
+    assert.deepEqual((mine['waiting'] as { branch: string; origin: string; sessionTitle?: string }[]).map((r) => [r.branch, r.origin, r.sessionTitle]), [['feat/mine', 'current', 'ship origin']]);
+    assert.equal(mine['others'], 2);
+    assert.equal('others' in w, false, 'the whole list does not claim there is more');
+    const none = await get(`/api/session/${other}/ship-it/waiting?mine=1`);
+    assert.deepEqual([none['waiting'], none['others']], [[], 3]);
+    // The rail's row says which branch the session works on; one that never moved says none.
+    const listed = new Map((await store.list()).map((r) => [r.id, r.branch]));
+    assert.deepEqual([listed.get(sid), listed.get(other)], ['feat/mine', undefined]);
+
     // A session list that cannot be read leaves names out and nothing else: same rows, order, origins, HTTP answer.
     const realList = Store.prototype.list;
     Store.prototype.list = () => Promise.reject(new Error('disk gone'));

@@ -158,8 +158,16 @@ let booting = false;
 let watching = false;
 /** When the daemon last answered askDaemon. */
 let lastHeard = Date.now();
-/** This outage was already offered the boot mode; reset when the daemon answers. */
-let offered = false;
+let restartPending = false;
+/** One check and prompt per outage, including after the owner chooses to wait. */
+let outage = null;
+
+function daemonAnswered(restarting = false) {
+  lastHeard = Date.now();
+  restartPending = restarting;
+  outage?.abort();
+  outage = null;
+}
 
 /**
  * The boot mode is scripts/safe-mode.ps1, the service apart from Senka (its
@@ -172,6 +180,8 @@ const SAFE_TASK = 'SenkaSafeMode';
 const SAFE_TOKEN = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'senka-safe-mode', 'token');
 /** No answer from the daemon this long, with the window open on its page, and the boot mode is offered. */
 const OUTAGE_MS = 90_000;
+// A planned restart took 124 s on 27 Dec. A stuck start must still offer repair.
+const RESTART_MS = 180_000;
 
 /** The web preferences of every Senka window. One object, so the preview window cannot drift to weaker ones. */
 const WEB_PREFERENCES = Object.freeze({
@@ -965,7 +975,7 @@ async function waitUntilBack() {
       found = await findDaemon();
     }
     origin = found;
-    lastHeard = Date.now();
+    daemonAnswered();
     await backToSenka(true);
   } finally {
     watching = false;
@@ -988,24 +998,33 @@ async function bringUp() {
   await waitUntilBack();
 }
 
-/** The daemon went quiet under an open window: after OUTAGE_MS, offer the boot mode -- asked, so nothing typed is lost. */
+/** Ask before leaving the page so nothing typed is lost. A reply cancels even an in-flight check. */
 async function watchOutage() {
-  if (showing !== 'senka' || offered || watching || win === null || !win.isVisible() || Date.now() - lastHeard < OUTAGE_MS) return;
-  if ((await findDaemon()) !== null) {
-    lastHeard = Date.now();
+  const limit = restartPending ? RESTART_MS : OUTAGE_MS;
+  if (showing !== 'senka' || outage || watching || win === null || !win.isVisible() || Date.now() - lastHeard < limit) return;
+  outage = new AbortController();
+  const { signal } = outage;
+  const found = await findDaemon();
+  if (signal.aborted) return;
+  if (found !== null) return daemonAnswered();
+  if (showing !== 'senka' || win === null || !win.isVisible()) {
+    outage = null;
     return;
   }
-  offered = true;
   const { response } = await dialog.showMessageBox(win, {
+    signal,
     type: 'warning',
     title: 'Senka',
     buttons: ['Otvori boot mod', 'Sačekaj'],
     defaultId: 0,
     cancelId: 1,
     message: 'Senka ne odgovara.',
-    detail: `Daemon se ne javlja više od ${OUTAGE_MS / 1000} s. Boot mod je poseban servis kroz koji možeš da je restartuješ ili pokreneš agenta da je popravi.`,
+    detail: `Daemon se ne javlja više od ${limit / 1000} s. Boot mod je poseban servis kroz koji možeš da je restartuješ ili pokreneš agenta da je popravi.`,
   });
-  if (response !== 0 || showing !== 'senka') return;
+  if (response !== 0 || signal.aborted || showing !== 'senka') return;
+  const back = await findDaemon();
+  if (signal.aborted || showing !== 'senka' || win === null) return;
+  if (back !== null) return daemonAnswered();
   showOffline('down');
   void startBoot();
 }
@@ -1363,11 +1382,9 @@ let noticeMark = null;
  */
 async function askDaemon() {
   const r = await getJson(`${loopback()}/api/desktop${noticeMark === null ? '' : `?since=${noticeMark}`}`);
-  if (r !== null) {
-    lastHeard = Date.now();
-    offered = false;
-  }
-  if (r === null || r.ok !== true || win === null) return;
+  if (r?.ok !== true) return;
+  daemonAnswered(r.restarting === true);
+  if (win === null) return;
   if (chat === null && r.chat && typeof r.chat.url === 'string' && Array.isArray(r.chat.readRequests)) createChat(r.chat);
   noticeMark = Number(r.mark) || 0;
   for (const item of r.voice ?? []) {

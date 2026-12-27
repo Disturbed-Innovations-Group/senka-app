@@ -34,6 +34,7 @@
  */
 
 import { readOnlyShell } from './work-probe.ts';
+import { statements } from './outside-paths.ts';
 
 /** One file a call read, as the loop measured it. */
 export interface FileRead {
@@ -237,11 +238,35 @@ export function failureShape(text: string, noise: readonly string[] = []): strin
  */
 export function readsFiles(cmd: string): boolean {
   if (readOnlyShell(cmd)) return true;
-  const segments = cmd.split(/&&|\|\||;|\||\r?\n/).map((s) => s.trim()).filter((s) => s !== '');
+  const segments = statements(cmd).map((s) => s.trim()).filter((s) => s !== '');
   return (
     segments.length > 0 &&
     segments.every((s) => readOnlyShell(s) || (/^sed\s+-n\b/.test(s) && !/\s-i\b|\s--in-place\b|[>]|\bw\s/.test(s)))
   );
+}
+
+/** A shell word: quoted (a `\"` inside does not end it) or bare. */
+const SHELL_WORD = /"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s|&;<>]+)/g;
+
+/** Programs that show none of a file's text: naming a file to one of them is not reading it. */
+const SHOWS_NO_TEXT = /^(?:cd|echo|printf|true|test|\[|wc|ls|stat|file|find)(?=\s|$)/;
+
+/** A command line split at `&&`, `||`, `;` and line ends outside quotes; a pipe stays whole. */
+function pipelines(cmd: string): string[] {
+  return (cmd.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|(?<!\|)\|(?!\|)|(?<!&)&(?!&)|[^|&;\r\n\\])+/g) ?? []).map((s) => s.trim()).filter((s) => s !== '');
+}
+
+/**
+ * The separate looks inside one call, each to be asked for its own files,
+ * window and search. `cd X && grep a f && sed -n '1,9p' f` is a search and a
+ * window; taken as one it was neither, so it counted as the whole file, and
+ * then every later look at the file was a "re-read" (session 76a8e907,
+ * 2026-12-27: twelve different looks at a 21 187-line file ended a run).
+ */
+export function readParts(tool: string, input: Readonly<Record<string, unknown>>): ReadonlyArray<Readonly<Record<string, unknown>>> {
+  if (tool !== 'bash') return [input];
+  const cmd = typeof input['command'] === 'string' ? input['command'] : '';
+  return readsFiles(cmd) ? pipelines(cmd).map((command) => ({ command })) : [];
 }
 
 /**
@@ -264,9 +289,9 @@ export function readTargets(tool: string, input: Readonly<Record<string, unknown
   }
   if (tool !== 'bash') return [];
   const cmd = typeof input['command'] === 'string' ? input['command'] : '';
-  if (!readsFiles(cmd)) return [];
+  if (!readsFiles(cmd) || pipelines(cmd).every((s) => SHOWS_NO_TEXT.test(s))) return [];
   const out: string[] = [];
-  for (const m of cmd.matchAll(/"([^"]*)"|'([^']*)'|([^\s|&;<>]+)/g)) {
+  for (const m of cmd.matchAll(SHELL_WORD)) {
     const word = m[1] ?? m[2] ?? m[3] ?? '';
     if (word === '' || word.startsWith('-') || /[*?$`]/.test(word)) continue;
     out.push(word);
@@ -328,13 +353,19 @@ const GREP_VALUE_FLAGS = new Set([
 function shellGrepQuery(cmd: string): string | undefined {
   if (!readsFiles(cmd)) return undefined;
   const asked: string[] = [];
-  for (const seg of cmd.split(/&&|\|\||;|\r?\n/).map((s) => s.trim()).filter((s) => s !== '')) {
-    const [search = '', ...filters] = seg.split('|').map((s) => s.trim());
-    if (filters.length === 0 && /^(?:echo|printf|true)\b/.test(search)) continue;
-    if (!filters.every((f) => /^(?:head|tail|wc|sort|uniq|cut)\b/.test(f))) return undefined;
+  for (const seg of pipelines(cmd)) {
+    const [search = '', ...filters] = statements(seg).map((s) => s.trim());
+    if (filters.length === 0 && SHOWS_NO_TEXT.test(search)) continue;
     const one = grepPatterns(search);
     if (one === undefined) return undefined;
     asked.push(...one);
+    for (const f of filters) {
+      if (/^(?:head|tail|wc|sort|uniq|cut|sed\s+-n)\b/.test(f)) continue;
+      // A second grep narrows the answer: part of the question.
+      const narrowed = grepPatterns(f);
+      if (narrowed === undefined) return undefined;
+      asked.push(...narrowed.map((p) => `|${p}`));
+    }
   }
   const unique = [...new Set(asked)];
   if (unique.length === 0) return undefined;
@@ -344,7 +375,7 @@ function shellGrepQuery(cmd: string): string | undefined {
 
 /** The patterns one `grep`/`rg` command asks for; undefined when it is not one. */
 function grepPatterns(cmd: string): string[] | undefined {
-  const words = [...cmd.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3] ?? '');
+  const words = [...cmd.matchAll(SHELL_WORD)].map((m) => m[1] ?? m[2] ?? m[3] ?? '');
   if (!/^(?:grep|egrep|fgrep|rg)$/.test(words[0] ?? '')) return undefined;
   // Every pattern the command asks for: `-e a -e b` and `-e a -e c` are two
   // different questions. `-f FILE` reads its patterns from a file this cannot
@@ -411,46 +442,36 @@ export class StallGuard {
     this.quietSince = now;
   }
 
-  /** The files one call read. The same file twice in one call counts once. */
+  /**
+   * The files one call read. One call counts once per file, and only when
+   * NOTHING it showed of that file was new: a repeated search beside a new
+   * window is still paging.
+   */
   onCall(reads: readonly FileRead[]): void {
-    const seen = new Set<string>();
-    for (const r of reads) {
-      if (seen.has(r.path)) continue;
-      seen.add(r.path);
-      const known = this.reads.get(r.path);
+    for (const path of new Set(reads.map((r) => r.path))) {
+      const parts = reads.filter((r) => r.path === path);
+      const known = this.reads.get(path);
+      const print = parts[0]!.print;
+      // A search showed matches, not a window: it overlaps no later read.
+      const ranges = parts.filter((r) => r.query === undefined).map((r) => ({ range: r.range, call: r.callId }));
+      const queries = parts.flatMap((r) => (r.query === undefined ? [] : [{ query: r.query, call: r.callId }]));
       // A new print is a changed file: whatever was read before is not what
       // is there now, so re-reading it is looking, not circling.
-      if (known === undefined || known.print !== r.print) {
-        this.reads.set(r.path, {
-          print: r.print,
-          count: 1,
-          nudged: false,
-          // A search showed matches, not a window: it overlaps no later read.
-          ranges: r.query === undefined ? [{ range: r.range, call: r.callId }] : [],
-          queries: r.query === undefined ? [] : [{ query: r.query, call: r.callId }],
-          searched: false,
-        });
+      if (known === undefined || known.print !== print) {
+        this.reads.set(path, { print, count: 1, nudged: false, ranges, queries, searched: false });
         continue;
       }
-      // A new question of the same file is searching, not a re-read.
-      if (r.query !== undefined) {
-        if (known.queries.some((k) => k.query === r.query)) {
-          known.count++;
-          known.searched = true;
-        }
-        // Kept even when repeated: its call id is what a later fold looks for.
-        known.queries.push({ query: r.query, call: r.callId });
-        if (known.queries.length > 64) known.queries.shift();
-        continue;
-      }
-      // A new, disjoint window of the same file is paging, not a re-read.
-      if (overlaps(r.range, known.ranges.map((k) => k.range))) {
+      // A new question of the same file is searching, and a new, disjoint
+      // window of it is paging: neither is a re-read.
+      const shown = known.ranges.map((k) => k.range);
+      if (queries.every((q) => known.queries.some((k) => k.query === q.query)) && ranges.every((w) => overlaps(w.range, shown))) {
         known.count++;
-        known.searched = false;
+        known.searched = ranges.length === 0;
       }
-      known.ranges.push({ range: r.range, call: r.callId });
+      // Kept even when repeated: its call id is what a later fold looks for.
       // Bounded: a long read-only run pages many windows between resets.
-      if (known.ranges.length > 64) known.ranges.shift();
+      known.ranges = [...known.ranges, ...ranges].slice(-64);
+      known.queries = [...known.queries, ...queries].slice(-64);
     }
   }
 

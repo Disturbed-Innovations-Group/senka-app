@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import type { Record_ } from './state.ts';
-import { chatApproval, chatDirective, FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
+import { approvedPlanFor, chatApproval, chatDirective, FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
 
 const at = '2026-10-02T12:00:00.000Z';
 const STALL =
@@ -242,4 +242,17 @@ test('failure kinds are read from the outcome', () => {
   assert.equal(fixKind({ status: 'failed', report: 'ERROR: steps must be a list of {text, state} objects; got no `steps` field' }), 'tool');
   assert.equal(fixKind({ status: 'failed', report: 'something else' }), 'other');
   assert.equal(fixKind({ status: 'failed', report: REPEAT }), 'repeat');
+});
+
+test('TODO -798: the Run plan button under the answer and the approval in the panel start the same proposal, once', () => {
+  const below = 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.';
+  const history = [user('napravi plan'), outcome('done', 'gpt', 'Plan je ispod.', { plan: 'phone only' })];
+  const started = approvedPlanFor(history, below, false);
+  assert.equal(started?.brief, 'phone only', 'the button under the plan carries the plan itself');
+  assert.equal(started?.at, at);
+  assert.deepEqual(approvedPlanFor(history, 'Plan approved. Carry it out to the end.', false), started, 'the same as the approval in the panel');
+  assert.equal(approvedPlanFor(history, 'kreni', false), null, 'an ordinary message is not that approval');
+  // Carried out: the same words on the finished work start no second run of it.
+  const ran = [...history, { ...user(below), approvedPlanAt: at } as Record_, outcome('done', 'gpt', 'Sve faze su gotove.')];
+  assert.equal(approvedPlanFor(ran, below, false), null);
 });

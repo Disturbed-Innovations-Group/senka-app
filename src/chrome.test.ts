@@ -336,5 +336,44 @@ test('the product face is used for interface labels, leaving fixed width for cod
 
   assert.match(css, /--fo-code:\s*var\(--vscode-editor-font-family/, 'the editor face remains available');
   assert.match(css, /--fo-mono:\s*var\(--fo-sans\)/, 'interface labels no longer inherit the code face');
-  assert.match(css, /\.fo-log pre, \.fo-log code, \.fo-diff, \.fo-trace, \.fo-code,[\s\S]*?\.fo-branch-name, \.fo-ship-branch/, 'code and branch names opt back into fixed width');
+  assert.match(css, /\.fo-log pre, \.fo-log code, \.fo-diff, \.fo-trace, \.fo-code,[\s\S]*?\.fo-row-branch, \.fo-ship-branch/, 'code and branch names opt back into fixed width');
+});
+
+test('TODO -813: text on a solid warn or bad ground reads at 4.5:1 or better in every theme, and the six marks use it', async () => {
+  const css = (await read('app.css')).replace(/\r\n/g, '\n');
+  const lum = (hex: string): number => {
+    const h = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join('') : hex.slice(1);
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+  // Every block that sets the warn colour sets what is written on it, and on bad, beside it.
+  const blocks = [...css.matchAll(/--fo-warn: (#[0-9a-f]{3,6});\s*--fo-bad: (#[0-9a-f]{3,6});\s*(?:\/\*[^*]*\*\/\s*)?--fo-on-warn: (#[0-9a-f]{3,6}); --fo-on-bad: (#[0-9a-f]{3,6});/g)];
+  assert.equal(blocks.length, [...css.matchAll(/--fo-warn: #/g)].length, 'no theme sets warn without its text colour');
+  assert.equal(blocks.length, 4, 'dark, light, contrast, and light by the system');
+  for (const [, warn, bad, onWarn, onBad] of blocks as unknown as [string, string, string, string, string][]) {
+    assert.ok(ratio(warn, onWarn) >= 4.5, `${onWarn} on ${warn} is ${ratio(warn, onWarn).toFixed(2)}:1`);
+    assert.ok(ratio(bad, onBad) >= 4.5, `${onBad} on ${bad} is ${ratio(bad, onBad).toFixed(2)}:1`);
+  }
+  for (const [rule, on] of [
+    ['.fo-rail-shared-new {', 'warn'], ['.fo-badge-chat {', 'bad'], ['.fo-btn.fo-login-alert {', 'bad'],
+    ['.fo-row-del[data-armed="1"] {', 'bad'], ['.fo-row-del[data-armed="1"]:hover {', 'bad'], ['.fo-row-ask-bad {', 'bad'], ['.fo-side-tab-alert {', 'bad'],
+  ] as const) {
+    const at = css.indexOf(`\n${rule}`);
+    assert.notEqual(at, -1, rule);
+    const body = css.slice(at, css.indexOf('}', at));
+    assert.ok(body.includes(`color: var(--fo-on-${on})`), `${rule} writes in the colour made for its ground`);
+    assert.equal(/color: (?:#fff|white)\b/.test(body), false, `${rule} no fixed white`);
+  }
+});
+
+test('TODO -855: the sign-in alert in the header keeps its red ground against the later button rules, hover included', async () => {
+  const css = (await read('app.css')).replace(/\r\n/g, '\n');
+  const app = await read('app.js');
+  assert.match(app, /class="fo-btn fo-login-alert" data-login-alert/, 'the alert is a .fo-btn');
+  // .fo-btn is styled again further down the file with one class: a rule that names both classes wins wherever it stands.
+  assert.match(css, /\n\.fo-btn\.fo-login-alert \{[^}]*background: var\(--fo-bad\)/);
+  assert.match(css, /\n\.fo-btn\.fo-login-alert:hover:not\(:disabled\) \{[^}]*background: color-mix\(in srgb, var\(--fo-bad\) 85%, #000\)/);
+  assert.match(css, /\n\.fo-btn\.fo-login-alert\[data-kind="ends"\], \.fo-btn\.fo-login-alert\[data-kind="ends"\]:hover:not\(:disabled\) \{[^}]*background: var\(--fo-warn\)/);
+  assert.equal(/\n\.fo-login-alert \{/.test(css), false, 'the weak selector is gone');
 });

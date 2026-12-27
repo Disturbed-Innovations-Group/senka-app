@@ -480,7 +480,7 @@ test('a turn that ends with done puts its whole report on the session page, titl
     assert.ok(page !== undefined, 'the session page is titled as a report once the turn has handed one in');
     const html = await (await fetch(`${base}${page.share}`)).text();
     assert.match(html, /Coverage report/, 'the report itself is on the page');
-    assert.match(html, /<table>/);
+    assert.match(html, /<table dir="auto">/);
     assert.match(html, /live proof of the hands/);
     assert.match(html, /write the report/, 'and the plan is still under it');
   } finally {

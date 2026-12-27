@@ -195,6 +195,12 @@ export interface PolicyContext {
   /** The Playbook's result format this session was opened with: `done` must give `result` in it. */
   readonly resultSchema?: ResultSchema;
   /**
+   * A finish condition the daemon measures for the whole run (TODO max: entries left, todo-file.ts).
+   * null: the run may finish. sendBack: `text` goes back to the worker instead of the ending;
+   * otherwise the run is let go and `text` is said as an error. The gate bounds itself.
+   */
+  readonly finishGate?: () => Promise<{ readonly sendBack: boolean; readonly text: string } | null>;
+  /**
    * Whether this turn runs for someone who is not the owner: only then false,
    * from a verified id carried by the request (plan item 3.5/3.2) -- never
    * from the model. When false, `bash`/`powershell`/`bg_start` and every
@@ -798,6 +804,23 @@ export function printsSecretValue(cmd: string): string | null {
 const KEY_EVENT = /(?<=(?:^|[\s(|!&])["']?)(?:e|ev|evt|event)\\?\.key(?=\s*[!=]==?)/g;
 const withoutKeyEvents = (cmd: string): string => cmd.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (quoted) => quoted.replace(KEY_EVENT, ''));
 
+/**
+ * The body of `cat > file <<'TAG'` is text bash writes to a file: never expanded, never run, so a CSS
+ * `.senka button` or a JS `e.key` in it reads nothing (TODO -829). Only as the command's FIRST line, with
+ * nothing before `cat` but `cd`/`mkdir -p` of a plain path: anywhere later an earlier heredoc or an open
+ * quote could make that line text and what follows it a command, `bash -s cat <<'T'` runs its body, and
+ * a `function cat` or a PATH set in front makes `cat` another program. The first line and everything from
+ * the closing tag on stay checked.
+ */
+const FILE_HEREDOC = /^(?:(?:cd|mkdir -p)[ \t]+[\w./:~-]+[ \t]*&&[ \t]*)*cat[ \t]*>>?[ \t]*[^\s<>|;&$`()'"\\]+[ \t]*<<(['"])(\w+)\1[ \t]*$/;
+function withoutFileHeredoc(cmd: string): string {
+  const lines = cmd.split('\n');
+  const tag = FILE_HEREDOC.exec(lines[0] ?? '')?.[2];
+  if (tag === undefined) return cmd;
+  const end = lines.indexOf(tag, 1);
+  return end < 0 ? cmd : [lines[0], ...lines.slice(end)].join('\n');
+}
+
 export function looksSecret(p: string): boolean {
   return SECRET_PATTERNS.some((re) => re.test(p));
 }
@@ -1141,6 +1164,10 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
     if (BROAD_STAGING.test(cmd)) {
       return { kind: 'deny', reason: 'broad staging (git add -A / . / -u, commit -a). Name the files explicitly.' };
     }
+    // From this computer the call is the owner's, so the route lets it through: a session must not cut off every running turn, its own included (TODO -196).
+    if (/\/api\/restart\?[^\s'"]*\bnow=1\b/i.test(cmd)) {
+      return { kind: 'deny', reason: 'forcing Senka to restart (/api/restart?now=1) ends every running turn. A restart that waits for running work is the owner\'s to ask for.' };
+    }
     // Checked on the command as written AND with quoted text blanked out: a
     // `|`, `;` or `&` inside a commit message (`git commit -m "a|b" -n`) must
     // not hide the flag after it from a rule that stops at those characters.
@@ -1148,7 +1175,8 @@ export function decide(call: ToolCall, ctx: PolicyContext): Decision {
     for (const { re, why } of GIT_FORBIDDEN) {
       if (/\bgit\b/.test(cmd) && (re.test(cmd) || re.test(unquoted))) return { kind: 'deny', reason: why };
     }
-    if (looksSecret(withoutKeyEvents(cmd)) && /\b(cat|type|Get-Content|more|head|tail)\b/i.test(cmd)) {
+    const checked = call.tool === 'powershell' ? cmd : withoutFileHeredoc(cmd);
+    if (looksSecret(withoutKeyEvents(checked)) && /\b(cat|type|Get-Content|more|head|tail)\b/i.test(cmd)) {
       return { kind: 'deny', reason: 'reading a secret store' };
     }
     const secretPrint = printsSecretValue(cmd);

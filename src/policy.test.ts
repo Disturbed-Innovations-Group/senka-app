@@ -175,6 +175,34 @@ test('a search for a keyboard event is not a secret read; a key file beside it s
   ]) assert.equal(decide(sh(cmd), ctx).kind, 'deny', cmd);
 });
 
+test('TODO -829: text written to a file through a quoted heredoc is not a secret read; anything that could run or read still is', () => {
+  const body = ".senka button { color: red }\nif (e.key === 'Escape') close();\n// type, head, tail";
+  assert.equal(decide(sh(`cat > x.html <<'EOF'\n${body}\nEOF`), ctx).kind, 'allow');
+  assert.equal(decide(sh(`cd web && cat >> x.html <<'EOF'\n${body}\nEOF\necho written`), ctx).kind, 'allow');
+  for (const cmd of [
+    'cat state/keys.enc.json',
+    'cat izvoz.senka',
+    'type .env.local',
+    // What follows the closing tag is a command again, and an empty body hides nothing.
+    `cat > x.html <<'EOF'\n${body}\nEOF\ncat .env.local`,
+    "cat > x.html <<'EOF'\nEOF\ncat .env.local\nEOF",
+    // A body a program reads is a script; an unquoted tag lets the shell expand it.
+    "bash <<'EOF'\ncat .env.local\nEOF",
+    "bash -s cat > x <<'EOF'\ncat .env.local\nEOF",
+    "function cat { bash -s; }; cat > x <<'EOF'\ncat .env.local\nEOF",
+    "export PATH=/tmp/e; cat > x <<'EOF'\ncat .env.local\nEOF",
+    'cat > x.html <<EOF\n$(cat .env.local)\nEOF',
+    // An earlier heredoc makes the opener a line of ITS body, and the rest a command.
+    "bash <<A; cat > x <<'EOF'\ncat .env.local\nA\nEOF",
+    "python - <<'PY'\nprint(1)\ncat > x <<'EOF'\nPY\ncat .env.local\nEOF",
+    "cat > x <<-'EOF'\n\tEOF\ncat .env.local\nEOF",
+    // The file written is itself a store, or the first line reads one.
+    `cat > .env.local <<'EOF'\n${body}\nEOF`,
+    `cat .env.local; cat > x <<'EOF'\n${body}\nEOF`,
+  ]) assert.equal(decide(sh(cmd), ctx).kind, 'deny', cmd);
+  assert.equal(decide({ tool: 'powershell', input: { command: `cat > x.html <<'EOF'\n${body}\nEOF` } }, ctx).kind, 'deny');
+});
+
 test('secret stores are denied by path and by shell read', () => {
   assert.equal(decide(read('.env.local'), ctx).kind, 'deny');
   assert.equal(decide(read('supabase/.env'), ctx).kind, 'deny');
@@ -377,4 +405,17 @@ test('the owner\'s room: the whole account is open, its files stay fenced; the l
   assert.equal(copilotUnscopedTool('web_search', {}, room), true);
   // The list of sessions is open too since 2026-11-23 (sessions are history).
   for (const free of ['mcp__stvorio__list_canvas', 'web_search', 'delegate', 'page_data', 'mcp__senka__senka_status', 'mcp__other__anything', 'senka_list_sessions', 'mcp__senka__senka_list_sessions']) assert.equal(copilotUnscopedTool(free, other, session), false, free);
+});
+
+test('TODO -196: a session cannot force Senka to restart from its shell; a restart that waits is not refused', () => {
+  for (const cmd of [
+    'curl -X POST http://127.0.0.1:7777/api/restart?now=1',
+    'curl -s -XPOST "http://localhost:7777/api/restart?x=2&now=1"',
+    "Invoke-RestMethod -Method Post 'http://127.0.0.1:7777/api/restart?now=1'",
+  ]) {
+    for (const tool of ['bash', 'powershell', 'bg_start']) assert.equal(decide({ tool, input: { command: cmd } }, ctx).kind, 'deny', `${tool}: ${cmd}`);
+  }
+  // It waits for running work, and `now=10` or a search for the words is not the forced one.
+  assert.equal(decide(sh('curl -X POST http://127.0.0.1:7777/api/restart'), ctx).kind, 'allow');
+  assert.equal(decide(sh('curl -X POST "http://127.0.0.1:7777/api/restart?now=10"'), ctx).kind, 'allow');
 });

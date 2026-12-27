@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { runAgentLoop, MAX_PLAN_CONTINUES, type LoopEvent } from './agent-loop.ts';
 import { workFingerprint } from './work-probe.ts';
 import type { Provider, Turn, Message } from './providers.ts';
+import { todoMaxGate, todoMaxLeft, TODO_MAX_IDLE } from './todo-file.ts';
 
 const call = (name: string, input: Record<string, unknown>): Turn => ({
   text: '',
@@ -269,4 +270,91 @@ test('the fingerprint sees an edit of an already-dirty file, and ignores nothing
   await writeFile(join(dir, 'a.txt'), 'second edit, longer', 'utf8');
   assert.notEqual(await workFingerprint(dir), a, 'an already-dirty file edited again is still a change');
   assert.equal(await workFingerprint(await mkdtemp(join(tmpdir(), 'senka-norepo-'))), null, 'outside a repo: unknown, not "unchanged"');
+});
+
+// ---- TODO max: the run ends when the list is worked through, not when the worker says so (session 13203d22, 2026-12-26)
+
+const TODO_LIST = [
+  '# TODO', '', '## Otvoreno', '',
+  ...[3, 2, 1].flatMap((n) => [`### -${n}. Senka: stavka ${n} (2026-12-26)`, '- **REPO:** senka', '- **status:** OTVORENO', '']),
+  '### -9. Stvorio: tuđa stavka (2026-12-26)', '- **REPO:** stvorio-development', '- **status:** OTVORENO', '',
+  '## Zatvoreno', '',
+].join('\n');
+
+// The picked folder as the daemon holds it on Windows: backslashes.
+const WORK_DIR = ['C:', 'Users', 'A', 'senka'].join(String.fromCharCode(92));
+
+/** A TODO max run over TODO_LIST: each scripted step may write rows before it answers, as the worker does. */
+async function todoMaxRun(steps: readonly (readonly [rows: readonly string[], turn: Turn])[], loop = true) {
+  let journal = '| Stavka | Ishod | Dokaz ili razlog | Datum |\n|---|---|---|---|\n';
+  const events: LoopEvent[] = [];
+  const seen: Message[][] = [];
+  let i = 0;
+  const provider: Provider = {
+    id: 'scripted',
+    capabilities: ['shell', 'write'],
+    async send(messages): Promise<Turn> {
+      seen.push([...messages]);
+      const [rows, turn] = steps[Math.min(i++, steps.length - 1)]!;
+      for (const r of rows) journal += `| ${r} | test | 2026-12-26 |\n`;
+      return turn;
+    },
+  };
+  const out = await runAgentLoop({
+    provider,
+    ctx: { workDir: tmpdir(), scope: [], finishGate: todoMaxGate(async () => todoMaxLeft(TODO_LIST, journal, WORK_DIR)) },
+    system: 's',
+    task: 'Start the Playbook "System > TODO max" now.',
+    loop,
+    maxSteps: 20,
+    onEvent: (e) => events.push(e),
+  });
+  const sentBack = seen.at(-1)!.filter((m) => /^NOT DONE\. TODO max:/.test(m.content));
+  return { out, events, sentBack, sends: seen.length };
+}
+
+test('TODO max: done after ONE entry, with the step marked blocked, is sent back until every entry has its row', async () => {
+  const r = await todoMaxRun([
+    [['-3 stavka 3 | URAĐENO'], plan(['done', 'blocked'])],
+    [[], call('done', { report: 'Rešila sam jednu stavku. Ostale čekaju potvrdu spajanja.' })],
+    [['-2 stavka 2 | NIJE USPELO'], call('done', { report: 'Dve stavke.' })],
+    [['-1 stavka 1 | PRESKOČENO'], call('done', { report: 'Sve tri stavke imaju red.' })],
+  ]);
+  assert.equal(r.out.status, 'done');
+  assert.equal(r.out.report, 'Sve tri stavke imaju red.', 'finished only once the list is worked through');
+  assert.equal(r.sentBack.length, 2);
+  assert.match(r.sentBack[0]!.content, /2 open entries of this repository have no row .*next: -2, -1\)/, "another repository's entry is not counted");
+  assert.match(r.sentBack[1]!.content, /1 open entry of this repository has no row .*next: -1\)/);
+  assert.equal(r.events.filter((e) => e.toolName === 'stop-check' && /^finish gate: sent back/.test(e.detail)).length, 2);
+});
+
+test('TODO max: a prose ending is held the same way', async () => {
+  const r = await todoMaxRun([
+    [['-3 stavka 3 | URAĐENO'], prose('Jedna stavka je gotova.')],
+    [['-2 stavka 2 | URAĐENO', '-1 stavka 1 | DELIMIČNO'], prose('Lista je obrađena.')],
+  ]);
+  assert.equal(r.sentBack.length, 1);
+  assert.equal(r.out.report, 'Lista je obrađena.');
+});
+
+test('TODO max: a run that writes no new row is let go after TODO_MAX_IDLE send-backs, said as unfinished', async () => {
+  const r = await todoMaxRun([
+    [['-3 stavka 3 | URAĐENO'], call('done', { report: 'prvi put' })],
+    [[], call('done', { report: 'drugi put' })],
+    [[], call('done', { report: 'treći put' })],
+  ]);
+  assert.equal(r.sentBack.length, TODO_MAX_IDLE, 'bounded: no endless loop on a worker that will not move');
+  assert.equal(r.sends, TODO_MAX_IDLE + 1);
+  assert.equal(r.out.status, 'done');
+  assert.ok(r.events.some((e) => e.type === 'error' && /TODO max ended with 2 open entries of this repository not handled/.test(e.detail)), 'and never quietly');
+});
+
+test('TODO max: the fuse (three NIJE USPELO in a row) and the Loop switch both let the run end', async () => {
+  const fuse = await todoMaxRun([
+    [['-3 stavka 3 | NIJE USPELO', '-2 stavka 2 | NIJE USPELO', '-7 zatvorena ranije | NIJE USPELO'], call('done', { report: 'osigurač' })],
+  ]);
+  assert.equal(fuse.sentBack.length, 0);
+  const off = await todoMaxRun([[['-3 stavka 3 | URAĐENO'], call('done', { report: 'vlasnik je isključio petlju' })]], false);
+  assert.equal(off.sentBack.length, 0);
+  assert.equal(off.sends, 1);
 });

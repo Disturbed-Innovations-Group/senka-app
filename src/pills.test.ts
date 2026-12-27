@@ -190,15 +190,16 @@ test('preview and meeting recording are two wordless icons, named on hover in bo
 });
 
 test('commit, merge and ship sit behind one face, and the rail has one row of pills', async () => {
-  // Owner, 2026-12-26: one button that opens like the model menu; ship it only once the merge has landed.
+  // Owner, 2026-12-26: one button that opens like the model menu; the face names the next step.
   const app = await read('web', 'app.js');
   const at = app.indexOf('<details class="fo-menu fo-flow" name="fo-menu" data-menu="flow">');
   assert.notEqual(at, -1, 'the one face exists');
   const menu = app.slice(at, app.indexOf('</details>', at));
   const order = ['pill-commit"', 'pill-commit-mode"', 'pill-merge"', 'pill-merge-mode"', 'pill-ship"'].map((a) => menu.indexOf(`data-act="${a}`));
   assert.ok(order.every((x, i) => x !== -1 && (i === 0 || order[i - 1]! < x)), 'commit, merge, ship, in the order the work goes through them');
-  assert.match(menu, /data-act="pill-ship" hidden/, 'ship it starts hidden');
-  assert.match(app, /shipBtn\.hidden = dots !== null \? dots\.ship === 'off' : !v\.ship\.enabled;/, 'and shows once the merge has landed');
+  // Owner, 2026-12-27: open, all three are seen; the last one is pressable once the merge has landed.
+  assert.match(menu, /data-act="pill-ship" disabled/, 'ship it starts greyed, not hidden');
+  assert.match(app, /const notYet = dots\?\.ship === 'off';\s*shipBtn\.disabled = !v\.ship\.enabled \|\| notYet \|\| shipping;/);
   assert.ok(at < app.indexOf('<div class="fo-branch-row"'), 'outside the scrolling row, which would clip its panel');
   // The rail: no row for Main Senka, the microphone and the job count; the logo opens Main Senka; pills at the foot.
   assert.equal(/fo-rail-main|data-act="voice-mute"|data-voice-jobs/.test(app), false, 'the row is gone');
@@ -206,4 +207,33 @@ test('commit, merge and ship sit behind one face, and the rail has one row of pi
   assert.match(app, /class="fo-rail-pills" data-rail-pills/, 'one row of pills');
   const css = await read('web', 'app.css');
   assert.match(css, /\.fo-rail \.fo-isle-sessions > \.fo-rail-copilot:not\(\.fo-rail-copilot-open\),/, 'a closed segment takes no room');
+});
+
+test('TODO -854: "ship it" is one word group on its button, so the button\'s gap never opens between "ship" and "it"', async () => {
+  const app = await read('web', 'app.js');
+  const at = app.indexOf('data-act="pill-ship"');
+  const button = app.slice(at, app.indexOf('</button>', at));
+  // The dot, then ONE element holding both words: a flex gap falls between elements, not inside one.
+  assert.match(button, /<span class="fo-step-dot" data-ship-dot aria-hidden="true"><\/span><span data-ship-label>ship it<\/span>\s*$/);
+});
+
+test('the closed button names the one step the work waits for', async () => {
+  // Owner, 2026-12-27: committed and merged work still read "commit - merge"; the button says what to press next.
+  const app = (await read('web', 'app.js')).replace(/\r\n/g, '\n');
+  const at = app.indexOf('function flowFace(');
+  const flowFace = new Function(`${app.slice(at, app.indexOf('\n}\n', at) + 2)}\nreturn flowFace;`)() as
+    (b: object | null, v: object, ctx: object) => { text: string; tone: string };
+  const v = { merge: { ready: false }, ship: { enabled: true } };
+  const ctx = { has: true, err: null, shipping: false };
+  const say = (commit: string, merge: string, ship: string, more = {}, verdict = v) => flowFace({ dots: { commit, merge, ship }, ...more }, verdict, ctx);
+  assert.deepEqual(say('warn', 'off', 'off'), { text: 'Commit', tone: 'warn' });
+  assert.deepEqual(say('ok', 'warn', 'off'), { text: 'Merge', tone: 'warn' });
+  assert.deepEqual(say('ok', 'run', 'off'), { text: 'Merging…', tone: 'run' });
+  assert.deepEqual(say('ok', 'ok', 'warn'), { text: 'Ship it', tone: 'warn' });
+  assert.deepEqual(say('ok', 'ok', 'ok'), { text: 'Live', tone: 'ok' });
+  assert.deepEqual(say('ok', 'ok', 'warn', {}, { ...v, ship: { enabled: false } }), { text: 'Merged', tone: 'ok' }, 'never a step that cannot be pressed');
+  assert.deepEqual(say('off', 'off', 'off', { state: 'no-work' }), { text: 'No changes', tone: 'off' });
+  assert.deepEqual(say('off', 'off', 'off', { state: 'unmeasured' }), { text: 'Commit', tone: 'off' }, 'not measured is never green');
+  assert.deepEqual(flowFace({ dots: { commit: 'ok', merge: 'ok', ship: 'warn' } }, v, { ...ctx, shipping: true }), { text: 'Shipping…', tone: 'run' });
+  assert.deepEqual(flowFace({ dirty: 2 }, v, ctx), { text: 'Commit', tone: 'warn' }, 'an older daemon without dots');
 });

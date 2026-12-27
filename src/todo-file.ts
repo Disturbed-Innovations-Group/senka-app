@@ -206,7 +206,8 @@ export interface TodoBlock {
 }
 
 function field(lines: readonly string[], label: string): string {
-  const re = new RegExp(`^- \\*\\*${label}[^*]*:\\*\\*\\s*(.*)$`);
+  // The colon may be missing and a dash may follow the label: older entries read REPO, a dash, then the name (TODO -858).
+  const re = new RegExp(`^- \\*\\*${label}[^*]*\\*\\*\\s*(?:[—–-]\\s+)?(.*)$`);
   for (const l of lines) {
     const m = re.exec(l);
     if (m !== null) return (m[1] ?? '').trim();
@@ -252,6 +253,75 @@ export function parseTodo(text: string): TodoBlock[] {
 
 const repoName = (b: TodoBlock): string => (b.repo.split(/[\s(,]/)[0] ?? '').trim() || '(no repo given)';
 
+/** Every open entry, and those of one repository (a name or a path; '' = all). */
+function openOf(text: string, repoGiven: string): { open: TodoBlock[]; matches: TodoBlock[] } {
+  const open = parseTodo(text).filter((b) => !b.closed && !b.anchor);
+  const key = (repo: string) => repo.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const repo = key(repoGiven);
+  const repoBase = repo.split('/').at(-1);
+  const matches = repo === '' ? open : open.filter((b) =>
+    b.repo.split(/\s+(?:[+/]|i)\s+/).some((part) => {
+      // A recorded name ends at its first addition -- a comma, a dash, a middle dot, a bracket -- and may stand in backticks (TODO -858).
+      const recorded = key(part.replace(/[`"']/g, '').replace(/\s*[,(;].*$|\s+[—–·-]\s.*$/, '').replace(/\.$/, ''));
+      return recorded === repo || recorded.split('/').at(-1) === repoBase;
+    }),
+  );
+  return { open, matches };
+}
+
+// ---------------------------------------------------------------- TODO max
+
+export const TODO_MAX = 'System > TODO max';
+/** Send-backs in a row that may bring no new row before the run is let go. */
+export const TODO_MAX_IDLE = 2;
+
+export interface TodoMaxLeft {
+  /** Open entries of the repository with no row in docs/todo-max.md, newest first. */
+  readonly left: readonly number[];
+  readonly rows: number;
+  /** The playbook's fuse: the last three rows are NIJE USPELO. */
+  readonly fuse: boolean;
+}
+
+/** What a TODO max run still owes, measured from its two files -- never from what the worker says. */
+export function todoMaxLeft(todo: string, journal: string, repo: string): TodoMaxLeft {
+  const rows = [...journal.matchAll(/^\|\s*-(\d+)\b[^|]*\|([^|]*)\|/gm)].map((m) => ({ n: Number(m[1]), outcome: m[2] ?? '' }));
+  const seen = new Set(rows.map((r) => r.n));
+  const last = rows.slice(-3);
+  return {
+    left: openOf(todo, repo).matches.map((b) => b.number).filter((n) => !seen.has(n)),
+    rows: rows.length,
+    fuse: last.length === 3 && last.every((r) => /NIJE USPELO/.test(r.outcome)),
+  };
+}
+
+/**
+ * The finish gate of a TODO max run (agent-loop.ts `ctx.finishGate`): the run is sent back while
+ * entries have no row. Measured 2026-12-26 (session 13203d22): 181 entries listed, one done, the
+ * step marked blocked on a queued merge, and `done` was accepted. Bounded by progress: after
+ * TODO_MAX_IDLE send-backs with no new row the run is let go, said as unfinished.
+ */
+export function todoMaxGate(read: () => Promise<TodoMaxLeft>): () => Promise<{ sendBack: boolean; text: string } | null> {
+  let lastRows = -1;
+  let idle = 0;
+  return async () => {
+    const s = await read();
+    if (s.left.length === 0 || s.fuse) return null;
+    idle = s.rows > lastRows ? 0 : idle + 1;
+    lastRows = s.rows;
+    const n = `${s.left.length} open entr${s.left.length === 1 ? 'y' : 'ies'} of this repository`;
+    if (idle >= TODO_MAX_IDLE) return { sendBack: false, text: `TODO max ended with ${n} not handled: ${TODO_MAX_IDLE} send-backs brought no new row in docs/todo-max.md` };
+    return {
+      sendBack: true,
+      text:
+        `NOT DONE. TODO max: ${n} ${s.left.length === 1 ? 'has' : 'have'} no row in docs/todo-max.md yet (next: ${s.left.slice(0, 5).map((x) => `-${x}`).join(', ')}). ` +
+        'The run ends only when every open entry has its row, the owner stops it, or the fuse blows. ' +
+        'A merge still in the queue is no reason to stop or to wait: it lands on its own, and you check it when the next entry starts. ' +
+        'Take the next entry NOW. One you cannot work gets its PRESKOČENO row with the reason, and that counts.',
+    };
+  };
+}
+
 /**
  * The open entries, grouped by repository -- the `todo` tool's "list".
  *
@@ -260,17 +330,9 @@ const repoName = (b: TodoBlock): string => (b.repo.split(/[\s(,]/)[0] ?? '').tri
  * has open entries closed by hand in place, and old `## ` sections between).
  */
 export function listOpen(text: string, options: { repo?: string; limit?: number | undefined; offset?: number | undefined } = {}): string {
-  const open = parseTodo(text).filter((b) => !b.closed && !b.anchor);
+  const { open, matches } = openOf(text, options.repo ?? '');
   if (open.length === 0) return 'The TODO list has no open entries.';
-  const key = (repo: string) => repo.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const repo = key(options.repo ?? '');
-  const repoBase = repo.split('/').at(-1);
-  const matches = repo === '' ? open : open.filter((b) =>
-    b.repo.split(/\s+[+/]\s+/).some((part) => {
-      const recorded = key(part.replace(/\s*\(.*$/, ''));
-      return recorded === repo || recorded.split('/').at(-1) === repoBase;
-    }),
-  );
+  const repo = options.repo?.trim() ?? '';
   const limit = typeof options.limit === 'number' && Number.isSafeInteger(options.limit) && options.limit > 0 ? Math.min(options.limit, 50) : 20;
   const offset = typeof options.offset === 'number' && Number.isSafeInteger(options.offset) && options.offset >= 0 ? options.offset : 0;
   const byRepo = new Map<string, { label: string; entries: string[] }>();

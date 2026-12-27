@@ -167,3 +167,82 @@ test('a gallery the session published is in the session page, so the answer offe
   draw(alone, { report: 'Gotovo.', media: [gallery] });
   assert.deepEqual(alone.texts(), ['Stranica', 'Pre i posle']);
 });
+
+test('TODO -791: the closing line after the points opens the session page in any language; other closing text stays text', async () => {
+  /** Enough DOM for renderPoints(): elements that keep their class, text and children. */
+  class Dom {
+    className = '';
+    dir = '';
+    href = '';
+    textContent = '';
+    onclick: unknown = null;
+    classList = { add: (): void => {} };
+    kids: Dom[] = [];
+    append(...c: Dom[]): void {
+      this.kids.push(...c);
+    }
+    refs(): string[] {
+      return [...(this.className.includes('fo-evidence-ref') ? [this.textContent] : []), ...this.kids.flatMap((k) => k.refs())];
+    }
+  }
+  const renderPoints = new Function(
+    'document', 'renderAnswerText', 'linkPlanPhrase', 'openPlanDoc',
+    `${lift(await app(), 'renderPoints')}\nreturn renderPoints;`,
+  )({ createElement: () => new Dom() }, (n: Dom, t: string) => void (n.textContent = t), () => {}, () => {}) as (node: Dom, text: string) => boolean;
+  const drawn = (text: string): string[] => {
+    const box = new Dom();
+    assert.equal(renderPoints(box, text), true);
+    return box.refs();
+  };
+  const points = (n: number): string => Array.from({ length: n }, (_x, i) => `${i + 1}. **Punkt ${i + 1}:** Ein Satz dazu.`).join('\n\n');
+
+  assert.deepEqual(drawn(`${points(6)}\n\nDie Nachweise stehen auf der Sitzungsseite.`), ['Die Nachweise stehen auf der Sitzungsseite.']);
+  assert.deepEqual(drawn(`${points(6)}\n\nDokazi su na stranici sesije.`), ['Dokazi su na stranici sesije.']);
+  // The answer ends on its last point, or on something that is not that one sentence.
+  assert.deepEqual(drawn(points(6)), []);
+  assert.deepEqual(drawn(`${points(6)}\n\n${'Ein langer Absatz, der noch etwas erklärt. '.repeat(4)}`), []);
+  assert.deepEqual(drawn(`${points(6)}\n\n- eine Liste\n- mit zwei Zeilen`), []);
+  assert.deepEqual(drawn(`${points(6)}\n\nNoch offen: der zweite Teil.`), []);
+  // A short list with a bold start is not the six points.
+  assert.deepEqual(drawn(`${points(2)}\n\nSag Bescheid.`), []);
+});
+
+test('TODO -811: a list under the points is drawn as its items, and `code` as code without its backticks', async () => {
+  /** Enough DOM for renderPoints() and renderAnswerText(): elements that keep their tag and children. */
+  class El {
+    tag: string;
+    className = '';
+    dir = '';
+    textContent = '';
+    classList = { add: (): void => {} };
+    kids: (El | string)[] = [];
+    constructor(tag: string) {
+      this.tag = tag;
+    }
+    append(...c: (El | string)[]): void {
+      this.kids.push(...c);
+    }
+    get text(): string {
+      return this.kids.map((k) => (typeof k === 'string' ? k : k.text)).join('');
+    }
+    all(tag: string): El[] {
+      return this.kids.flatMap((k) => (typeof k === 'string' ? [] : [...(k.tag === tag ? [k] : []), ...k.all(tag)]));
+    }
+  }
+  const src = await app();
+  const renderPoints = new Function(
+    'document', 'renderText', 'linkPlanPhrase', 'openPlanDoc',
+    `${lift(src, 'renderAnswerText')}\n${lift(src, 'renderPoints')}\nreturn renderPoints;`,
+  )({ createElement: (tag: string) => new El(tag) }, (n: El, t: string) => n.append(t), () => {}, () => {}) as (node: El, text: string) => boolean;
+  const box = new El('div');
+  const answer = '1. **Ponuda:** Knjiga ima `96` strana.\n\n2. **Rok:** Deset radnih dana.\n\n- papir 130 g, mat\n- tvrdi povez\n- rok od `deset` radnih dana';
+  assert.equal(renderPoints(box, answer), true);
+  assert.deepEqual(box.all('li').map((li) => li.text), ['papir 130 g, mat', 'tvrdi povez', 'rok od deset radnih dana']);
+  assert.deepEqual(box.all('code').map((c) => c.text), ['96', 'deset']);
+  assert.equal(box.text, 'Knjiga ima 96 strana.Deset radnih dana.papir 130 g, mattvrdi povezrok od deset radnih dana', 'no dash and no backtick is left in what is read');
+  // One dash line at the very end is a list too, not the closing sentence that opens the session page.
+  const six = new El('div');
+  assert.equal(renderPoints(six, `${Array.from({ length: 6 }, (_x, i) => `${i + 1}. **Tačka ${i + 1}:** Rečenica.`).join('\n\n')}\n\n- jedna stavka`), true);
+  assert.deepEqual(six.all('li').map((li) => li.text), ['jedna stavka']);
+  assert.deepEqual(six.all('a'), []);
+});

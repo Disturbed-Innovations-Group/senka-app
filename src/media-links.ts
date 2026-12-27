@@ -38,16 +38,20 @@ const EXT: readonly [MediaKind, RegExp][] = [
   ['file', /\.(pdf|docx?|xlsx?|pptx?|csv|txt|zip)$/i],
 ];
 
-/** What an address is, by its path: a Senka page is `/p/<id>`, else by extension, else a web link. */
+/** Prefer the path, then a signed response type. Leave ordinary web addresses alone. */
 export function mediaKind(url: string): MediaKind {
-  let path: string;
+  let parsed: URL;
   try {
-    path = new URL(url).pathname;
+    parsed = new URL(url);
   } catch {
     return 'link';
   }
+  const path = parsed.pathname;
   if (/^\/p\/[\w-]+\/?$/.test(path)) return 'page';
-  return EXT.find(([, re]) => re.test(path))?.[0] ?? 'link';
+  const known = EXT.find(([, re]) => re.test(path))?.[0];
+  if (known !== undefined) return known;
+  const type = parsed.searchParams.get('response-content-type') ?? parsed.searchParams.get('content-type') ?? '';
+  return /^image\//i.test(type) ? 'image' : /^video\//i.test(type) ? 'video' : 'link';
 }
 
 /**
@@ -71,14 +75,16 @@ const trimTail = (u: string): string => u.replace(/[.,;:!?…]+$/, '');
 /** Fenced blocks and inline code: literal text, left exactly as written. */
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
 
+type ReportLink = { url: string; title?: string; image?: true };
+
 /**
  * The text with every address taken out, and the addresses in the order they stood. A
  * markdown link keeps its label in the text; a line that held only an address goes
  * whole. Code is code: an address inside a code block or inline code stays, unchanged,
  * and is not moved (a command or a snippet is not something to look at).
  */
-export function moveLinks(text: string): { text: string; links: { url: string; title?: string }[] } {
-  const links: { url: string; title?: string }[] = [];
+export function moveLinks(text: string): { text: string; links: ReportLink[] } {
+  const links: ReportLink[] = [];
   // A line the addresses emptied is marked, then dropped; a line without one stays exactly as it was.
   const GONE = '\u0000';
   const prose = (part: string): string =>
@@ -89,8 +95,9 @@ export function moveLinks(text: string): { text: string; links: { url: string; t
         const s = line
           .replace(/!?\[([^\]\n]*)\]\(\s*<?(https?:\/\/[^\s)>]+)>?\s*\)/g, (_m, label: string, url: string) => {
             hit = true;
-            links.push(label.trim() !== '' ? { url, title: label.trim() } : { url });
-            return label;
+            const title = label.trim() === url ? '' : label.trim();
+            links.push({ url, ...(title ? { title } : {}), ...(_m.startsWith('![') ? { image: true as const } : {}) });
+            return title;
           })
           .replace(/<?(https?:\/\/[^\s<>()[\]{}"'`]+)>?/g, (m, raw: string) => {
             hit = true;
@@ -137,15 +144,17 @@ export function shownIn(records: readonly Record_[], before = '￿'): Set<string
  */
 export function answerMedia(
   records: readonly Record_[],
-  o: { readonly server: string; readonly since: string; readonly reportLinks: readonly { url: string; title?: string }[]; readonly seen: ReadonlySet<string>; /** Files the session saved in its downloads folder this turn (downloads.ts). */ readonly files?: readonly AnswerMedia[]; /** Saved pictures the worker opened this turn to show: here every time, like a page. */ readonly opened?: readonly AnswerMedia[] },
+  o: { readonly server: string; readonly since: string; readonly reportLinks: readonly ReportLink[]; readonly seen: ReadonlySet<string>; /** Files the session saved in its downloads folder this turn (downloads.ts). */ readonly files?: readonly AnswerMedia[]; /** Saved pictures the worker opened this turn to show: here every time, like a page. */ readonly opened?: readonly AnswerMedia[] },
 ): AnswerMedia[] {
   const out = new Map<string, AnswerMedia>();
   /** `offered`: a page published or named by this turn's answer is shown even when it was before. */
   const add = (m: AnswerMedia, offered = false): void => {
     const k = urlKey(m.url);
-    if ((offered || !o.seen.has(k)) && !out.has(k)) out.set(k, m);
+    if (!offered && o.seen.has(k)) return;
+    const previous = out.get(k);
+    if (!previous || (previous.kind === 'link' && (m.kind === 'image' || m.kind === 'video'))) out.set(k, m);
   };
-  for (const m of o.server === '' ? [] : turnMedia(records, o.server, o.since)) add(m);
+  for (const m of turnMedia(records, o.server, o.since)) add(m);
   for (const m of o.files ?? []) add(m);
   for (const m of o.opened ?? []) add(m, true);
   const pageCalls = new Map<string, string | undefined>();
@@ -163,7 +172,8 @@ export function answerMedia(
     }
   }
   for (const l of o.reportLinks) {
-    const kind = mediaKind(l.url);
+    const detected = mediaKind(l.url);
+    const kind = detected === 'link' && l.image && l.url.startsWith('https://') ? 'image' : detected;
     add({ url: l.url, kind, ...(l.title !== undefined ? { title: l.title } : {}) }, kind === 'page');
   }
   return [...out.values()].slice(-TURN_MEDIA_MAX);

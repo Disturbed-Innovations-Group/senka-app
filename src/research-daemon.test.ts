@@ -387,3 +387,33 @@ test('Debate is gone from the route: the old name is answered by Consensus', asy
     await d.close();
   }
 });
+
+test('TODO -805: an empty Chat answer has no time to first words; a whole one and a streamed one each have theirs', async (t) => {
+  for (const kind of ['empty', 'whole', 'streamed'] as const) {
+    const alpha: Provider = {
+      id: 'alpha', capabilities: [],
+      async send(): Promise<Turn> {
+        if (kind === 'streamed') liveText.getStore()!('Zdravo ');
+        return { text: kind === 'empty' ? '' : 'Zdravo svima.', stop: 'end', toolCalls: [] };
+      },
+    };
+    const d = await boot([alpha], undefined, true);
+    try {
+      const events = t.mock.method(d.daemon as unknown as { broadcast(id: string, event: Rec): void }, 'broadcast');
+      const said = (type: string): Rec[] => events.mock.calls.map(c => c.arguments[1]).filter(e => e['type'] === type);
+      assert.equal((await d.post(`/api/session/${d.id}/fanout`, { mode: 'chat', text: 'Zdravo' })).status, 202);
+      await d.outcome(10_000);
+      // The panel's copy is sent right after the record is written.
+      for (const until = Date.now() + 5000; said('outcome').length === 0 && Date.now() < until; ) await new Promise(r => setTimeout(r, 10));
+      const [end] = said('outcome');
+      assert.ok(end, `${kind}: the panel got the outcome`);
+      assert.equal(end['status'], kind === 'empty' ? 'failed' : 'done', String(end['report']));
+      // How it was delivered: in parts while it was written, or all at once.
+      assert.deepEqual(said('delta').map(e => e['text']), kind === 'streamed' ? ['Zdravo '] : [], kind);
+      if (kind === 'empty') assert.equal(end['firstTextMs'], null, 'no text arrived, so there is no time to it');
+      else assert.ok(typeof end['firstTextMs'] === 'number' && end['firstTextMs'] <= (end['totalMs'] as number), `${kind}: ${String(end['firstTextMs'])}`);
+    } finally {
+      await d.close();
+    }
+  }
+});

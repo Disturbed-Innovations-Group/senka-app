@@ -44,6 +44,8 @@ export interface Frames {
 export interface MediaDeps {
   describe(media: Attachment, signal?: AbortSignal): Promise<string>;
   frames(video: Attachment, signal?: AbortSignal): Promise<Frames>;
+  /** A picture too large to show, made smaller; absent in a test that shows none. */
+  shrink?(image: Attachment, signal?: AbortSignal): Promise<Attachment>;
 }
 
 const kindOf = (a: Attachment): 'image' | 'video' => (isVideo(a.mime) ? 'video' : 'image');
@@ -266,6 +268,30 @@ async function framesWithFfmpeg(v: Attachment, signal?: AbortSignal): Promise<Fr
   }
 }
 
+/** Longest side of a picture made smaller to be shown: a 4K render stays legible and lands well under the limit. */
+const SHRUNK_MAX_SIDE = 2048;
+
+/** One JPEG that fits the box, from a picture of any size (TODO -644: a 7 MB 4K render was refused instead of shown). */
+async function shrinkWithFfmpeg(image: Attachment, signal?: AbortSignal): Promise<Attachment> {
+  const dir = await mkdtemp(join(tmpdir(), 'senka-shrink-'));
+  try {
+    const src = join(dir, 'picture');
+    const out = join(dir, 'small.jpg');
+    await writeFile(src, Buffer.from(image.base64, 'base64'));
+    const r = await run(
+      ffmpeg(),
+      ['-hide_banner', '-loglevel', 'error', '-i', src, '-frames:v', '1',
+        '-vf', `scale='min(${SHRUNK_MAX_SIDE},iw)':'min(${SHRUNK_MAX_SIDE},ih)':force_original_aspect_ratio=decrease`, '-q:v', '3', '-y', out],
+      signal,
+    );
+    const bytes = r.code === 0 ? await readFile(out).catch(() => null) : null;
+    if (bytes === null || bytes.length === 0) throw new Error(r.stderr.trim().slice(-200) || 'ffmpeg wrote no picture');
+    return { mime: 'image/jpeg', base64: bytes.toString('base64'), ...(image.name !== undefined ? { name: image.name } : {}) };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch((e: unknown) => console.error(`media: could not remove ${dir}: ${String(e)}`));
+  }
+}
+
 /**
  * The cached job runs on NO caller's signal: it is shared by every session
  * waiting on the same bytes, and the first one's Stop would otherwise tell
@@ -316,11 +342,23 @@ export async function viewMedia(
   }
   const image = sniffImageMime(bytes);
   if (image === null) return { ok: false, error: `${name} is not a PNG, JPEG, WebP, GIF, MP4, QuickTime or WebM file` };
-  if (bytes.length > MAX_IMAGE_BYTES) return { ok: false, error: `${name} is ${bytes.length} bytes; a picture may be at most ${MAX_IMAGE_BYTES}` };
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    const tooLarge = `${name} is ${bytes.length} bytes; a picture may be at most ${MAX_IMAGE_BYTES}`;
+    if (deps.shrink === undefined) return { ok: false, error: tooLarge };
+    // Shown smaller rather than refused; the note says so, since fine detail is judged on the original.
+    try {
+      const small = await deps.shrink({ mime: image, base64: bytes.toString('base64'), name }, signal);
+      if (Buffer.byteLength(small.base64, 'base64') > MAX_IMAGE_BYTES) return { ok: false, error: `${tooLarge}, and it is still larger after being made smaller` };
+      return { ok: true, content: `[image "${name}" shown below, made smaller to be shown: the file itself is ${bytes.length} bytes]`, images: [small] };
+    } catch (e) {
+      return { ok: false, error: `${tooLarge}, and it could not be made smaller: ${(e as Error).message}` };
+    }
+  }
   return { ok: true, content: `[image "${name}" shown below]`, images: [{ mime: image, base64: bytes.toString('base64'), name }] };
 }
 
 export const defaultDeps: MediaDeps = {
   describe: (a, signal) => untilAborted(cached(descriptions, keyOf(a), () => describeWithKimi(a)), signal),
   frames: (v, signal) => untilAborted(cached(frameSets, keyOf(v), () => framesWithFfmpeg(v)), signal),
+  shrink: shrinkWithFfmpeg,
 };

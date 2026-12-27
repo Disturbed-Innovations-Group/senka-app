@@ -249,3 +249,41 @@ test('a third check waits while both places on the server are taken, then takes 
   const down = await runOnServer(base, places, encodeList(['src/a.test.ts']), async () => ({ ok: false as const, why: 'ovh-heavy did not answer (ssh exit 255)' }), async () => assert.fail('must not wait'));
   assert.match(String((down as { why: string }).why), /ssh exit 255/);
 });
+
+test('TODO -667: a busy durations file is tried again; a refused write never leaves its temp file', async () => {
+  // @ts-expect-error -- a plain .mjs script, no type declarations
+  const { replaceFile } = await import('../scripts/check.mjs') as { replaceFile: (tmp: string, file: string, rename?: (a: string, b: string) => void, pause?: (ms: number) => void) => void };
+  const { existsSync, renameSync } = await import('node:fs');
+  const dir = await mkdtemp(join(tmpdir(), 'senka-durations-'));
+  const file = join(dir, 'durations.json');
+  const tmp = `${file}.1.tmp`;
+  const busy = (code: string) => Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
+  try {
+    // Windows says EPERM twice, then lets the rename through: the measurement is kept.
+    await writeFile(file, '{"old":1}', 'utf8');
+    await writeFile(tmp, '{"new":1}', 'utf8');
+    let calls = 0;
+    const pauses: number[] = [];
+    replaceFile(tmp, file, (a, b) => { if (++calls < 3) throw busy('EPERM'); renameSync(a, b); }, (ms) => void pauses.push(ms));
+    assert.equal(await readFile(file, 'utf8'), '{"new":1}');
+    assert.deepEqual(pauses, [40, 80]);
+    assert.equal(existsSync(tmp), false);
+
+    // Busy to the end: said to the caller, the old file stays, the temp file does not.
+    await writeFile(tmp, '{"newer":1}', 'utf8');
+    pauses.length = 0;
+    assert.throws(() => replaceFile(tmp, file, () => { throw busy('EBUSY'); }, (ms) => void pauses.push(ms)), /EBUSY/);
+    assert.equal(pauses.length, 4);
+    assert.equal(existsSync(tmp), false);
+    assert.equal(await readFile(file, 'utf8'), '{"new":1}');
+
+    // Anything else is not waited on.
+    await writeFile(tmp, '{}', 'utf8');
+    pauses.length = 0;
+    assert.throws(() => replaceFile(tmp, file, () => { throw busy('ENOSPC'); }, (ms) => void pauses.push(ms)), /ENOSPC/);
+    assert.equal(pauses.length, 0);
+    assert.equal(existsSync(tmp), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

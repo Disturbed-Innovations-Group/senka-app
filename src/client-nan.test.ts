@@ -28,12 +28,23 @@ const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 /** Everything a provider has actually been seen to send in place of a count. */
 const BAD = [undefined, null, NaN, Infinity, -Infinity, '100', {}, [], true];
 
-test('every money figure in the client is guarded before it is formatted', async () => {
-  // The failure this catches is a FIFTH site being added later: someone adds
-  // a new cost display, calls toFixed on it, and the NaN is back with no test
-  // failing anywhere.
-  const src = await readFile(join(WEB, 'app.js'), 'utf8');
+/**
+ * A call of a guard helper counts only where the helper exists: its definition stands above and no line
+ * between is indented less than it -- such a line means the defining block has closed. TODO -127: a stray
+ * `fin(usd)` in another function read as guarded here, and emptied the rail on every poll (2026-09-24).
+ */
+function inScope(lines: readonly string[], i: number, name: string, window: string): boolean {
+  if (!new RegExp(`\\b${name}\\(`).test(window)) return false;
+  const indent = (l: string): number => l.length - l.trimStart().length;
+  for (let j = i; j >= 0; j--) {
+    const def = lines[j] ?? '';
+    if (new RegExp(`^\\s*const ${name} = `).test(def)) return lines.slice(j, i + 1).every((l) => l.trim() === '' || indent(l) >= indent(def));
+  }
+  return false;
+}
 
+/** The formatted numbers of `src` with no finite check above them, as "app.js:<line>: <text>". */
+function unguardedIn(src: string): string[] {
   const lines = src.split('\n');
   const unguarded: string[] = [];
 
@@ -50,14 +61,22 @@ test('every money figure in the client is guarded before it is formatted', async
     const window = lines.slice(Math.max(0, i - 8), i + 1).join('\n');
     const guarded =
       /Number\.isFinite/.test(window) ||
-      /\bfin\(/.test(window) ||
-      /\bnum\(/.test(window) ||
+      inScope(lines, i, 'fin', window) ||
+      inScope(lines, i, 'num', window) ||
       // A division by a constant of something already range-checked, e.g.
       // `st.bytes > 5_000_000` above the format.
       /> \d[\d_]*\)? *&&|> \d[\d_]*\b/.test(window);
 
     if (!guarded) unguarded.push(`app.js:${i + 1}: ${line.trim()}`);
   });
+  return unguarded;
+}
+
+test('every money figure in the client is guarded before it is formatted', async () => {
+  // The failure this catches is a FIFTH site being added later: someone adds
+  // a new cost display, calls toFixed on it, and the NaN is back with no test
+  // failing anywhere.
+  const unguarded = unguardedIn(await readFile(join(WEB, 'app.js'), 'utf8'));
 
   assert.deepEqual(
     unguarded,
@@ -166,4 +185,24 @@ test('the unguarded form really would have shown NaN', async () => {
   assert.equal((NaN).toFixed(3), 'NaN');
   assert.equal((NaN).toLocaleString(), 'NaN');
   assert.ok(!(NaN > 0), 'and NaN > 0 is false, which is why no guard fired');
+});
+
+test('TODO -127: a guard helper called where it does not exist is no guard', async () => {
+  const sample = [
+    'function total(s) {',
+    '  const fin = (v) => (typeof v === "number" ? v : null);',
+    '  return fin(s.usd).toFixed(2);',
+    '}',
+    'function renderSessions(s) {',
+    '  const usd = fin(s.usd);',
+    '  return usd.toFixed(2);',
+    '}',
+  ].join('\n');
+  assert.deepEqual(unguardedIn(sample), ['app.js:7: return usd.toFixed(2);']);
+  // The mutation the entry names, on the real client: `fin(usd)` back in the row drawer, where no `fin` exists.
+  const app = (await readFile(join(WEB, 'app.js'), 'utf8')).split('\n');
+  const at = app.findIndex((l) => l.includes('function drawRow(box, limited'));
+  assert.notEqual(at, -1, 'the row drawer is still there');
+  app.splice(at + 1, 0, '      const usd = fin(s.usd);', '      box.title = usd.toFixed(2);');
+  assert.deepEqual(unguardedIn(app.join('\n')), [`app.js:${at + 3}: box.title = usd.toFixed(2);`]);
 });

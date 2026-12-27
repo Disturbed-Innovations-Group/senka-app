@@ -217,6 +217,12 @@ test('a saved file is served in parts, so a video can be wound, and `download=1`
   const past = await get('bytes=10-');
   assert.deepEqual([past.status, past.at], [416, 'bytes */10']);
   assert.equal((await get('bytes=0-1,3-4')).status, 200, 'several parts at once: the whole file');
+  // TODO -822: the cases of the copy left in senka-wt/dl-range that were missing here.
+  assert.deepEqual([(await get('bytes=4-2')).status, (await get('bytes=4-2')).body], [200, '0123456789'], 'a part that ends before it starts is no part: the whole file');
+  assert.equal((await fetch(url, { headers: { range: 'bytes=3-5' } })).headers.get('content-type'), 'video/mp4', 'a part keeps the type of the file');
+  const forged = url.replace(/([?&]s=)[^&]+/, '$1bad');
+  assert.notEqual(forged, url, 'the address carries a signature');
+  assert.equal((await fetch(forged, { headers: { range: 'bytes=0-' } })).status, 404, 'the signature still decides, for a part too');
 });
 
 test('a file copied in from elsewhere is new here, though a Windows copy keeps the old times', async (t) => {

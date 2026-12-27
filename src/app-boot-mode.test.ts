@@ -105,6 +105,108 @@ test('a voice result is silent even with the window focused, and only a shown no
   }
 });
 
+async function outageWindow(restarting = false) {
+  const { ctx, t } = await boot({ safeUp: true, taskStatus: 0 });
+  const dialogs: AbortSignal[] = [];
+  let now = 0;
+  let click!: (response: number) => void;
+  t.setWin({ isVisible: () => true, isFocused: () => true });
+  Object.assign(ctx, {
+    AbortController,
+    clock: () => now,
+    prompt: (_win: unknown, { signal }: { signal: AbortSignal }) => new Promise((resolve) => {
+      dialogs.push(signal);
+      click = (response) => resolve({ response });
+      signal.addEventListener('abort', () => click(1), { once: true });
+    }),
+  });
+  await vm.runInContext(`
+    Date.now = clock;
+    dialog.showMessageBox = prompt;
+    findDaemon = async () => null;
+    getJson = async () => ({ ok: true, restarting: ${restarting} });
+    askDaemon()
+  `, ctx);
+  return {
+    ctx, dialogs, t,
+    check(seconds: number) {
+      now = seconds * 1000;
+      return vm.runInContext('watchOutage()', ctx) as Promise<void>;
+    },
+    pressBoot: () => click(0),
+  };
+}
+
+test('a planned 124 s restart recovers without a warning, then the usual 90 s limit applies', async () => {
+  const { ctx, check, dialogs } = await outageWindow(true);
+  await check(90);
+  await check(124);
+  assert.equal(dialogs.length, 0);
+  await vm.runInContext('getJson = async () => ({ ok: true, restarting: false }); askDaemon()', ctx);
+  const warning = check(214);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(dialogs.length, 1);
+  await vm.runInContext('askDaemon()', ctx);
+  assert.ok(dialogs[0]!.aborted, 'the first answer closes the warning without a click');
+  await warning;
+});
+
+test('the first daemon answer aborts the open warning without boot mode, then the next outage warns once', async () => {
+  const { ctx, check, dialogs, t } = await outageWindow();
+  const warning = check(90);
+  await check(93);
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0]!.aborted, false);
+
+  await vm.runInContext('askDaemon()', ctx);
+  assert.equal(dialogs[0]!.aborted, true);
+  await warning;
+  assert.equal(t.showing, 'senka');
+
+  const nextWarning = check(183);
+  await check(186);
+  assert.equal(dialogs.length, 2);
+  assert.equal(dialogs[1]!.aborted, false);
+  await vm.runInContext('askDaemon()', ctx);
+  await nextWarning;
+});
+
+test('even a planned restart offers repair once at three minutes, and checks again on click', async () => {
+  const { ctx, check, dialogs, pressBoot, t } = await outageWindow(true);
+  await check(179);
+  assert.equal(dialogs.length, 0);
+  const warning = check(180);
+  await check(183);
+  assert.equal(dialogs.length, 1);
+  vm.runInContext("findDaemon = async () => 'http://127.0.0.1:7777'", ctx);
+  pressBoot();
+  await warning;
+  assert.equal(t.showing, 'senka');
+});
+
+test('a continuing outage keeps boot mode available and ignores repeat checks', async () => {
+  const { ctx, check, dialogs, pressBoot, t } = await outageWindow();
+  vm.runInContext('waitUntilBack = async () => {}', ctx);
+  const warning = check(90);
+  await check(93);
+  assert.equal(dialogs.length, 1);
+  pressBoot();
+  await warning;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(t.showing, 'safe');
+});
+
+test('a late failed probe cannot warn after recovery or overlap another probe', async () => {
+  const { ctx, check, dialogs } = await outageWindow();
+  vm.runInContext('let finish; findDaemon = () => new Promise(resolve => { finish = resolve })', ctx);
+  const probe = check(90);
+  await check(93);
+  await vm.runInContext('askDaemon()', ctx);
+  vm.runInContext('finish(null)', ctx);
+  await probe;
+  assert.equal(dialogs.length, 0);
+});
+
 test('a panel reload also loads the corner from the same daemon, except during recovery', async () => {
   const { ctx, loads } = await boot({ safeUp: false, taskStatus: 1 });
   vm.runInContext(`

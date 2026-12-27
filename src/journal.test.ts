@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { insertEntry, formatHead, formatPoints, projectPrefix, writeJournal, localDay, findProject, safeNoteName, isInside } from './journal.ts';
@@ -339,4 +339,20 @@ test('two writes to the same day at once both land -- neither erases the other',
   await Promise.all([one(1), one(2), one(3), one(4)]);
   const text = await readFile(join(vault, 'Daily', `${localDay(now)}.md`), 'utf8');
   for (const i of [1, 2, 3, 4]) assert.ok(text.includes(`%% senka:s${i} %%`), `entry ${i} survived`);
+});
+
+test('TODO -161: a project map is found when its repo: line and the repository are two spellings of one folder', async () => {
+  const v = await newVault();
+  // What mkdtemp gives may be an 8.3 short name (KORISN~1); realpath is the long one git reports.
+  const given = await mkdtemp(join(tmpdir(), 'senka-repo-'));
+  const real = await realpath(given);
+  // A second spelling on every platform: a junction (a symlink off Windows) to the same folder.
+  const link = join(await mkdtemp(join(tmpdir(), 'senka-link-')), 'other');
+  await symlink(real, link, 'junction');
+  await mkdir(join(v, 'Projects', 'Two'));
+  const map = join(v, 'Projects', 'Two', 'Two.md');
+  for (const [written, asked] of [[given, real], [real, given], [link, real], [real, link]] as const) {
+    await writeFile(map, `---\ntip: projekat\nrepo: ${written}\n---\n`, 'utf8');
+    assert.deepEqual(await findProject(v, asked), { name: 'Two', dir: join(v, 'Projects', 'Two'), byRepo: true }, `repo: ${written} is the repository ${asked}`);
+  }
 });

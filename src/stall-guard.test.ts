@@ -10,7 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,7 @@ import { runAgentLoop, type LoopEvent } from './agent-loop.ts';
 import type { Provider, Turn } from './providers.ts';
 import type { PolicyContext } from './policy.ts';
 import { findBash } from './shell.ts';
-import { StallGuard, failureShape, readTargets, readRange, readQuery } from './stall-guard.ts';
+import { StallGuard, failureShape, readParts, readTargets, readRange, readQuery } from './stall-guard.ts';
 import { readWindow, shownLines, shownMany, windowArg, execute, READ_WINDOW } from './tools.ts';
 
 function scripted(turns: readonly Turn[]): Provider {
@@ -702,4 +702,87 @@ test('a fold that drops the read warning gives it again before the ending; one i
   const keptWarning = run((t) => t.startsWith('STALL CHECK FROM SENKA: you have read /r/daemon.ts '));
   assert.equal(keptWarning.after, undefined, 'the warning is still in context: not said twice');
   assert.match(keptWarning.ended ?? '', /daemon\.ts was read 12 times/);
+});
+
+/** What session 76a8e907 asked of web/app.js (21 187 lines), in order, before it was ended on 2026-12-27. */
+const FINDING_ONES_WAY: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+  ['bash', { command: String.raw`cd . && wc -l web/app.js web/app.css && echo '---' && grep -n "fioka\|drawer\|search\|tag\|folder" web/app.js | head -80` }],
+  ['read', { path: 'web/app.js', offset: 1740, limit: 220 }],
+  ['bash', { command: String.raw`cd . && grep -n "rail-drawer\|drawer-btn\|find-row\|data-kind" web/app.js` }],
+  ['read', { path: 'web/app.js', offset: 6840, limit: 180 }],
+  ['read', { path: 'web/app.js', offset: 7380, limit: 120 }],
+  ['read', { path: 'web/app.js', offset: 8330, limit: 110 }],
+  ['bash', { command: 'cd . && grep -n "data-act" web/app.js | head -60' }],
+  ['bash', { command: String.raw`cd . && grep -n "closest('\[data-act\]')\|closest(\"\[data-act\]\")\|dataset.act" web/app.js | head -40` }],
+  ['bash', { command: String.raw`cd . && grep -n "case 'new'\|case 'select'\|\.onclick = " web/app.js | sed -n '1,80p'` }],
+  ['bash', { command: String.raw`cd . && grep -n "show-done\|'new':\|act === 'view'" web/app.js | head -30` }],
+  ['bash', { command: "cd . && sed -n '20280,20340p' web/app.js" }],
+  ['bash', { command: String.raw`cd . && grep -n "filterWord\|filterRepo\|findOpen" web/app.js | head -70` }],
+  ['bash', { command: "cd . && sed -n '7530,7600p' web/app.js && echo '===' && sed -n '20000,20040p' web/app.js" }],
+  ['bash', { command: String.raw`cd . && grep -n "state.railDrawer =\|railDrawer:" web/app.js && echo '===' && sed -n '1505,1535p' web/app.js` }],
+  ['bash', { command: "cd . && sed -n '19990,20010p' web/app.js" }],
+];
+
+test('control: different searches and new windows of one long file, each behind `cd X &&`, raise nothing (session 76a8e907)', { skip: noBash }, async () => {
+  // A repository, as there: where shell effects cannot be measured the check only warns.
+  const ctx = await repo();
+  await mkdir(join(ctx.workDir, 'web'));
+  await writeFile(join(ctx.workDir, 'web', 'app.css'), 'a {}\n', 'utf8');
+  // Every search finds something: a search that fails is another check's business.
+  const names = `fioka data-kind data-act dataset.act case 'new' show-done filterWord railDrawer:`;
+  await writeFile(join(ctx.workDir, 'web', 'app.js'), `${names}\n${Array.from({ length: 21_186 }, (_, i) => `row ${i}`).join('\n')}\n`, 'utf8');
+  const events: LoopEvent[] = [];
+  const turns = [...FINDING_ONES_WAY.map(([name, input]) => call(name, input)), done];
+  const out = await runAgentLoop({ ...base, ctx, provider: scripted(turns), onEvent: (e) => events.push(e) });
+  assert.equal(out.status, 'done', out.report);
+  assert.deepEqual(stallEvents(events).map((e) => e.detail), []);
+});
+
+test('the same search or window behind `cd X &&` is still circling', { skip: noBash }, async () => {
+  const circles = [
+    [String.raw`cd . && grep -n "line42\|line43" overlay.tsx`, String.raw`cd . && grep -n 'line42\|line43' overlay.tsx | head -40`],
+    ["cd . && sed -n '10,40p' overlay.tsx", "cd . && wc -l overlay.tsx && sed -n '12,38p' overlay.tsx"],
+    ['cd . && cat overlay.tsx', 'cd . && cat ./overlay.tsx'],
+  ];
+  for (const ways of circles) {
+    const ctx = await folder();
+    await longFile(ctx, 'overlay.tsx');
+    const turns = [...Array.from({ length: 12 }, (_, i) => call('bash', { command: ways[i % 2]! })), done];
+    const out = await runAgentLoop({ ...base, ctx, provider: scripted(turns) });
+    assert.equal(out.status, 'failed', ways[0]);
+    assert.match(out.report, /overlay\.tsx was read 12 times/);
+  }
+});
+
+test('a chain is taken look by look: its searches and its windows, with quoted separators left alone', () => {
+  const chain = String.raw`cd . && wc -l a.js && grep -n "x\|y;z" a.js | head -9; sed -n '5,9p' a.js || true`;
+  const parts = readParts('bash', { command: chain });
+  assert.deepEqual(parts.map((p) => p['command']), ['cd .', 'wc -l a.js', String.raw`grep -n "x\|y;z" a.js | head -9`, "sed -n '5,9p' a.js", 'true']);
+  assert.deepEqual(parts.map((p) => readTargets('bash', p).includes('a.js')), [false, false, true, true, false], 'wc shows none of the file');
+  assert.equal(readQuery('bash', parts[2]!), String.raw`x\|y;z` + '\u0000');
+  assert.deepEqual(readRange('bash', parts[3]!), [5, 9]);
+  assert.deepEqual(readParts('bash', { command: "cd . && sed -i 's/a/b/' a.js" }), [], 'a writing chain reads nothing');
+  const read = { path: 'a.js' };
+  assert.deepEqual(readParts('read', read), [read]);
+  // A second grep is part of the question, not a whole read.
+  const narrowed = (w: string) => readQuery('bash', { command: `grep -n x a.js | grep -v ${w}` });
+  assert.notEqual(narrowed('one'), undefined);
+  assert.notEqual(narrowed('one'), narrowed('two'));
+  assert.notEqual(
+    readQuery('bash', { command: String.raw`grep -n "f(\"a\")" a.js` }),
+    readQuery('bash', { command: String.raw`grep -n "f(\"b\")" a.js` }),
+    'an escaped quote does not end the pattern',
+  );
+});
+
+test('one call counts once per file, and only when nothing it showed was new', () => {
+  const at = (extra: object) => ({ path: '/r/a.js', print: '1:1', ...extra });
+  const g = new StallGuard(0);
+  for (let i = 0; i < 14; i++) g.onCall([at({ query: 'same' }), at({ range: [i * 10 + 1, i * 10 + 10] })]);
+  assert.deepEqual(g.tick(0), {}, 'a repeated search beside a new window is paging');
+  const h = new StallGuard(0);
+  for (let i = 0; i < 11; i++) h.onCall([at({ query: 'same' }), at({ range: [1, 10] })]);
+  assert.equal(h.tick(0).fail, undefined, 'two looks in one call are one read');
+  h.onCall([at({ query: 'same' }), at({ range: [1, 10] })]);
+  assert.match(h.tick(0).fail ?? '', /read 12 times/);
 });

@@ -1,8 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide } from './policy.ts';
-import { chatLevel, chatSource, chatOrder, chatMismatch, chatDecisions, LIGHT_TOOLS, reviewerOf, isLightMode } from './light-modes.ts';
+import { lightSystem, chatLevel, chatSource, chatOrder, chatMismatch, chatDecisions, LIGHT_TOOLS, reviewerOf, isLightMode } from './light-modes.ts';
 import type { Provider } from './providers.ts';
+
+test('chat keeps the profile language with and without search and on a second model', () => {
+  for (const web of [false, true, 'result'] as const) {
+    const system = lightSystem('chat', { lang: 'Serbian latinica', web });
+    assert.match(system, /Answer in Serbian latinica/);
+    assert.doesNotMatch(system, /language over the default/);
+  }
+});
 
 test('the exact option and its later correction survive a long chat', () => {
   const restored = chatDecisions([

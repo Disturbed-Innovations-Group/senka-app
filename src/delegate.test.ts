@@ -189,7 +189,11 @@ test('only the REPORT comes back, not what the delegate read', async () => {
     ctx: ctx(dir),
     system: 's',
     task: 'count the words',
-    delegateTo: async () => ({ report: 'It has 1000 words.' }),
+    replyLang: 'sr',
+    delegateTo: async (task) => {
+      assert.match(task, /REPLY LANGUAGE: Serbian/);
+      return { report: 'It has 1000 words.' };
+    },
   });
 
   assert.equal(out.status, 'done');

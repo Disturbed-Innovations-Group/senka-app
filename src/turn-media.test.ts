@@ -12,6 +12,26 @@ import type { Record_ } from './state.ts';
 import { TURN_MEDIA_MAX, turnMedia } from './app-mirror.ts';
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+
+test('chat and replay find signed visuals without treating ordinary links or code as media', async () => {
+  const src = await readFile(join(WEB, 'app.js'), 'utf8');
+  const fn = src.slice(src.indexOf('  function answerPictures('), src.indexOf('  function settleAside('));
+  const render = vm.runInNewContext(`${fn}\nanswerPictures`, { URL });
+  const original = 'https://cdn.example/file/42?X-Amz-Signature=' + 'ab'.repeat(140) + '&response-content-type=image%2Fpng&part=a%2Fb';
+  const video = 'https://cdn.example/file/43?token=a%2Bbc';
+  const keep = '[Izvor](https://example.org) \`https://cdn.example/a.png\`\n\n\`\`\`js\nhttps://cdn.example/b.mp4\n\`\`\`';
+  const result = render(`${keep}\nPogledaj [sliku](${original}).\n${original}\n${video}`, [{ url: video, kind: 'video' }]);
+  assert.equal(result.report, keep + '\nPogledaj sliku.');
+  assert.equal(result.media.length, 2);
+  assert.equal(result.media[0].kind, 'video');
+  assert.equal(result.media[1].url, original);
+  assert.equal(result.media[1].kind, 'image');
+  assert.equal(render('', [{ url: original, kind: 'link' }]).media[0].kind, 'image');
+  for (const link of ['https://example.org', 'javascript:demo.jpg', 'https://a:b@example.org/b.png', 'http://127.0.0.1/x.png']) {
+    assert.equal(render(link).report, link);
+    assert.equal(render(link).media.length, 0);
+  }
+});
 const IMG = 'https://s3.example/i/a.png';
 const VID = 'https://s3.example/v/harbour.mp4';
 const done = (url: string): string => JSON.stringify({ job_id: 'j9', status: 'completed', progress: 100, result: { wasabiUrl: url, videoUrl: url } }, null, 2);
@@ -29,6 +49,13 @@ const turn = (): Record_[] => [
   { t: 'tool', at: '2026-11-12T10:00:09.000Z', provider: 'claude', name: 'mcp__stvorio__check_job', input: { job_id: 'j9' }, callId: 'k3' },
   { t: 'result', at: '2026-11-12T10:00:10.000Z', ok: true, detail: done(VID), callId: 'k3' },
 ];
+
+test('without a bridge only the generator and its own job results become tiles', () => {
+  const records = turn();
+  assert.deepEqual(turnMedia(records, '', ''), turnMedia(records, 'stvorio', ''));
+  const unrelated = records.map(r => r.t === 'tool' && r.name.endsWith('__check_job') ? { ...r, name: 'mcp__other__check_job' } : r);
+  assert.deepEqual(turnMedia(unrelated, '', '').map(m => m.url), [IMG]);
+});
 
 test('a finished picture and a finished video job come back once each, with the prompt and model that made them', () => {
   assert.deepEqual(turnMedia(turn(), 'stvorio', '2026-11-12T10:00:00.000Z'), [

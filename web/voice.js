@@ -939,7 +939,8 @@ export function mount(root, host) {
   // Classic transcription has no tool channel. Only an explicit send promotes it to work.
   function submitAsMessage(text) {
     if (!record('user', text, ++ownerTurn, true)) return;
-    if (/^spavaj[.!]?$/iu.test(text)) return end();
+    // The words the live voice sleeps on (live-voice.ts go_to_sleep): this mode has no tool to call, so they end the talk here and are never sent on (TODO -611).
+    if (/^(?:senka[,!]? )?(?:spavaj|idi (?:na spavanje|da spava[sš])|laku no[cć]|to je sve|go to sleep|good ?night)[.!]?$/iu.test(text)) return end();
     setState('listening', tr('Send as a task?', 'Pošalji kao zadatak?'));
     propose({ kind: 'task', session: 'current', task: text });
   }

@@ -47,7 +47,7 @@ test('a finished turn puts its whole report on the page, above the plan, as Mark
   const report = '# Coverage\n\n| Module | Senka |\n|---|---|\n| Storyboard | yes |\n\n- gap one <script>x</script>\n- gap two';
   const html = planDocHtml({ sessionId: 's', title: 'Senka Copilot izveštaj', planOnly: false, at: '2026-10-12T14:33:00.000Z', steps, report });
   assert.match(html, /<section class="report">/);
-  assert.match(html, /<table>/, 'the table the worker wrote is a table');
+  assert.match(html, /<table dir="auto">/, 'the table the worker wrote is a table, its columns in the order its text reads (TODO -785)');
   assert.match(html, /Storyboard/);
   assert.ok(!html.includes('<script>'), 'a report is words, never markup');
   assert.ok(html.indexOf('class="report"') < html.indexOf('<ol>'), 'the report comes first, the steps follow');

@@ -376,7 +376,8 @@ function blocks(lines: readonly string[]): string {
         i++;
       }
       out.push(
-        `<table>\n<thead><tr>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead>\n<tbody>\n${rows.join('\n')}\n</tbody>\n</table>`,
+        // dir="auto": an Arabic table starts its columns on the right, as its text reads (TODO -785).
+        `<table dir="auto">\n<thead><tr>${head.map((c, k) => td('th', c, k)).join('')}</tr></thead>\n<tbody>\n${rows.join('\n')}\n</tbody>\n</table>`,
       );
       continue;
     }

@@ -220,6 +220,30 @@ test('after the branch moved, a press moves the folder and RESTARTS the server i
   }
 });
 
+test('TODO -471: a folder moved by another hand, with the server still on the old commit, is RESTARTED by the next press', async () => {
+  const a = await repo('senka-pv-stale-');
+  const port = await freePort();
+  const stateDir = await mkdtemp(join(tmpdir(), 'senka-pv-state-'));
+  const s = spec(a, port);
+  try {
+    const first = await ensurePreview(s, { stateDir, env: process.env });
+    assert.ok(first.ok, JSON.stringify(first));
+    await writeFile(join(a.dir, 'version.txt'), 'two', 'utf8');
+    a.g('commit', '-qam', 'second');
+    // What the CLI run from another state folder did: the folder is on the tip, the server was not restarted.
+    spawnSync('git', ['checkout', '-q', '--detach', 'development'], { cwd: s.worktree });
+    assert.equal(await body(s.url), 'one', 'the server still serves the old code');
+
+    const again = await ensurePreview(s, { stateDir, env: process.env });
+    assert.ok(again.ok && again.started, JSON.stringify(again));
+    assert.equal(await body(s.url), 'two', 'the press shows what the folder holds');
+    const third = await ensurePreview(s, { stateDir, env: process.env });
+    assert.ok(third.ok && !third.started, 'a server on the folder\'s commit is left alone');
+  } finally {
+    await stopRecorded(stateDir);
+  }
+});
+
 test('a server this module did not start is never killed: it is opened as it is, and that is said', async () => {
   const a = await repo('senka-pv-foreign-');
   const port = await freePort();

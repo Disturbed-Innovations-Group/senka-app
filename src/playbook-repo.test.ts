@@ -41,10 +41,11 @@ async function repo(prefix: string): Promise<string> {
 
 const lower = (s: unknown): string => String(s).toLowerCase();
 
-async function start(stateRoot: string, provider: Provider, rulesFile?: string) {
+async function start(stateRoot: string, provider: Provider, rulesFile?: string, todoFile?: string) {
   const daemon = new Daemon({
     port: 0,
     stateRoot,
+    ...(todoFile === undefined ? {} : { todoFile }),
     providers: [provider],
     system: 'test system',
     ...(rulesFile === undefined ? {} : { knowledge: { rulesFile, skillsDir: join(stateRoot, 'no-skills') } }),
@@ -161,10 +162,54 @@ test('System > TODO max sees a clean integration worktree before its first statu
       assert.equal(git(moved.dir, 'status', '--porcelain'), '');
       assert.ok(lower(prompts.at(-1)).includes(lower(moved.dir)));
       assert.match(prompts.at(-1) ?? '', /leave the entry open for the owner/);
+      assert.match(prompts.at(-1) ?? '', /never wait for it or poll it/);
+      assert.doesNotMatch(prompts.at(-1) ?? '', /verify the commit landed before the next change/);
     }
     assert.equal(git(home, 'status', '--porcelain'), before);
     assert.equal(await readFile(join(home, 'a.txt'), 'utf8'), 'unsaved work');
     assert.equal(await readFile(join(home, 'notes'), 'utf8'), 'private draft');
+  } finally {
+    await close();
+  }
+});
+
+test('System > TODO max: the daemon holds the run while this repository has open entries with no row (session 13203d22)', async () => {
+  const home = await repo('senka-todo-gate-');
+  spawnSync('git', ['branch', 'development'], { cwd: home });
+  const state = await mkdtemp(join(tmpdir(), 'senka-todo-gate-state-'));
+  await writeFile(join(state, 'playbooks.json'), JSON.stringify([
+    { id: 'system', name: 'System', parent: null },
+    { id: 'max', name: 'TODO max', parent: 'system', brief: 'Work the open entries one by one.' },
+  ]));
+  const todoFile = join(state, 'TODO.md');
+  const entry = (n: number, repoName: string): string[] => [`### -${n}. stavka ${n} (2026-12-26)`, `- **REPO:** ${repoName}`, '- **status:** OTVORENO', ''];
+  const list = (...entries: string[][]): string => ['# TODO', '', '## Otvoreno', '', ...entries.flat(), '## Zatvoreno', ''].join('\n');
+  await writeFile(todoFile, list(entry(3, 'drugi-repo'), entry(2, basename(home)), entry(1, basename(home))));
+  const held: string[] = [];
+  const { base, close, create } = await start(state, {
+    ...quiet,
+    async send(messages): Promise<Turn> {
+      const back = messages.map((m) => String(m.content)).filter((c) => c.startsWith('NOT DONE. TODO max:'));
+      if (back.length === 0) return { text: 'Rešila sam jednu stavku.', toolCalls: [], stop: 'end' };
+      if (held.length === 0) {
+        held.push(...back);
+        // The rest of the run, as the list then shows it: nothing of this repository is open.
+        await writeFile(todoFile, list(entry(3, 'drugi-repo')));
+      }
+      return { text: 'Lista ovog repoa je obrađena.', toolCalls: [], stop: 'end' };
+    },
+  }, undefined, todoFile);
+  try {
+    const s = await create({ playbookId: 'max', pickedWorkDir: home });
+    const sent = await fetch(`${base}/api/session/${String(s.json['id'])}/send`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Start the Playbook "System > TODO max" now.' }),
+    });
+    assert.equal(sent.status, 200, await sent.text());
+    assert.equal(held.length, 1, 'the first ending was sent back');
+    assert.ok(held[0]?.includes('2 open entries of this repository have no row in docs/todo-max.md yet (next: -2, -1)'), held[0]);
+    const records = (await new Store(state).load(String(s.json['id'])))?.records ?? [];
+    const outcome = records.findLast((r) => r.t === 'outcome') as { report?: string } | undefined;
+    assert.equal(outcome?.report, 'Lista ovog repoa je obrađena.');
   } finally {
     await close();
   }

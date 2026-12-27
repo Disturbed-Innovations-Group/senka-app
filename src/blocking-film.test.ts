@@ -76,6 +76,24 @@ test('filmProblems names a film that is well-formed and still not a film', () =>
   assert.deepEqual(filmProblems(changed((f) => house(f, [300, 300, 0]))), ['shot 1: house is never in the picture; aim the camera at it or leave it out of the shot']);
 });
 
+test('TODO -586: an object whose middle is out of the picture and whose edge is in it is shown; one wholly out is not', () => {
+  // A still camera, so the picture's right edge stays where it is for the whole shot.
+  const at = (id: 'can' | 'hero', pos: number[]) => changed((f) => {
+    f['shots'][0].camera.keys = [{ t: 0, pos: [0, -9, 1.7], look_at: [0, 0, 0.9], fov_v_deg: 40 }];
+    f['shots'][0].objects[id].keys = [{ t: 0, pos, yaw_deg: 0 }];
+  }) as BlockingFilm;
+  const middleOut = (film: BlockingFilm, id: string): boolean => expected(film, film.shots[0]!, 0)[id]?.in_frame === false;
+  // Over the shoulder: the cylinder's rim, then the box's corner, reaches into the picture.
+  for (const [id, pos] of [['can', [6.7, 1, 0]], ['hero', [6, 0, 0]]] as const) {
+    const film = at(id, [...pos]);
+    assert.ok(middleOut(film, id), `the middle of ${id} is out of the picture`);
+    assert.deepEqual(filmProblems(film), [], id);
+  }
+  const gone = at('can', [7.2, 1, 0]);
+  assert.ok(middleOut(gone, 'can'));
+  assert.deepEqual(filmProblems(gone), ['shot 1: can is never in the picture; aim the camera at it or leave it out of the shot']);
+});
+
 test('checkReport: the player\'s own numbers pass, a shifted or missing object does not', () => {
   const shot = PROBE_FILM.shots[2];
   assert.ok(shot);

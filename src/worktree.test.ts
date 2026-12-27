@@ -12,7 +12,7 @@ import { mkdtemp, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { makeWorktree, removeIfUntouched, resolveBase, listFanoutBranches, syncWithIntegration, commitsAhead } from './worktree.ts';
+import { makeWorktree, removeIfUntouched, resolveBase, listFanoutBranches, syncWithIntegration, commitsAhead, inspect, withoutMergedIn } from './worktree.ts';
 
 function git(args: readonly string[], cwd: string): Promise<{ code: number; text: string }> {
   return new Promise((resolve) => {
@@ -180,4 +180,46 @@ test('commitsAhead does not count a commit that was cherry-picked into the targe
   await git(['cherry-pick', sha], dir);
   await git(['checkout', 'sub'], dir);
   assert.equal(await commitsAhead(dir, 'main'), 0);
+});
+
+test('TODO -475: the files of a turn are its own -- what a sync with development brought in is not among them', async () => {
+  const { dir } = await repo();
+  await git(['branch', 'development'], dir);
+  await git(['checkout', '-b', 'wip/s'], dir);
+  const base = (await git(['rev-parse', 'HEAD'], dir)).text;
+  const commit = async (file: string, text: string, branch: string): Promise<void> => {
+    await git(['checkout', branch], dir);
+    await writeFile(join(dir, file), text, 'utf8');
+    await git(['add', file], dir);
+    await git(['commit', '-m', `${branch}: ${file}`], dir);
+  };
+  const names = async (): Promise<string[]> => {
+    const all = await inspect(dir, base);
+    assert.ok(all);
+    return (await withoutMergedIn(all, dir, base)).files.map((f) => f.path).sort();
+  };
+
+  await commit('a.ts', 'mine\n', 'wip/s');
+  assert.deepEqual(await names(), ['a.ts'], 'no sync yet: the measurement as it is');
+  await commit('b.ts', 'theirs\n', 'development');
+  await git(['checkout', 'wip/s'], dir);
+  assert.equal((await syncWithIntegration(dir)).ok, true);
+  assert.deepEqual((await inspect(dir, base))?.files.map((f) => f.path).sort(), ['a.ts', 'b.ts'], 'against the base both read as changed');
+  assert.deepEqual(await names(), ['a.ts'], 'the verifier is given a.ts and not b.ts');
+
+  // The turn's own work that landed in development and came back with the next sync is still its own.
+  await git(['checkout', 'development'], dir);
+  await git(['merge', '--no-ff', 'wip/s', '-m', 'queue: wip/s'], dir);
+  await commit('c.ts', 'theirs again\n', 'development');
+  await git(['checkout', 'wip/s'], dir);
+  assert.equal((await syncWithIntegration(dir)).ok, true);
+  assert.deepEqual(await names(), ['a.ts']);
+
+  // Changed after the sync, committed or not, and a new file: all the turn's.
+  await commit('b.ts', 'theirs, then mine\n', 'wip/s');
+  await writeFile(join(dir, 'c.ts'), 'edited, not committed\n', 'utf8');
+  await writeFile(join(dir, 'new.ts'), 'new\n', 'utf8');
+  const work = await withoutMergedIn((await inspect(dir, base))!, dir, base);
+  assert.deepEqual(work.files.map((f) => f.path).sort(), ['a.ts', 'b.ts', 'c.ts', 'new.ts']);
+  assert.equal(work.added, work.files.reduce((n, f) => n + f.added, 0), 'the totals are of the files kept');
 });

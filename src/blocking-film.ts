@@ -135,28 +135,55 @@ export interface Seen {
   readonly in_frame: boolean;
 }
 
-/** Where the CENTRE of each object of the shot (its base plus half its height) must land in the picture at frame i. */
-export function expected(film: BlockingFilm, shot: BlockingShot, i: number): Record<string, Seen> {
-  const t = i / film.film.fps;
-  const cam = cameraAt(shot, t);
+/** Where a point of the world lands in the picture at frame i. */
+function viewAt(film: BlockingFilm, shot: BlockingShot, i: number): (p: Vec3) => Seen {
+  const cam = cameraAt(shot, i / film.film.fps);
   if (cam === null) throw new Error(`shot ${shot.id}: the camera keys do not give pos, look_at and fov_v_deg`);
   const f = norm(sub(cam.look, cam.pos));
   const r = norm(cross(f, UP));
   const u = cross(r, f);
   const tan = Math.tan((cam.fov * Math.PI) / 360);
   const aspect = film.film.width / film.film.height;
+  return (p) => {
+    const v = sub(p, cam.pos);
+    const depth = dot(v, f);
+    const x = 0.5 + dot(v, r) / (depth * tan * aspect) / 2;
+    const y = 0.5 - dot(v, u) / (depth * tan) / 2;
+    return { x, y, depth, in_frame: depth > 0 && x >= 0 && x <= 1 && y >= 0 && y <= 1 };
+  };
+}
+
+/** Where the CENTRE of each object of the shot (its base plus half its height) must land in the picture at frame i. */
+export function expected(film: BlockingFilm, shot: BlockingShot, i: number): Record<string, Seen> {
+  const t = i / film.film.fps;
+  const see = viewAt(film, shot, i);
   const out: Record<string, Seen> = {};
   for (const [id, track] of Object.entries(shot.objects)) {
     const o = film.objects.find((x) => x.id === id);
     const base = vecAt(track.keys, t, (k) => k.pos);
     if (o === undefined || base === undefined) throw new Error(`shot ${shot.id}: ${id} is not an object of the film with a position`);
-    const v = sub([base[0], base[1], base[2] + heightOf(o) / 2], cam.pos);
-    const depth = dot(v, f);
-    const x = 0.5 + dot(v, r) / (depth * tan * aspect) / 2;
-    const y = 0.5 - dot(v, u) / (depth * tan) / 2;
-    out[id] = { x, y, depth, in_frame: depth > 0 && x >= 0 && x <= 1 && y >= 0 && y <= 1 };
+    out[id] = see([base[0], base[1], base[2] + heightOf(o) / 2]);
   }
   return out;
+}
+
+/**
+ * Is any edge of the object in the picture at frame i: a box's eight corners, a cylinder's top and bottom
+ * rim at four points each. An over-the-shoulder shot shows a part of somebody whose middle is out of the
+ * picture, and that is shown, not a mistake (TODO -586). The player is still compared by the centre (`expected`).
+ */
+function edgeInFrame(film: BlockingFilm, shot: BlockingShot, i: number, id: string): boolean {
+  const t = i / film.film.fps;
+  const o = film.objects.find((x) => x.id === id);
+  const track = shot.objects[id];
+  const base = track === undefined ? undefined : vecAt(track.keys, t, (k) => k.pos);
+  if (o === undefined || track === undefined || base === undefined) return false;
+  const a = ((numAt(track.keys, t, (k) => k.yaw_deg) ?? 0) * Math.PI) / 180;
+  const flat: readonly (readonly [number, number])[] = o.shape === 'box'
+    ? [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([sx, sy]) => [((sx ?? 0) * o.size_xyz_m[0]) / 2, ((sy ?? 0) * o.size_xyz_m[1]) / 2] as const)
+    : [[o.radius_m, 0], [-o.radius_m, 0], [0, o.radius_m], [0, -o.radius_m]];
+  const see = viewAt(film, shot, i);
+  return [0, heightOf(o)].some((z) => flat.some(([lx, ly]) => see([base[0] + lx * Math.cos(a) - ly * Math.sin(a), base[1] + lx * Math.sin(a) + ly * Math.cos(a), base[2] + z]).in_frame));
 }
 
 // ---------------------------------------------------------------- the check
@@ -237,7 +264,7 @@ function senseProblems(film: BlockingFilm, seen: boolean): string[] {
         if (cam.pos[2] <= 0) say(`shot ${shot.id}: the camera is at or below the ground`);
         let inView = 0;
         for (const [id, s] of Object.entries(expected(film, shot, i))) {
-          if (!s.in_frame) continue;
+          if (!s.in_frame && !edgeInFrame(film, shot, i, id)) continue;
           shown.add(id);
           inView++;
         }

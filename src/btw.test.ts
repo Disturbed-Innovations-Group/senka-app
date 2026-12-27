@@ -29,7 +29,7 @@ test('a side question is answered apart: the worker never sees it, the inbox sta
   const provider: Provider = {
     id: 'alpha',
     capabilities: ['shell', 'write'],
-    async send(messages, tools): Promise<Turn> {
+    async send(messages, tools, system): Promise<Turn> {
       calls++;
       if (calls === 1) {
         seen.push(...messages.map((m) => String(m.content)));
@@ -39,6 +39,7 @@ test('a side question is answered apart: the worker never sees it, the inbox sta
         return say('the task is done');
       }
       asideTools.push(tools.length);
+      assert.match(system, /REPLY LANGUAGE: Serbian/);
       assert.ok(messages.some((m) => String(m.content).includes('start the task')), 'the side call sees the session so far');
       return say('Because B was cheaper.');
     },
@@ -48,6 +49,8 @@ test('a side question is answered apart: the worker never sees it, the inbox sta
   const base = `http://127.0.0.1:${port}`;
   try {
     const { id } = (await (await post(`${base}/api/session`, { title: 't', workDir: work, scope: [] })).json()) as { id: string };
+    const saved = await fetch(`${base}/api/profile/language`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lang: 'sr' }) });
+    assert.equal(saved.status, 200);
     const idle = await post(`${base}/api/session/${id}/btw`, { text: 'why?' });
     assert.equal(idle.status, 409, 'nothing runs: send it as an ordinary message');
     assert.equal((await post(`${base}/api/session/${id}/send`, { text: 'start the task', detach: true })).status, 200);

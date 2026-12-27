@@ -198,3 +198,25 @@ test('view_media: a clip from disk becomes labelled stills, a picture is itself,
   const broken = await viewMedia(clip, 'bad.mp4', deps({ frames: async () => { throw new Error('no ffmpeg'); } }));
   assert.deepEqual(broken, { ok: false, error: 'could not take frames from bad.mp4: no ffmpeg' });
 });
+
+test('TODO -644: a picture over the size limit is shown smaller instead of refused; when that fails the reason is said', async () => {
+  const big = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(4_000_000)]);
+  const small = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64');
+  const asked: string[] = [];
+  const shown = await viewMedia(big, 'render-4k.png', deps({ shrink: async (a) => (asked.push(`${a.mime} ${a.name}`), { ...a, mime: 'image/jpeg', base64: small }) }));
+  assert.deepEqual(asked, ['image/png render-4k.png']);
+  assert.deepEqual(shown, {
+    ok: true,
+    content: `[image "render-4k.png" shown below, made smaller to be shown: the file itself is ${big.length} bytes]`,
+    images: [{ mime: 'image/jpeg', base64: small, name: 'render-4k.png' }],
+  });
+  const failed = await viewMedia(big, 'render-4k.png', deps({ shrink: async () => { throw new Error('no ffmpeg'); } }));
+  assert.deepEqual(failed, { ok: false, error: `render-4k.png is ${big.length} bytes; a picture may be at most 3500000, and it could not be made smaller: no ffmpeg` });
+  const still = await viewMedia(big, 'render-4k.png', deps({ shrink: async (a) => a }));
+  assert.equal(still.ok === false && /still larger after being made smaller/.test(still.error), true);
+  // A picture within the limit is never touched.
+  const untouched: string[] = [];
+  const pic = await viewMedia(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]), 'a.jpg', deps({ shrink: async (a) => (untouched.push('x'), a) }));
+  assert.equal(pic.ok && pic.content, '[image "a.jpg" shown below]');
+  assert.deepEqual(untouched, []);
+});

@@ -99,6 +99,9 @@ let lastBoot: Daemon | undefined;
 async function bootRecording() {
   const before = process.env['SENKA_SUPERVISED'];
   process.env['SENKA_SUPERVISED'] = 'runner';
+  // The scheduler's first tick is a background task: on a busy computer a restart asked for at once met it and waited (200, not 202; TODO -269).
+  const scheduler = process.env['SENKA_SCHEDULER'];
+  process.env['SENKA_SCHEDULER'] = '0';
   const exits: number[] = [];
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-restart-wait-'));
   const daemon = new Daemon({
@@ -116,6 +119,8 @@ async function bootRecording() {
       await close();
       if (before === undefined) delete process.env['SENKA_SUPERVISED'];
       else process.env['SENKA_SUPERVISED'] = before;
+      if (scheduler === undefined) delete process.env['SENKA_SCHEDULER'];
+      else process.env['SENKA_SCHEDULER'] = scheduler;
     },
   };
 }
@@ -137,6 +142,8 @@ test('a restart asked for while work runs WAITS for it, and then happens by itse
   const { base, exits, inside, close } = await bootRecording();
   t.after(close);
   inside.proposals.set('held', { sessionId: 's' });
+  const desktop = async () => (await (await fetch(`${base}/api/desktop`)).json()) as { restarting: boolean };
+  assert.equal((await desktop()).restarting, false);
 
   const r = await fetch(`${base}/api/restart`, { method: 'POST' });
   // 200, not 202: a curl caller reading only the status must not take a
@@ -152,6 +159,7 @@ test('a restart asked for while work runs WAITS for it, and then happens by itse
   // The panel learns about the wait from /api/status, as it does for a merge.
   const s = (await fetch(`${base}/api/status`).then((x) => x.json())) as { restart: { pending: { waitingFor: string[] } | null } };
   assert.ok(s.restart.pending !== null, 'status reports the waiting restart');
+  assert.equal((await desktop()).restarting, true, 'the open window knows to allow time for startup');
 
   // A second press does not plan a second restart.
   await fetch(`${base}/api/restart`, { method: 'POST' });

@@ -363,6 +363,10 @@ async function ensureOnce(spec: PreviewSpec, deps: PreviewDeps): Promise<Preview
         if (count.code !== 0) notes.push(`could not count the new commits: ${count.err || count.out}`);
         needRestart = true;
       }
+    } else {
+      // The folder is current, the server may not be: another hand moved the folder without a restart (TODO -471).
+      const servedFrom = await readFile(previewRecordFile(spec, deps.stateDir), 'utf8').then((t) => (JSON.parse(t) as StartRecord).commit).catch(() => null);
+      if (typeof servedFrom === 'string' && servedFrom !== head.out) needRestart = true;
     }
   }
 
@@ -505,7 +509,10 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(new UR
     console.error(spec === null ? `no preview is configured for the repository of ${dir} (config/previews.json)` : `git did not answer: ${spec.error}`);
     process.exit(2);
   }
-  const r = await ensurePreview(spec, { stateDir: join(here, 'state'), env: process.env });
+  // The start record lives in the MAIN checkout's state: run from a session's worktree, this folder's own
+  // state would not know the server Senka started, and the folder would move without a restart (TODO -471).
+  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], here);
+  const r = await ensurePreview(spec, { stateDir: join(common.code === 0 ? dirname(common.out) : here, 'state'), env: process.env });
   if (!r.ok) {
     console.error(r.error);
     process.exit(1);

@@ -130,8 +130,8 @@ function sleeper(id: string): { provider: Provider; seen: Message[][] } {
 }
 
 for (const id of ['kimi', 'deepseek']) {
-  // todo: fails on development too, without the step-budget fix (measured 2026-11-20); owner deferred it -- TODO -458.
-  test(`4: a message from the person kills the running command at once (${id})`, { skip: noBash, todo: 'fails on development too; deferred to TODO -458' }, async () => {
+  // Was marked todo from 2026-11-20 to 2026-12-27 (TODO -458); it passes, so a failure here is red again.
+  test(`4: a message from the person kills the running command at once (${id})`, { skip: noBash }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'senka-noprompt-'));
     const { provider } = sleeper(id);
     let pending: Message[] = [];

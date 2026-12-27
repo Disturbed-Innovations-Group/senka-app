@@ -472,6 +472,30 @@ export async function inspect(dir: string, base: string, signal?: AbortSignal): 
   };
 }
 
+/**
+ * Measured work without what a sync with the integration branch brought in.
+ *
+ * `inspect` compares with the base, so after `sync_branch` every file of the
+ * merged-in commits read as changed by the turn: the reviewer and the verifier
+ * were handed other sessions' files, and the work went back for a fix in code
+ * it never touched (TODO -475, session cf5a3257). A file stays when a commit
+ * of the branch itself touched it, or it is changed or new in the folder now.
+ */
+export async function withoutMergedIn(work: WorkerWork, dir: string, base: string, signal?: AbortSignal): Promise<WorkerWork> {
+  const merges = await git(['rev-list', '--first-parent', '--merges', '-1', `${base}..HEAD`], dir, signal);
+  if (merges.code !== 0 || merges.text.trim() === '') return work;
+  const [own, dirty] = await Promise.all([
+    git(['log', '--first-parent', '--no-merges', '--name-only', '--format=', `${base}..HEAD`], dir, signal),
+    git(['diff', '--name-only', 'HEAD'], dir, signal),
+  ]);
+  // Unsure which files are whose: the whole measurement, never a part of it.
+  if (own.code !== 0 || dirty.code !== 0) return work;
+  const mine = new Set(`${own.text}\n${dirty.text}`.split('\n').map((s) => s.trim()).filter((s) => s !== ''));
+  const files = work.files.filter((f) => f.isNew || mine.has(f.path));
+  if (files.length === work.files.length) return work;
+  return { ...work, files, added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0) };
+}
+
 export interface AbandonedWorktree {
   readonly dir: string;
   readonly branch: string;
@@ -1014,74 +1038,68 @@ export async function waitingForShip(
   if (sameTree.code === 0) return { waiting: [], aheadCount: 0, skippedMerges: 0 };
   if (sameTree.code !== 1) return null;
 
-  const rows: Omit<WaitingMerge, 'carries'>[] = [];
   const mergeLines = r.text.split('\n').filter((line) => line.trim() !== '').map((line) => line.split('\0'));
   const landings = new Map<string, number>();
   for (const [, , , subject] of mergeLines) {
     const branch = /^Merge branch '([^']+)'/.exec(subject ?? '')?.[1];
     if (branch !== undefined) landings.set(branch, (landings.get(branch) ?? 0) + 1);
   }
-  const seen = new Set<string>();
-  const newestTip = new Map<string, string>();
+  // One entry per branch, its merges newest first, as git lists them.
+  const byBranch = new Map<string, { at: string; merge: string; tip: string; subject: string; line: number }[]>();
   let skippedMerges = 0;
-  // Newest first, as git lists them -- so the first row seen for a branch is
-  // the one kept.
-  for (const [merge, parents, at, subject] of mergeLines) {
-    if (merge === undefined || parents === undefined || at === undefined || subject === undefined) {
+  for (const [line, [merge, parents, at, subject]] of mergeLines.entries()) {
+    const tip = parents?.split(' ')[1];
+    const branch = /^Merge branch '([^']+)'/.exec(subject ?? '')?.[1];
+    if (merge === undefined || at === undefined || subject === undefined || tip === undefined || tip === '' || branch === undefined) {
       skippedMerges++;
       continue;
     }
-    const tip = parents.split(' ')[1];
-    const m = /^Merge branch '([^']+)'/.exec(subject);
-    if (tip === undefined || tip === '' || m === null) {
-      skippedMerges++;
-      continue;
-    }
-    const branch = m[1] as string;
-    if (seen.has(branch)) continue;
-    // The branch's NEWEST merge decides. An older merge whose tip the newest
-    // already contains is history, not separate waiting work -- measured
-    // 2026-11-10: wip/session-a460b282's newest merge was shipped, yet its
-    // older commit (superseded on main by a reworked copy) kept it offered
-    // forever, and every press made one more blocked ship-it job.
-    const newer = newestTip.get(branch);
-    if (newer !== undefined) {
-      if ((await git(['merge-base', '--is-ancestor', tip, newer], dir)).code === 0) continue;
-    } else newestTip.set(branch, tip);
-
-    // Exit 0 = already in production; 1 = not. Anything else is git failing:
-    // the row is still shown -- ticking it is the owner's call -- but marked
-    // `unverified`, because nothing downstream checks it again. The POST
-    // recomputes through THIS function, so it would hit the same failure.
-    const shipped = await git(['merge-base', '--is-ancestor', tip, prod], dir);
-    if (shipped.code === 0) continue;
-    // Not an ancestor by SHA. A squash or cherry-pick ship mints new SHAs for
-    // the same content, so ask by CONTENT: if merging the tip into production
-    // changes nothing (clean merge, resulting tree == production's tree), the
-    // work is already there. A conflict, an error or an older git (no
-    // `merge-tree --write-tree`) leaves the branch offered -- never hidden.
-    if (shipped.code === 1 && (await contentInProduction(dir, prod, tip))) continue;
-    // Its own contribution already shipped, though the tip carries other
-    // unshipped work (contributionInProduction).
-    if (shipped.code === 1 && (await contributionInProduction(dir, prod, merge))) continue;
-
-    seen.add(branch);
-    rows.push({ branch, merge, tip, subject, at, unverified: shipped.code !== 1, ...((landings.get(branch) ?? 0) > 1 ? { multipleLandings: true } : {}) });
+    byBranch.set(branch, [...(byBranch.get(branch) ?? []), { at, merge, tip, subject, line }]);
   }
 
-  // Which other waiting rows each tip would drag along. A failed check is
-  // counted as CARRIED: claiming a branch stays behind when git could not say
-  // is the direction that ships unticked work.
-  const waiting: WaitingMerge[] = [];
-  for (const row of rows) {
-    const carries: string[] = [];
-    for (const other of rows) {
-      if (other === row) continue;
-      const anc = await git(['merge-base', '--is-ancestor', other.tip, row.tip], dir);
-      if (anc.code !== 1) carries.push(other.branch);
+  // Branches are asked about side by side: one after another, 6 rows took 10-13 s
+  // on the owner's machine, where one git call costs 100-200 ms (measured 2026-12-27).
+  const found = await mapLimited([...byBranch], 6, async ([branch, merges]) => {
+    const newest = merges[0]?.tip;
+    for (const { at, merge, tip, subject, line } of merges) {
+      // The branch's NEWEST merge decides. An older merge whose tip the newest
+      // already contains is history, not separate waiting work -- measured
+      // 2026-11-10: wip/session-a460b282's newest merge was shipped, yet its
+      // older commit (superseded on main by a reworked copy) kept it offered
+      // forever, and every press made one more blocked ship-it job.
+      if (line !== merges[0]?.line && newest !== undefined && (await git(['merge-base', '--is-ancestor', tip, newest], dir)).code === 0) continue;
+
+      // Exit 0 = already in production; 1 = not. Anything else is git failing:
+      // the row is still shown -- ticking it is the owner's call -- but marked
+      // `unverified`, because nothing downstream checks it again. The POST
+      // recomputes through THIS function, so it would hit the same failure.
+      const shipped = await git(['merge-base', '--is-ancestor', tip, prod], dir);
+      if (shipped.code === 0) continue;
+      // Not an ancestor by SHA. A squash or cherry-pick ship mints new SHAs for
+      // the same content, so ask by CONTENT: if merging the tip into production
+      // changes nothing (clean merge, resulting tree == production's tree), the
+      // work is already there. A conflict, an error or an older git (no
+      // `merge-tree --write-tree`) leaves the branch offered -- never hidden.
+      if (shipped.code === 1 && (await contentInProduction(dir, prod, tip))) continue;
+      // Its own contribution already shipped, though the tip carries other
+      // unshipped work (contributionInProduction).
+      if (shipped.code === 1 && (await contributionInProduction(dir, prod, merge))) continue;
+
+      return { line, row: { branch, merge, tip, subject, at, unverified: shipped.code !== 1, ...((landings.get(branch) ?? 0) > 1 ? { multipleLandings: true as const } : {}) } };
     }
-    waiting.push({ ...row, carries });
-  }
+    return null;
+  });
+  const rows = found.filter((r) => r !== null).sort((a, b) => a.line - b.line).map((r) => r.row);
+
+  // Which other waiting rows each tip would drag along: those among the commits
+  // it would bring to production. A failed check is counted as CARRIED: claiming
+  // a branch stays behind when git could not say is the direction that ships
+  // unticked work.
+  const waiting = await mapLimited(rows, 6, async (row): Promise<WaitingMerge> => {
+    const brings = await git(['rev-list', row.tip, `^${prod}`], dir);
+    const commits = brings.code === 0 ? new Set(brings.text.split(/\s+/)) : null;
+    return { ...row, carries: rows.filter((o) => o !== row && (commits === null || commits.has(o.tip))).map((o) => o.branch) };
+  });
   return { waiting, aheadCount, skippedMerges };
 }
 

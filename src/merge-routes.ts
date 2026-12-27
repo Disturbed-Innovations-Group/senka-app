@@ -720,9 +720,13 @@ export async function mergeRoute(path: string, req: IncomingMessage, res: Server
       return true;
     }
     const jobs = d.merges.list();
+    // `?mine=1`: the press itself, answered with this session's own rows only. Everybody else's
+    // rows, their names and the unmerged work wait for "More": they made every press wait for a
+    // walk over all sessions and their folders (owner, 2026-12-27).
+    const mine = new URL(req.url ?? '', 'http://senka').searchParams.get('mine') === '1';
     // Shared by every repository section. If names cannot be read, ownership
     // still comes from merge facts; only the human-readable labels disappear.
-    const sessionsPromise = d.store.list().catch((e: unknown) => {
+    const sessionsPromise = mine ? Promise.resolve([]) : d.store.list().catch((e: unknown) => {
       console.error(`ship sheet: could not list sessions for branch names: ${String(e)}`);
       return [];
     });
@@ -793,7 +797,7 @@ export async function mergeRoute(path: string, req: IncomingMessage, res: Server
     // ship list must not fall because of the rows beside it. A per-session
     // failure is already isolated inside (merge-waiting.ts).
     const mergeWaitingPromise = planPromise.then((p) =>
-      p.ok
+      p.ok && !mine
         ? d.mergeWaiting(repoDir, p.integration, p.production).catch((e: unknown) => {
             console.error(`merge waiting for ${repoDir}: ${String(e)}`);
             return [];
@@ -868,6 +872,9 @@ export async function mergeRoute(path: string, req: IncomingMessage, res: Server
     // This session's own rows are its work by the facts above, whatever the jobs say.
     for (const b of own) if (!titles.has(b) && snap.title.trim() !== '') titles.set(b, snap.title.trim());
     const ownWaiting = plan.ok ? markShipOrigin(plan.waiting, own, titles) : [];
+    // What goes with an own branch is shown even here: promoting it promotes that too.
+    const goesAlong = new Set(ownWaiting.filter((r) => r.origin === 'current').flatMap((r) => [r.branch, ...r.carries]));
+    const shown = mine ? ownWaiting.filter((r) => goesAlong.has(r.branch)) : ownWaiting;
     // A task in several repositories ships as ONE: this session's rows in each, no ticking (session-ship.ts).
     const session = snap.repos.length === 0 ? undefined : sessionShipPlan([
       plan.ok
@@ -889,7 +896,9 @@ export async function mergeRoute(path: string, req: IncomingMessage, res: Server
             via: queue !== null ? 'queue' : 'push',
             ...(plan.single === true ? { single: true } : {}),
             ...(plan.redeploy !== undefined ? { redeploy: plan.redeploy } : {}),
-            waiting: ownWaiting,
+            waiting: shown,
+            // How many rows "More" would add; its presence says this answer is not the whole list.
+            ...(mine ? { others: ownWaiting.length - shown.length } : {}),
             mergeWaiting,
             // So the sheet can say when work is waiting that no row names.
             aheadCount: plan.aheadCount,

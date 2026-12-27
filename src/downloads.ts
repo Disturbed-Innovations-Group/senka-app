@@ -128,6 +128,8 @@ export async function filesSince(dir: string, sinceMs: number, depth = 4): Promi
 export function byteRange(header: string | undefined, size: number): { readonly start: number; readonly end: number } | 'bad' | null {
   const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '');
   if (m === null || (m[1] === '' && m[2] === '')) return null;
+  // A part that ends before it starts is not a part: the header is ignored (RFC 9110, 14.1.1).
+  if (m[1] !== '' && m[2] !== '' && Number(m[2]) < Number(m[1])) return null;
   const start = m[1] === '' ? Math.max(0, size - Number(m[2])) : Number(m[1]);
   const end = m[1] === '' || m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
   return start > end ? 'bad' : { start, end };

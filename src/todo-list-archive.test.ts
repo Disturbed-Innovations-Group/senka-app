@@ -228,3 +228,28 @@ test('a list that is not valid UTF-8 is refused before anything reaches the arch
   assert.match(r.error, /could not be read as UTF-8, nothing moved/);
   assert.equal(await readFile(arch, 'utf8').catch(() => 'absent'), 'absent');
 });
+
+test('TODO -858: an entry counts for its repository when REPO carries more than the name, or is written without the colon', async () => {
+  const entry = (n: number, repoLine: string) => [`### -${n}. Naslov ${n} (2026-12-27)`, repoLine, '- **SLEDEĆI KORAK:** korak', '- **status:** OTVORENO', ''];
+  const list = [
+    '## Otvoreno',
+    ...entry(1, '- **REPO:** senka, grana fix/dl-range'),
+    ...entry(2, '- **REPO:** senka — `scripts/proof.ps1` (proof lock)'),
+    ...entry(3, '- **REPO:** senka · `src/restart.test.ts:124`'),
+    ...entry(4, '- **REPO:** `senka`, `src/client-nan.test.ts` (regex).'),
+    ...entry(5, '- **REPO:** Senka i Stvorio'),
+    ...entry(6, '- **REPO** — `senka`, grana `feat/god-mode` (uskoro merge u `main`).'),
+    ...entry(7, '- **REPO:** C:/Users/A/senka, `src/daemon.ts`'),
+    // Another repository that only mentions this one, and a name that merely starts the same.
+    ...entry(8, '- **REPO:** stvorio-development (+ senka cloud/supabase), pogađa senka'),
+    ...entry(9, '- **REPO:** senka-wt, grana x'),
+    ...entry(10, '- **REPO:** Stvorio'),
+  ].join('\n');
+  const { todoMaxLeft } = await import('./todo-file.ts');
+  assert.deepEqual(todoMaxLeft(list, '', 'senka').left, [1, 2, 3, 4, 5, 6, 7]);
+  // The TODO max gate owes a row for each of them.
+  const journal = ['| -1 a | URAĐENO | x | 2026-12-27 |', '| -6 b | PRESKOČENO | y | 2026-12-27 |'].join('\n');
+  assert.deepEqual(todoMaxLeft(list, journal, 'C:/Users/A/senka').left, [2, 3, 4, 5, 7]);
+  assert.deepEqual(todoMaxLeft(list, '', 'Stvorio').left, [5, 10]);
+  assert.match(listOpen(list, { repo: 'senka' }), /^7 open entries:/);
+});

@@ -37,7 +37,7 @@ import { HISTORY_TOOL, historyText } from './history-tool.ts';
 import { COPILOT_LOG_TOOL } from './copilot-scope.ts';
 import { toolImageData, type ToolImageLoad } from './images.ts';
 import { workPrints, changedPaths, changedTracked, readOnlyShell, repoTop, turnState } from './work-probe.ts';
-import { StallGuard, failedRunKey, readTargets, readRange, readQuery, readsFiles, type FileRead } from './stall-guard.ts';
+import { StallGuard, failedRunKey, readParts, readTargets, readRange, readQuery, readsFiles, type FileRead } from './stall-guard.ts';
 import { canonicalPath, integrationBranch } from './worktree.ts';
 import { lineEndingRewrite, lineEndingRewriteMessage } from './line-ending-rewrite.ts';
 import { RECALL_TOOL, ASK_TOOL, JOURNAL_TOOL, TODO_TOOL, ROOM_REVIEW_TOOL, SCRATCH_TOOL, journalTool, todoTool, runRecallTool, judgeQuestion, stringFields, type RecallSources } from './owner-tools.ts';
@@ -2078,6 +2078,19 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     return true;
   };
 
+  /** `ctx.finishGate`, asked at every ending while Loop is on: the text to send back, or null when the run may end. */
+  const heldByFinishGate = async (): Promise<string | null> => {
+    if (!loopOn || onLastSteps || opts.ctx.finishGate === undefined) return null;
+    const g = await opts.ctx.finishGate().catch((e: unknown) => ({ sendBack: false, text: `finish gate not measured: ${String(e)}` }));
+    if (g === null) return null;
+    if (!g.sendBack) {
+      emit({ type: 'error', provider: opts.provider.id, detail: g.text });
+      return null;
+    }
+    emit({ type: 'tool', provider: opts.provider.id, detail: `finish gate: sent back -- ${g.text.slice(0, 160)}`, toolName: 'stop-check' });
+    return g.text;
+  };
+
   const approvedFinishBlock = (report: string, input?: Readonly<Record<string, unknown>>): string | null => {
     if (!approvedExecution) return null;
     if (currentPlan === null) return 'Record the approved phases with `plan`, then carry them out.';
@@ -2467,6 +2480,12 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         planContinues++;
         emit({ type: 'tool', provider: opts.provider.id, detail: `approved execution is open: ${executionBlock}`, toolName: 'stop-check' });
         messages.push({ role: 'user', content: `NOT DONE. ${executionBlock}` });
+        continue;
+      }
+      // Never past a question: that ending is routed below, not answered for the owner.
+      const held = endsWithQuestion(turn.text) ? null : await heldByFinishGate();
+      if (held !== null) {
+        messages.push({ role: 'user', content: held });
         continue;
       }
       const openSteps = currentPlan === null ? [] : currentPlan.steps.filter((s) => s.state === 'pending' || s.state === 'running');
@@ -3023,7 +3042,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           const wanted = typeof c.input['agent'] === 'string' ? (c.input['agent'] as string) : undefined;
           const chosen = mode;
           const tier = c.input['tier'] === 'standard' ? ('standard' as const) : undefined;
-          return run(() => delegateTo(sub, ctx, wanted, chosen, boxCli, tier)).then(
+          const task = opts.replyLang === undefined ? sub : `${sub}\n\n${replyLanguageInstruction(opts.replyLang)}`;
+          return run(() => delegateTo(task, ctx, wanted, chosen, boxCli, tier)).then(
             (a) => ({ ok: a.ok !== false, text: routed !== null ? `[${routed}]\n${a.report}` : a.report }),
             (e: unknown) => ({ ok: false, text: `ERROR: the sub-task could not run: ${String(e)}` }),
           );
@@ -3746,31 +3766,33 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       if (durable) stall.onDurable(Date.now());
       // What this call read, and whether it failed: stat'ed here, counted there.
       const reads: FileRead[] = [];
-      // A `read` names its window in the result's footer (tools.ts readWindow),
-      // not in its input: a long file read without one still shows only a part.
-      const range = readRange(call.name, call.input) ?? (call.name === 'read' && r.ok ? shownLines(resultText(r)) : undefined);
-      const query = readQuery(call.name, call.input);
-      // `read_many` names each file's window in that file's part, and says
-      // which files it did not read (too big for the answer, past its path
-      // cap, unreadable). A refused or failed read showed nothing at all.
-      const targets = readTargets(call.name, call.input);
-      const many = call.name === 'read_many' && r.ok ? shownMany(resultText(r), targets) : undefined;
-      const nothingShown = !r.ok && (call.name === 'read' || call.name === 'read_many');
-      for (const p of nothingShown ? [] : targets) {
-        if (many?.notRead.has(p) === true) continue;
-        // Neither shown nor named: counted as a whole read, the old way, so a
-        // format the parser does not know cannot make the check go blind.
-        const shown = many !== undefined ? many.shown.get(p) : range;
-        const abs = resolve(root.dir, p);
-        const s = await stat(abs).catch(() => null);
-        if (s !== null && s.isFile()) {
-          reads.push({
-            path: canonicalPath(abs),
-            print: `${s.size}:${s.mtimeMs}`,
-            callId: call.id,
-            ...(shown !== undefined ? { range: shown } : {}),
-            ...(query !== undefined ? { query } : {}),
-          });
+      for (const part of readParts(call.name, call.input)) {
+        // A `read` names its window in the result's footer (tools.ts readWindow),
+        // not in its input: a long file read without one still shows only a part.
+        const range = readRange(call.name, part) ?? (call.name === 'read' && r.ok ? shownLines(resultText(r)) : undefined);
+        const query = readQuery(call.name, part);
+        // `read_many` names each file's window in that file's part, and says
+        // which files it did not read (too big for the answer, past its path
+        // cap, unreadable). A refused or failed read showed nothing at all.
+        const targets = readTargets(call.name, part);
+        const many = call.name === 'read_many' && r.ok ? shownMany(resultText(r), targets) : undefined;
+        const nothingShown = !r.ok && (call.name === 'read' || call.name === 'read_many');
+        for (const p of nothingShown ? [] : targets) {
+          if (many?.notRead.has(p) === true) continue;
+          // Neither shown nor named: counted as a whole read, the old way, so a
+          // format the parser does not know cannot make the check go blind.
+          const shown = many !== undefined ? many.shown.get(p) : range;
+          const abs = resolve(root.dir, p);
+          const s = await stat(abs).catch(() => null);
+          if (s !== null && s.isFile()) {
+            reads.push({
+              path: canonicalPath(abs),
+              print: `${s.size}:${s.mtimeMs}`,
+              callId: call.id,
+              ...(shown !== undefined ? { range: shown } : {}),
+              ...(query !== undefined ? { query } : {}),
+            });
+          }
         }
       }
       stall.onCall(reads);
@@ -3846,6 +3868,16 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           messages.push({ role: 'tool', content: back, toolCallId: call.id });
           if (onLastSteps || planContinues >= MAX_PLAN_CONTINUES) return approvedStop(executionBlock, step + 1, tally);
           planContinues++;
+          continue;
+        }
+      }
+
+      // Before the plan check: a step marked blocked must not be the way out of a run that still owes work.
+      if (call.name === 'done' && r.ok) {
+        const held = await heldByFinishGate();
+        if (held !== null) {
+          emit({ type: 'result', provider: opts.provider.id, detail: held.slice(0, 300), callId: call.id, ok: false, full: held });
+          messages.push({ role: 'tool', content: held, toolCallId: call.id });
           continue;
         }
       }

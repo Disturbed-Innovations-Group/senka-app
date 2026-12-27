@@ -170,22 +170,26 @@ export const TURN_MEDIA_MAX = 60;
  * see the results in Senka's report, not on the site).
  */
 export function turnMedia(records: readonly Record_[], server: string, since: string): TurnMedia[] {
-  const tool = mirroredTool(server);
+  // A worker can generate media without a Copilot bridge. In that case only
+  // accept generator results and job checks paired with their generator.
+  const tool = server ? mirroredTool(server) : /(?:^|__)(generate_(?:video|image)|check_job)$/;
   const door = new RegExp(`(?:^|__)${server.replace(/[^\w-]/g, '')}__run_in_copilot$`);
-  const calls = new Map<string, { name: string; input: Record<string, unknown> }>();
-  const jobs = new Map<string, { name: string; input: Record<string, unknown> }>();
+  type Call = { name: string; input: Record<string, unknown>; source: string; index: number };
+  const calls = new Map<string, Call>();
+  const jobs = new Map<string, Call>();
   const out = new Map<string, TurnMedia>();
-  let previous: { name: string; input: Record<string, unknown>; index: number } | null = null;
+  let previous: Call | null = null;
   records.forEach((r, index) => {
     if (r.t === 'tool') {
-      const name = tool.exec(r.name)?.[1] ?? (door.test(r.name) ? 'run_in_copilot' : undefined);
+      const name = tool.exec(r.name)?.[1] ?? (server && door.test(r.name) ? 'run_in_copilot' : undefined);
       const input = typeof r.input === 'object' && r.input !== null ? (r.input as Record<string, unknown>) : {};
-      previous = name === undefined ? null : { name, input, index };
-      if (name !== undefined && r.callId !== undefined) calls.set(r.callId, { name, input });
+      const source = r.name.split('__').at(-2) ?? '';
+      previous = name === undefined ? null : { name, input, source, index };
+      if (previous && r.callId !== undefined) calls.set(r.callId, previous);
       return;
     }
     if (r.t !== 'result' || !r.ok) return;
-    const prev = previous as { name: string; input: Record<string, unknown>; index: number } | null;
+    const prev = previous as Call | null;
     const call = r.callId !== undefined ? calls.get(r.callId) : prev !== null && index === prev.index + 1 ? prev : undefined;
     if (call === undefined) return;
     if (call.name === 'run_in_copilot') {
@@ -194,12 +198,14 @@ export function turnMedia(records: readonly Record_[], server: string, since: st
       return;
     }
     const job = jobIdOf(r.detail);
-    if (call.name.startsWith('generate_') && job !== undefined) jobs.set(job, call);
+    const jobKey = (id: string) => `${call.source}:${id}`;
+    if (call.name.startsWith('generate_') && job !== undefined) jobs.set(jobKey(job), call);
     if (r.at < since) return;
     const file = resultFile(r.detail);
     if (file === undefined) return;
     const asked = typeof call.input['job_id'] === 'string' ? call.input['job_id'] : undefined;
-    const made = call.name.startsWith('generate_') ? call : asked !== undefined ? jobs.get(asked) : undefined;
+    const made = call.name.startsWith('generate_') ? call : asked !== undefined ? jobs.get(jobKey(asked)) : undefined;
+    if (!server && made === undefined) return;
     const kind = made?.name === 'generate_video' ? 'video' : made?.name === 'generate_image' ? 'image' : file.kind ?? (/\.(mp4|mov|webm|m4v)(\?|$)/i.test(file.url) ? 'video' : 'image');
     const prompt = typeof made?.input['prompt'] === 'string' && made.input['prompt'].trim() !== '' ? made.input['prompt'] : undefined;
     const model = typeof made?.input['model'] === 'string' && made.input['model'] !== '' ? made.input['model'] : undefined;

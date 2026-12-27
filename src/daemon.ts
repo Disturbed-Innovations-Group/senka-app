@@ -25,7 +25,7 @@ import { raiseToNormal } from './priority.ts';
 import { randomUUID, X509Certificate } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { writeJournal, shortHead, isInsideReal, type JournalEntry } from './journal.ts';
-import { addTodo, closeTodo, listOpen, archiveTodo, renumberTodo } from './todo-file.ts';
+import { addTodo, closeTodo, listOpen, archiveTodo, renumberTodo, todoMaxGate, todoMaxLeft, TODO_MAX } from './todo-file.ts';
 import { join, dirname, isAbsolute, relative, resolve, basename, extname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Router, restByPlanWindows, whyNoneFinished } from './router.ts';
@@ -344,7 +344,7 @@ import { turnTiming } from './turn-timing.ts';
 import { delegate, type DelegateOptions } from './delegate.ts';
 import { DelegateBranches, writeDelegateAsReport, adoptBranch, adoptText } from './write-delegate.ts';
 import { readVersion, checkForUpdate, type Git, type Version, type UpdateState, type ApplyResult } from './self-update.ts';
-import { canonicalPath, git, mapLimited, checkouts, makeWorktree, commitAtOrBefore, currentBranch, defaultBranch, repoIdentity, repoRoot, worktreeOn, hasPreviewWorktree, removeIfUntouched, resolveBase, findAbandoned, inspect, subtractPrior, splitByTouched, splitDirty, splitScratch, isScratchPath, isSourcePath, contentHash, lastMerge, integrationBranch, mergeBase, waitingForShip, productionBranch, singleBranchShipBlock, builtOnProduction, prepareBackmerge, removeLandedBackmerges, dirtyCount, dirtyPaths, commitsAhead, gitFailed, checkoutTop, sessionStartPoint, branchStart, type AbandonedWorktree, type WaitingMerge } from './worktree.ts';
+import { canonicalPath, git, mapLimited, checkouts, makeWorktree, commitAtOrBefore, currentBranch, defaultBranch, repoIdentity, repoRoot, worktreeOn, hasPreviewWorktree, removeIfUntouched, resolveBase, findAbandoned, inspect, withoutMergedIn, subtractPrior, splitByTouched, splitDirty, splitScratch, isScratchPath, isSourcePath, contentHash, lastMerge, integrationBranch, mergeBase, waitingForShip, productionBranch, singleBranchShipBlock, builtOnProduction, prepareBackmerge, removeLandedBackmerges, dirtyCount, dirtyPaths, commitsAhead, gitFailed, checkoutTop, sessionStartPoint, branchStart, type AbandonedWorktree, type WaitingMerge } from './worktree.ts';
 import { applyShipOnly, applyShipOnlyPackage, ownCommits, type ShipOnlyPackagePlan } from './ship-only.ts';
 import { branchState, runtimeWhy, stateLine, stateTone, stepDots, taskState, type BranchState, type BranchFacts, type TaskRepo, deliveryChecked, railLineText, BRANCH_RECHECK_MS, BRANCH_RECHECK_PER_TICK } from './branch-state.ts';
 import { BranchWatcher, type TrackedSession } from './branch-watch.ts';
@@ -3218,7 +3218,7 @@ export class Daemon {
   }
 
   private async statusSessionRows(rows: Awaited<ReturnType<Store['list']>>) {
-    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, chatSession, firstMessage, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
+    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, branch, chatSession, firstMessage, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
       // One row's repository lookup failing -- or hanging -- costs that row
       // its `repo` for this build, never the whole rail: the rows are what the
       // panel must not lose, the repository filter can catch up next refresh.
@@ -3233,7 +3233,7 @@ export class Daemon {
       const where = { ...(repo === undefined ? {} : { repo }), ...(copiedFrom === undefined ? {} : { copiedFrom }), ...(linkedTo === undefined ? {} : { linkedTo }) };
       try {
         const t = resolveTitleFrom(title, firstMessage);
-        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...where, chatSession, autoTags, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
+        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...(branch !== undefined ? { branch } : {}), ...where, chatSession, autoTags, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
       } catch (e) {
         // Named by id and flagged, never dropped. A session missing from
         // the rail looks deleted; one named after its own id says what
@@ -3244,7 +3244,7 @@ export class Daemon {
         // would drop exactly those rows out of the repository filter --
         // the rows already flagged as damaged, hidden a second time.
         console.error(`session ${id}: title unreadable -- ${String(e)}`);
-        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...where, title: id.slice(0, 8), titleDerived: false, contractDefined, ...(delivery !== undefined ? { delivery } : {}), unreadable: true, ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
+        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...(branch !== undefined ? { branch } : {}), ...where, title: id.slice(0, 8), titleDerived: false, contractDefined, ...(delivery !== undefined ? { delivery } : {}), unreadable: true, ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
       }
     }));
   }
@@ -6788,6 +6788,16 @@ export class Daemon {
           ...(shellNoise.length > 0 ? { shellNoise } : {}),
           planOnly: snap.planOnly,
           ...(snap.playbookResult !== undefined ? { resultSchema: snap.playbookResult } : {}),
+          ...(snap.playbookPath === TODO_MAX && snap.movedTo !== undefined && paths.todo !== null
+            ? {
+                finishGate: todoMaxGate(async () => {
+                  const lf = (s: string): string => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+                  // No journal yet is no rows: the first run creates it.
+                  const journal = await readFile(join(snap.movedTo?.dir ?? snap.workDir, 'docs', 'todo-max.md'), 'utf8').catch(() => '');
+                  return todoMaxLeft(lf(await readFile(paths.todo as string, 'utf8')), lf(journal), snap.workDir);
+                }),
+              }
+            : {}),
           githubLink: async (link: { readonly repo: string; readonly number: number }) => {
             await this.store
               .append(sessionId, { t: 'github', at: new Date().toISOString(), repo: link.repo, number: link.number, kind: 'pr', role: 'opened' })
@@ -7195,7 +7205,9 @@ export class Daemon {
         const movedBase = turnBase === null || movedNow === undefined
           ? null
           : await branchStart(endDir, movedNow.branch);
-        const after = turnBase === null ? null : await inspect(endDir, movedBase ?? turnBase).catch(() => null);
+        const afterAll = turnBase === null ? null : await inspect(endDir, movedBase ?? turnBase).catch(() => null);
+        // Not what sync_branch merged in from the integration branch: that is other sessions' work (TODO -475).
+        const after = afterAll === null || turnBase === null ? null : await withoutMergedIn(afterAll, endDir, movedBase ?? turnBase).catch(() => afterAll);
         const measured = after === null ? null : subtractPrior(after, endDir === startDir ? beforeSizes : new Map());
         // Only what this turn's own calls changed. The rest is another
         // session's, in a checkout they share -- said to the reviewer as such,
@@ -7300,7 +7312,7 @@ export class Daemon {
           !proposedBefore(now.records) &&
           drovesScene(now.records.filter((r) => r.at >= userAt)) &&
           (await findProof(endDir).catch(() => ({ cmd: 'unreadable' }))) === null;
-        const srReply = (await this.replyLangOf(by)) === 'sr';
+        const srReply = replyLang === 'sr';
         // Written by Senka from her own count, whatever way the turn ended.
         const standing = kind === undefined && result.outcome.asked !== true ? await this.attemptsReport(sessionId, userAt, turnPerson(by, snap.records) ?? 'owner', srReply) : '';
         const reportFull = `${result.outcome.report}${proposeCreative ? proposalNote(srReply) : ''}${standing}`;
@@ -10570,19 +10582,19 @@ export class Daemon {
    * nothing here touches the inbox or the running turn, and the record it writes
    * is a type toMessages never replays -- the worker cannot learn of it.
    */
-  async askAside(sessionId: string, question: string, want?: ModelPick, chat?: { readonly by?: string }): Promise<{ answer: string; provider: string }> {
+  async askAside(sessionId: string, question: string, want?: ModelPick, chat?: { readonly by?: string }, actor?: string): Promise<{ answer: string; provider: string }> {
     // Taken before the first await, so two quick questions never both pass the one-at-a-time gate.
     const ask = new AbortController();
     this.asides.set(sessionId, ask);
     try {
-      return await this.answerAside(sessionId, question, want, chat, ask);
+      return await this.answerAside(sessionId, question, want, chat, ask, actor);
     } finally {
       if (this.asides.get(sessionId) === ask) this.asides.delete(sessionId);
     }
   }
 
   /** `chat`: the question came from Chat mode -- a conversation on the picked model, not a 2-5 sentence note. */
-  private async answerAside(sessionId: string, question: string, want: ModelPick | undefined, chat: { readonly by?: string } | undefined, ask: AbortController): Promise<{ answer: string; provider: string }> {
+  private async answerAside(sessionId: string, question: string, want: ModelPick | undefined, chat: { readonly by?: string } | undefined, ask: AbortController, actor?: string): Promise<{ answer: string; provider: string }> {
     const snap = await this.store.load(sessionId);
     if (snap === null) throw new Error('no such session');
     const pin = chat !== undefined ? (want ?? snap.pinned) : want;
@@ -10592,16 +10604,17 @@ export class Daemon {
     if (pick === undefined) throw new Error('no model is available for a side question right now');
     const at = new Date().toISOString();
     const signal = AbortSignal.any([ask.signal, AbortSignal.timeout(chat !== undefined ? 180_000 : 60_000)]);
+    const lang = await this.replyLangOf(turnPerson(chat?.by ?? actor, snap.records));
     const system =
       chat !== undefined
-        ? { snap, lang: await this.replyLangOf(turnPerson(chat.by, snap.records)), web: this.webResearchFor(sessionId, 1, signal) }
-        : 'You answer a side question about this session. You are NOT its worker: do not continue the task, do not propose next steps, do not call tools. Answer briefly (2-5 sentences), in the language the owner wrote in.';
+        ? { snap, lang, web: this.webResearchFor(sessionId, 1, signal) }
+        : `You answer a side question about this session. You are NOT its worker: do not continue the task, do not propose next steps, do not call tools. Answer briefly (2-5 sentences).\n\n${replyLanguageInstruction(lang)}`;
     const asked = chat !== undefined ? question : `[The owner asks, while the main worker goes on in this session:]\n${question}`;
     try {
       const turn = await this.quickAnswer(sessionId, tuned(pick), this.chatMessages(snap, pick.id, asked), system, signal, (text) =>
         this.broadcast(sessionId, { type: 'aside-delta', question, provider: pick.id, text }),
       );
-      const answer = turn.text.trim() || '(no answer)';
+      const answer = turn.text.trim() || (lang === 'sr' ? 'Nisam dobila odgovor.' : '(no answer)');
       const tokens = (turn.usage?.inputTokens ?? 0) + (turn.usage?.outputTokens ?? 0);
       await this.store.append(sessionId, { t: 'aside', at, question, answer, provider: pick.id, tokens });
       this.broadcast(sessionId, { type: 'aside', at, question, answer, provider: pick.id });
@@ -10609,7 +10622,7 @@ export class Daemon {
     } catch (e) {
       // A Stop asked for silence: nothing is written for a question it cancelled.
       if (ask.signal.aborted) throw new Error('stopped');
-      const answer = `The side question got no answer: ${e instanceof Error ? e.message : String(e)}`;
+      const answer = `${lang === 'sr' ? 'Nisam dobila odgovor na usputno pitanje' : 'The side question got no answer'}: ${e instanceof Error ? e.message : String(e)}`;
       await this.store.append(sessionId, { t: 'aside', at, question, answer, provider: pick.id, tokens: 0, failed: true });
       this.broadcast(sessionId, { type: 'aside', at, question, answer, provider: pick.id, failed: true });
       throw e;
@@ -10824,6 +10837,7 @@ export class Daemon {
     let evidence: string | undefined;
     let streamed = false;
     let userWritten = false;
+    let sr = false;
     try {
       const snap = await this.store.load(sessionId);
       if (snap === null) throw new Error(`no such session: ${sessionId}`);
@@ -10835,6 +10849,7 @@ export class Daemon {
       this.broadcast(sessionId, { type: 'user', text, ...(by !== undefined ? { by } : {}) });
 
       const replyLang = await this.replyLangOf(turnPerson(by, snap.records));
+      sr = replyLang === 'sr';
       // The model the person picked (this message, else the session's pin), else the light class's first.
       const pin = want ?? snap.pinned;
       const { usable, tuned } = this.quickWorkers(pin);
@@ -10851,10 +10866,10 @@ export class Daemon {
         status = ctrl.signal.aborted ? 'stopped' : r.kind === 'pass' ? 'done' : 'failed';
         report =
           r.kind === 'pass'
-            ? `Check PASSED: ${r.command} (${Math.round(r.ms / 1000)} s). Nothing was changed.\n\n${verifyTail(r.output, 15)}`
+            ? `${sr ? 'Provera je prošla' : 'Check PASSED'}: ${r.command} (${Math.round(r.ms / 1000)} s). ${sr ? 'Provera nije menjala fajlove.' : 'Nothing was changed.'}\n\n${verifyTail(r.output, 15)}`
             : r.kind === 'fail'
-              ? `Check FAILED (exit ${r.exitCode}): ${r.command} (${Math.round(r.ms / 1000)} s). Nothing was changed.\n\n${verifyTail(r.output)}`
-              : `No check ran: ${r.why}`;
+              ? `${sr ? 'Provera nije prošla (izlaz' : 'Check FAILED (exit'} ${r.exitCode}): ${r.command} (${Math.round(r.ms / 1000)} s). ${sr ? 'Provera nije menjala fajlove.' : 'Nothing was changed.'}\n\n${verifyTail(r.output)}`
+              : `${sr ? 'Provera nije pokrenuta' : 'No check ran'}: ${r.why}`;
       } else {
         let task = text;
         let pick: Provider | undefined;
@@ -10872,7 +10887,7 @@ export class Daemon {
           if (pick === undefined) throw new Error('Review needs a model of another vendor than the one that did this work, and none is available now');
           const all = `${diff.text}${loose.text}`;
           if (all.trim() === '') {
-            report = `Nothing to review: this session's folder has no change against ${base}, committed or not.`;
+            report = sr ? `Nema izmena za pregled u odnosu na granu ${base}.` : `Nothing to review: this session's folder has no change against ${base}, committed or not.`;
             provider = 'review';
           }
           // shortcut: a diff past 80 KB is cut; the reviewer can still read the files it names.
@@ -10913,7 +10928,10 @@ export class Daemon {
               });
               signal.throwIfAborted();
               report = turn.text.trim();
-              if (!report || turn.stop === 'length') throw new Error(report ? 'the answer was interrupted' : 'the model gave no answer');
+              if (!report || turn.stop === 'length') {
+                if (sr) throw new Error(report ? 'Odgovor je prekinut.' : 'Model nije dao odgovor.');
+                throw new Error(report ? 'the answer was interrupted' : 'the model gave no answer');
+              }
               if (!pin && chatMismatch(text, report)) {
                 depth = 'hard';
                 throw new Error('the answer failed the requested check');
@@ -10931,9 +10949,9 @@ export class Daemon {
             }
           }
         } else if (report === '') {
-          if (pick === undefined) throw new Error('no model is available right now');
+          if (pick === undefined) throw new Error(sr ? 'Trenutno nema dostupnog modela.' : 'no model is available right now');
           // Research thinks (the plan rung); a review is a quick read.
-          if (mode === 'chat' && pin && pin.provider !== pick.id) throw new Error('the selected model is unavailable');
+          if (mode === 'chat' && pin && pin.provider !== pick.id) throw new Error(sr ? 'Izabrani model nije dostupan.' : 'the selected model is unavailable');
           const worker = tuned(pick, mode === 'research' || deeper ? 'hard' : 'light');
           provider = worker.id;
           const loop: LoopOptions = {
@@ -10996,7 +11014,10 @@ export class Daemon {
       }
     } catch (e) {
       status = ctrl.signal.aborted ? 'stopped' : 'failed';
-      report = ctrl.signal.aborted ? `${mode} stopped.` : `${mode} did not answer: ${e instanceof Error ? e.message : String(e)}`;
+      const reason = e instanceof Error ? e.message : String(e);
+      report = sr
+        ? ctrl.signal.aborted ? 'Zaustavljeno.' : `Nisam dobila odgovor. ${reason}`
+        : ctrl.signal.aborted ? `${mode} stopped.` : `${mode} did not answer: ${reason}`;
       if (!userWritten) {
         this.lights.delete(sessionId);
         this.busy.delete(sessionId);
@@ -16723,7 +16744,10 @@ This request comes from the person's Senka session, where they asked for the res
       const sent = this.push.sentSince(0);
       const notices = since === null || !/^\d{1,16}$/.test(since) ? [] : sent.filter((m) => m.at > Number(since));
       const voice = isLoopback(remote) ? await this.voiceJobs.notices().catch(() => []) : [];
-      return this.json(res, 200, { ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null });
+      return this.json(res, 200, {
+        ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null,
+        restarting: this.restartSince !== null,
+      });
     }
 
     if (path === '/api/update' && req.method === 'POST') {
@@ -19073,7 +19097,7 @@ This request comes from the person's Senka session, where they asked for the res
         const prefer = typeof b['prefer'] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(b['prefer']) ? b['prefer'] : undefined;
         const want = chat ? composerPick(b) : prefer !== undefined ? { provider: prefer } : undefined;
         try {
-          return this.json(res, 200, { ok: true, ...(await this.askAside(id, text, want, chat ? (actor !== undefined ? { by: actor } : {}) : undefined)) });
+          return this.json(res, 200, { ok: true, ...(await this.askAside(id, text, want, chat ? {} : undefined, actor)) });
         } catch (e) {
           return this.json(res, 502, { ok: false, error: e instanceof Error ? e.message : String(e) });
         }

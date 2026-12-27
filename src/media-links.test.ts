@@ -14,6 +14,20 @@ import { answerMedia, mediaKind, moveLinks, openedMedia, shownElsewhere, shownIn
 
 const PIC = 'https://s3.example/refined/room-8d426162.png';
 
+test('a signed result without an extension stays a tile even without the Copilot bridge', () => {
+  const url = 'https://cdn.example/render/7?X-Amz-Signature=' + 'ab'.repeat(140) + '&part=a%2Fb';
+  const records = [
+    { t: 'tool', at: '1', provider: 'gpt', name: 'mcp__stvorio__generate_image', input: { prompt: 'lisica' }, callId: 'g' },
+    { t: 'result', at: '2', ok: true, detail: `URL: ${url}`, callId: 'g' },
+  ] as Record_[];
+  assert.deepEqual(answerMedia(records, { server: '', since: '1', reportLinks: [{ url }], seen: new Set() }), [{ url, kind: 'image', prompt: 'lisica' }]);
+  assert.equal(mediaKind(url + '&response-content-type=video%2Fmp4'), 'video');
+  assert.equal(mediaKind(url), 'link');
+  const moved = moveLinks(`![Lisica](${url})`);
+  assert.equal(moved.text, 'Lisica');
+  assert.equal(answerMedia([], { server: '', since: '1', reportLinks: moved.links, seen: new Set() })[0]?.kind, 'image');
+});
+
 test('every kind is told apart by its address', () => {
   assert.equal(mediaKind(PIC), 'image');
   assert.equal(mediaKind('https://cdn.example/v/clip.MP4?x=1'), 'video');

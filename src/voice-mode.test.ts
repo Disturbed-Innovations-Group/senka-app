@@ -295,3 +295,25 @@ test('the icon sleeps while idle and is awake otherwise, and its line says whose
   assert.match(voice, /if \(stepping > 0\) \{\s*turnEnded = \(\) => ended\(spoke\);\s*return;/);
   assert.match(voice, /if \(stepping === 0 && turnEnded !== null\) \{/);
 });
+
+test('TODO -611: in the classic voice the words for sleep end the talk themselves and are never sent on as a task', async () => {
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  const fn = voice.match(/function submitAsMessage\(text\) \{[\s\S]*?\n {2}\}/);
+  assert.ok(fn, 'submitAsMessage must exist');
+  const run = (said: string): { ended: number; proposed: unknown[] } => {
+    const seen = { ended: 0, proposed: [] as unknown[] };
+    new Function('record', 'end', 'setState', 'propose', 'tr', `let ownerTurn = 0;\n${fn[0]}\nreturn submitAsMessage;`)(
+      () => true, () => void seen.ended++, () => {}, (p: unknown) => void seen.proposed.push(p), (en: string) => en,
+    )(said);
+    return seen;
+  };
+  for (const said of ['idi na spavanje', 'Idi na spavanje.', 'Senka, idi na spavanje!', 'spavaj', 'Laku noć.', 'laku noc', 'To je sve.', 'Go to sleep.', 'Good night']) {
+    assert.deepEqual(run(said), { ended: 1, proposed: [] }, said);
+  }
+  // A sentence that only contains the words is still something to do.
+  for (const said of ['idi na spavanje posle ovog zadatka', 'napiši mi poruku za laku noć', 'to je sve što treba da stoji u naslovu']) {
+    const out = run(said);
+    assert.equal(out.ended, 0, said);
+    assert.deepEqual(out.proposed, [{ kind: 'task', session: 'current', task: said }], said);
+  }
+});
