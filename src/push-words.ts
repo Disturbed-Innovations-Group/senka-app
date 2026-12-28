@@ -3,11 +3,8 @@
  *
  * Owner, 2026-10-16 (docs/PLAN-notifikacije.md §0): the notification carries
  * the question or a short summary (<= 160 characters); the command, a diff, a
- * path or a hash never. The language is the one the owner already picked for
- * Senka's answers (reply-lang.ts) -- no second setting.
+ * path or a hash never. English, like the rest of the interface (reply-lang.ts).
  */
-
-import type { PanelLang } from './reply-lang.ts';
 
 export const SUMMARY_MAX = 160;
 
@@ -39,37 +36,20 @@ export type PushWord =
   | 'unmeasured'
   | 'ship-late';
 
-export const PUSH_WORDS: Readonly<Record<PanelLang, Readonly<Record<PushWord, string>>>> = {
-  sr: {
-    approval: 'Senka traži tvoje odobrenje',
-    question: 'Senka ima pitanje',
-    rejected: 'Senka traži tvoju odluku',
-    'stall-stopped': 'Senka sesija je zaustavljena',
-    plan: 'Senka: plan je spreman',
-    done: 'Senka: posao je gotov',
-    landed: 'Senka: spojeno u',
-    shipped: 'Senka: ship it uspeo',
-    morning: 'Senka: jutarnji pregled',
-    'merge-stopped': 'Spajanje čeka tebe',
-    'merge-failed': 'Spajanje nije uspelo',
-    unmeasured: 'Senka ne može da izmeri produkciju',
-    'ship-late': 'Ship it još nije isporučen posle 2 sata -- Senka nastavlja',
-  },
-  en: {
-    approval: 'Senka needs your approval',
-    question: 'Senka has a question',
-    rejected: 'Senka needs your decision',
-    'stall-stopped': 'Senka session was stopped',
-    plan: 'Senka: the plan is ready',
-    done: 'Senka: the work is done',
-    landed: 'Senka: merged into',
-    shipped: 'Senka: ship it succeeded',
-    morning: 'Senka: morning brief',
-    'merge-stopped': 'Merge is waiting for you',
-    'merge-failed': 'Merge failed',
-    unmeasured: 'Senka cannot measure production',
-    'ship-late': 'Ship it not delivered after 2 hours -- Senka carries on',
-  },
+export const PUSH_WORDS: Readonly<Record<PushWord, string>> = {
+  approval: 'Senka needs your approval',
+  question: 'Senka has a question',
+  rejected: 'Senka needs your decision',
+  'stall-stopped': 'Senka session was stopped',
+  plan: 'Senka: the plan is ready',
+  done: 'Senka: the work is done',
+  landed: 'Senka: merged into',
+  shipped: 'Senka: ship it succeeded',
+  morning: 'Senka: morning brief',
+  'merge-stopped': 'Merge is waiting for you',
+  'merge-failed': 'Merge failed',
+  unmeasured: 'Senka cannot measure production',
+  'ship-late': 'Ship it not delivered after 2 hours -- Senka carries on',
 };
 
 /** The deep link that opens one session in the app. */

@@ -124,7 +124,7 @@ test('the Plan page is the plan alone: no report, no evidence, no steps', () => 
   assert.ok(!planPageId('1aae8109').startsWith('plan-'), 'never mistaken for the report page');
   // The report page's step list is called what it is.
   const report = planDocHtml({ sessionId: 's', title: 'T', planOnly: false, at, lang: 'sr', report: 'r', steps: [{ id: 'a', text: 'x', state: 'done' }] });
-  assert.match(report, /<h2 class="steps">Koraci rada<\/h2>/);
+  assert.match(report, /<h2 class="steps">Steps<\/h2>/);
 });
 
 // ------------------------------------------------- end to end, through the daemon

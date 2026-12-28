@@ -62,7 +62,17 @@ export function loadSignInApps(file: string): { apps: SignInApp[]; problem: stri
       if (typeof body !== 'object' || body === null || Array.isArray(body)) return { apps: [], problem: `${where}: sendCode.body must be an object` };
       sendCode = { path, body: body as Record<string, unknown> };
     }
-    apps.push({ id, label, url, key, ...(sendCode === undefined ? {} : { sendCode }) });
+    let registerKey: SignInApp['registerKey'];
+    if (o['registerKey'] !== undefined) {
+      const k = (o['registerKey'] ?? {}) as Record<string, unknown>;
+      const path = typeof k['path'] === 'string' ? k['path'] : '';
+      // One table of THAT project's REST API, written as the signed-in person: the app's own row rules decide.
+      if (!/^\/rest\/v1\/[a-z0-9_]+$/.test(path)) return { apps: [], problem: `${where}: registerKey.path must be /rest/v1/<table>` };
+      const body = k['body'] ?? {};
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return { apps: [], problem: `${where}: registerKey.body must be an object` };
+      registerKey = { path, body: body as Record<string, unknown> };
+    }
+    apps.push({ id, label, url, key, ...(sendCode === undefined ? {} : { sendCode }), ...(registerKey === undefined ? {} : { registerKey }) });
   }
   return { apps, problem: null };
 }

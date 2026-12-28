@@ -119,7 +119,7 @@ import type { Effort } from './providers.ts';
 import { chatDecisions, chatLevel, chatOrder, chatSource, chatMismatch, chatRoutes, type ChatLevel, type ChatRoutes, LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, isLightMode, lightSystem, reviewerOf, verifyTail, type LightMode } from './light-modes.ts';
 import { runResearch, type ResearchClock } from './research-mode.ts';
 import { TeamMcpClient, TeamMcpOffer, TeamMcpSettings, withTeamTools } from './hub-mcp.ts';
-import { Cloud, CloudError, type SignInApp } from './cloud.ts';
+import { Cloud, CloudError, type AppSession, type SignInApp } from './cloud.ts';
 import { loadSignInApps } from './sign-in-apps.ts';
 import { loadChatConfig, type ChatConfig } from './chat-config.ts';
 import { TeamSkills } from './team-skills.ts';
@@ -145,7 +145,7 @@ import { CardStore, OWNER as CARD_OWNER, cardChangeOf, changeCard, linkHostTools
 import { Profiles } from './profiles.ts';
 import { isExcluded, publicCopyUrl, pushVerdict } from './public-copy.ts';
 import { checkInstallers, setupReleaseBase, SETUP_WAITING, SETUP_WINDOW_MS, type SetupReceipt } from './installer-proof.ts';
-import { panelLang, replyLangFor, replyLangKey, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
+import { replyLangFor, replyLangKey, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
 import { PageStore, currentSession, pageDesignBrief, pageRoute, pagesApiRoute, pageTools, sharePath } from './pages.ts';
@@ -722,6 +722,8 @@ export interface DaemonOptions {
    * no bridge. The daemon polls OUTBOUND; nothing listens for Stvorio.
    */
   readonly copilotBridge?: CopilotBridgeConfig;
+  /** The bridge's config with a key saved while Senka runs (startSavedBridge). Absent: it starts at the next start. */
+  readonly copilotBridgeWith?: (key: string) => Promise<CopilotBridgeConfig>;
   /** Tests only: replaces the bridge's HTTP poster (queue and reports). Absent = bridgePoster(copilotBridge). */
   readonly copilotPost?: (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   /** Tests only: the whole preparation a Copilot request that renders nothing may wait unanswered (60 s). */
@@ -1252,6 +1254,8 @@ export class Daemon {
   /** The one thing here that holds key VALUES. See src/keys.ts. */
   private readonly keys: KeyStore;
   private readonly appConnection = new ConnectApp();
+  /** The app's session the chat column is to take as its own (connectAppWith), until the window collects it. */
+  private chatSignIn: { readonly name: string; readonly value: string; readonly timer: ReturnType<typeof setTimeout> } | null = null;
   /** Team sign-in and usage reporting. See src/cloud.ts. */
   private readonly cloud: Cloud;
   /** The team's published skills, mirrored to disk. See src/team-skills.ts. */
@@ -1320,7 +1324,8 @@ export class Daemon {
   private readonly staleMergeSaid = new Set<string>();
   /** The operator's provider overlay on top of the compiled defaults. */
   private readonly registry: Registry;
-  private readonly opts: DaemonOptions;
+  /** Replaced once at most: when a saved key brings the Copilot bridge up (startSavedBridge). */
+  private opts: DaemonOptions;
   private readonly listeners = new Set<Listener>();
   /**
    * Who may use this daemon, read once at startup.
@@ -1754,12 +1759,14 @@ export class Daemon {
     // The same folder the skill index reads its 'team' source from, so the
     // sync and the index can never disagree about where team skills live.
     // The Copilot room exists where a bridge is configured: its product names
-    // the room and prefixes its skills (copilot-room.ts).
-    this.room = roomOf(opts.copilotBridge?.names.product);
+    // the room and prefixes its skills (copilot-room.ts). Known before a key is
+    // (copilotSetup): the bridge may come up while Senka runs (startSavedBridge).
+    const app = opts.copilotBridge?.names ?? opts.copilotSetup;
+    this.room = roomOf(app?.product);
     this.teamSkills = new TeamSkills({
       root: opts.skills?.teamSkillsDir ?? join(opts.stateRoot, 'team-skills'),
       // The team's room skills, apart from the coding ones (copilot-room.ts).
-      ...(opts.copilotBridge !== undefined ? { room: { root: join(opts.stateRoot, ROOM_HUB_FOLDER), room: this.room } } : {}),
+      ...(app !== undefined ? { room: { root: join(opts.stateRoot, ROOM_HUB_FOLDER), room: this.room } } : {}),
       cloud: this.cloud,
     });
     this.roomObserver = new RoomObserver({ dir: opts.stateRoot, cloud: this.cloud, enabled: process.env['SENKA_ROOM_OBSERVE'] !== '0' });
@@ -1776,10 +1783,10 @@ export class Daemon {
         roomSkillHeads: () => cloud.roomSkillHeads(prefix),
       },
       skills: () => this.roomSkillDocs(),
-      ...(opts.copilotBridge !== undefined && opts.copilotBridge.names.mcpServer !== ''
+      ...(app !== undefined && app.mcpServer !== ''
         ? {
             hands: async (since: string) => {
-              const c = await handsSince(join(opts.stateRoot, 'sessions'), since, `mcp__${opts.copilotBridge?.names.mcpServer ?? ''}__`);
+              const c = await handsSince(join(opts.stateRoot, 'sessions'), since, `mcp__${app.mcpServer}__`);
               return handsBlock(this.room.product, c);
             },
           }
@@ -1874,13 +1881,10 @@ export class Daemon {
       reactToMergeJob(this.merges.list(), job, { fresh, permanentFixes: this.opts.permanentFixes === true, seen: this.mergeNotified }, {
         ringLanded: (j) => void this.track(() => this.notifyNews(j.sessionId, 'landed', j.target)),
         ringNoRoom: (j) => void this.track(async () => {
-          const lang = panelLang(await this.replyLangOf('owner'));
           // Who holds the room, as the line named it (check-budget.ps1 CheckBudgetWhy).
           const held = /in use: ([^.|]+)/.exec(j.reason ?? '')?.[1]?.trim() ?? '';
-          const body = lang === 'sr'
-            ? `${j.title || j.branch}: sat vremena nije bilo mesta za provere, kod nije proveravan. Red ide dalje.${held === '' ? '' : ` Mesto drži: ${held}`}`
-            : `${j.title || j.branch}: no room for the checks for an hour, the code was not checked. The line goes on.${held === '' ? '' : ` Held by: ${held}`}`;
-          await this.sendMergePush(`room-${j.id.slice(0, 8)}`, PUSH_WORDS[lang]['merge-failed'], body, j.sessionId === 'external' ? undefined : j.sessionId);
+          const body = `${j.title || j.branch}: no room for the checks for an hour, the code was not checked. The line goes on.${held === '' ? '' : ` Held by: ${held}`}`;
+          await this.sendMergePush(`room-${j.id.slice(0, 8)}`, PUSH_WORDS['merge-failed'], body, j.sessionId === 'external' ? undefined : j.sessionId);
         }),
         // The same stop in a second session is a cause in Senka's own code.
         openFix: (j, twin) => {
@@ -2264,8 +2268,7 @@ export class Daemon {
     const mark = `(${job.branch} at ${tip.slice(0, 8)})`;
     if (snap.records.some((r) => r.t === 'outcome' && typeof r.report === 'string' && r.report.startsWith('Production not measured') && r.report.includes(mark))) return;
     await this.tellSession(job.sessionId, 'production-unmeasured', `Production not measured for 10 minutes ${mark} -- ${why}. The rail cannot say "in production" or offer Ship it for this work until this is fixed.`);
-    const lang = await this.replyLangOf('owner');
-    await this.sendMergePush(`p-${job.id.slice(0, 8)}`, PUSH_WORDS[panelLang(lang)].unmeasured, `${job.title || job.branch}`, job.sessionId);
+    await this.sendMergePush(`p-${job.id.slice(0, 8)}`, PUSH_WORDS.unmeasured, `${job.title || job.branch}`, job.sessionId);
   }
 
   /**
@@ -2837,7 +2840,7 @@ export class Daemon {
   }
 
   private async sayLoginHandoff(sessionId: string, failed: string, next: string, reason: string): Promise<void> {
-    const sr = panelLang(await this.replyLangOf('owner').catch(() => 'en' as const)) === 'sr';
+    const sr = (await this.replyLangOf('owner').catch(() => 'en' as const)) === 'sr';
     const hub = /on the hub/.test(reason);
     await this.recordInterruption(
       sessionId,
@@ -2874,11 +2877,10 @@ export class Daemon {
     const key = JSON.stringify([hub.url, this.hubSignIn?.revision ?? this.hubSignIn?.expiresAt, mark]);
     if (this.expiryWarned === key) return;
     try {
-      const sr = panelLang(await this.replyLangOf('owner')) === 'sr';
-      const when = days <= 0 ? (sr ? 'danas' : 'today') : sr ? `za ${days} dana` : `in ${days} day(s)`;
+      const when = days <= 0 ? 'today' : `in ${days} day(s)`;
       const r = await this.push.send({
-        title: sr ? `Senka: ${cfg.label} — prijava ističe` : `Senka: ${cfg.label} — sign-in ends soon`,
-        body: sr ? `Prijava na timskom serveru ističe ${when}. Otvori Senku i obnovi je.` : `Its sign-in on the team server ends ${when}. Open Senka and renew it.`,
+        title: `Senka: ${cfg.label} — sign-in ends soon`,
+        body: `Its sign-in on the team server ends ${when}. Open Senka and renew it.`,
         url: '/',
         tag: `login-ends-${cfg.id}`,
         renotify: true,
@@ -2939,7 +2941,7 @@ export class Daemon {
   private async sayLoginFallback(sessionId: string, cfg: ProviderConfig): Promise<void> {
     if (!this.fallsBack(cfg) || this.fallbackSaid.has(sessionId)) return;
     this.fallbackSaid.add(sessionId);
-    const sr = panelLang(await this.replyLangOf('owner').catch(() => 'en' as const)) === 'sr';
+    const sr = (await this.replyLangOf('owner').catch(() => 'en' as const)) === 'sr';
     await this.recordInterruption(
       sessionId,
       sr
@@ -2982,14 +2984,13 @@ export class Daemon {
     if (fallback) for (const sid of this.turns) void this.track(() => this.sayLoginFallback(sid, cfg));
     void this.track(async () => {
       try {
-        const sr = panelLang(await this.replyLangOf('owner')) === 'sr';
-        const where = e.fact.place === LOCAL ? (sr ? 'na ovom računaru' : 'on this computer') : sr ? 'na timskom serveru' : 'on the team server';
+        const where = e.fact.place === LOCAL ? 'on this computer' : 'on the team server';
         const next = fallback
-          ? sr ? `${cfg.label} nastavlja sa ovog računara dok se ne prijaviš ponovo.` : `${cfg.label} goes on from this computer until you sign in again.`
-          : sr ? 'Otvori Senku i prijavi se ponovo.' : 'Open Senka and sign in again.';
+          ? `${cfg.label} goes on from this computer until you sign in again.`
+          : 'Open Senka and sign in again.';
         const r = await this.push.send({
-          title: sr ? `Senka: ${cfg.label} — istekla prijava` : `Senka: ${cfg.label} — sign-in expired`,
-          body: sr ? `Prijava ${where} je istekla. ${next}` : `Its sign-in ${where} has expired. ${next}`,
+          title: `Senka: ${cfg.label} — sign-in expired`,
+          body: `Its sign-in ${where} has expired. ${next}`,
           url: '/',
           tag: `login-${key}`,
           renotify: true,
@@ -8545,11 +8546,10 @@ export class Daemon {
   /** The team owner/admin is told, on the phone, who just joined and that they have no access until it is given. */
   private async notifyNewMembers(emails: readonly string[]): Promise<void> {
     try {
-      const lang = await this.replyLangOf('owner');
       const who = emails.join(', ');
       const r = await this.push.send({
-        title: lang === 'sr' ? 'Senka: novi član tima' : 'Senka: new team member',
-        body: lang === 'sr' ? `${who} — nema pristup dok mu ga ne daš (Settings → Team)` : `${who} — no access until you give it (Settings → Team)`,
+        title: 'Senka: new team member',
+        body: `${who} — no access until you give it (Settings → Team)`,
         url: '/',
         tag: 'team-new-member',
         renotify: true,
@@ -8563,11 +8563,10 @@ export class Daemon {
   /** A teammate shared a session with this person: one push, opening the panel where the Shared section is. */
   private async notifyNewShares(from: readonly string[]): Promise<void> {
     try {
-      const lang = await this.replyLangOf('owner');
       const who = [...new Set(from)].join(', ');
       const r = await this.push.send({
-        title: lang === 'sr' ? 'Senka: podeljena sesija' : 'Senka: a session was shared with you',
-        body: lang === 'sr' ? `${who} ti je podelio sesiju — otvori je u odeljku Shared` : `${who} shared a session with you — open it in the Shared section`,
+        title: 'Senka: a session was shared with you',
+        body: `${who} shared a session with you — open it in the Shared section`,
         url: '/',
         tag: 'team-new-share',
         renotify: true,
@@ -8582,10 +8581,9 @@ export class Daemon {
     try {
       const snap = await this.store.load(sessionId).catch(() => null);
       const title = (snap === null ? '' : resolveTitle(snap.title, snap.records).title) || 'a session';
-      const lang = await this.replyLangOf('owner');
       const r = await this.push.send({
-        title: PUSH_WORDS[panelLang(lang)].plan,
-        body: `${title} — ${lang === 'sr' ? 'otvori plan i prihvati ga' : 'open the plan and accept it'}`,
+        title: PUSH_WORDS.plan,
+        body: `${title} — open the plan and accept it`,
         url: sessionUrl(sessionId),
         tag: sessionTag(sessionId),
         renotify: true,
@@ -8612,8 +8610,7 @@ export class Daemon {
       // stores '' or 'session', which would make every notification blank.
       const snap = await this.store.load(sessionId).catch(() => null);
       const title = (snap === null ? '' : resolveTitle(snap.title, snap.records).title) || 'a session';
-      const lang = await this.replyLangOf('owner');
-      const head = PUSH_WORDS[panelLang(lang)][why];
+      const head = PUSH_WORDS[why];
       const said = line === undefined || line === '' ? '' : ` -- ${line.length > 160 ? `${line.slice(0, 160)}...` : line}`;
       const r = await this.push.send({ title: head, body: `${title}${said}`, url: sessionUrl(sessionId), tag: sessionTag(sessionId), renotify: true });
       if (r.failed.length > 0) console.error(`push: ${r.failed.length} device(s) not reached: ${r.failed.join('; ')}`);
@@ -8649,11 +8646,10 @@ export class Daemon {
   private async shipFuseTick(): Promise<void> {
     for (const job of overdueShips(this.merges.list(), Date.now(), this.mergeNotified)) {
       this.mergeNotified.add(job.id);
-      const lang = await this.replyLangOf('owner');
       const why = job.reason ?? job.words;
-      const text = `${PUSH_WORDS[panelLang(lang)]['ship-late']}: ${job.title || job.branch} → ${job.target}${why ? ` -- ${why}` : ''}`;
+      const text = `${PUSH_WORDS['ship-late']}: ${job.title || job.branch} → ${job.target}${why ? ` -- ${why}` : ''}`;
       if (job.sessionId !== 'external') await this.tellSession(job.sessionId, 'merge-failed', text).catch((e: unknown) => console.error(`ship fuse: ${job.id} not said in its session -- ${String(e)}`));
-      await this.sendMergePush(`late-${job.id.slice(0, 8)}`, PUSH_WORDS[panelLang(lang)]['ship-late'], `${job.title || job.branch} → ${job.target}`, job.sessionId);
+      await this.sendMergePush(`late-${job.id.slice(0, 8)}`, PUSH_WORDS['ship-late'], `${job.title || job.branch} → ${job.target}`, job.sessionId);
     }
   }
 
@@ -8667,11 +8663,8 @@ export class Daemon {
       const marker = join(this.opts.stateRoot, `worker-trouble-${t.id.replace(/[^A-Za-z0-9._-]/g, '-')}.txt`);
       try {
         if (!(await dailyPushDue(marker, Date.now()))) continue;
-        const sr = panelLang(await this.replyLangOf('owner')) === 'sr';
-        const title = sr ? `Senka: ${t.name} ne radi provere` : `Senka: ${t.name} takes no checks`;
-        const body = sr
-          ? `Odbio je ${t.refused} puta zaredom; njegov deo rade server ili glavni računar. Detalji: Settings > Computers.`
-          : `It refused ${t.refused} times in a row; the server or this computer does its part meanwhile. Details: Settings > Computers.`;
+        const title = `Senka: ${t.name} takes no checks`;
+        const body = `It refused ${t.refused} times in a row; the server or this computer does its part meanwhile. Details: Settings > Computers.`;
         console.error(`checks: ${t.name} refused ${t.refused} part(s) since ${t.since}: ${t.why}`);
         if (await this.sendMergePush(`worker-${t.id}`, title, body)) await markDailyPush(marker, Date.now());
       } catch (e) {
@@ -8756,10 +8749,9 @@ export class Daemon {
   private async notifyNews(sessionId: string, kind: PushKind, detail: string, maySend?: () => boolean): Promise<void> {
     try {
       if (sessionId === '' || !(await this.push.prefs())[kind]) return;
-      const lang = await this.replyLangOf('owner');
       const snap = await this.store.load(sessionId).catch(() => null);
       const title = (snap === null ? '' : resolveTitle(snap.title, snap.records).title) || 'a session';
-      const head = kind === 'done' ? `${PUSH_WORDS[panelLang(lang)].done} — ${title}` : kind === 'landed' ? `${PUSH_WORDS[panelLang(lang)].landed} ${detail}` : PUSH_WORDS[panelLang(lang)][kind];
+      const head = kind === 'done' ? `${PUSH_WORDS.done} — ${title}` : kind === 'landed' ? `${PUSH_WORDS.landed} ${detail}` : PUSH_WORDS[kind];
       const body = kind === 'done' ? pushSummary(detail) : kind === 'landed' ? title : `${title} — main + development`;
       if (maySend !== undefined && !maySend()) return;
       const r = await this.push.send({ title: head, body, url: sessionUrl(sessionId), tag: sessionTag(sessionId), renotify: true });
@@ -11851,8 +11843,7 @@ export class Daemon {
         busy: () => this.busy.size > 0,
         tell: async (found) => {
           const names = Object.values(found).flat().join(', ');
-          const sr = panelLang(await this.replyLangOf('owner')) === 'sr';
-          await this.sendMergePush('models', sr ? 'Senka: novi modeli' : 'Senka: new models', `${names} -- ${sr ? 'izaberi u Settings > Models' : 'pick them in Settings > Models'}`);
+          await this.sendMergePush('models', 'Senka: new models', `${names} -- pick them in Settings > Models`);
         },
       });
     }
@@ -12098,78 +12089,7 @@ export class Daemon {
     // The Stvorio Copilot bridge: polls outbound, one turn at a time.
     if (this.opts.copilotBridgeProblem !== undefined) this.startupProblems.push(this.opts.copilotBridgeProblem);
     if (this.opts.previewsProblem !== undefined) this.startupProblems.push(this.opts.previewsProblem);
-    if (this.opts.copilotBridge !== undefined) {
-      const cfg = this.opts.copilotBridge;
-      // The bridge url and ITS Authorization header, for the queue and for reports alike.
-      const post = this.opts.copilotPost ?? bridgePoster(cfg);
-      this.reportPost = post;
-      this.copilotList = new CopilotSessionList(async () => {
-        const r = await post({ action: 'sessions' });
-        // Linked to existing sessions in the status route, which knows which ones exist.
-        return appCopilotSessions(r['sessions'], await this.readCopilotMap(), () => true);
-      });
-      this.copilot = new CopilotBridge(
-        {
-          post,
-          runTurn: (turn, message, opts) => this.copilotTurn(turn, message, opts),
-          abortTurn: (turn) => this.stopCopilotTurn(turn.id),
-          track: (work) => this.track(work),
-          // The Stvorio room learns from these (room-observer.ts). Tracked, so a
-          // restart waits for the record to reach the disk; never awaited by the turn.
-          observe: (turn, end) => {
-            void this.track(() => this.roomObserver.observe(turn, end));
-            // The folder's prompt page, when it has one, takes the prompts this turn saw and set (prompt-page.ts).
-            if (end.ok) void this.track(() => this.recordPromptPage(turn, end.actions, end.reply));
-          },
-          remember: (turn, item) => { void this.track(() => this.roomObserver.remember(turn, item)); },
-          // The strict model gate reads the same skills the turn does: kit, then the team hub over it.
-          modelCards: async () => roomModelCards(await this.roomSkillDocs(true)),
-          sessionsChanged: () => { void this.copilotList?.refresh(); },
-          inflight: {
-            load: async () => {
-              let v: Record<string, unknown>;
-              try {
-                v = JSON.parse(await readFile(this.copilotInflightFile(), 'utf8')) as Record<string, unknown>;
-              } catch (e) {
-                // No file is the ordinary state; anything else is said by the caller.
-                if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
-                throw e;
-              }
-              return readInflight(v, { now: Date.now(), selfPid: process.pid, alive: pidAlive });
-            },
-            save: async (turnId) => {
-              const file = this.copilotInflightFile();
-              const tmp = `${file}.${process.pid}.tmp`;
-              await writeFile(tmp, JSON.stringify({ turnId, pid: process.pid, at: Date.now() }), 'utf8');
-              await rename(tmp, file);
-            },
-          },
-          log: (line) => console.log(line),
-          now: () => Date.now(),
-          setTimeout: (fn, ms) => setTimeout(fn, ms),
-          clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-        },
-        cfg.label,
-        cfg.names,
-      );
-      this.copilot.start();
-      console.log(`copilot-bridge: answering the ${cfg.names.product} Copilot via ${new URL(cfg.url).host}`);
-      // The video Director's blocking jobs: the same bridge and key, a queue of their own (blocking-jobs.ts).
-      const page = cfg.pages?.['video'];
-      if (page !== undefined) {
-        this.blocking = new BlockingWorker({
-          post,
-          writer: () => this.blockingWriter(),
-          playerUrl: new URL('/blocking-player.html', page).href,
-          put: putVideo,
-          picture: fetchPicture,
-          track: (work) => this.track(work),
-          log: (line) => console.log(line),
-          blockedPorts: () => (this.listenPort === undefined ? [] : [this.listenPort]),
-        });
-        this.blocking.start();
-      }
-    }
+    if (this.opts.copilotBridge !== undefined) this.startCopilot(this.opts.copilotBridge);
 
     /**
      * HTTPS when a certificate exists, HTTP otherwise.
@@ -12515,6 +12435,100 @@ export class Daemon {
   /** The Stvorio Copilot bridge, when configured. Stopped in close(). */
   private copilot: CopilotBridge | null = null;
   private blocking: BlockingWorker | null = null;
+
+  /** The bridge and the blocking worker beside it: at start with a key already set, or the moment one is saved (startSavedBridge). */
+  private startCopilot(cfg: CopilotBridgeConfig): void {
+    // The bridge url and ITS Authorization header, for the queue and for reports alike.
+    const post = this.opts.copilotPost ?? bridgePoster(cfg);
+    this.reportPost = post;
+    this.copilotList = new CopilotSessionList(async () => {
+      const r = await post({ action: 'sessions' });
+      // Linked to existing sessions in the status route, which knows which ones exist.
+      return appCopilotSessions(r['sessions'], await this.readCopilotMap(), () => true);
+    });
+    this.copilot = new CopilotBridge(
+      {
+        post,
+        runTurn: (turn, message, opts) => this.copilotTurn(turn, message, opts),
+        abortTurn: (turn) => this.stopCopilotTurn(turn.id),
+        track: (work) => this.track(work),
+        // The Stvorio room learns from these (room-observer.ts). Tracked, so a
+        // restart waits for the record to reach the disk; never awaited by the turn.
+        observe: (turn, end) => {
+          void this.track(() => this.roomObserver.observe(turn, end));
+          // The folder's prompt page, when it has one, takes the prompts this turn saw and set (prompt-page.ts).
+          if (end.ok) void this.track(() => this.recordPromptPage(turn, end.actions, end.reply));
+        },
+        remember: (turn, item) => { void this.track(() => this.roomObserver.remember(turn, item)); },
+        // The strict model gate reads the same skills the turn does: kit, then the team hub over it.
+        modelCards: async () => roomModelCards(await this.roomSkillDocs(true)),
+        sessionsChanged: () => { void this.copilotList?.refresh(); },
+        inflight: {
+          load: async () => {
+            let v: Record<string, unknown>;
+            try {
+              v = JSON.parse(await readFile(this.copilotInflightFile(), 'utf8')) as Record<string, unknown>;
+            } catch (e) {
+              // No file is the ordinary state; anything else is said by the caller.
+              if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+              throw e;
+            }
+            return readInflight(v, { now: Date.now(), selfPid: process.pid, alive: pidAlive });
+          },
+          save: async (turnId) => {
+            const file = this.copilotInflightFile();
+            const tmp = `${file}.${process.pid}.tmp`;
+            await writeFile(tmp, JSON.stringify({ turnId, pid: process.pid, at: Date.now() }), 'utf8');
+            await rename(tmp, file);
+          },
+        },
+        log: (line) => console.log(line),
+        now: () => Date.now(),
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      },
+      cfg.label,
+      cfg.names,
+    );
+    this.copilot.start();
+    console.log(`copilot-bridge: answering the ${cfg.names.product} Copilot via ${new URL(cfg.url).host}`);
+    // The video Director's blocking jobs: the same bridge and key, a queue of their own (blocking-jobs.ts).
+    const page = cfg.pages?.['video'];
+    if (page !== undefined) {
+      this.blocking = new BlockingWorker({
+        post,
+        writer: () => this.blockingWriter(),
+        playerUrl: new URL('/blocking-player.html', page).href,
+        put: putVideo,
+        picture: fetchPicture,
+        track: (work) => this.track(work),
+        log: (line) => console.log(line),
+        blockedPorts: () => (this.listenPort === undefined ? [] : [this.listenPort]),
+      });
+      this.blocking.start();
+    }
+  }
+
+  /**
+   * The key was saved while Senka runs: its bridge starts now, not at the next
+   * start (owner, 2026-12-28: one click and it is connected). Waits, at most
+   * 5 s, for the app's first answer, so the panel's next look already says
+   * connected, or why not. Never throws: the key is saved either way.
+   */
+  private async startSavedBridge(keyName: string): Promise<void> {
+    const key = lookupKey(keyName) ?? this.opts.mcpEnv?.[keyName];
+    // A restart on its way starts it anyway, and must not meet a new claim.
+    if (this.copilot !== null || this.restartTimer !== undefined || key === undefined || this.opts.copilotBridgeWith === undefined) return;
+    try {
+      const cfg = await this.opts.copilotBridgeWith(key);
+      if (this.copilot !== null) return;
+      this.opts = { ...this.opts, copilotBridge: cfg };
+      this.startCopilot(cfg);
+      for (let i = 0; i < 50 && (this.copilot as CopilotBridge | null)?.link().state === 'unknown'; i++) await new Promise((r) => setTimeout(r, 100));
+    } catch (e) {
+      console.error(`copilot-bridge: not started with the saved key -- ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   /** Who writes a blocking film: GPT's strongest (Astra, the owner's decision), else the strongest of whoever is up. */
   private blockingWriter(): Provider | null {
@@ -13114,13 +13128,80 @@ export class Daemon {
   /**
    * How far connecting the app has got, for Settings and the rail: the key's
    * NAME and where it was found (never its value), and whether the bridge runs.
-   * A key saved after startup reaches the MCP server at once; the bridge reads
-   * it on the next start, so `bridge: false` with a key means "restart".
+   * The one connection starts the bridge with the key it saves
+   * (startSavedBridge); a key pasted by hand is read at the next start, so
+   * `bridge: false` with a key means "restart".
    */
-  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; keySource: 'store' | 'env' | null; bridge: boolean } {
+  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; signInApp?: { id: string; label: string }; keySource: 'store' | 'env' | null; bridge: boolean } {
     const sealed = s.keyName === '' ? undefined : this.opts.mcpEnv?.[s.keyName];
     const keySource = s.keyName === '' ? null : (keySourceFor(s.keyName) ?? (sealed !== undefined && sealed.trim() !== '' ? 'env' : null));
-    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), canConnect: s.connect !== undefined, keySource, bridge: this.opts.copilotBridge !== undefined };
+    // The sign-in app whose one sign-in also leaves this key (connectAppWith): what the panel's Connect button signs in with.
+    const app = s.connect === undefined ? undefined : this.opts.signInApps?.find((a) => a.registerKey !== undefined);
+    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), canConnect: s.connect !== undefined, ...(app !== undefined ? { signInApp: { id: app.id, label: app.label } } : {}), keySource, bridge: this.opts.copilotBridge !== undefined };
+  }
+
+  /**
+   * What ONE sign-in at the app connects beside the Senka account and its team
+   * (owner, 2026-12-28: "jedno povezivanje za sve"): the app's key for this
+   * computer, registered with that sign-in instead of approved on a page, and
+   * the chat column, which takes the session as its own. `out.key`: 'saved',
+   * 'kept' (this computer already had one -- never replaced), 'none' (nothing
+   * to key) or 'failed: why'. Never throws: the sign-in itself already landed.
+   * True when the session was handed on and must not be closed by the caller.
+   */
+  private async connectAppWith(app: SignInApp, s: AppSession, out: { key: string; chat: boolean }): Promise<boolean> {
+    const setup = this.opts.copilotSetup;
+    const reg = app.registerKey;
+    if (setup?.connect !== undefined && setup.keyName !== '' && reg !== undefined) {
+      if (this.copilotSetupStatus(setup).keySource !== null) out.key = 'kept';
+      else {
+        try {
+          await this.appConnection.withSession(
+            async (hash, prefix) => {
+              const r = await s.post(reg.path, { ...reg.body, user_id: s.userId, key_hash: hash, key_prefix: prefix });
+              if (r.status < 200 || r.status >= 300) throw new Error(`${app.label} did not register a key for this computer (HTTP ${r.status})`);
+            },
+            setup.connect.mcpUrl,
+            async (key) => {
+              useKnownSecrets([key]);
+              await this.keys.set(setup.keyName, key);
+            },
+          );
+          out.key = 'saved';
+          // The app's tools start with the new key at once; so does its Copilot bridge, below.
+          if (setup.mcpServer !== '') await this.opts.mcpRoster?.setRunning(setup.mcpServer, true).catch((e: unknown) => console.error(`connect-app: ${setup.mcpServer} did not start -- ${String(e)}`));
+        } catch (e) {
+          out.key = `failed: ${e instanceof Error ? e.message : String(e)}`;
+        }
+      }
+      if (out.key === 'saved' || out.key === 'kept') await this.startSavedBridge(setup.keyName);
+    }
+    const chat = this.opts.chat;
+    if (chat?.signInApp !== app.id || typeof s.session['access_token'] !== 'string' || typeof s.session['refresh_token'] !== 'string') return false;
+    const expiresIn = typeof s.session['expires_in'] === 'number' ? s.session['expires_in'] : 3600;
+    this.dropChatSignIn();
+    const timer = setTimeout(() => {
+      // No Senka window asked within a minute (a browser, a phone): the session is closed, as before.
+      this.chatSignIn = null;
+      void s.close();
+    }, 60_000);
+    timer.unref();
+    this.chatSignIn = {
+      // The name the app's own pages keep their sign-in under in the site's storage.
+      name: `sb-${new URL(app.url).hostname.split('.')[0]}-auth-token`,
+      value: JSON.stringify({ ...s.session, expires_at: typeof s.session['expires_at'] === 'number' ? s.session['expires_at'] : Math.floor(Date.now() / 1000) + expiresIn }),
+      timer,
+    };
+    out.chat = true;
+    return true;
+  }
+
+  private dropChatSignIn(): { name: string; value: string } | null {
+    const held = this.chatSignIn;
+    if (held === null) return null;
+    clearTimeout(held.timer);
+    this.chatSignIn = null;
+    return { name: held.name, value: held.value };
   }
 
   /** The Copilot turn being answered, if any (CopilotBridge `inflight`). */
@@ -13202,7 +13283,7 @@ export class Daemon {
       const reg = server === '' ? null : await this.mcpRegistry();
       const tool = reg?.tools.find((t) => t.server === server && /^create_[a-z0-9]+_prompt$/.test(t.bareName));
       if (reg === null || reg === undefined || tool === undefined) {
-        await mark(plan.request, { state: 'failed', error: `${names?.product ?? 'App'} MCP nije povezan u Senki` });
+        await mark(plan.request, { state: 'failed', error: `${names?.product ?? 'App'} MCP is not connected in Senka` });
         return;
       }
       const r = await reg.call(tool.name, {
@@ -13210,7 +13291,7 @@ export class Daemon {
         generator: plan.request.generator,
         prompt: plan.prompt,
         ...(plan.references.length > 0 ? { reference_images: plan.references } : {}),
-        note: `Poslato sa stranice prompta (v${plan.request.version})`,
+        note: `Sent from the prompt page (v${plan.request.version})`,
       });
       let out: Record<string, unknown> = {};
       try {
@@ -15703,9 +15784,7 @@ This request comes from the person's Senka session, where they asked for the res
     const shipBlocked = multiRepo.length > 0 && !noWork && measured !== 'live' && measured !== 'on-main' &&
       verifiedProduction !== true && await this.branchShipBlocked(snap.workDir, branch, headCommit);
     const state = shipBlocked ? 'merge-stuck' : measured;
-    const lineLang = panelLang(await this.replyLangOf(turnPerson(undefined, snap.records)));
     const line = stateLine(state, {
-      lang: lineLang,
       target,
       production,
       scratchCount,
@@ -15713,7 +15792,7 @@ This request comes from the person's Senka session, where they asked for the res
       branchLabel: branch === null || branch === 'detached' ? null : branch,
       stuckTarget: shipBlocked ? production : null,
       prodWhy: liveTruth?.kind === 'unknown' ? liveTruth.why : missingProductionPart !== '' ? missingProductionPart
-        : otherRepo ? null : runtimeWhy(factsForState, lineLang),
+        : otherRepo ? null : runtimeWhy(factsForState),
     });
 
     // Every repository this session worked in is part of ONE task (owner,
@@ -15769,7 +15848,7 @@ This request comes from the person's Senka session, where they asked for the res
       return {
         label: basename(r.repo),
         state: otherState,
-        line: stateLine(otherState, { target: facts.target, production: prodName, lang: lineLang, stuckTarget: stoppedJob?.target ?? null, ...(truth?.kind === 'unknown' ? { prodWhy: truth.why } : truth?.kind === 'not-yet' && truth.missing !== undefined ? { prodWhy: truth.missing } : {}) }),
+        line: stateLine(otherState, { target: facts.target, production: prodName, stuckTarget: stoppedJob?.target ?? null, ...(truth?.kind === 'unknown' ? { prodWhy: truth.why } : truth?.kind === 'not-yet' && truth.missing !== undefined ? { prodWhy: truth.missing } : {}) }),
         untouched,
       };
     }));
@@ -15978,27 +16057,11 @@ This request comes from the person's Senka session, where they asked for the res
         await c.setConfig(str(b, 'url'), str(b, 'key'));
         return done();
       }
-      if (path === '/api/cloud/sign-up' && post) {
-        const b = await this.body(req);
-        const r = await c.signUp(str(b, 'email'), str(b, 'password'));
-        return done(r);
-      }
-      if (path === '/api/cloud/sign-in' && post) {
-        const b = await this.body(req);
-        await c.signIn(str(b, 'email'), str(b, 'password'));
-        return done();
-      }
-      // No password: a code (or link) by email. Every door below ends in the
-      // same Senka Cloud account for the same email (cloud.ts adoptSession).
-      if (path === '/api/cloud/code' && post) {
-        const b = await this.body(req);
-        await c.sendSignInCode(str(b, 'email'));
-        return done();
-      }
-      if (path === '/api/cloud/code/verify' && post) {
-        const b = await this.body(req);
-        await c.signInWithCode(str(b, 'email'), str(b, 'code'));
-        return done();
+      // Closed (owner, 2026-12-28): a person enters with the app account alone
+      // (/api/cloud/app/*). The password, Senka's own email code, the reset and
+      // the passkeys answer no one -- said, not a bare 404, for a window still showing them.
+      if (/^\/api\/cloud\/(?:sign-up|sign-in|code(?:\/verify)?|passkeys|passkey\/[a-z-]+|reset-password(?:\/complete)?)$/.test(path)) {
+        return this.json(res, 410, { ok: false, error: 'this way of signing in is closed: sign in with your app account (Settings > Team)', cloud: c.status() });
       }
       // With an app account (config/sign-in.json): the app sends the code,
       // the cloud's app-sign-in function vouches for the email.
@@ -16009,36 +16072,11 @@ This request comes from the person's Senka session, where they asked for the res
       }
       if (path === '/api/cloud/app/verify' && post) {
         const b = await this.body(req);
-        await c.signInWithApp(c.signInApp(str(b, 'app')), str(b, 'email'), str(b, 'code'));
-        return done();
-      }
-      // Passkeys: the page runs the browser ceremony, the daemon relays to the
-      // cloud's passkey function. Signing in ends in the same adoptSession.
-      if (path === '/api/cloud/passkey/login-options' && post) {
-        const b = await this.body(req);
-        return done({ options: await c.passkeyLoginOptions(str(b, 'origin')) });
-      }
-      if (path === '/api/cloud/passkey/login' && post) {
-        const b = await this.body(req);
-        await c.signInWithPasskey(str(b, 'origin'), b['credential']);
-        return done();
-      }
-      if (path === '/api/cloud/passkey/register-options' && post) {
-        const b = await this.body(req);
-        return done({ options: await c.passkeyRegisterOptions(str(b, 'origin')) });
-      }
-      if (path === '/api/cloud/passkey/register' && post) {
-        const b = await this.body(req);
-        await c.registerPasskey(str(b, 'origin'), b['credential'], typeof b['label'] === 'string' ? b['label'] : '');
-        return done();
-      }
-      if (path === '/api/cloud/passkeys' && req.method === 'GET') {
-        return done({ passkeys: await c.listPasskeys() });
-      }
-      if (path === '/api/cloud/passkey/delete' && post) {
-        const b = await this.body(req);
-        await c.deletePasskey(str(b, 'id'));
-        return done();
+        const app = c.signInApp(str(b, 'app'));
+        // One sign-in connects everything that account carries (owner, 2026-12-28).
+        const connected: { key: string; chat: boolean } = { key: 'none', chat: false };
+        await c.signInWithApp(app, str(b, 'email'), str(b, 'code'), (s) => this.connectAppWith(app, s, connected));
+        return done({ connected });
       }
       if (path === '/api/cloud/sign-out' && post) {
         await c.signOut();
@@ -16081,16 +16119,6 @@ This request comes from the person's Senka session, where they asked for the res
         } finally {
           this.workerSetupRunning = false;
         }
-      }
-      if (path === '/api/cloud/reset-password' && post) {
-        const b = await this.body(req);
-        await c.resetPassword(str(b, 'email'));
-        return done();
-      }
-      if (path === '/api/cloud/reset-password/complete' && post) {
-        const b = await this.body(req);
-        await c.completeReset(str(b, 'email'), str(b, 'code'), str(b, 'password'));
-        return done();
       }
       if (path === '/api/cloud/team' && post) {
         const b = await this.body(req);
@@ -16658,6 +16686,7 @@ This request comes from the person's Senka session, where they asked for the res
           useKnownSecrets([key]);
           await this.keys.set(setup.keyName, key);
         });
+        if (this.copilotSetupStatus(setup).keySource !== null) await this.startSavedBridge(setup.keyName);
         return this.json(res, 200, { state });
       } catch (e) {
         return this.json(res, 502, { error: e instanceof Error ? e.message : 'Could not check the connection' });
@@ -16754,8 +16783,10 @@ This request comes from the person's Senka session, where they asked for the res
       const sent = this.push.sentSince(0);
       const notices = since === null || !/^\d{1,16}$/.test(since) ? [] : sent.filter((m) => m.at > Number(since));
       const voice = isLoopback(remote) ? await this.voiceJobs.notices().catch(() => []) : [];
+      // Handed over once, and only to the window on this machine.
+      const chatSignIn = isLoopback(remote) ? this.dropChatSignIn() : null;
       return this.json(res, 200, {
-        ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null,
+        ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null, ...(chatSignIn !== null ? { chatSignIn } : {}),
         restarting: this.restartSince !== null,
       });
     }
@@ -17525,7 +17556,7 @@ This request comes from the person's Senka session, where they asked for the res
             ...(v.error !== null ? { copilotSessionsError: v.error } : {}),
           };
         })()),
-        // The asker's language (Settings -> Profile): the panel's own copy follows it.
+        // The asker's reply language (Settings -> Profile): what the voice greets in, never the panel's copy.
         lang: await this.replyLangOf(actor),
         // Names resolved for the rail: a session still on a default reads as
         // its first message, flagged so the panel can offer to keep it. The
@@ -19264,7 +19295,7 @@ This request comes from the person's Senka session, where they asked for the res
           } catch (err) {
             this.busy.delete(id);
             console.error('Chat work session creation failed', err);
-            return this.json(res, 500, { error: 'Zadatak nije pokrenut. Nisam uspela da pripremim radnu sesiju.' });
+            return this.json(res, 500, { error: 'No task started. The work session could not be prepared.' });
           }
         }
         try {
@@ -19323,12 +19354,13 @@ This request comes from the person's Senka session, where they asked for the res
           }
           if (turnId !== id) {
             // A send may finish early without accepting the order.
-            if (acceptedAt === null) return this.json(res, 409, { error: 'Radna sesija nije prihvatila zadatak.' });
+            if (acceptedAt === null) return this.json(res, 409, { error: 'The work session did not accept the task.' });
             const at = new Date().toISOString();
+            const sr = (await this.replyLangOf(actor)) === 'sr';
             const user = { text: typed, ...(actor !== undefined ? { by: actor } : {}), ...(bodyImages.length ? { images: bodyImages } : {}) };
             const outcome = {
               provider: 'Senka', status: 'done', chat: true as const, chatChild: turnId,
-              report: planOnce ? 'Pokrenula sam izradu plana.' : 'Pokrenula sam radnu sesiju.',
+              report: planOnce ? (sr ? 'Pokrenula sam izradu plana.' : 'I started the plan.') : sr ? 'Pokrenula sam radnu sesiju.' : 'I started a work session.',
               ...(approval ? { chatPlanAt: approval.at } : {}),
             };
             await this.store.append(id, { t: 'user', at, ...user });
@@ -19341,7 +19373,7 @@ This request comes from the person's Senka session, where they asked for the res
         } catch (err) {
           if (turnId === id) throw err;
           console.error('Chat task dispatch failed', turnId, err);
-          if (acceptedAt === null) return this.json(res, 409, { error: 'Zadatak nije pokrenut. Radna sesija ga nije prihvatila.' });
+          if (acceptedAt === null) return this.json(res, 409, { error: 'No task started. The work session did not accept it.' });
           // The worker already has the task. Give the caller its link even if the chat log failed.
           return this.json(res, 200, { ok: true, childId: turnId, unrecorded: true });
         } finally {
@@ -19886,6 +19918,8 @@ This request comes from the person's Senka session, where they asked for the res
       // arrived in whatever style the viewer's font vendor chose, in full
       // colour, several times the weight of the controls beside it.
       '/mic.svg': { file: 'mic.svg', type: 'image/svg+xml; charset=utf-8' },
+      // The icons in app.css are Lucide's drawings; its licence asks to travel with every copy.
+      '/lucide-LICENSE.txt': { file: 'lucide-LICENSE.txt', type: 'text/plain; charset=utf-8' },
       // Web Push: the worker must be served from the root to control the
       // whole page, and the manifest makes the home-screen icon an app on
       // every iOS setting, not only when "Open as Web App" is on.
@@ -20124,7 +20158,8 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   // Same for the Stvorio Copilot bridge's key.
   const bridgeConfigPath = join(HERE, '..', 'config', 'copilot-bridge.json');
   const bridgeEnv = await sealReferencedVars(bridgeConfigPath);
-  let bridge = await readBridgeConfig(bridgeConfigPath, { ...process.env, ...mcpEnv, ...bridgeEnv });
+  const readBridge = (key: Record<string, string>) => readBridgeConfig(bridgeConfigPath, { ...process.env, ...mcpEnv, ...bridgeEnv, ...key });
+  let bridge = await readBridge({});
   // A key typed in Settings lives in the encrypted store, not the environment (keys.ts):
   // read once here, by its name, and it wins like everywhere else (providers.ts lookupKey),
   // so the bridge and the app's MCP server never run on two different keys.
@@ -20133,7 +20168,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     const store = new KeyStore(stateRoot);
     await store.load();
     const stored = store.get(bridgeKeyName);
-    if (stored !== null) bridge = await readBridgeConfig(bridgeConfigPath, { ...process.env, ...mcpEnv, ...bridgeEnv, [bridgeKeyName]: stored });
+    if (stored !== null) bridge = await readBridge({ [bridgeKeyName]: stored });
     else if (store.reason() !== null) console.error(`copilot bridge: the credential store could not be read (${store.reason()})`);
   }
   // Which repository has which preview, and how each is started.
@@ -20202,6 +20237,11 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     ...(mcpRoster !== undefined ? { mcpRoster } : {}),
     ...(connectors !== undefined ? { connectors } : {}),
     ...('config' in bridge ? { copilotBridge: bridge.config } : {}),
+    copilotBridgeWith: async (key) => {
+      const r = await readBridge({ [bridgeKeyName]: key });
+      if ('config' in r) return r.config;
+      throw new Error('problem' in r ? r.problem : 'the bridge is switched off');
+    },
     // A key not set yet is a step Settings offers (copilotSetup), not a startup fault.
     ...('problem' in bridge && bridge.setup === undefined ? { copilotBridgeProblem: bridge.problem } : {}),
     ...('setup' in bridge && bridge.setup !== undefined ? { copilotSetup: bridge.setup } : {}),

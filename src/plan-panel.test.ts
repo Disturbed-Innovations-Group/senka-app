@@ -327,7 +327,7 @@ test('rows are one line each, and the panel is folded by an attribute on the she
   const start = src.indexOf('<aside class="fo-side"');
   const side = src.slice(start, src.indexOf('</aside>', start));
   assert.doesNotMatch(side, /data-act="side-min"/, 'no arrow inside the panel (owner, 2026-11-22): the header button minimizes and restores');
-  assert.match(src, /data-act="side-sheet"\s+title="Minimize panel"/, 'the header button says what it does');
+  assert.match(src, /data-act="side-sheet" data-i="[a-z0-9-]+"\s+title="Minimize panel"/, 'the header button says what it does');
   assert.doesNotMatch(side, /&#10005;/, 'and it is not an X');
   assert.doesNotMatch(src, /data-act="side"[ >]/, 'no second header button for the same thing (owner, 2026-10-26)');
   assert.match(src, /shell\.dataset\['sideState'\] = open \? 'open' : 'closed'/, 'one attribute on the shell, like the rail');

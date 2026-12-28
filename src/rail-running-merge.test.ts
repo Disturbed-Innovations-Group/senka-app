@@ -18,7 +18,7 @@ function lift(src: string, name: string) {
 class El {
   children: El[] = [];
   className = ''; textContent = ''; title = ''; hidden = false;
-  dataset = {}; attrs: Record<string, string> = {};
+  dataset: Record<string, string> = {}; attrs: Record<string, string> = {};
   classList = { add: () => {}, remove: () => {}, toggle: () => {} };
   append(...xs: El[]) { this.children.push(...xs); }
   replaceChildren(...xs: El[]) { this.children = xs; }
@@ -55,14 +55,14 @@ test('a newly running turn qualifies or hides its previous production checkmark 
     return visible(box.children[0]!);
   };
   render();
-  assert.ok(row().some(e => e.textContent === '✓ in prod'), 'control: shipped idle work has its landing badge');
+  assert.ok(row().some(e => e.textContent === 'in prod' && e.dataset['i'] === 'check'), 'control: shipped idle work has its landing badge');
   // Event-stream update arrives before the next poll: old state and merge remain.
   state.running.add(session.id);
   render();
   const active = row();
   assert.ok(active.some(e => e.className.split(' ').includes('fo-state-running')), 'live running state wins');
   assert.deepEqual(session.merge, originalMerge, 'preserve historical merge facts');
-  assert.ok(!active.some(e => /^✓\s+in\s+main\s*$/.test(e.textContent.trim())),
+  assert.ok(!active.some(e => e.className.includes('fo-row-merge') && e.dataset['i'] === 'check'),
     'new work is running: hide the old checkmark or visibly qualify it as previous work');
   // The place stays visible, qualified, and not in the "done" colour.
   const mark = active.find(e => e.className.includes('fo-row-merge'));
@@ -72,11 +72,11 @@ test('a newly running turn qualifies or hides its previous production checkmark 
   // The turn ends: the checkmark is back.
   state.running.delete(session.id);
   render();
-  assert.ok(row().some(e => e.textContent === '✓ in prod'), 'finished again: checkmark returns');
+  assert.ok(row().some(e => e.textContent === 'in prod' && e.dataset['i'] === 'check'), 'finished again: checkmark returns');
 
   session.delivery = { state: 'live', text: 'Live in production.' };
   render();
-  assert.ok(row().some(e => e.textContent === '✓ in production'), 'measured delivery replaces the older merge badge');
+  assert.ok(row().some(e => e.textContent === 'in production' && e.dataset['i'] === 'check'), 'measured delivery replaces the older merge badge');
   state.running.add(session.id);
   render();
   const measuredWhileRunning = row().find(e => e.className.includes('fo-row-merge'))!;
@@ -91,7 +91,7 @@ test('a newly running turn qualifies or hides its previous production checkmark 
   session.contractDefined = false;
   render();
   const texts = row().map(e => e.textContent);
-  assert.ok(texts.includes('✓ in dev'), `newer merge beats the older measurement: ${texts.join('|')}`);
+  assert.ok(texts.includes('in dev'), `newer merge beats the older measurement: ${texts.join('|')}`);
   assert.ok(!texts.some(t => /undefined|committed/.test(t)), 'no stale or raw-word pill');
   session.delivery = { at: '2026-10-21T09:00:00Z', state: 'unmeasured', text: 'git did not answer.' };
   render();

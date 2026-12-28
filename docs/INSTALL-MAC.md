@@ -62,7 +62,8 @@ Na kraju piše tabela — svaki korak sa `ok`, `skipped` (i zašto) ili `FAILED`
 2. Otvori Senku (aplikacija, ili <http://127.0.0.1:7777>) → Settings →
    **Accounts**: API ključevi koje imaš. Čuvaju se šifrovano, a ključ za
    šifrovanje je u tvom **login Keychain-u** (stavka „Senka").
-3. Settings → **Team** → Create account → **Join** sa kodom.
+3. Settings → **Team** → **Connect Stvorio** (tvoj Stvorio mejl, pa kod iz tog
+   mejla). Ako taj mejl nije u timu: **Join** sa pozivnim kodom.
 
 ## Ažuriranje
 

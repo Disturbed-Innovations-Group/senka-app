@@ -176,11 +176,11 @@ export function planWindow(result: unknown): PlanWindow | null {
 
 /** The owner's choice for a spent limit (2026-12-17): the voice stops and says so, writing goes on. */
 export function limitMessage(w: Pick<PlanWindow, 'resetsAt' | 'weekly'> | null): string {
-  const when = w === null || w.resetsAt === null ? '' : ` (obnavlja se ${new Date(w.resetsAt * 1000).toLocaleDateString('sr-Latn-RS', { day: 'numeric', month: 'numeric' })})`;
-  return `${w === null || w.weekly ? 'Nedeljni ChatGPT limit' : 'ChatGPT limit pretplate'} je potrošen${when}. Glas staje dok se ne obnovi, a pisanje sa Senkom radi dalje.`;
+  const when = w === null || w.resetsAt === null ? '' : ` (it renews on ${new Date(w.resetsAt * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })})`;
+  return `The ${w === null || w.weekly ? 'weekly ChatGPT limit' : 'ChatGPT subscription limit'} is used up${when}. Voice stops until it renews; writing with Senka goes on.`;
 }
 /** The same for a talk cut in the middle: a close reason holds at most 123 bytes. */
-const LIMIT_CLOSE = 'ChatGPT limit je potrošen. Glas staje, a pisanje sa Senkom radi dalje.';
+const LIMIT_CLOSE = 'The ChatGPT limit is used up. Voice stops; writing with Senka goes on.';
 
 /** What the last talk left of the subscription, for Settings and the line under the strip. */
 export interface ChatgptUsage {
@@ -231,7 +231,7 @@ const isLimit = (error: { message?: unknown; codexErrorInfo?: unknown } | null |
 export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
   const bin = (o.command ?? codexCommand)();
   if (bin === null) {
-    throw new ChatgptVoiceUnavailable('no-codex', 'Glas preko ChatGPT pretplate traži Codex CLI na ovom računaru, prijavljen ChatGPT nalogom, a on nije nađen.');
+    throw new ChatgptVoiceUnavailable('no-codex', 'Voice on the ChatGPT subscription needs the Codex CLI on this computer, signed in with a ChatGPT account, and it was not found.');
   }
   const timeoutMs = o.timeoutMs ?? 20_000;
   const startedAt = Date.now();
@@ -322,7 +322,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     if (warned) return;
     warned = true;
     // A service error may quote a private line. Only known diagnoses can be repeated.
-    emit({ senkaWarn: why === 'the model is overloaded' ? 'Senka nije uspela da odgovori: the model is overloaded' : 'Nisam uspela da odgovorim. Pokušaj ponovo.' });
+    emit({ senkaWarn: why === 'the model is overloaded' ? 'Senka could not answer: the model is overloaded' : 'Could not answer. Try again.' });
   };
 
   const tellNow = (text: string): void => {
@@ -331,7 +331,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
       if (done) return;
       busy = false;
       console.error('voice-chatgpt: a message for the voice was not taken');
-      emit({ senkaWarn: 'Poruka za glas nije stigla; pitaj ponovo.' });
+      emit({ senkaWarn: 'The message did not reach the voice; ask again.' });
     });
   };
 
@@ -367,11 +367,11 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
         if (typeof p.text === 'string') emit({ transcript: { role: String(p.role), text: p.text } });
         break;
       case 'thread/realtime/error':
-        finish(isLimit(p) ? 4000 : 4002, isLimit(p) ? LIMIT_CLOSE : 'ChatGPT glas je prijavio grešku.');
+        finish(isLimit(p) ? 4000 : 4002, isLimit(p) ? LIMIT_CLOSE : 'ChatGPT voice reported an error.');
         break;
       case 'thread/realtime/closed':
         if (isLimit({ message: p.reason })) finish(4000, LIMIT_CLOSE);
-        else finish(1000, 'ChatGPT je zatvorio razgovor.');
+        else finish(1000, 'ChatGPT closed the talk.');
         break;
       case 'turn/started':
         busy = true;
@@ -435,7 +435,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     });
     const account = ((await call('account/read', { refreshToken: false })) as { account?: { type?: unknown; planType?: unknown } | null } | null)?.account ?? null;
     if (account?.type !== 'chatgpt') {
-      throw new ChatgptVoiceUnavailable('not-chatgpt', `Codex na ovom računaru nije prijavljen ChatGPT nalogom (prijava: ${String(account?.type ?? 'nema je')}). Glas ne sme da troši plaćeni API ključ: prijavi Codex ChatGPT nalogom.`);
+      throw new ChatgptVoiceUnavailable('not-chatgpt', `Codex on this computer is not signed in with a ChatGPT account (sign-in: ${String(account?.type ?? 'none')}). Voice must not spend a paid API key: sign Codex in with a ChatGPT account.`);
     }
     // A limit that cannot be read does not close the door: the talk itself says when it is spent.
     const window = planWindow(await limits);
@@ -457,7 +457,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     threadId = thread.thread.id;
 
     const offer = await o.offer;
-    if (done) throw new Error('Codex se ugasio dok se čekala ponuda');
+    if (done) throw new Error('Codex closed while the offer was awaited');
     const answered = new Promise<string>((resolve, reject) => {
       onSdp = resolve;
       onNoSdp = reject;

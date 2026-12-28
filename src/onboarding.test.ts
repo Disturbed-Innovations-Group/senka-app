@@ -17,24 +17,19 @@ type Step = { id: string; title: string; body: string; act?: string; example?: s
 type Copy = { of: (n: number, all: number) => string; skip: string; back: string; next: string; done: string; steps: Step[] };
 const tour = (await import('../web/onboarding.js' as string)) as {
   SEEN_KEY: string;
-  copyFor: (lang: string) => Copy;
+  COPY: Copy;
   advance: (step: number, action: string, count?: number) => number | null;
   keyAction: (key: string, typing: boolean) => string | null;
 };
 
-test('the tour is three steps in both of the panel\'s languages, and every step has its words', () => {
-  for (const lang of ['en', 'sr']) {
-    const t = tour.copyFor(lang);
-    assert.deepEqual(t.steps.map((s) => s.id), ['welcome', 'folder', 'message'], lang);
-    for (const s of t.steps) assert.ok(s.title !== '' && s.body !== '', `${lang}/${s.id} has a title and a sentence`);
-    assert.ok(t.steps[1]?.act, `${lang}: the folder step names its button`);
-    assert.ok(t.steps[2]?.example, `${lang}: the message step carries an example to fill the composer with`);
-    assert.ok(t.skip !== '' && t.next !== '' && t.done !== '' && t.back !== '');
-  }
-  assert.equal(tour.copyFor('sr').steps[0]?.title, 'Ovo je Senka');
-  assert.equal(tour.copyFor('sr').skip, 'Preskoči');
-  // Every other language reads the English, the way the panel's own copy does.
-  assert.equal(tour.copyFor('de').steps[0]?.title, 'This is Senka');
+test('the tour is three steps, and every step has its words', () => {
+  const t = tour.COPY;
+  assert.deepEqual(t.steps.map((s) => s.id), ['welcome', 'folder', 'message']);
+  for (const s of t.steps) assert.ok(s.title !== '' && s.body !== '', `${s.id} has a title and a sentence`);
+  assert.ok(t.steps[1]?.act, 'the folder step names its button');
+  assert.ok(t.steps[2]?.example, 'the message step carries an example to fill the composer with');
+  assert.ok(t.skip !== '' && t.next !== '' && t.done !== '' && t.back !== '');
+  assert.equal(t.steps[0]?.title, 'This is Senka');
 });
 
 test('next walks the three steps and ends the tour; skip ends it from anywhere; back stops at the first', () => {
@@ -67,7 +62,7 @@ test('the page loads the tour beside the app, the daemon serves it, and Settings
 
   const src = read('web/onboarding.js');
   assert.match(src, /window\.senkaOnboarding = \{ open: /, 'the hook Settings calls');
-  assert.match(src, /if \(!seen\(\)\) void openTour\(token\)/, 'shown by itself only until it was seen');
+  assert.match(src, /if \(!seen\(\)\) openTour\(\)/, 'shown by itself only until it was seen');
   assert.equal(tour.SEEN_KEY, 'fo-onboarded');
   // Finishing AND skipping both count as seen: close() is the one way out, and it remembers.
   const close = src.slice(src.indexOf('const close = () => {'), src.indexOf('const go = (action) => {'));
@@ -75,8 +70,8 @@ test('the page loads the tour beside the app, the daemon serves it, and Settings
   assert.match(close, /document\.removeEventListener\('keydown', onKey, true\)/, 'the key listener leaves with the tour');
   assert.match(close, /clearInterval\(tick\)/);
   assert.match(close, /clearTimeout\(swap\)/, 'a step change still fading does not draw after the tour is gone');
-  // Two openings asked for at once: the language is awaited, and only the newer one is mounted.
-  assert.match(src, /const mine = \+\+opening;[\s\S]*?if \(mine !== opening\) return;/);
+  // Opened twice: nothing is awaited before it is mounted, and the older one is closed first.
+  assert.match(src, /\nfunction openTour\(\) \{\n  closeOpen\?\.\(\);/);
 
   const settings = read('web/settings-ui.js');
   assert.match(settings, /\{ id: 'profile', label: 'Profile', groups: \['profile'\], extras: \['intro'\] \}/);

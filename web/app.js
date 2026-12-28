@@ -206,7 +206,7 @@ function fanoutTraceText(event, tr) {
 const FOLD_OLDER_TURNS = true;
 
 /**
- * The state chip in an answer's header, as [tone, English, Serbian]: what the
+ * The state chip in an answer's header, as [tone, word]: what the
  * old label said in small print ("· proven", "· NOT verified", "· 2 plan
  * steps open"), said as a word. Pure, so a test can walk it.
  */
@@ -214,22 +214,21 @@ function outcomeChip(e, asked) {
   const open = Array.isArray(e?.openSteps) ? e.openSteps.length : 0;
   // A live outcome carries {kind}; a stored record the bare word.
   const proof = e?.proof?.kind ?? e?.proof;
-  // Escaped: the Serbian half goes through tr() at the caller (team-ui.test.ts language guard).
-  if (asked || e?.pending) return ['warn', 'Waiting for you', '\u010Ceka tebe'];
+  if (asked || e?.pending) return ['warn', 'Waiting for you'];
   if (e?.status === 'done') {
-    if (e?.proposal) return ['warn', 'Review', 'Pregledaj'];
-    if (open > 0) return ['warn', `${open} open`, `${open} otvoreno`];
-    if (proof === 'pass') return ['ok', 'Done · proven', 'Gotovo · dokazano'];
-    if (proof === 'unavailable') return ['warn', 'Not verified', 'Nije provereno'];
-    if (proof === 'checking') return ['warn', 'Checking', 'Provera te\u010De'];
-    if (proof === 'unverified') return ['warn', 'Not confirmed', 'Nije potvr\u0111eno'];
-    return ['ok', 'Done', 'Gotovo'];
+    if (e?.proposal) return ['warn', 'Review'];
+    if (open > 0) return ['warn', `${open} open`];
+    if (proof === 'pass') return ['ok', 'Done · proven'];
+    if (proof === 'unavailable') return ['warn', 'Not verified'];
+    if (proof === 'checking') return ['warn', 'Checking'];
+    if (proof === 'unverified') return ['warn', 'Not confirmed'];
+    return ['ok', 'Done'];
   }
-  if (['accepted', 'merge-landed'].includes(e?.status)) return ['ok', 'Done', 'Gotovo'];
+  if (['accepted', 'merge-landed'].includes(e?.status)) return ['ok', 'Done'];
   if (['failed', 'interrupted', 'all_unavailable', 'no_eligible_worker', 'merge-failed', 'production-unconfirmed', 'rejected'].includes(e?.status)) {
-    return ['bad', 'Failed', 'Nije uspelo'];
+    return ['bad', 'Failed'];
   }
-  return ['warn', 'Stopped', 'Stalo'];
+  return ['warn', 'Stopped'];
 }
 
 /**
@@ -245,15 +244,15 @@ function paintFlowPath(list, p) {
 }
 
 const COMPASS_ROWS = {
-  WHERE: ['WHERE', '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>'],
-  TURN: ['THIS TURN', '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'],
-  FILES: ['FILES', '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>'],
-  OPEN: ['OPEN', '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>'],
-  NEXT: ['NEXT', '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>'],
-  STOPPED: ['OUTCOME', '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>'],
-  WHO: ['WORKED', '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'],
-  TOKENS: ['SPENT', '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'],
-  COST: ['COST', '<circle cx="12" cy="12" r="9"/><path d="M14.5 9.5A2.5 2.5 0 0 0 12 8c-1.4 0-2.5.8-2.5 2s1.1 1.6 2.5 2 2.5.8 2.5 2-1.1 2-2.5 2a2.5 2.5 0 0 1-2.5-1.5M12 6v2M12 16v2"/>'],
+  WHERE: ['WHERE', 'git-branch'],
+  TURN: ['THIS TURN', 'pencil-line'],
+  FILES: ['FILES', 'file'],
+  OPEN: ['OPEN', 'list-todo'],
+  NEXT: ['NEXT', 'arrow-right'],
+  STOPPED: ['OUTCOME', 'flag'],
+  WHO: ['WORKED', 'user'],
+  TOKENS: ['SPENT', 'gauge'],
+  COST: ['COST', 'circle-dollar-sign'],
 };
 
 /**
@@ -294,11 +293,10 @@ function compassRow(box, key, text, cls) {
   const k = document.createElement('span');
   k.className = 'fo-compass-key';
   if (icon !== null) {
-    // A constant from the table above, never data: innerHTML is safe here.
     const mark = document.createElement('span');
     mark.className = 'fo-compass-icon';
     mark.setAttribute('aria-hidden', 'true');
-    mark.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>`;
+    mark.dataset['i'] = icon;
     k.append(mark);
   }
   const f = document.createElement('span');
@@ -560,26 +558,26 @@ function openStepsLabel(steps) {
 }
 
 /**
- * The code check's word under an answer, as [state, English, Serbian]: still running, or one
+ * The code check's word under an answer, as [state, words]: still running, or one
  * of three ends. Null when no check ran. Pure, so a test can walk it.
  */
 function checkWords(e) {
   const kind = e?.proof?.kind ?? e?.proof;
   const why = e?.proof?.why ?? e?.proofWhy;
   const step = e?.proof?.step ?? e?.proofStep;
-  if (kind === 'checking') return ['run', 'Code check still running…', 'Provera koda jo\u0161 te\u010De…'];
-  if (kind === 'pass') return ['ok', 'Code check: confirmed', 'Provera koda: potvr\u0111eno'];
-  if (kind === 'fail') return ['bad', `Code check: failed${step ? ` (${step})` : ''} — fixing it`, `Provera koda: palo${step ? ` (${step})` : ''} — popravka ide dalje`];
+  if (kind === 'checking') return ['run', 'Code check still running…'];
+  if (kind === 'pass') return ['ok', 'Code check: confirmed'];
+  if (kind === 'fail') return ['bad', `Code check: failed${step ? ` (${step})` : ''} — fixing it`];
   if (kind !== 'unverified') return null;
   const at = step ? ` (${step})` : '';
-  const [en, sr] = {
-    busy: ['the computer is busy, the check did not start', 'ra\u010Dunar je zauzet, provera nije krenula'],
-    timeout: [`the computer is busy, the check did not finish in time${at}`, `ra\u010Dunar je zauzet, provera nije stigla do kraja${at}`],
-    stopped: ['you stopped it', 'prekinuta je na tvoj zahtev'],
-    message: ['your message cut it', 'prekinula ju je tvoja poruka'],
-    restart: ['Senka restarted while it ran', 'Senka se ugasila dok je trajala'],
-  }[why] ?? ['it gave no verdict', 'nije dala ishod'];
-  return ['warn', `Code check: not confirmed \u2014 ${en}`, `Provera koda: nije potvr\u0111eno \u2014 ${sr}`];
+  const said = {
+    busy: 'the computer is busy, the check did not start',
+    timeout: `the computer is busy, the check did not finish in time${at}`,
+    stopped: 'you stopped it',
+    message: 'your message cut it',
+    restart: 'Senka restarted while it ran',
+  }[why] ?? 'it gave no verdict';
+  return ['warn', `Code check: not confirmed \u2014 ${said}`];
 }
 
 function appendOpenSteps(box, steps) {
@@ -751,7 +749,7 @@ function livePreview(root, host) {
     url.title = state.url;
     const bookmark = bookmarks.find((b) => b.url === state.url);
     const bookmarkButton = surface.querySelector('[data-act="live-preview-bookmark"]');
-    bookmarkButton.innerHTML = bookmark ? '&#9733;' : '&#9734;';
+    bookmarkButton.dataset['i'] = bookmark ? 'bookmark-check' : 'bookmark';
     bookmarkButton.title = bookmark ? 'Remove this bookmark' : 'Add bookmark';
     bookmarkButton.setAttribute('aria-label', bookmarkButton.title);
     const bookmarkList = surface.querySelector('[data-live-preview-bookmarks]');
@@ -774,11 +772,11 @@ function livePreview(root, host) {
     surface = surfaceNode;
     surface.innerHTML = `
       <div class="fo-live-preview-bar">
-        <button type="button" class="fo-icon" data-act="live-preview-back" title="Back" aria-label="Back">&#8592;</button>
-        <button type="button" class="fo-icon" data-act="live-preview-forward" title="Forward" aria-label="Forward">&#8594;</button>
-        <button type="button" class="fo-icon" data-act="live-preview-reload" title="Reload preview" aria-label="Reload preview">&#8635;</button>
+        <button type="button" class="fo-icon" data-act="live-preview-back" data-i="arrow-left" title="Back" aria-label="Back"></button>
+        <button type="button" class="fo-icon" data-act="live-preview-forward" data-i="arrow-right" title="Forward" aria-label="Forward"></button>
+        <button type="button" class="fo-icon" data-act="live-preview-reload" data-i="refresh-cw" title="Reload preview" aria-label="Reload preview"></button>
         <input class="fo-live-preview-url" data-live-preview-url type="url" spellcheck="false" aria-label="Page address" />
-        <button type="button" class="fo-icon" data-act="live-preview-bookmark" title="Add bookmark" aria-label="Add bookmark">&#9734;</button>
+        <button type="button" class="fo-icon" data-act="live-preview-bookmark" data-i="bookmark" title="Add bookmark" aria-label="Add bookmark"></button>
         <select data-live-preview-bookmarks aria-label="Your bookmarks"><option value="">Bookmarks</option></select>
         <strong data-live-preview-title>Preview</strong>
         <select data-live-preview-device aria-label="Preview width">
@@ -790,11 +788,11 @@ function livePreview(root, host) {
           <option value="75">75%</option><option value="90">90%</option>
           <option value="100">100%</option><option value="125">125%</option>
         </select>
-        <a class="fo-icon fo-live-preview-tab" data-live-preview-tab target="_blank" rel="noopener" title="Open in a browser tab (a page that refuses to be framed shows here)" aria-label="Open in a browser tab">&#8599;</a>
+        <a class="fo-icon fo-live-preview-tab" data-live-preview-tab data-i="external-link" target="_blank" rel="noopener" title="Open in a browser tab (a page that refuses to be framed shows here)" aria-label="Open in a browser tab"></a>
         <button type="button" class="fo-btn" data-act="live-preview-detach" title="Open the preview in its own Senka window" aria-label="Detach the preview into its own window">Detach</button>
         <button type="button" class="fo-btn" data-act="live-preview-dock" title="Put the preview back into the main Senka window" hidden>Dock</button>
-        <button type="button" class="fo-icon" data-act="live-preview-fullscreen" title="Fullscreen" aria-label="Fullscreen">&#9974;</button>
-        <button type="button" class="fo-icon" data-act="live-preview-close" title="Close preview" aria-label="Close preview">&#10005;</button>
+        <button type="button" class="fo-icon" data-act="live-preview-fullscreen" data-i="maximize" title="Fullscreen" aria-label="Fullscreen"></button>
+        <button type="button" class="fo-icon" data-act="live-preview-close" data-i="x" title="Close preview" aria-label="Close preview"></button>
       </div>
       <div class="fo-live-preview-stage" data-live-preview-stage>
         <div class="fo-live-preview-device"><iframe data-live-preview-frame title="Live preview"></iframe></div>
@@ -1336,8 +1334,6 @@ export function mount(root, host) {
   let sendSeq = 0;
 
   const state = {
-    // The language read last time: an answer drawn before the first status stayed in English.
-    lang: (() => { try { return localStorage.getItem(key('lang')) === 'sr' ? 'sr' : 'en'; } catch { return 'en'; } })(),
     workspaceMode: (() => {
       try { return localStorage.getItem(key('workspace-mode')) === 'creative' ? 'creative' : 'coding'; } catch { return 'coding'; }
     })(),
@@ -1606,6 +1602,7 @@ export function mount(root, host) {
   // nothing outside can move the panel to another session through it.
   Object.defineProperty(root, 'senkaSessionId', { get: () => state.sessionId, configurable: true });
   root.senkaTr = tr;
+  root.senkaReplyLang = () => state.status?.lang;
   root.senkaVoiceSession = async (id) => {
     if (id === null) return null;
     const status = await host.api('/api/status');
@@ -1632,8 +1629,8 @@ export function mount(root, host) {
   root.innerHTML = `
     <div class="fo-shell" data-rail="closed">
       <header class="fo-head">
-        <button class="fo-icon" data-act="rail" title="Sessions" aria-label="Sessions">
-          &#9776;<span class="fo-badge" data-running hidden></span>
+        <button class="fo-icon" data-act="rail" data-i="panel-left" title="Sessions" aria-label="Sessions">
+          <span class="fo-badge" data-running hidden></span>
         </button>
         <div class="fo-brand">
           <span class="fo-dot" data-live="off"></span>
@@ -1716,31 +1713,15 @@ export function mount(root, host) {
         -->
         <div class="fo-nav">
           <!-- Back to where the session began: the owner's first message (owner, 2026-11-21). -->
-          <button type="button" class="fo-icon" data-act="first-q"
-                  title="First message of the session" aria-label="First message of the session">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 4v16"></path><path d="m8.5 7.5 3.5-3.5 3.5 3.5"></path><path d="m8.5 16.5 3.5 3.5 3.5-3.5"></path>
-            </svg>
-          </button>
-          <button type="button" class="fo-icon" data-act="prev-q"
-                  title="Top of conversation" aria-label="Top of conversation">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M6 5.5h12"></path><path d="m8 12 4-4 4 4"></path><path d="m8 17 4-4 4 4"></path>
-            </svg>
-          </button>
-          <button type="button" class="fo-icon" data-act="next-q"
-                  title="Bottom of conversation" aria-label="Bottom of conversation">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M6 18.5h12"></path><path d="m8 7 4 4 4-4"></path><path d="m8 12 4 4 4-4"></path>
-            </svg>
-          </button>
-          <button type="button" class="fo-icon" data-act="fold"
+          <button type="button" class="fo-icon" data-act="first-q" data-i="message-square-quote"
+                  title="First message of the session" aria-label="First message of the session"></button>
+          <button type="button" class="fo-icon" data-act="prev-q" data-i="arrow-up-to-line"
+                  title="Top of conversation" aria-label="Top of conversation"></button>
+          <button type="button" class="fo-icon" data-act="next-q" data-i="arrow-down-to-line"
+                  title="Bottom of conversation" aria-label="Bottom of conversation"></button>
+          <button type="button" class="fo-icon" data-act="fold" data-i="fold-vertical"
                   title="Collapse the answers" aria-label="Collapse the answers"
-                  aria-pressed="false">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M5 6.5h14"></path><path d="M5 17.5h14"></path><path d="m9 10.5 3 3 3-3"></path>
-            </svg>
-          </button>
+                  aria-pressed="false"></button>
           <!--
             What the session's built-in browser is looking at, as a sheet over
             the conversation. Hidden until the daemon reports a browser on
@@ -1766,29 +1747,16 @@ export function mount(root, host) {
             nothing. The count is the chat's unread messages; only the window
             knows it, so in a browser there is none.
           -->
-          <button type="button" class="fo-icon fo-chat-btn" data-act="chat" hidden aria-pressed="false"
-                  title="Open team chat" aria-label="Open team chat">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M5 5.5h14v10H10l-5 4v-14Z"></path><path d="M8.5 10.5h7"></path>
-            </svg>
-            <span class="fo-badge fo-badge-chat" data-chat-unread hidden></span>
+          <button type="button" class="fo-icon fo-chat-btn" data-act="chat" data-i="messages-square" hidden aria-pressed="false"
+                  title="Open team chat" aria-label="Open team chat"><span class="fo-badge fo-badge-chat" data-chat-unread hidden></span>
           </button>
-          <button type="button" class="fo-icon fo-restart" data-act="restart" hidden
+          <button type="button" class="fo-icon fo-restart" data-act="restart" data-i="power" hidden
                   title="Restart the daemon" aria-label="Restart the daemon"
-                  data-armed="0">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M19 8a8 8 0 1 0 1 5"></path><path d="M19 4v4h-4"></path>
-            </svg>
-          </button>
+                  data-armed="0"></button>
           <!-- The panel button stands apart, right of Restart, last in the row (owner, 2026-11-21). -->
           <span class="fo-nav-sep" aria-hidden="true"></span>
-          <button type="button" class="fo-icon fo-side-toggle" data-act="side-sheet"
-                  title="Minimize panel" aria-label="Minimize panel" aria-expanded="false">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect>
-              <path d="M14 4.5v15"></path><path d="m17 9.5-2.5 2.5 2.5 2.5"></path>
-            </svg>
-          </button>
+          <button type="button" class="fo-icon fo-side-toggle" data-act="side-sheet" data-i="panel-right-close"
+                  title="Minimize panel" aria-label="Minimize panel" aria-expanded="false"></button>
         </div>
 
       </header>
@@ -1815,17 +1783,13 @@ export function mount(root, host) {
                 </div>
               </details>
             </div>
-            <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="new" title="New session" aria-label="New session">&#43;</button>
+            <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="new" data-i="plus" title="New session" aria-label="New session"></button>
             <select class="fo-rail-repo fo-rail-ctl" data-session-repo aria-label="Show only one folder">
               <option value="">All</option>
             </select>
             <!-- Search, folders and tags wait behind this one button (owner, 2026-12-27). -->
-            <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="find" aria-expanded="false"
-                    title="Search, folders and tags" aria-label="Search, folders and tags">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-                <circle cx="10.5" cy="10.5" r="6"></circle><path d="M15 15l5 5"></path>
-              </svg>
-            </button>
+            <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="find" data-i="search" aria-expanded="false"
+                    title="Search, folders and tags" aria-label="Search, folders and tags"></button>
             <!--
               Two drawings, one shown at a time by aria-pressed: an open eye
               when completed sessions are on the list, a struck-through one
@@ -1834,18 +1798,8 @@ export function mount(root, host) {
             -->
             <button class="fo-icon fo-rail-ctl fo-rail-sq fo-rail-eye" data-act="show-done"
                     title="Completed sessions hidden — click to show" aria-label="Show completed sessions" aria-pressed="false">
-              <svg class="fo-eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"></path>
-                <circle cx="12" cy="12" r="3"></circle>
-              </svg>
-              <svg class="fo-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9.9 5.7A10 10 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-2.6 3.4"></path>
-                <path d="M6.6 6.6C3.9 8.4 2.5 12 2.5 12S6 18.5 12 18.5a9.6 9.6 0 0 0 5.4-1.6"></path>
-                <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path>
-                <path d="M3 3l18 18"></path>
-              </svg>
+              <span class="fo-eye-on" data-i="eye" aria-hidden="true"></span>
+              <span class="fo-eye-off" data-i="eye-off" aria-hidden="true"></span>
             </button>
             <!--
               Order + where-it-landed, one button in the top row (owner,
@@ -1853,13 +1807,8 @@ export function mount(root, host) {
               so the row costs no extra space and no extra line.
             -->
             <span class="fo-rail-view" data-view>
-              <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="view" aria-haspopup="true" aria-expanded="false"
-                      title="Order and filter sessions" aria-label="Order and filter sessions">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M4 5h16l-6 7.5V19l-4-2v-4.5z"></path>
-                </svg>
-              </button>
+              <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="view" data-i="list-filter" aria-haspopup="true" aria-expanded="false"
+                      title="Order and filter sessions" aria-label="Order and filter sessions"></button>
               <div class="fo-rail-pop" data-view-pop hidden>
                 <label>Order
                   <select data-session-sort aria-label="Order of the sessions">
@@ -1867,7 +1816,7 @@ export function mount(root, host) {
                     <option value="process">By process (working → waiting → done)</option>
                     <option value="oldest">Oldest first</option>
                     <option value="name">Name A–Z</option>
-                    <option value="manual">My order (drag ⋮⋮)</option>
+                    <option value="manual">My order (drag)</option>
                   </select>
                 </label>
                 <label>Where it is
@@ -1882,14 +1831,8 @@ export function mount(root, host) {
                 </label>
               </div>
             </span>
-            <button class="fo-icon fo-rail-ctl fo-rail-sq fo-rail-sel" data-act="select"
-                    title="Select sessions" aria-label="Select sessions" aria-pressed="false">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="4.5" y="4.5" width="15" height="15" rx="2.2"></rect>
-                <path d="M7.8 12.1l2.6 2.6 5.8-6.2"></path>
-              </svg>
-            </button>
+            <button class="fo-icon fo-rail-ctl fo-rail-sq fo-rail-sel" data-act="select" data-i="square-check"
+                    title="Select sessions" aria-label="Select sessions" aria-pressed="false"></button>
           </div>
           <!--
             Two filters, above the list rather than inside the scroll: they
@@ -1900,12 +1843,10 @@ export function mount(root, host) {
           -->
           <div class="fo-rail-filter">
             <div class="fo-categories" data-categories role="group">
-              <button type="button" data-kind="work">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>
+              <button type="button" data-kind="work" data-i="square-terminal">
                 <span></span>
               </button>
-              <button type="button" data-kind="chat">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H7.5l-3 2.5v-2.5a2 2 0 0 1-2-2z"/></svg>
+              <button type="button" data-kind="chat" data-i="message-square">
                 <span></span>
               </button>
             </div>
@@ -1955,7 +1896,7 @@ export function mount(root, host) {
           <div class="fo-rail-copilot" data-parked-segment hidden>
             <button type="button" class="fo-rail-section fo-rail-copilot-head" data-act="parked-toggle"
                     aria-expanded="false" title="Sessions you set aside; still open, just out of the way">
-              <span class="fo-rail-copilot-caret" aria-hidden="true">&#9656;</span>
+              <span class="fo-rail-copilot-caret" data-i="chevron-right" aria-hidden="true"></span>
               <span>Parked</span>
               <span class="fo-rail-copilot-count" data-parked-count></span>
             </button>
@@ -1965,7 +1906,7 @@ export function mount(root, host) {
           <div class="fo-rail-copilot" data-shared-segment hidden>
             <button type="button" class="fo-rail-section fo-rail-copilot-head" data-act="shared-toggle"
                     aria-expanded="false">
-              <span class="fo-rail-copilot-caret" aria-hidden="true">&#9656;</span>
+              <span class="fo-rail-copilot-caret" data-i="chevron-right" aria-hidden="true"></span>
               <span>Shared</span>
               <span class="fo-rail-shared-new" data-shared-new hidden></span>
             </button>
@@ -1975,7 +1916,7 @@ export function mount(root, host) {
           <div class="fo-rail-copilot" data-copilot-segment hidden>
             <button type="button" class="fo-rail-section fo-rail-copilot-head" data-act="copilot-toggle"
                     aria-expanded="false">
-              <span class="fo-rail-copilot-caret" aria-hidden="true">&#9656;</span>
+              <span class="fo-rail-copilot-caret" data-i="chevron-right" aria-hidden="true"></span>
               <span data-copilot-label>Copilot</span>
               <span class="fo-rail-copilot-count" data-copilot-count></span>
             </button>
@@ -1991,7 +1932,7 @@ export function mount(root, host) {
           <div class="fo-rail-playbooks fo-rail-copilot" data-playbooks-segment>
             <button type="button" class="fo-rail-section fo-rail-copilot-head" data-act="playbooks-toggle"
                     aria-expanded="false">
-              <span class="fo-rail-copilot-caret" aria-hidden="true">&#9656;</span>
+              <span class="fo-rail-copilot-caret" data-i="chevron-right" aria-hidden="true"></span>
               <span>Playbooks</span>
             </button>
             <div data-playbooks-body hidden>
@@ -1999,7 +1940,7 @@ export function mount(root, host) {
                 <input class="fo-rail-find" data-playbook-find type="search" spellcheck="false"
                        name="senka-playbook-find" autocomplete="off"
                        placeholder="Find a playbook" aria-label="Find a playbook by name" />
-                <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="new-playbook" title="New playbook" aria-label="New playbook">&#43;</button>
+                <button class="fo-icon fo-rail-ctl fo-rail-sq" data-act="new-playbook" data-i="plus" title="New playbook" aria-label="New playbook"></button>
               </div>
               <div class="fo-rail-playbooks-list" data-playbooks></div>
             </div>
@@ -2091,19 +2032,14 @@ export function mount(root, host) {
               Hidden on touch screens, where there is no keyboard to press.
             -->
             <div class="fo-keys" data-keys>
-              <button type="button" class="fo-icon" data-act="keys"
-                      title="Keyboard shortcuts" aria-label="Keyboard shortcuts" aria-expanded="false">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="2.5" y="6" width="19" height="12" rx="2"></rect>
-                  <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"></path>
-                </svg>
-              </button>
+              <button type="button" class="fo-icon" data-act="keys" data-i="keyboard"
+                      title="Keyboard shortcuts" aria-label="Keyboard shortcuts" aria-expanded="false"></button>
               <div class="fo-keys-panel" data-keys-panel role="group" aria-label="Keyboard shortcuts">
                 <div class="fo-keys-head">Keyboard shortcuts</div>
                 <div class="fo-keys-list" data-keys-list></div>
               </div>
             </div>
-            <button type="button" class="fo-icon" data-act="settings" title="Settings" aria-label="Settings">&#9881;</button>
+            <button type="button" class="fo-icon" data-act="settings" data-i="settings" title="Settings" aria-label="Settings"></button>
           </div>
         </aside>
 
@@ -2117,9 +2053,7 @@ export function mount(root, host) {
           <!-- The dock floats over the bottom of the log: text scrolls behind it. -->
           <div class="fo-dock" data-dock>
           <!-- Back to the newest line; shown only while the reader is away from it (syncToBottom). -->
-          <button type="button" class="fo-tobottom" data-act="to-bottom" title="Bottom of conversation" aria-label="Bottom of conversation">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"></path></svg>
-          </button>
+          <button type="button" class="fo-tobottom" data-act="to-bottom" data-i="arrow-down" title="Bottom of conversation" aria-label="Bottom of conversation"></button>
           <!--
             The desktop switch, while it is on. Red and above the composer,
             not a dimmed word in a menu: for as long as it shows, the worker
@@ -2224,10 +2158,10 @@ export function mount(root, host) {
               </div>
             </details>
             <div class="fo-branch-row" data-branch-row>
-            <button type="button" class="fo-pill fo-step" data-act="pill-rewind" aria-label="Rewind"
-                    title="Take the conversation and the files back to before one of your messages">&#8630;<span class="fo-step-long fo-step-extra"> rewind</span></button>
-            <button type="button" class="fo-pill fo-step" data-act="pill-share"
-                    aria-label="Share" title="Share this session: a read-only link, or send it to one teammate">&#9993;<span class="fo-step-long fo-step-extra"> share&hellip;</span></button>
+            <button type="button" class="fo-pill fo-step" data-act="pill-rewind" data-i="undo-2" aria-label="Rewind"
+                    title="Take the conversation and the files back to before one of your messages"><span class="fo-step-long fo-step-extra"> rewind</span></button>
+            <button type="button" class="fo-pill fo-step" data-act="pill-share" data-i="share-2"
+                    aria-label="Share" title="Share this session: a read-only link, or send it to one teammate"><span class="fo-step-long fo-step-extra"> share&hellip;</span></button>
             <!--
               Where this session's work stands, behind one mark.
 
@@ -2243,32 +2177,21 @@ export function mount(root, host) {
             -->
             <!--
               The mark is a compass, not the flag it was (owner, 2026-10-13):
-              the panel is "where are we", and the glyph says so. Drawn inline
-              so the needle can carry its own colour; hover shows the panel,
-              a click pins it until the next click.
+              the panel is "where are we", and the glyph says so. Hover shows the
+              panel, a click pins it until the next click.
             -->
             <button type="button" class="fo-pill fo-route-mark fo-compass-mark" data-act="compass-info" hidden
                     aria-expanded="false" aria-label="Where this session's work stands"
                     title="Where this session's work stands: branch, files changed, what is open, the next step. Hover to look, click to pin.">
-              <svg class="fo-compass-glyph" viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="1.7"/>
-                <path class="fo-compass-needle-n" d="M12 4.6 L14.6 12 L9.4 12 Z"/>
-                <path class="fo-compass-needle-s" d="M12 19.4 L9.4 12 L14.6 12 Z"/>
-                <circle cx="12" cy="12" r="1.3" fill="var(--fo-bg)"/>
-              </svg>
+              <span class="fo-compass-glyph" data-i="compass" aria-hidden="true"></span>
             </button>
             <!--
               "Where are we?" beside the compass (owner, 2026-10-26): it asks
               for the short status report the compass summarises, so it shows
               and hides with the compass mark (see .fo-status-eye in app.css).
             -->
-            <button type="button" class="fo-pill fo-status-eye" data-act="status-eye"
-                    title="Where are we? Asks for a short status report" aria-label="Ask for a short status report">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"></path>
-                <circle cx="12" cy="12" r="3"></circle>
-              </svg>
-            </button>
+            <button type="button" class="fo-pill fo-status-eye" data-act="status-eye" data-i="map-pin"
+                    title="Where are we? Asks for a short status report" aria-label="Ask for a short status report"></button>
             <!--
               How this task was routed, behind one mark.
 
@@ -2285,15 +2208,15 @@ export function mount(root, host) {
             <button type="button" class="fo-pill fo-route-mark" data-act="route-info" hidden
                     aria-expanded="false" aria-label="How this task was routed"
                     title="How this task was routed: who classified it, which model ran it, whether a supervisor was due">
-              <span aria-hidden="true">&#9432;</span>
+              <span data-i="route" aria-hidden="true"></span>
             </button>
             <div class="fo-spacer"></div>
             <!--
               Loop: carry the task to the end -- check, redo, check -- and only
               then answer. On by default for every session (owner, 2026-09-28).
             -->
-            <button type="button" class="fo-pill fo-commit-mode fo-pill-loop" data-act="pill-loop" data-on="yes" aria-label="Loop"
-                    title="Loop is ON: once work starts it is checked and redone until it is finished; it stops early only to ask you something. Click to turn it off for this session.">&#8635;<span class="fo-step-long fo-step-extra"> loop</span></button>
+            <button type="button" class="fo-pill fo-commit-mode fo-pill-loop" data-act="pill-loop" data-on="yes" data-i="repeat" aria-label="Loop"
+                    title="Loop is ON: once work starts it is checked and redone until it is finished; it stops early only to ask you something. Click to turn it off for this session."><span class="fo-step-long fo-step-extra"> loop</span></button>
             <button type="button" class="fo-pill fo-pill-preview" data-act="pill-preview"
                     title="Open the preview server in a new tab" aria-label="Open the preview">
               <span class="fo-preview-glyph" aria-hidden="true"></span>
@@ -2415,7 +2338,7 @@ export function mount(root, host) {
               -->
               <details class="fo-menu fo-repo" name="fo-menu" data-menu="repo">
                 <summary class="fo-btn fo-menu-face" data-repo-face title="Which folder the next session works in">
-                  <svg class="fo-tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+                  <span class="fo-tool-ico" data-i="folder" aria-hidden="true"></span>
                   <span data-repo-name>…</span>
                 </summary>
                 <div class="fo-menu-panel" role="group" aria-label="Repository">
@@ -2445,7 +2368,7 @@ export function mount(root, host) {
               -->
               <details class="fo-menu fo-pick" name="fo-menu" data-menu="model">
                 <summary class="fo-btn fo-menu-face" data-pick-face title="Which model answers">
-                  <svg class="fo-tool-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>
+                  <span class="fo-tool-ico" data-i="cpu" aria-hidden="true"></span>
                   <span data-pick-name>Any model</span>
                   <span class="fo-pick-level" data-pick-level></span>
                 </summary>
@@ -2606,6 +2529,7 @@ export function mount(root, host) {
           -->
           <section class="fo-side-sec fo-link" data-link aria-label="Copilot link">
             <div class="fo-sys-list" data-link-list></div>
+            <div class="fo-link-form" data-link-form></div>
           </section>
           <section class="fo-side-sec fo-side-sec-action" aria-label="Action">
           <div class="fo-side-head"><span class="fo-side-title">Action</span></div>
@@ -2690,7 +2614,7 @@ export function mount(root, host) {
               <form class="fo-mcp-add" data-mcp-add>
                 <input type="search" list="fo-mcp-off" data-mcp-pick placeholder="Search MCP to start…" aria-label="MCP server to start" />
                 <datalist id="fo-mcp-off" data-mcp-off></datalist>
-                <button type="submit" class="fo-srv-btn fo-mcp-plus" title="Start this MCP server" aria-label="Start this MCP server">+</button>
+                <button type="submit" class="fo-srv-btn fo-mcp-plus" data-i="plus" title="Start this MCP server" aria-label="Start this MCP server"></button>
               </form>
             </div>
             <div class="fo-srv" data-srv hidden aria-label="Servers">
@@ -2718,8 +2642,8 @@ export function mount(root, host) {
         <div class="fo-browsheet" data-browsheet hidden role="dialog" aria-label="The session's browser">
           <div class="fo-browsheet-bar">
             <span class="fo-browsheet-url" data-browsheet-url></span>
-            <button type="button" class="fo-icon" data-act="browsheet-refresh" title="Look again" aria-label="Look again">&#8635;</button>
-            <button type="button" class="fo-icon" data-act="browsheet-close" title="Close" aria-label="Close">&#10005;</button>
+            <button type="button" class="fo-icon" data-act="browsheet-refresh" data-i="refresh-cw" title="Look again" aria-label="Look again"></button>
+            <button type="button" class="fo-icon" data-act="browsheet-close" data-i="x" title="Close" aria-label="Close"></button>
           </div>
           <div class="fo-browsheet-body" data-browsheet-body></div>
         </div>
@@ -3024,7 +2948,7 @@ export function mount(root, host) {
       mediaRail = document.createElement('aside');
       mediaRail.className = 'fo-mrail';
       mediaRail.setAttribute('aria-label', 'Media');
-      mediaRail.innerHTML = '<div class="fo-mrail-head"><strong>Media</strong><span class="fo-pages-count" data-mrail-count></span><button type="button" class="fo-mrail-close" aria-label="Close" title="Close">×</button></div><div class="fo-mrail-body" data-mrail-body></div>';
+      mediaRail.innerHTML = '<div class="fo-mrail-head"><strong>Media</strong><span class="fo-pages-count" data-mrail-count></span><button type="button" class="fo-mrail-close" data-i="x" aria-label="Close" title="Close"></button></div><div class="fo-mrail-body" data-mrail-body></div>';
       mediaRail.querySelector('.fo-mrail-close').onclick = closeMediaRail;
       mediaRail.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeMediaRail(); });
       // Inside the shell: its colours and type are variables set on .fo-shell.
@@ -3145,7 +3069,7 @@ export function mount(root, host) {
       wrap.style.cssText = 'display:flex;align-items:center;gap:4px;min-width:0';
       const mark = document.createElement('button');
       mark.type = 'button';
-      mark.textContent = '✎';
+      mark.dataset['i'] = 'pencil';
       mark.title = 'Marked part waits for an edit -- click to open Pages: ' + pg.sel.slice(0, 120);
       mark.setAttribute('aria-label', 'Marked part waits for an edit -- open Pages');
       mark.style.cssText = 'font:inherit;cursor:pointer;border:1px solid var(--fo-line, #3c3c3c);border-radius:var(--fo-r, 6px);background:transparent;color:inherit;padding:0 6px';
@@ -6059,10 +5983,57 @@ export function mount(root, host) {
     if (!list) return;
     const product = s && typeof s.copilotProduct === 'string' && s.copilotProduct !== '' ? s.copilotProduct : 'Copilot';
     const link = s?.copilotLink;
-    const r = s === null ? { tone: 'off', detail: 'unknown', why: 'the daemon did not answer' }
-      : link === undefined ? { tone: 'off', detail: 'not set up', why: '' }
-      : { tone: link.state === 'up' ? 'ok' : link.state === 'down' ? 'bad' : 'off', detail: link.state === 'up' ? 'yes' : link.state === 'down' ? 'no' : 'checking…', why: link.why ?? '' };
-    list.replaceChildren(sysRow({ name: `${product} connected`, tone: r.tone, detail: r.detail, title: r.why }));
+    const setup = s?.copilotSetup;
+    const form = $('[data-link-form]');
+    // Green only for a link the app itself answers on now (the bridge's own state), never for a saved key alone.
+    const view = s === null ? 'unknown'
+      : link?.state === 'up' ? 'on'
+      : setup && !setup.keySource && setup.signInApp && settings?.connectForm ? 'connect'
+      : setup?.keySource && !setup.bridge ? 'restart'
+      : link?.state === 'down' ? 'down'
+      : link === undefined ? 'unset' : 'checking';
+    // Redrawn only when it changed: a status poll must not take the button from under a click.
+    const sig = `${view}|${product}|${link?.why ?? ''}`;
+    if (list.dataset['sig'] === sig) return;
+    list.dataset['sig'] = sig;
+    const act = (label, quiet, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = quiet ? 'fo-btn fo-btn-quiet' : 'fo-btn fo-link-connect';
+      b.textContent = label;
+      b.onclick = fn;
+      return b;
+    };
+    if (view === 'on') {
+      // Connected, said so it is seen (owner, 2026-12-28): the same green tick the Team tab shows (settings-ui.js appConnectedMark).
+      list.replaceChildren(settings?.connectedMark ? settings.connectedMark(product) : sysRow({ name: product, tone: 'ok', detail: 'connected', title: '' }));
+      // The form's last word stays until the link is up; then the tick says it.
+      form?.replaceChildren();
+      return;
+    }
+    if (view === 'connect') {
+      // One button, one connection (settings-ui.js appConnectForm): email, code, everything that account carries.
+      list.replaceChildren(act(`Connect ${product}`, false, () => {
+        if (!form) return;
+        if (form.childElementCount === 0) form.append(settings.connectForm(host, { app: setup.signInApp, onDone: () => refreshStatus() }));
+        form.firstElementChild.focusFirst?.();
+      }));
+      return;
+    }
+    if (view === 'restart') {
+      list.replaceChildren(
+        sysRow({ name: product, tone: 'warn', detail: 'restart to finish', title: `${product} key saved; ${product} Copilot starts after Senka restarts.` }),
+        act('Restart Senka', true, () => restartBtn?.click()),
+      );
+      return;
+    }
+    const r = view === 'unknown' ? { tone: 'off', detail: 'unknown', why: 'the daemon did not answer' }
+      : view === 'unset' ? { tone: 'off', detail: 'not set up', why: '' }
+      : { tone: view === 'down' ? 'bad' : 'off', detail: view === 'down' ? 'not connected' : 'checking…', why: link.why ?? '' };
+    list.replaceChildren(
+      sysRow({ name: product, tone: r.tone, detail: r.detail, title: r.why }),
+      ...(view === 'down' && settings ? [act(`${product} settings`, true, () => openSettingsPanel(undefined, 'app-key'))] : []),
+    );
   }
 
   /** The app's generator pages a session works in: its rows of the app's list, else the place recorded for it. */
@@ -6106,7 +6077,7 @@ export function mount(root, host) {
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       // An icon the size of the row's other buttons, on the name's line: the words are in the tooltip.
-      a.textContent = own ? '' : '↗';
+      if (!own) a.dataset['i'] = 'external-link';
       a.title = `Open in ${product}: this ${name} generator${l.folder ? ` (${l.folder})` : ''}`;
       a.setAttribute('aria-label', a.title);
       if (host.openExternal) a.onclick = (e) => { e.preventDefault(); void host.openExternal(l.url); };
@@ -6163,20 +6134,20 @@ export function mount(root, host) {
       where.textContent = v.url ? v.url.replace(/^https?:\/\//, '').replace(/\/$/, '') : '';
       const ctl = document.createElement('span');
       ctl.className = 'fo-srv-ctl';
-      const btn = (label, title, what) => {
+      const btn = (icon, title, what) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'fo-srv-btn';
-        b.textContent = label;
+        b.dataset['i'] = icon;
         b.title = title;
         b.setAttribute('aria-label', `${title}: ${v.name}`);
         b.onclick = () => void act(b, what, v.name);
         return b;
       };
-      if (v.up) ctl.append(btn('×', 'Stop this server', 'stop'));
+      if (v.up) ctl.append(btn('square', 'Stop this server', 'stop'));
       else {
-        if (v.url) ctl.append(btn('▶', 'Start this server', 'start'));
-        ctl.append(btn('×', 'Remove from this list', 'delete'));
+        if (v.url) ctl.append(btn('play', 'Start this server', 'start'));
+        ctl.append(btn('trash-2', 'Remove from this list', 'delete'));
       }
       row.append(dot, name, where, ctl);
       return row;
@@ -6339,7 +6310,7 @@ export function mount(root, host) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'fo-srv-btn';
-        b.textContent = '×';
+        b.dataset['i'] = 'square';
         b.title = 'Stop this MCP server';
         b.setAttribute('aria-label', `Stop this MCP server: ${r.name}`);
         b.onclick = () => { b.disabled = true; void act('stop', r.name); };
@@ -6426,7 +6397,7 @@ export function mount(root, host) {
     let reading = false;
     let opening = false;
     let shown = '';
-    const formatTime = (at) => new Date(at).toLocaleTimeString(state.lang === 'sr' ? 'sr-Latn' : 'en', { hour: '2-digit', minute: '2-digit' });
+    const formatTime = (at) => new Date(at).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' });
     const unavailable = () => tr('The source session is no longer available.', 'Izvorna sesija više nije dostupna.');
     const openSource = async (id) => {
       if (opening) return;
@@ -6537,6 +6508,9 @@ export function mount(root, host) {
     void refresh();
   };
 
+  // A key saved in Settings (the Team tab's connection too) shows in the rail now, not at the next poll.
+  document.addEventListener('senka:keys-changed', () => void refreshStatus());
+
   async function refreshStatus() {
     // When this poll was ASKED: its answer says nothing about a turn that
     // began after that. See phaseCheck.
@@ -6564,14 +6538,8 @@ export function mount(root, host) {
     const setupChanged = JSON.stringify(state.status?.copilotSetup) !== JSON.stringify(s.copilotSetup);
     state.status = s;
     if (setupChanged && typeof renderMcp === 'function' && $('[data-mcp]')) void renderMcp();
-    const drawnIn = state.lang;
-    state.lang = s.lang === 'sr' ? 'sr' : 'en';
-    try { localStorage.setItem(key('lang'), state.lang); } catch {}
-    // A session opened before the language was known (a new device, a slow first status) is drawn again in it.
-    if (drawnIn !== state.lang && state.sessionId && typeof openSession === 'function') void openSession(state.sessionId);
     labelIconPills();
     labelMulti();
-    labelEmpty();
     mainSenkaEntry.disabled = s.mainSenka !== true;
     mainSenkaEntry.title = tr('Main Senka', 'Glavna Senka');
     void refreshMainSenka?.();
@@ -7265,7 +7233,7 @@ export function mount(root, host) {
           const item = el('div', 'fo-card-line');
           const text = el('span', '', l.text);
           const from = el('small', '', `${l.at.slice(0, 10)} · ${who(l.from)}`);
-          const edit = btn('✎', () => {
+          const edit = btn('', () => {
             const field = el('input');
             field.value = l.text;
             field.maxLength = 400;
@@ -7283,9 +7251,11 @@ export function mount(root, host) {
             text.replaceWith(field);
             field.focus();
           });
+          edit.dataset['i'] = 'pencil';
           edit.title = tr('Edit this line', 'Ispravi ovaj red');
           edit.setAttribute('aria-label', `${edit.title}: ${l.text}`);
-          const drop = btn('✕', () => void save({ op: 'change', remove: [l.id] }));
+          const drop = btn('', () => void save({ op: 'change', remove: [l.id] }));
+          drop.dataset['i'] = 'trash-2';
           drop.title = tr('Remove this line', 'Ukloni ovaj red');
           drop.setAttribute('aria-label', `${drop.title}: ${l.text}`);
           item.append(text, from, edit, drop);
@@ -7351,16 +7321,17 @@ export function mount(root, host) {
     if (!bar) return;
     const s = state.sessions.find((x) => x.id === state.sessionId);
     const main = s?.linkedTo ? state.sessions.find((x) => x.id === s.linkedTo) : undefined;
-    const signature = JSON.stringify([s?.id, s?.linkedTo, main?.title, s?.cardStale, s?.linked, s?.cardPending, s?.cardVersion, lang()]);
+    const signature = JSON.stringify([s?.id, s?.linkedTo, main?.title, s?.cardStale, s?.linked, s?.cardPending, s?.cardVersion]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.replaceChildren();
     bar.hidden = !(s?.linkedTo || s?.linked);
     if (bar.hidden) return;
-    const button = (text, title, run) => {
+    const button = (icon, text, title, run) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'fo-context-linkbtn';
+      if (icon !== '') b.dataset['i'] = icon;
       b.textContent = text;
       b.title = title;
       b.onclick = run;
@@ -7369,17 +7340,17 @@ export function mount(root, host) {
     };
     if (s.linkedTo) {
       const name = main?.title || s.linkedTo.slice(0, 8);
-      button(`↳ ${name}`, tr('Linked to this main session — open its state card', 'Vezana uz ovu glavnu sesiju — otvori njen karton stanja'), () => void cardDialog());
+      button('corner-down-right', name, tr('Linked to this main session — open its state card', 'Vezana uz ovu glavnu sesiju — otvori njen karton stanja'), () => void cardDialog());
       // "Stale" sits on the button that cures it, so a long main name never cuts the word off.
       const commands = cardCommands();
-      for (const [mark, key] of [[s.cardStale ? `↓ ${tr('stale', 'zastarela')}` : '↓', 'pull'], ['↑', 'push']]) {
+      for (const [icon, mark, key] of [['arrow-down', s.cardStale ? tr('stale', 'zastarela') : '', 'pull'], ['arrow-up', '', 'push']]) {
         const { label, prompt } = commands[key];
-        const b = button(mark, label, () => void send(false, prompt));
+        const b = button(icon, mark, label, () => void send(false, prompt));
         b.setAttribute('aria-label', label);
         if (key === 'pull' && s.cardStale) b.dataset['kind'] = 'stale';
       }
     } else {
-      const open = button(`${tr('Card', 'Karton')} · ${tr('linked', 'vezane')}: ${s.linked}${s.cardPending ? ` · ${tr('to decide', 'za odluku')}: ${s.cardPending}` : ''}`,
+      const open = button('', `${tr('Card', 'Karton')} · ${tr('linked', 'vezane')}: ${s.linked}${s.cardPending ? ` · ${tr('to decide', 'za odluku')}: ${s.cardPending}` : ''}`,
         tr('Main session — open its state card', 'Glavna sesija — otvori karton stanja'), () => void cardDialog());
       if (s.cardPending) open.dataset['kind'] = 'waits';
     }
@@ -7444,7 +7415,7 @@ export function mount(root, host) {
     if (bar.hidden) return;
     const { folders } = state.personal;
     const word = drawerWord();
-    const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, state.chats, lang(), word]);
+    const signature = JSON.stringify([folders, state.selectedFolder, state.filterExclude, state.chats, word]);
     if (bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.replaceChildren();
@@ -7469,15 +7440,16 @@ export function mount(root, host) {
     choose('', tr('No folder', 'Bez foldera'));
     for (const f of folders) choose(f.id, f.name);
     // Hides the chosen folder (and the repository chosen in the select) instead of showing only it.
-    const ex = button('≠ ' + tr('Exclude', 'Izuzmi'), () => {
+    const ex = button(tr('Exclude', 'Izuzmi'), () => {
       state.filterExclude = !state.filterExclude;
       try { localStorage.setItem(key('session-filter-exclude'), state.filterExclude ? '1' : '0'); } catch {}
       renderSessions();
     });
     ex.dataset.sessionExclude = '';
+    ex.dataset['i'] = 'equal-not';
     ex.setAttribute('aria-pressed', String(state.filterExclude));
     ex.title = tr('Show every session EXCEPT the chosen folder', 'Prikaži sve sesije OSIM izabranog foldera');
-    button('+ Folder', () => folderDialog('create'));
+    button('Folder', () => folderDialog('create')).dataset['i'] = 'plus';
     if (state.selectedFolder) button(tr('Edit folder', 'Uredi folder'), () => folderDialog('rename'));
   }
 
@@ -7587,42 +7559,37 @@ export function mount(root, host) {
     const STATE_ICONS = {
       running: {
         label: 'Working',
-        svg: '<circle cx="8" cy="8" r="5.6" opacity=".25"/><path d="M8 2.4a5.6 5.6 0 0 1 5.6 5.6"/>',
+        icon: 'loader-circle',
       },
       question: {
         label: 'Asked you something — waiting for your answer',
-        svg: '<path d="M3 3.2h10a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H7.4L4.6 14v-2.4H3a1.2 1.2 0 0 1-1.2-1.2v-6A1.2 1.2 0 0 1 3 3.2z"/>' +
-          '<path d="M6.6 6.1a1.5 1.5 0 1 1 1.9 1.4c-.4.2-.5.4-.5.8"/><circle cx="8" cy="9.9" r=".35" fill="currentColor"/>',
+        icon: 'message-circle-question-mark',
       },
       attention: {
         label: 'Needs your attention',
-        svg: '<path d="M8 1.9l6.4 11.2H1.6z"/><path d="M8 6.4v3"/><circle cx="8" cy="11.3" r=".35" fill="currentColor"/>',
+        icon: 'triangle-alert',
       },
       done: {
         label: 'Done — delivered, nothing waiting',
-        svg: '<circle cx="8" cy="8" r="6.2" opacity=".2"/><path d="M4.8 8.2l2.1 2.1 4.3-4.6"/>',
+        icon: 'circle-check',
       },
       'done-open': {
         label: 'Done, but the plan still has open steps',
-        svg: '<circle cx="8" cy="8" r="6.2" opacity=".2"/><path d="M4.8 8.2l2.1 2.1 4.3-4.6"/><circle cx="13.2" cy="3" r="1.7" fill="currentColor" stroke="none"/>',
+        icon: 'list-checks',
       },
       paused: {
         label: 'Paused — stopped before it finished, waiting for you to resume',
-        svg: '<circle cx="8" cy="8" r="5.9"/><path d="M6.5 5.8v4.4M9.5 5.8v4.4"/>',
+        icon: 'circle-pause',
       },
       exhausted: {
         label: 'Step limit reached — work is unfinished; Continue resumes at the next class',
-        svg: '<circle cx="8" cy="8" r="5.9"/><path d="M6.5 5.8v4.4M9.5 5.8v4.4"/><path d="M8 0.6l1.2 2.1M8 0.6l-1.2 2.1"/>',
+        icon: 'hourglass',
       },
       idle: {
         label: 'Idle — never started',
-        svg: '<circle cx="8" cy="8" r="3.2"/>',
+        icon: 'circle-dashed',
       },
     };
-    // Drawn instead of the attention triangle when the reason is a failure: a
-    // failed turn cannot move on its own, which is a different fact from
-    // "waiting for your approval" and gets its own shape, not only a colour.
-    const FAILED_SVG = '<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>';
     const ATTENTION_WHY = {
       approval: 'Needs your approval before it can go on',
       review: 'A change is waiting for your review',
@@ -7644,9 +7611,9 @@ export function mount(root, host) {
     i.title = label;
     i.setAttribute('role', 'img');
     i.setAttribute('aria-label', label);
-    i.innerHTML =
-      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" ' +
-      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (isFailedX ? FAILED_SVG : def.svg) + '</svg>';
+    // A failed turn cannot move on its own: a different fact from "waiting for
+    // your approval", so it gets its own shape, not only a colour.
+    i.dataset['i'] = isFailedX ? 'circle-x' : def.icon;
 
     // Paused and exhausted are the one state that ASKS for a click: the
     // session stopped mid-work and the owner resumes it with one press,
@@ -7659,7 +7626,7 @@ export function mount(root, host) {
       b.className = `fo-state fo-state-${st} fo-resume`;
       b.title = `${label} — click to resume`;
       b.setAttribute('aria-label', `${label} — click to resume`);
-      b.innerHTML = i.innerHTML;
+      b.dataset['i'] = i.dataset['i'];
       b.onclick = (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -7823,7 +7790,7 @@ export function mount(root, host) {
       const back = document.createElement('button');
       back.type = 'button';
       back.className = 'fo-row-ren fo-row-working';
-      back.textContent = '↓';
+      back.dataset['i'] = 'arrow-down';
       back.title = 'Return to its Copilot group';
       back.onclick = (ev) => {
         ev.stopPropagation();
@@ -7887,7 +7854,7 @@ export function mount(root, host) {
     const reload = document.createElement('button');
     reload.type = 'button';
     reload.className = 'fo-icon fo-rail-sq fo-copilot-add';
-    reload.textContent = '↻';
+    reload.dataset['i'] = 'refresh-cw';
     reload.title = 'Read the site again: which session your browser has open, and the list';
     reload.setAttribute('aria-label', 'Refresh from the browser');
     reload.onclick = async () => {
@@ -7907,7 +7874,7 @@ export function mount(root, host) {
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'fo-icon fo-rail-sq fo-copilot-add';
-    add.textContent = '+';
+    add.dataset['i'] = 'plus';
     add.title = 'New Copilot session (on the site too)';
     add.setAttribute('aria-label', 'New Copilot session');
     add.onclick = () => { state.copilotNew = !state.copilotNew; state.copilotForm = null; renderSessions(); };
@@ -7938,7 +7905,7 @@ export function mount(root, host) {
         const back = document.createElement('button');
         back.type = 'button';
         back.className = 'fo-row-ren fo-row-back';
-        back.textContent = '↺';
+        back.dataset['i'] = 'rotate-ccw';
         back.title = 'Back to active (the active one of its folder and generator goes to History)';
         back.onclick = async (ev) => {
           ev.stopPropagation();
@@ -7957,7 +7924,7 @@ export function mount(root, host) {
         const work = document.createElement('button');
         work.type = 'button';
         work.className = 'fo-row-ren fo-row-working';
-        work.textContent = '↑';
+        work.dataset['i'] = 'arrow-up';
         work.title = 'Move to the top of the session list';
         work.onclick = (ev) => {
           ev.stopPropagation();
@@ -8082,7 +8049,7 @@ export function mount(root, host) {
         const ren = document.createElement('button');
         ren.type = 'button';
         ren.className = 'fo-row-ren';
-        ren.textContent = '✎';
+        ren.dataset['i'] = 'pencil';
         ren.title = 'Rename (on the site too)';
         ren.onclick = (ev) => {
           ev.stopPropagation();
@@ -8128,7 +8095,7 @@ export function mount(root, host) {
       tools[1].className = 'fo-row-ren fo-row-new';
       top.children[0].append(...tools);
     } else {
-      top.children[0].title = 'Open the Copilot on the site, then ↻.';
+      top.children[0].title = 'Open the Copilot on the site, then refresh.';
       top.append(...tools);
     }
     // The folds sit at the bottom of the section and stay in view: only the open one's list scrolls.
@@ -8146,7 +8113,8 @@ export function mount(root, host) {
       head.className = `fo-rail-section fo-rail-copilot-head fo-copilot-fold${open ? ' fo-on' : ''}`;
       head.setAttribute('aria-expanded', open ? 'true' : 'false');
       // Creative: the caret turns with its segment (.fo-rail-copilot-open), as in Coding's segments.
-      const caret = Object.assign(document.createElement('span'), { className: 'fo-rail-copilot-caret', textContent: open && !creative ? '▾' : '▸' });
+      const caret = Object.assign(document.createElement('span'), { className: 'fo-rail-copilot-caret' });
+      caret.dataset['i'] = open && !creative ? 'chevron-down' : 'chevron-right';
       caret.setAttribute('aria-hidden', 'true');
       head.append(caret, Object.assign(document.createElement('span'), { textContent: label }),
         Object.assign(document.createElement('span'), { className: 'fo-rail-copilot-count', textContent: String(rows.length) }));
@@ -8706,7 +8674,7 @@ export function mount(root, host) {
         const grip = document.createElement('button');
         grip.type = 'button';
         grip.className = 'fo-row-grip';
-        grip.textContent = '⋮⋮';
+        grip.dataset['i'] = 'grip-vertical';
         grip.title = typeof tr === 'function' ? tr('Drag onto a folder, onto a session, or between tasks', 'Prevuci na folder, na sesiju ili između sesija') : 'Drag to move this task up or down';
         grip.setAttribute('aria-label', `Move ${s.title || s.id.slice(0, 8)}`);
         grip.onkeydown = (event) => {
@@ -8810,7 +8778,7 @@ export function mount(root, host) {
         const fold = document.createElement('button');
         fold.type = 'button';
         fold.className = 'fo-row-fold';
-        fold.textContent = '›';
+        fold.dataset['i'] = 'chevron-right';
         fold.setAttribute('aria-expanded', String(!folded));
         fold.title = folded ? 'Show sub-sessions' : 'Hide sub-sessions';
         fold.setAttribute('aria-label', `${fold.title} of ${s.title || s.id.slice(0, 8)}`);
@@ -8983,7 +8951,7 @@ export function mount(root, host) {
         const house = document.createElement('button');
         house.type = 'button';
         house.className = 'fo-row-infolder';
-        house.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.7H13a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg>';
+        house.dataset['i'] = 'folder';
         house.dataset['folder'] = inFolder.id;
         house.title = tr('In folder', 'U folderu') + `: ${inFolder.name}`;
         house.setAttribute('aria-label', `${house.title} · ${s.title || s.id.slice(0, 8)}`);
@@ -9009,7 +8977,8 @@ export function mount(root, host) {
         link.className = 'fo-row-link';
         link.dataset['kind'] = s.linked ? (s.cardPending ? 'waits' : 'main') : 'stale';
         // Short: the rail is narrow and the name must keep its room; the title says it in full.
-        link.textContent = s.linked ? `⇄${s.linked}${s.cardPending ? `·${s.cardPending}?` : ''}` : '↻';
+        link.dataset['i'] = s.linked ? 'link-2' : 'circle-alert';
+        link.textContent = s.linked ? `${s.linked}${s.cardPending ? `·${s.cardPending}?` : ''}` : '';
         link.title = s.linked
           ? tr(`Main session: ${s.linked} linked session(s), state card version ${s.cardVersion ?? 0}`, `Glavna sesija, vezane sesije: ${s.linked}, karton stanja verzija ${s.cardVersion ?? 0}`) +
             (s.cardPending ? ' — ' + tr(`${s.cardPending} change(s) wait for your decision`, `izmene koje čekaju tvoju odluku: ${s.cardPending}`) : '')
@@ -9057,14 +9026,15 @@ export function mount(root, host) {
           : delivery.state === 'on-main' || delivery.state === 'in-development' ? 'dev'
             : delivery.state === 'merging' ? 'run' : delivery.state === 'merge-stuck' ? 'bad' : 'warn';
         d.className = delivery.state === 'no-work' ? 'fo-row-merge' : `fo-row-merge fo-job-${deliveryTone}`;
-        const deliveredText = delivery.state === 'live' ? '✓ in production'
+        const deliveredText = delivery.state === 'live' ? 'in production'
           : delivery.state === 'on-main' ? 'in main · not live'
             : delivery.state === 'in-development' ? 'in development'
               : delivery.state === 'merging' ? '… merging'
                 : delivery.state === 'unmeasured' ? 'not measured'
                   : delivery.state === 'no-work' ? tr('no changes to publish', 'nema izmena za objavu')
                     : String(delivery.state).replaceAll('-', ' ');
-        d.textContent = deliveryLandedButRunning ? `${deliveredText.replace(/^✓ /, '')} · still running` : deliveredText;
+        d.textContent = deliveryLandedButRunning ? `${deliveredText} · still running` : deliveredText;
+        if (delivery.state === 'live' && !deliveryLandedButRunning) d.dataset['i'] = 'check';
         // The part a narrow rail hides (app.css .fo-row-checked): beside it the session's name had no room at all.
         const more = document.createElement('span');
         more.className = 'fo-row-checked';
@@ -9112,7 +9082,9 @@ export function mount(root, host) {
         // session-merge.ts measureProduction) -- never because a merge went into main (owner, 2026-10-29).
         const landedInProd = tone === 'ok' && typeof s.merge.production === 'string' && s.merge.production === lands;
         m.className = `fo-row-merge fo-job-${landedButRunning ? 'run' : landedInProd ? 'ok' : tone === 'ok' ? 'dev' : tone}`;
-        m.textContent = landedButRunning ? `in ${shortBranch(lands)} · still running` : landedInProd ? '✓ in prod' : tone === 'ok' ? `✓ in ${shortBranch(lands)}` : tone === 'warn' ? '! merge needs you' : tone === 'bad' ? '✕ merge failed' : '… merging';
+        m.textContent = landedButRunning ? `in ${shortBranch(lands)} · still running` : landedInProd ? 'in prod' : tone === 'ok' ? `in ${shortBranch(lands)}` : tone === 'warn' ? 'merge needs you' : tone === 'bad' ? 'merge failed' : '… merging';
+        const sign = landedButRunning ? undefined : { ok: 'check', warn: 'triangle-alert', bad: 'x' }[tone];
+        if (sign) m.dataset['i'] = sign;
         // git's own answer when it contradicts the stored stop (session-merge.ts):
         // "branch gone" keeps the warning but says why.
         m.title = (s.merge.truthSays ? `${s.merge.truthSays} (${s.merge.target})` : `${s.merge.words} (${s.merge.target})`) +
@@ -9120,7 +9092,7 @@ export function mount(root, host) {
           // In the production branch, but a site, an edge function or a migration is not live yet.
           (tone === 'ok' && s.merge.notLive ? `; NOT in production yet: ${s.merge.notLive}` : '') +
           (landedButRunning ? '; the session is still working -- not finished' : '');
-        if (s.merge.truth === 'gone') m.textContent = '! merge: branch gone';
+        if (s.merge.truth === 'gone') m.textContent = 'merge: branch gone';
         end.append(m);
       }
 
@@ -9232,7 +9204,7 @@ export function mount(root, host) {
       // a click anywhere else, Escape, or five seconds pass.
       const del = document.createElement('button');
       del.className = 'fo-row-del';
-      del.textContent = '✕';
+      del.dataset['i'] = 'trash-2';
       del.title = 'Delete this session';
       del.dataset['armed'] = '0';
       let disarmTimer = null;
@@ -9248,7 +9220,7 @@ export function mount(root, host) {
         if (state.armedDelete?.id === s.id) state.armedDelete = null;
         if (!del.isConnected) return;
         del.dataset['armed'] = '0';
-        del.textContent = '✕';
+        del.textContent = '';
         del.title = 'Delete this session';
         row.classList.remove('fo-row-arming');
       };
@@ -9305,7 +9277,7 @@ export function mount(root, host) {
       // this session from the others.
       const ren = document.createElement('button');
       ren.className = 'fo-row-ren';
-      ren.textContent = '✎';
+      ren.dataset['i'] = 'pencil';
       ren.title = 'Rename this session';
       ren.onclick = (ev) => {
         ev.stopPropagation();
@@ -9383,7 +9355,7 @@ export function mount(root, host) {
       const park = document.createElement('button');
       park.type = 'button';
       park.className = 'fo-row-park';
-      park.textContent = isParked ? '\u21E7' : 'P';
+      park.dataset['i'] = isParked ? 'archive-restore' : 'archive';
       park.title = isParked ? 'Unpark this session' : 'Park this session (set it aside)';
       park.setAttribute('aria-label', `${isParked ? 'Unpark' : 'Park'} ${s.title || s.id.slice(0, 8)}`);
       park.onclick = (ev) => {
@@ -9401,7 +9373,7 @@ export function mount(root, host) {
       const tagBtn = document.createElement('button');
       tagBtn.type = 'button';
       tagBtn.className = 'fo-row-tagbtn';
-      tagBtn.textContent = '#';
+      tagBtn.dataset['i'] = 'tag';
       tagBtn.title = tags.length > 0 ? `Tags: ${tags.map((t) => `#${t}`).join(' ')} (click to change)` : 'Tag this session';
       tagBtn.setAttribute('aria-label', `Tags of ${s.title || s.id.slice(0, 8)}`);
       tagBtn.onclick = (ev) => {
@@ -9440,7 +9412,7 @@ export function mount(root, host) {
         const move = document.createElement('button');
         move.type = 'button';
         move.className = 'fo-row-tagbtn fo-row-folder';
-        move.textContent = '↪';
+        move.dataset['i'] = 'folder-input';
         move.title = s.chatSession === undefined && !s.parent ? tr('Move to folder or Chats', 'Premesti u folder ili Četove') : tr('Move to folder', 'Premesti u folder');
         move.setAttribute('aria-label', move.title + ' · ' + (s.title || s.id));
         move.onclick = (ev) => { ev.stopPropagation(); folderDialog('move', s); };
@@ -9451,7 +9423,7 @@ export function mount(root, host) {
         const chain = document.createElement('button');
         chain.type = 'button';
         chain.className = 'fo-row-tagbtn fo-row-linkbtn';
-        chain.textContent = '⇄';
+        chain.dataset['i'] = 'link-2';
         chain.title = tr('Link to a main session', 'Veži uz glavnu sesiju');
         chain.setAttribute('aria-label', chain.title + ' · ' + (s.title || s.id));
         chain.onclick = (ev) => { ev.stopPropagation(); linkDialog(s); };
@@ -9469,7 +9441,8 @@ export function mount(root, host) {
         const open = document.createElement('button');
         open.className = 'fo-row-open';
         const name = typeof s.title === 'string' && s.title !== '' ? s.title : String(s.id).slice(0, 8);
-        open.textContent = `⚠ ${name} — row failed, see console`;
+        open.dataset['i'] = 'triangle-alert';
+        open.textContent = `${name} — row failed, see console`;
         open.title = `this row could not be drawn: ${String(e)}`;
         open.onclick = () => void openSession(s.id);
         row.append(open);
@@ -9911,7 +9884,7 @@ export function mount(root, host) {
     head.className = 'fo-job-head';
     const mark = document.createElement('span');
     mark.className = 'fo-job-mark';
-    mark.textContent = j.motion === 'moving' ? '▶' : j.motion === 'waiting' ? '…' : j.motion === 'stuck' ? '✕' : '!';
+    mark.dataset['i'] = j.motion === 'moving' ? 'play' : j.motion === 'waiting' ? 'ellipsis' : j.motion === 'stuck' ? 'x' : 'circle-alert';
     mark.setAttribute('aria-hidden', 'true');
     const name = document.createElement('span');
     name.className = 'fo-job-name';
@@ -10045,7 +10018,7 @@ export function mount(root, host) {
     head.className = 'fo-job-head';
     const mark = document.createElement('span');
     mark.className = 'fo-job-mark';
-    mark.textContent = tone === 'ok' ? '✓' : tone === 'warn' ? '!' : tone === 'bad' ? '✕' : '…';
+    mark.dataset['i'] = tone === 'ok' ? 'check' : tone === 'warn' ? 'circle-alert' : tone === 'bad' ? 'x' : 'ellipsis';
     mark.setAttribute('aria-hidden', 'true');
     const name = document.createElement('span');
     name.className = 'fo-job-name';
@@ -10132,7 +10105,7 @@ export function mount(root, host) {
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'fo-job-x';
-      x.textContent = '✕';
+      x.dataset['i'] = 'x';
       x.title = 'Remove from the list (nothing in git changes)';
       x.setAttribute('aria-label', `Remove ${j.title || j.branch} from the merge list`);
       x.onclick = async (ev) => {
@@ -11413,7 +11386,7 @@ export function mount(root, host) {
       const arrow = document.createElement('span');
       if (kids.length > 0) {
         arrow.className = 'fo-playbook-arrow';
-        arrow.textContent = collapsed ? '▸' : '▾';
+        arrow.dataset['i'] = collapsed ? 'chevron-right' : 'chevron-down';
         arrow.onclick = (ev) => {
           ev.stopPropagation();
           toggle();
@@ -11454,7 +11427,7 @@ export function mount(root, host) {
       addChild.className = 'fo-playbook-add';
       addChild.title = 'New sub-playbook here';
       addChild.setAttribute('aria-label', `New sub-playbook under ${p.name}`);
-      addChild.textContent = '+';
+      addChild.dataset['i'] = 'plus';
       addChild.onclick = (ev) => {
         ev.stopPropagation();
         void newPlaybook(p.id);
@@ -11549,11 +11522,11 @@ export function mount(root, host) {
     const paramsBox = document.createElement('textarea');
     paramsBox.className = 'fo-rail-find fo-playbook-brief';
     paramsBox.rows = 3;
-    paramsBox.placeholder = '[{"key":"projekat","label":"Projekat","inputType":"select","requirement":"required","description":"Za koji projekat","optionsFrom":"repos"}]';
+    paramsBox.placeholder = '[{"key":"project","label":"Project","inputType":"select","requirement":"required","description":"Which project","optionsFrom":"repos"}]';
     const resultBox = document.createElement('textarea');
     resultBox.className = 'fo-rail-find fo-playbook-brief';
     resultBox.rows = 3;
-    resultBox.placeholder = '{"type":"object","required":["nalazi"],"properties":{"nalazi":{"type":"array","items":{"type":"string"}}}}';
+    resultBox.placeholder = '{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"string"}}}}';
     more.append(moreHead, field(tr('Form fields', 'Polja obrasca'), paramsBox), field(tr('Result format', 'Format rezultata'), resultBox));
     form.append(field('Name', name), field('Folder', folder), field('Brief', brief), more, said, actions);
     form.onkeydown = (ev) => { if (ev.key === 'Escape') form.remove(); };
@@ -12287,7 +12260,7 @@ export function mount(root, host) {
         if (e.memories?.length) bits.push(`${e.memories.length} memories`);
         if (e.projectSources?.length) bits.push(`${tr('Project knowledge', 'Fajlovi znanja')}: ${e.projectSources.join(', ')}`);
         bits.push(`${Math.round(e.bytes / 1024)} KB`);
-        if (e.warnings?.length) bits.push(`⚠ ${e.warnings.join('; ')}`);
+        if (e.warnings?.length) bits.push(`${tr('warning', 'upozorenje')}: ${e.warnings.join('; ')}`);
         return void turn('trace', '', bits.join(' · '), e.warnings?.length ? 'fo-err' : '');
       }
       case 'compacted':
@@ -13098,7 +13071,7 @@ export function mount(root, host) {
       // Three marks for three states, and a running step is the only one that
       // moves: a list where nothing moves reads as a list nobody is working
       // through.
-      mark.textContent = s.state === 'done' ? '✓' : s.state === 'running' ? '▸' : '·';
+      mark.dataset['i'] = s.state === 'done' ? 'check' : s.state === 'running' ? 'chevron-right' : 'circle-dashed';
       mark.setAttribute('aria-hidden', 'true');
 
       const text = document.createElement('span');
@@ -13278,7 +13251,7 @@ export function mount(root, host) {
     }
   }
 
-  /** Live and replay share one "Gde je rad" line per conversation, at the latest measurement. */
+  /** Live and replay share one "Where the work is" line per conversation, at the latest measurement. */
   function drawBranchState(r) {
     if (state.chatSession) return;
     log.querySelector('.fo-branch-state')?.remove();
@@ -13287,8 +13260,8 @@ export function mount(root, host) {
     el.dataset['state'] = String(r.state ?? '');
     if (r.partial === true) el.dataset['partial'] = '1';
     const t = new Date(r.at);
-    const when = Number.isFinite(t.getTime()) ? ` (izmereno ${t.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})` : '';
-    el.textContent = `Gde je rad${when}: ${String(r.text ?? '')}`;
+    const when = Number.isFinite(t.getTime()) ? ` (measured ${t.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})` : '';
+    el.textContent = `Where the work is${when}: ${String(r.text ?? '')}`;
     log.append(el);
   }
 
@@ -13805,9 +13778,9 @@ export function mount(root, host) {
    */
   /** The template's header chip and the tone of its left bar, live and replayed alike. */
   function paintChip(el, e) {
-    const [tone, chipEn, chipSr] = outcomeChip(e, typeof e.report === 'string' && e.report.startsWith(ASK_MARK));
+    const [tone, chip] = outcomeChip(e, typeof e.report === 'string' && e.report.startsWith(ASK_MARK));
     el.dataset['tone'] = tone;
-    el.dataset['chip'] = tr(chipEn, chipSr);
+    el.dataset['chip'] = chip;
   }
 
   function answerCompass(el, e) {
@@ -13894,16 +13867,6 @@ export function mount(root, host) {
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }
-
-  /** The line icons of the actions a media file carries. */
-  const MEDIA_ICON = {
-    download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
-    share: '<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.3 10.8l7.4-4.1M8.3 13.2l7.4 4.1"/>',
-    link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/>',
-    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V4H4v11h5"/>',
-    edit: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
-  };
-  const lineIcon = (d) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 
   /** A file Senka itself serves (/dl/), at the address this page is open on; anything else as it is. */
   function mediaAddress(url) {
@@ -13993,7 +13956,7 @@ export function mount(root, host) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'fo-mbar-btn';
-      b.innerHTML = lineIcon(MEDIA_ICON[icon]);
+      b.dataset['i'] = icon;
       b.title = label;
       b.setAttribute('aria-label', label);
       b.append(Object.assign(document.createElement('span'), { textContent: word }));
@@ -14005,12 +13968,12 @@ export function mount(root, host) {
       return b;
     };
     add('download', tr('Download', 'Preuzmi'), () => saveMedia(m, say));
-    add('share', tr('Share', 'Podeli'), () => shareMedia(m, say));
+    add('share-2', tr('Share', 'Podeli'), () => shareMedia(m, say));
     if (/^https?:\/\//i.test(m.url)) add('link', tr('Copy link', 'Kopiraj link'), async () => say((await copyText(m.url)) ? tr('Link copied', 'Link je kopiran') : tr('Could not copy', 'Nije kopirano')), 'Link');
     if (m.prompt) add('copy', tr('Copy prompt', 'Kopiraj prompt'), async () => say((await copyText(m.prompt)) ? tr('Copied', 'Kopirano') : tr('Could not copy', 'Nije kopirano')), 'Prompt');
     bar.append(said);
     if (onEdit) {
-      const b = add('edit', tr('Change', 'Ispravi'), onEdit);
+      const b = add('pencil', tr('Change', 'Ispravi'), onEdit);
       b.classList.add('fo-mbar-edit');
     }
     return bar;
@@ -14024,8 +13987,7 @@ export function mount(root, host) {
 
   /** Every kind Media draws (media-links.ts MediaKind), as its badge reads. */
   const MEDIA_LABEL = {
-    image: ['Image', 'Slika'], video: ['Video', 'Video'], audio: ['Audio', 'Zvuk'], file: ['File', 'Fajl'],
-    model: ['3D model', '3D model'], page: ['Page', 'Stranica'], link: ['Link', 'Link'],
+    image: 'Image', video: 'Video', audio: 'Audio', file: 'File', model: '3D model', page: 'Page', link: 'Link',
   };
 
   /**
@@ -14053,7 +14015,7 @@ export function mount(root, host) {
     if (m.kind === 'page') a.onclick = (ev) => { if (previewHost.open(m.url, m.title || tr('Page', 'Stranica'), 'page')) ev.preventDefault(); };
     const badge = document.createElement('span');
     badge.className = 'fo-card-kind';
-    badge.textContent = tr(...MEDIA_LABEL[m.kind]);
+    badge.textContent = MEDIA_LABEL[m.kind];
     const name = document.createElement('span');
     name.className = 'fo-card-name';
     name.textContent = m.title || (m.kind === 'link' || m.kind === 'page' ? host : tail) || host;
@@ -14214,7 +14176,7 @@ export function mount(root, host) {
     const parts = Object.keys(MEDIA_LABEL)
       .map((k) => [k, [...cards, ...list].filter((m) => m.kind === k).length])
       .filter(([, n]) => n > 0)
-      .map(([k, n]) => `${n} × ${tr(...MEDIA_LABEL[k]).toLowerCase()}`);
+      .map(([k, n]) => `${n} × ${MEDIA_LABEL[k].toLowerCase()}`);
     head.textContent = `${tr('Media', 'Mediji')} · ${parts.join(' · ')}`;
     wrap.append(head);
     if (cards.length > 0) {
@@ -14384,7 +14346,7 @@ export function mount(root, host) {
       el.append(line);
     }
     line.dataset['s'] = words[0];
-    line.textContent = tr(words[1], words[2]);
+    line.textContent = words[1];
   }
 
   /** The box showEarly drew, when this outcome is the same answer; otherwise that box goes and null. */
@@ -14789,38 +14751,27 @@ export function mount(root, host) {
   /**
    * A failed stop, said for a person (owner, 2026-10-15: the green frame and
    * the raw git/proof text read as success and meant nothing). The card gets a
-   * cross, "Nije uspelo", and one plain sentence; the daemon's own words are
+   * cross, "Failed", and one plain sentence; the daemon's own words are
    * kept whole in `detail`, folded, and copyable. Anything not listed here
    * passes through unchanged. Kept out of drawAnswer, which the tests run alone.
    */
   const FAILURE_WORDS = {
-    en: {
-      'merge-failed': ['Merging the branch failed.', 'Senka tries again by itself when something else lands on the same branch, or press “Try again” in the Merge panel.'],
-      'production-unconfirmed': ['The branch was sent, but production is not confirmed.', 'Open the details below to see where the live check stopped.'],
-      all_unavailable: ['No model was available, so the work was not done.', 'Try again in a few minutes; Fix below sends the same task again.'],
-      no_eligible_worker: ['No model can do this task.', 'Check that the model it needs is switched on in Settings.'],
-      failed: ['The model could not finish the task.', 'Fix below sends the same task again.'],
-      rejected: ['The reviewer rejected the work.', 'Below are three ways to go on.'],
-      interrupted: ['The work stopped before the end and may be half done.', 'Fix below continues from where it stopped.'],
-    },
-    sr: {
-      'merge-failed': ['Spajanje grane nije uspelo.', 'Senka pokušava ponovo sama kad se u istu granu spoji nešto drugo, ili pritisnite „Try again“ u panelu Merge.'],
-      'production-unconfirmed': ['Grana je poslata, ali produkcija nije potvrđena.', 'Otvorite detalje ispod da vidite gde je provera živog stanja stala.'],
-      all_unavailable: ['Nijedan model nije bio dostupan, pa posao nije urađen.', 'Pokušajte ponovo za nekoliko minuta; Fix ispod šalje isti zadatak iznova.'],
-      no_eligible_worker: ['Nijedan model ne može da uradi ovaj zadatak.', 'Proverite da li je potreban model uključen u podešavanjima.'],
-      failed: ['Model nije uspeo da završi zadatak.', 'Fix ispod šalje isti zadatak iznova.'],
-      rejected: ['Recenzent je odbio rad.', 'Ispod su tri načina da nastavite.'],
-      interrupted: ['Rad je prekinut pre kraja i može biti napola urađen.', 'Fix ispod nastavlja od mesta prekida.'],
-    },
+    'merge-failed': ['Merging the branch failed.', 'Senka tries again by itself when something else lands on the same branch, or press “Try again” in the Merge panel.'],
+    'production-unconfirmed': ['The branch was sent, but production is not confirmed.', 'Open the details below to see where the live check stopped.'],
+    all_unavailable: ['No model was available, so the work was not done.', 'Try again in a few minutes; Fix below sends the same task again.'],
+    no_eligible_worker: ['No model can do this task.', 'Check that the model it needs is switched on in Settings.'],
+    failed: ['The model could not finish the task.', 'Fix below sends the same task again.'],
+    rejected: ['The reviewer rejected the work.', 'Below are three ways to go on.'],
+    interrupted: ['The work stopped before the end and may be half done.', 'Fix below continues from where it stopped.'],
   };
-  const REJECTED_GOES_ON = { en: 'The supervisor did not accept the work, and it still goes to development because auto-merge is on; the merge queue runs every test first.', sr: 'Supervizor nije prihvatio rad, a rad ipak ide u development jer je automatsko spajanje uključeno; pre toga red za spajanje pokreće sve testove.' };
-  /** The person's language from Settings -> Profile (/api/status `lang`); English until it is read. */
-  function lang() {
-    return state.lang === 'sr' ? 'sr' : 'en';
-  }
-  /** One piece of the panel's own copy, in the person's language. */
-  function tr(en, sr) {
-    return lang() === 'sr' ? sr : en;
+  const REJECTED_GOES_ON = 'The supervisor did not accept the work, and it still goes to development because auto-merge is on; the merge queue runs every test first.';
+  /**
+   * One piece of the panel's own copy: English for everyone (owner, 2026-12-28).
+   * The language in Settings -> Profile is only the one Senka ANSWERS in.
+   * shortcut: callers still pass the old Serbian as a second argument, ignored here; drop them when a line is touched.
+   */
+  function tr(en) {
+    return en;
   }
   /** The first screen, before anything was asked. */
   function emptyMarkup() {
@@ -14828,19 +14779,12 @@ export function mount(root, host) {
       + `<p>${tr('What are we working on?', 'Na čemu radimo?')}</p>`
       + `<p><kbd>Enter</kbd> ${tr('sends', 'šalje')} &middot; <kbd>Shift</kbd>+<kbd>Enter</kbd> ${tr('new line', 'novi red')}</p>`;
   }
-  /** Drawn before the first status said which language to use, so said again when it changes. */
-  function labelEmpty() {
-    const el = log.querySelector('.fo-empty');
-    if (el === null || el.dataset['lang'] === lang()) return;
-    el.dataset['lang'] = lang();
-    el.innerHTML = emptyMarkup();
-  }
   /** Auto-merge lands rejected work anyway (review-gate.ts mergeHold), so nothing waits on the owner. */
   function rejectionGoesOn() {
     return state.autoMerge === true;
   }
   function failureView(label, report, status, brief) {
-    const words = FAILURE_WORDS[lang()][status];
+    const words = FAILURE_WORDS[status];
     const raw = typeof report === 'string' ? report : '';
     if (words === undefined || raw.startsWith(ASK_MARK)) return { label, report, detail: '' };
     const who = label.split(' · ')[0];
@@ -14850,7 +14794,7 @@ export function mount(root, host) {
     const detail = (cut === -1 ? raw : raw.slice(0, cut)).trim();
     // Owner 2026-10-23: with auto-merge on a rejection is news, not a decision -- one line, the review folded below.
     if (status === 'rejected' && rejectionGoesOn()) {
-      return { label: `${tr('Supervisor did not accept', 'Supervizor nije prihvatio')} · ${who}`, report: REJECTED_GOES_ON[lang()] + standing, detail };
+      return { label: `${tr('Supervisor did not accept', 'Supervizor nije prihvatio')} · ${who}`, report: REJECTED_GOES_ON + standing, detail };
     }
     const told = status === 'rejected' ? rejectBriefText(brief) : '';
     return { label: `✕ ${tr('Failed', 'Nije uspelo')} · ${who}`, report: (told !== '' ? told : `${words[0]} ${words[1]}`) + standing, detail };
@@ -15239,7 +15183,7 @@ export function mount(root, host) {
       del.className = 'fo-shot-x';
       del.title = `Remove ${a.name}`;
       del.setAttribute('aria-label', `Remove ${a.name}`);
-      del.textContent = '×';
+      del.dataset['i'] = 'x';
       del.onclick = () => {
         const i = attached.indexOf(a);
         if (i >= 0) attached.splice(i, 1);
@@ -15367,24 +15311,24 @@ export function mount(root, host) {
     };
     const pct = document.createElement('span');
     pct.className = 'fo-viewer-pct';
-    // Line icons (currentColor) so the controls match the rest of the shell.
-    const icon = (b, d) => {
-      b.innerHTML = lineIcon(d);
+    // The shell's own icons (app.css, ICONS).
+    const icon = (b, name) => {
+      b.dataset['i'] = name;
       return b;
     };
-    const prev = icon(btn('', 'Previous image (←)', () => step(-1)), '<path d="M15 5l-7 7 7 7"/>');
-    const next = icon(btn('', 'Next image (→)', () => step(1)), '<path d="M9 5l7 7-7 7"/>');
+    const prev = icon(btn('', 'Previous image (←)', () => step(-1)), 'chevron-left');
+    const next = icon(btn('', 'Next image (→)', () => step(1)), 'chevron-right');
     prev.classList.add('fo-viewer-side', 'fo-viewer-prev');
     next.classList.add('fo-viewer-side', 'fo-viewer-next');
-    const closeBtn = icon(btn('', 'Close (Esc)', () => close()), '<path d="M6 6l12 12M18 6L6 18"/>');
+    const closeBtn = icon(btn('', 'Close (Esc)', () => close()), 'x');
     closeBtn.classList.add('fo-viewer-side', 'fo-viewer-x');
     const count = document.createElement('span');
     count.className = 'fo-viewer-count';
     const zooms = [
-      icon(btn('', 'Zoom out (−)', () => zoomBy(1 / 1.25)), '<path d="M5 12h14"/>'),
+      icon(btn('', 'Zoom out (−)', () => zoomBy(1 / 1.25)), 'minus'),
       pct,
-      icon(btn('', 'Zoom in (+)', () => zoomBy(1.25)), '<path d="M12 5v14M5 12h14"/>'),
-      icon(btn('', 'Fit to window (0)', () => fit()), '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
+      icon(btn('', 'Zoom in (+)', () => zoomBy(1.25)), 'plus'),
+      icon(btn('', 'Fit to window (0)', () => fit()), 'minimize-2'),
       btn('1:1', 'Actual size (1)', () => zoomTo(1)),
     ];
     const zoomGroup = document.createElement('div');
@@ -15392,8 +15336,8 @@ export function mount(root, host) {
     zoomGroup.append(...zooms);
     // The player: the same bar as a picture's, with the time line in the middle.
     const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-    const PLAY = '<path d="M8 5l11 7-11 7z"/>';
-    const PAUSE = '<path d="M9 5v14M15 5v14"/>';
+    const PLAY = 'play';
+    const PAUSE = 'pause';
     const toggle = () => (vid.paused ? void vid.play().catch(() => {}) : vid.pause());
     const wind = (by) => {
       vid.currentTime = Math.min(vid.duration || 0, Math.max(0, vid.currentTime + by));
@@ -15416,10 +15360,10 @@ export function mount(root, host) {
       speed.textContent = `${vid.playbackRate}×`;
     });
     const mute = btn('', tr('Sound', 'Zvuk'), () => { vid.muted = !vid.muted; });
-    const paintSound = () => icon(mute, vid.muted ? '<path d="M5 9v6h4l5 4V5L9 9zM18 10l4 4M22 10l-4 4"/>' : '<path d="M5 9v6h4l5 4V5L9 9zM17.5 9a4 4 0 010 6"/>');
+    const paintSound = () => icon(mute, vid.muted ? 'volume-x' : 'volume-2');
     paintSound();
     // Full screen shows the clip alone, so there the browser's own controls stand in for this bar.
-    const full = icon(btn('', tr('Full screen', 'Ceo ekran'), () => void (vid.requestFullscreen ?? vid.webkitEnterFullscreen)?.call(vid)), '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>');
+    const full = icon(btn('', tr('Full screen', 'Ceo ekran'), () => void (vid.requestFullscreen ?? vid.webkitEnterFullscreen)?.call(vid)), 'maximize');
     function paintTime() {
       const end = Number.isFinite(vid.duration) ? vid.duration : 0;
       line.max = String(end || 1);
@@ -16532,7 +16476,7 @@ export function mount(root, host) {
 
   /**
    * Resume a paused or exhausted session: the same thing as opening it and
-   * sending "nastavi", in one press, from wherever the session is listed.
+   * sending "continue", in one press, from wherever the session is listed.
    *
    * The rail icon and the composer button share this, and it works for ANY
    * session id, not only the open one -- clicking resume on a rail row sends
@@ -16547,7 +16491,7 @@ export function mount(root, host) {
     try {
       await host.api(`/api/session/${id}/send`, {
         method: 'POST',
-        body: JSON.stringify({ text: 'nastavi', detach: true }),
+        body: JSON.stringify({ text: 'continue', detach: true }),
       });
       // The open composer is untouched: resume is a message like any other,
       // and whatever the owner was typing stays in the box.
@@ -17799,7 +17743,7 @@ export function mount(root, host) {
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'fo-icon';
-    close.textContent = '✕';
+    close.dataset['i'] = 'x';
     close.title = 'Close';
     head.append(h, close);
     const body = document.createElement('div');
@@ -17844,7 +17788,8 @@ export function mount(root, host) {
       panel.setAttribute('aria-label', 'Ship it');
       const head = make('div', 'fo-set-bar');
       head.append(make('h2', 'fo-set-heading', heading));
-      const close = make('button', 'fo-icon', '✕');
+      const close = make('button', 'fo-icon');
+      close.dataset['i'] = 'x';
       close.type = 'button';
       close.title = 'Close without shipping';
       head.append(close);
@@ -17897,7 +17842,8 @@ export function mount(root, host) {
       panel.setAttribute('aria-label', 'Ship it');
       const head = make('div', 'fo-set-bar');
       head.append(make('h2', 'fo-set-heading', `Ship to ${production}`));
-      const close = make('button', 'fo-icon', '✕');
+      const close = make('button', 'fo-icon');
+      close.dataset['i'] = 'x';
       close.type = 'button';
       close.title = 'Close without shipping';
       head.append(close);
@@ -17960,7 +17906,8 @@ export function mount(root, host) {
     panel.setAttribute('aria-label', 'Ship it');
     const head = make('div', 'fo-set-bar');
     head.append(make('h2', 'fo-set-heading', 'Ship it'));
-    const close = make('button', 'fo-icon', '✕');
+    const close = make('button', 'fo-icon');
+    close.dataset['i'] = 'x';
     close.type = 'button';
     close.title = 'Close';
     head.append(close);
@@ -18463,7 +18410,7 @@ export function mount(root, host) {
       if (!seen) return;
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([seen.html], { type: 'text/html' }));
-      a.download = 'razgovor-iz-senke.html';
+      a.download = 'senka-conversation.html';
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     };
@@ -18706,7 +18653,8 @@ export function mount(root, host) {
       const c = document.createElement('button');
       c.type = 'button';
       c.className = 'fo-rewind-row fo-rewind-copy';
-      c.textContent = tr('↳ Try another idea from here', '↳ Isprobaj drugu ideju odavde');
+      c.dataset['i'] = 'corner-down-right';
+      c.textContent = tr('Try another idea from here', 'Isprobaj drugu ideju odavde');
       c.title = tr('A copy of the conversation before this message, in its own folder; this session stays as it is.', 'Kopija razgovora pre ove poruke, u svom folderu; ova sesija ostaje kakva jeste.');
       c.onclick = () => {
         menu.remove();
@@ -18732,7 +18680,8 @@ export function mount(root, host) {
       const back = document.createElement('button');
       back.type = 'button';
       back.className = 'fo-rewind-row';
-      back.textContent = tr('← Back to messages', '← Nazad na poruke');
+      back.dataset['i'] = 'arrow-left';
+      back.textContent = tr('Back to messages', 'Nazad na poruke');
       back.onclick = showTurns;
       menu.replaceChildren(
         head,
@@ -19024,7 +18973,8 @@ export function mount(root, host) {
    */
   function renderAuto() {
     autoBtn.dataset['on'] = state.autoApprove ? 'yes' : 'no';
-    autoBtn.textContent = state.autoApprove ? 'Auto ✓' : 'Auto ✗';
+    autoBtn.dataset['i'] = state.autoApprove ? 'check' : 'x';
+    autoBtn.setAttribute('aria-pressed', String(state.autoApprove));
     autoBtn.title = state.autoApprove
       ? 'Runs git cleanup (reset --hard, clean -f, stash, checkout .) unattended.\nDeleting files or database rows still stops and asks.\nApplies to sessions started from now on.'
       : 'Asks before every destructive command.\nApplies to sessions started from now on.';
@@ -19058,7 +19008,8 @@ export function mount(root, host) {
    */
   function renderProof() {
     proofBtn.dataset['on'] = state.proveBeforeDone ? 'yes' : 'no';
-    proofBtn.textContent = state.proveBeforeDone ? 'Proof ✓' : 'Proof ✗';
+    proofBtn.dataset['i'] = state.proveBeforeDone ? 'check' : 'x';
+    proofBtn.setAttribute('aria-pressed', String(state.proveBeforeDone));
     proofBtn.title = state.proveBeforeDone
       ? "The worker runs this repository's proof before it may finish.\nA failing proof sends it back to fix the error instead of ending the turn.\nApplies to sessions started from now on."
       : 'The worker may finish without running anything -- EXCEPT while the session\'s loop switch is on: then the proof still runs after any change.\nApplies to sessions started from now on.';
@@ -19097,7 +19048,8 @@ export function mount(root, host) {
   function renderPlanMode() {
     const on = state.planOnly === true;
     planBtn.dataset['on'] = on ? 'yes' : 'no';
-    planBtn.textContent = on ? 'Plan ✓' : 'Plan';
+    planBtn.dataset['i'] = on ? 'check' : 'x';
+    planBtn.setAttribute('aria-pressed', String(on));
     planBtn.title = on
       ? 'Plan mode is ON for this session.\nThe worker may read, search and fetch. Writing, editing, the shell and merges are refused by the system.\nIt comes back with a proposal; you apply it by turning this off.'
       : 'Plan mode is OFF.\nThe worker may change files, run commands and submit merges, subject to the usual gates.';
@@ -19270,8 +19222,8 @@ export function mount(root, host) {
       queue.classList.toggle('fo-rail-queue-collapsed', collapsed);
       split.hidden = collapsed;
       toggle.setAttribute('aria-expanded', String(!collapsed));
-      // Closed points up (it opens upward), open points down (owner, 2026-11-21); an svg so it sits centred.
-      toggle.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${collapsed ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'}"></path></svg>`;
+      // Closed points up (it opens upward), open points down (owner, 2026-11-21).
+      toggle.dataset['i'] = collapsed ? 'chevron-up' : 'chevron-down';
       toggle.title = collapsed ? 'Expand merge queue' : 'Collapse merge queue';
     };
     try { apply(localStorage.getItem(KEY) === 'true'); } catch { apply(false); }
@@ -19491,7 +19443,8 @@ export function mount(root, host) {
     if (!btn || !bar || !text) return;
     const on = desktopOn();
     btn.dataset['on'] = on ? 'yes' : 'no';
-    btn.textContent = on ? 'Desktop ✓' : 'Desktop';
+    btn.dataset['i'] = on ? 'check' : 'x';
+    btn.setAttribute('aria-pressed', String(on));
     btn.title = on
       ? 'Desktop control is ON (the default).\nThe worker clicks, types and presses keys on this computer without asking, and prefers ways that need no screen (PowerShell, APIs, the built-in browser) so you can keep working. Every action is recorded with a screenshot before and after.\nDeleting files or rows still asks you, and reading secrets is refused; typing such a command into a window is refused too.\nScreenshots see whatever is on screen.\nClick to turn it off for this session; Ctrl+Shift+X stops every worker that is clicking.'
       : 'Desktop control is OFF for this session.\nEach click, keystroke or screenshot the worker wants asks you first.\nClick to turn it back on.';
@@ -20495,7 +20448,7 @@ export function mount(root, host) {
     fold.setAttribute('aria-expanded', folded ? 'false' : 'true');
     fold.setAttribute('aria-label', folded ? 'Show subscription details' : 'One line per subscription');
     fold.title = folded ? 'Show the 5 hour and weekly details' : 'One line per subscription';
-    fold.textContent = folded ? '▸' : '▾';
+    fold.dataset['i'] = folded ? 'chevron-right' : 'chevron-down';
     fold.onclick = () => {
       usageFold = !folded;
       try { localStorage.setItem('senka.usageFold', usageFold ? '1' : '0'); } catch { /* storage refused: folds for this page only */ }

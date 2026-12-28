@@ -67,7 +67,7 @@ return appendOpenInApp;`)(state, { createElement: el }, {}) as (row: El, id: str
   const [selected, other] = [el(), el()];
   add(selected, 'a');
   add(other, 'b');
-  assert.deepEqual(selected.children[0]?.children.map((a) => [a.textContent, a.href]), [['', `https://www.stvorio.com/video-generator/${F}`]]);
+  assert.deepEqual(selected.children[0]?.children.map((a) => [a.textContent ?? '', a.href]), [['', `https://www.stvorio.com/video-generator/${F}`]]);
   assert.equal(selected.children[0]?.children[0]?.className, 'fo-btn fo-app-stvorio');
   assert.equal((selected.children[0]?.children[0] as unknown as Record<string, string>)['aria-label'], 'Open in Stvorio: this Video generator (Hero)');
   assert.equal(other.children.length, 0);

@@ -572,7 +572,7 @@ public static class SenkaDesktop {
         if (-not [SenkaGuard]::Installed) { return $false }
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         $form = New-Object System.Windows.Forms.Form
-        $form.Text = 'Senka pita'
+        $form.Text = 'Senka asks'
         $form.TopMost = $true
         $form.StartPosition = 'CenterScreen'
         $form.FormBorderStyle = 'FixedDialog'
@@ -584,9 +584,9 @@ public static class SenkaDesktop {
         $label.SetBounds(20, 16, 480, 120)
         $label.Text = $text
         $yes = New-Object System.Windows.Forms.Button
-        $yes.Text = 'Dozvoli'; $yes.SetBounds(270, 155, 110, 36)
+        $yes.Text = 'Allow'; $yes.SetBounds(270, 155, 110, 36)
         $no = New-Object System.Windows.Forms.Button
-        $no.Text = 'Odbij'; $no.SetBounds(390, 155, 110, 36)
+        $no.Text = 'Refuse'; $no.SetBounds(390, 155, 110, 36)
         $form.Controls.AddRange(@($label, $no, $yes))
         $script:confirmed = $false
         $opened = [SenkaGuard]::Now()

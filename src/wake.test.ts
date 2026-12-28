@@ -325,7 +325,7 @@ test('the panel wires the gate and the wake word as described', async () => {
   assert.match(voice, /function start\(byName = false\) \{[\s\S]{0,200}?wake\?\.disarm\(\);/);
   assert.match(voice, /if \(wakeOn\) \{\s*wakeFailed = false;\s*void armWake\(\);/);
   // Every ending of a wake call waits for the name again; a failure is said beside the icon.
-  assert.match(voice, /if \(fromWake && wakeOn\) \{\s*end\(\);[\s\S]{0,200}?Razgovor je prekinut/);
+  assert.match(voice, /if \(fromWake && wakeOn\) \{\s*end\(\);[\s\S]{0,200}?The talk was cut off/);
   // Both new files are served.
   assert.match(daemon, /'\/wake\.js':/);
   assert.match(daemon, /'\/wake-worker\.js':/);

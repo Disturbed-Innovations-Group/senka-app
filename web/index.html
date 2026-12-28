@@ -58,7 +58,7 @@
 <script type="module">
 import { mount } from '/app.js';
 import { load, save, applyAppearance } from '/settings.js';
-import { openSettings } from '/settings-ui.js';
+import { openSettings, appConnectForm, appConnectedMark } from '/settings-ui.js';
 
 /**
  * The browser host. Everything it supplies is a transport detail: how to reach
@@ -179,7 +179,7 @@ if (probe === null) {
     // Injected rather than imported by app.js: the editor panel inlines that
     // file into a webview where a remote ES import is refused, so an import
     // there would work in the browser and blank the panel.
-    settings: { load, save, applyAppearance, open: openSettings },
+    settings: { load, save, applyAppearance, open: openSettings, connectForm: appConnectForm, connectedMark: appConnectedMark },
     requestAccessToken: () => askForToken('Enter the owner access token to manage Memory.', true),
   async api(path, init) {
     const opts = { ...init };

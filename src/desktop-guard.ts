@@ -32,9 +32,9 @@ export const isDangerousName = (name: string): boolean => DANGEROUS.test(name);
 
 /** Why a click on `el` needs a yes, or null. `el` null: Windows could not say what is there. */
 export function clickNeedsYes(el: Element | null): string | null {
-  if (el === null) return 'ne mogu da pročitam na šta klikćem';
-  if (isDangerousName(el.name)) return `klik na „${el.name.slice(0, 80)}“`;
-  if (PRESSABLE.has(el.type) && el.name.trim() === '') return 'klik na dugme bez natpisa';
+  if (el === null) return 'I cannot read what I am clicking';
+  if (isDangerousName(el.name)) return `a click on “${el.name.slice(0, 80)}”`;
+  if (PRESSABLE.has(el.type) && el.name.trim() === '') return 'a click on a button without a name';
   return null;
 }
 
@@ -43,19 +43,19 @@ export function keyNeedsYes(combo: string, el: Element | null): string | null {
   const keys = combo.toLowerCase().split('+').map((k) => k.trim());
   const main = keys.filter((k) => !['ctrl', 'control', 'shift', 'alt', 'win', 'meta', 'cmd'].includes(k))[0] ?? '';
   const ctrl = keys.some((k) => k === 'ctrl' || k === 'control' || k === 'cmd' || k === 'meta');
-  if ((main === 'delete' || main === 'del') && keys.includes('shift')) return 'trajno brisanje (Shift+Delete)';
-  if ((main === 'enter' || main === 'return') && ctrl) return 'slanje (Ctrl+Enter)';
+  if ((main === 'delete' || main === 'del') && keys.includes('shift')) return 'permanent delete (Shift+Delete)';
+  if ((main === 'enter' || main === 'return') && ctrl) return 'send (Ctrl+Enter)';
   const enter = main === 'enter' || main === 'return';
   const space = main === 'space';
   const del = main === 'delete' || main === 'del' || (main === 'backspace' && ctrl);
   // Outlook and other mail programs send with Alt+S.
-  if (main === 's' && keys.includes('alt')) return el === null || MESSAGING.test(el.window) ? 'slanje (Alt+S)' : null;
+  if (main === 's' && keys.includes('alt')) return el === null || MESSAGING.test(el.window) ? 'send (Alt+S)' : null;
   if (!enter && !space && !del) return null;
-  if (el === null) return `taster ${combo}, a ne mogu da pročitam gde ide`;
-  if (del) return TEXT_BOX.has(el.type) ? null : `brisanje tasterom ${combo}`;
-  if (PRESSABLE.has(el.type)) return el.name.trim() === '' ? 'taster na dugmetu bez natpisa' : isDangerousName(el.name) ? `taster na „${el.name.slice(0, 80)}“` : null;
-  if (enter && TERMINAL.test(el.window)) return `Enter pokreće komandu u prozoru „${el.window.slice(0, 80)}“`;
-  if (enter && isDangerousName(el.name)) return `Enter na „${el.name.slice(0, 80)}“`;
-  if (enter && TEXT_BOX.has(el.type) && MESSAGING.test(el.window)) return `Enter šalje poruku u prozoru „${el.window.slice(0, 80)}“`;
+  if (el === null) return `the key ${combo}, and I cannot read where it goes`;
+  if (del) return TEXT_BOX.has(el.type) ? null : `delete with the key ${combo}`;
+  if (PRESSABLE.has(el.type)) return el.name.trim() === '' ? 'a key on a button without a name' : isDangerousName(el.name) ? `a key on “${el.name.slice(0, 80)}”` : null;
+  if (enter && TERMINAL.test(el.window)) return `Enter runs a command in the window “${el.window.slice(0, 80)}”`;
+  if (enter && isDangerousName(el.name)) return `Enter on “${el.name.slice(0, 80)}”`;
+  if (enter && TEXT_BOX.has(el.type) && MESSAGING.test(el.window)) return `Enter sends a message in the window “${el.window.slice(0, 80)}”`;
   return null;
 }

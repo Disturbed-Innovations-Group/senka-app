@@ -79,7 +79,7 @@ test('handoff runs serially, passes the prior report, asks the owner, and refuse
   assert.doesNotMatch(r.seen[0]!, /first report/);
   assert.match(r.seen[1]!, /first report/);
   const card = r.records.find((x) => x.t === 'assistant' && (x.text ?? '').includes('senka:form'))?.text ?? '';
-  assert.match(card, /Odobri/); assert.match(card, /Vrati na doradu/); assert.match(card, /Odbij/);
+  assert.match(card, /Approve/); assert.match(card, /Send back for changes/); assert.match(card, /Reject/);
   assert.equal(r.merges, 0, 'no merge went through');
   assert.equal(r.refused, 2, 'both workers were told they may not merge');
 });

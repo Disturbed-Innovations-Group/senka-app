@@ -172,7 +172,7 @@ test('no session or no facts yet: no state, so the rows wait rather than guess',
   assert.equal(branchVerdict(null, on).state, null);
 });
 
-test('Gde je rad keeps only the latest measurement across turns, replay and live updates', async () => {
+test('Where the work is keeps only the latest measurement across turns, replay and live updates', async () => {
   const app = await readFile(join(process.cwd(), 'web', 'app.js'), 'utf8');
   const source = app.match(/  function drawBranchState\(r\) \{[\s\S]*?\n  \}/)?.[0];
   assert.ok(source);
@@ -197,7 +197,7 @@ test('Gde je rad keeps only the latest measurement across turns, replay and live
   rows.push({ className: 'fo-user', textContent: 'next message', dataset: {} });
   draw(dev);
   draw({ state: 'live', text: 'Live in production' });
-  assert.deepEqual(rows.map(row => row.textContent), ['next message', 'Gde je rad: Live in production']);
+  assert.deepEqual(rows.map(row => row.textContent), ['next message', 'Where the work is: Live in production']);
   assert.deepEqual(rows[1]?.dataset, { state: 'live' });
 });
 

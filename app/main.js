@@ -596,7 +596,7 @@ function createWindow(offline = false) {
     if (!isMainFrame) return;
     if (showing !== 'senka') {
       // -3 is a load replaced by the next one. The boot page's address carries its key, so it is not shown.
-      if (code !== -3 && showing === 'safe') showOffline('down', `Stranica boot moda nije mogla da se otvori: ${description} (${code}).`);
+      if (code !== -3 && showing === 'safe') showOffline('down', `The boot mode page could not be opened: ${description} (${code}).`);
       return;
     }
     dialog.showErrorBox(
@@ -710,7 +710,7 @@ function talk() {
     return;
   }
   page.webContents.setBackgroundThrottling(false); // it talks while the window is hidden
-  page.webContents.executeJavaScript("window.dispatchEvent(new Event('senka-talk'))", true).catch(() => cornerNote('Senka još ne odgovara.'));
+  page.webContents.executeJavaScript("window.dispatchEvent(new Event('senka-talk'))", true).catch(() => cornerNote('Senka does not answer yet.'));
 }
 
 function typeToSenka() {
@@ -721,11 +721,11 @@ function typeToSenka() {
 
 function cornerMenu() {
   Menu.buildFromTemplate([
-    { label: 'Razgovaraj', accelerator: hotkey ?? undefined, registerAccelerator: false, click: talk },
-    { label: 'Kucaj Senki', click: typeToSenka },
+    { label: 'Talk', accelerator: hotkey ?? undefined, registerAccelerator: false, click: talk },
+    { label: 'Type to Senka', click: typeToSenka },
     { type: 'separator' },
     {
-      label: 'Lik',
+      label: 'Character',
       submenu: Object.entries(CORNER_LOOKS).map(([id, label]) => ({
         label,
         type: 'radio',
@@ -736,10 +736,10 @@ function cornerMenu() {
         },
       })),
     },
-    { label: 'Vrati u donji desni ugao', click: () => (saveCorner({ right: undefined, bottom: undefined }), placeFigure()) },
-    { label: 'Sakrij ikonicu do sledećeg paljenja', click: () => figure?.hide() },
+    { label: 'Move to the bottom right corner', click: () => (saveCorner({ right: undefined, bottom: undefined }), placeFigure()) },
+    { label: 'Hide the icon until the next start', click: () => figure?.hide() },
     // Only with the icon beside the clock: it is the way back.
-    ...(tray === null ? [] : [{ label: 'Sakrij ikonicu trajno', click: () => (saveCorner({ hidden: true }), figure?.close()) }]),
+    ...(tray === null ? [] : [{ label: 'Hide the icon for good', click: () => (saveCorner({ hidden: true }), figure?.close()) }]),
   ]).popup({ window: figure });
 }
 
@@ -789,7 +789,7 @@ function claimHotkey() {
   hotkey = HOTKEYS.find((k) => globalShortcut.register(k, talk)) ?? null;
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (hotkey === HOTKEYS[0]) return;
-  const say = hotkey === null ? 'Ctrl+Shift+Space je zauzet. Zovi me klikom na ikonicu.' : 'Ctrl+Shift+Space je zauzet. Koristim Ctrl+Alt+Space.';
+  const say = hotkey === null ? 'Ctrl+Shift+Space is taken. Click the icon to call me.' : 'Ctrl+Shift+Space is taken. I use Ctrl+Alt+Space.';
   console.warn(`Senka icon: ${say}`);
   figure?.webContents.once('did-finish-load', () => cornerNote(say));
 }
@@ -875,9 +875,9 @@ const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '
  */
 function offlineHtml(state, note = '') {
   const text = {
-    starting: ['Senka se pokreće…', 'Daemon (deo Senke koji radi u pozadini) još ne odgovara. Čekam ga do 50 sekundi.'],
-    down: ['Senka ne odgovara', `Daemon ne odgovara na portu ${PORT}, a pokretanje nije pomoglo. Boot mod je poseban servis, odvojen od Senke: u njemu vidiš njeno stanje, možeš da je restartuješ ili da pokreneš agenta da je popravi.`],
-    booting: ['Pokrećem boot mod…', 'Čekam da se boot mod javi.'],
+    starting: ['Senka is starting…', 'The daemon (the part of Senka that runs in the background) does not answer yet. Waiting up to 50 seconds.'],
+    down: ['Senka does not answer', `The daemon does not answer on port ${PORT}, and starting it did not help. Boot mode is a service of its own, apart from Senka: it shows her state, and lets you restart her or start an agent that repairs her.`],
+    booting: ['Starting boot mode…', 'Waiting for boot mode to answer.'],
   }[state];
   const logs = join(__dirname, '..', 'state');
   return `<!doctype html><meta charset="utf-8"><title>Senka</title>
@@ -885,8 +885,8 @@ function offlineHtml(state, note = '') {
 h1{font-size:22px;font-weight:600}p{color:#bbb;line-height:1.5}.note{color:#f3c98b}small{color:#888}
 button{font:inherit;padding:10px 18px;border-radius:6px;border:1px solid #555;background:#2a2622;color:#f3e6cf;cursor:pointer}button:disabled{opacity:.5;cursor:default}</style>
 <h1>${escapeHtml(text[0])}</h1><p>${escapeHtml(text[1])}</p>${note ? `<p class="note">${escapeHtml(note)}</p>` : ''}
-${state === 'down' ? `<button id="boot" onclick="this.disabled=true;document.title='senka-boot'">Pokreni boot mod</button>
-<p><small>Logovi: ${escapeHtml(join(logs, 'daemon.log'))} i ${escapeHtml(join(logs, 'run-local.log'))}. Instaler, koji Senku pokreće pri prijavi: ${process.platform === 'darwin' ? 'Senka-Setup.command' : 'scripts\\install.ps1'}. Kad Senka ponovo proradi, ovaj prozor se sam vraća na nju.</small></p>` : ''}`;
+${state === 'down' ? `<button id="boot" onclick="this.disabled=true;document.title='senka-boot'">Start boot mode</button>
+<p><small>Logs: ${escapeHtml(join(logs, 'daemon.log'))} and ${escapeHtml(join(logs, 'run-local.log'))}. The installer, which starts Senka at sign-in: ${process.platform === 'darwin' ? 'Senka-Setup.command' : 'scripts\\install.ps1'}. When Senka works again, this window goes back to her by itself.</small></p>` : ''}`;
 }
 
 function showOffline(state, note = '') {
@@ -917,14 +917,14 @@ async function startBoot() {
   if (booting || page === null) return;
   booting = true;
   try {
-    if (process.platform !== 'win32') return showOffline('down', 'Boot mod postoji samo na Windows-u.');
+    if (process.platform !== 'win32') return showOffline('down', 'Boot mode exists only on Windows.');
     showOffline('booting');
     if (!(await safeAnswers())) {
       const run = spawnSync('schtasks', ['/Run', '/TN', SAFE_TASK], { windowsHide: true, stdio: 'ignore' });
-      if (run.status !== 0) return showOffline('down', 'Boot mod nije postavljen na ovom računaru. Postavlja se jednom: scripts\\safe-mode.ps1 -Install');
+      if (run.status !== 0) return showOffline('down', 'Boot mode is not set up on this computer. It is set up once: scripts\\safe-mode.ps1 -Install');
       const deadline = Date.now() + 20_000;
       while (!(await safeAnswers())) {
-        if (Date.now() > deadline) return showOffline('down', `Boot mod je pokrenut, ali se ni posle 20 s ne javlja na portu ${SAFE_PORT}.`);
+        if (Date.now() > deadline) return showOffline('down', `Boot mode was started, but after 20 s it still does not answer on port ${SAFE_PORT}.`);
         await new Promise((r) => setTimeout(r, 500));
       }
     }
@@ -934,7 +934,7 @@ async function startBoot() {
     } catch {
       /* said just below */
     }
-    if (!/^[0-9a-f]{32,}$/.test(token)) return showOffline('down', 'Boot mod radi, ali njegov ključ nije pronađen; postavi ga ponovo: scripts\\safe-mode.ps1 -Install');
+    if (!/^[0-9a-f]{32,}$/.test(token)) return showOffline('down', 'Boot mode runs, but its key was not found; set it up again: scripts\\safe-mode.ps1 -Install');
     showing = 'safe';
     // The key rides in the #fragment, which is never sent over the wire (scripts/safe-mode.ps1).
     page.webContents.loadURL(`http://127.0.0.1:${SAFE_PORT}/#${token}`).catch(() => {});
@@ -951,11 +951,11 @@ async function backToSenka(ask) {
     const { response } = await dialog.showMessageBox(win, {
       type: 'info',
       title: 'Senka',
-      buttons: ['Vrati se u Senku', 'Ostani u boot modu'],
+      buttons: ['Back to Senka', 'Stay in boot mode'],
       defaultId: 0,
       cancelId: 1,
-      message: 'Senka ponovo radi.',
-      detail: 'U Senku se vraćaš i kasnije, iz menija Senka > Back to Senka.',
+      message: 'Senka works again.',
+      detail: 'You can also go back later, from the menu Senka > Back to Senka.',
     });
     if (response !== 0 || showing !== 'safe') return;
   }
@@ -1015,11 +1015,11 @@ async function watchOutage() {
     signal,
     type: 'warning',
     title: 'Senka',
-    buttons: ['Otvori boot mod', 'Sačekaj'],
+    buttons: ['Open boot mode', 'Wait'],
     defaultId: 0,
     cancelId: 1,
-    message: 'Senka ne odgovara.',
-    detail: `Daemon se ne javlja više od ${limit / 1000} s. Boot mod je poseban servis kroz koji možeš da je restartuješ ili pokreneš agenta da je popravi.`,
+    message: 'Senka does not answer.',
+    detail: `The daemon has not answered for more than ${limit / 1000} s. Boot mode is a service of its own that lets you restart Senka or start an agent that repairs her.`,
   });
   if (response !== 0 || signal.aborted || showing !== 'senka') return;
   const back = await findDaemon();
@@ -1367,6 +1367,27 @@ function loopback() {
   return origin.startsWith('https:') ? `https://127.0.0.1:${PORT}` : `http://127.0.0.1:${PORT}`;
 }
 
+/**
+ * One sign-in connects everything (owner, 2026-12-28): the person just signed
+ * in at the chat's site through Senka, and the daemon hands that session over
+ * once. The column takes it as its own, in the site's own storage, exactly
+ * where the site's pages keep it -- so the chat is not signed in to again.
+ *
+ * shortcut: a column whose page is not on the chat's site (it never loaded)
+ * does not take it; the person signs in there in the column, as before.
+ */
+function signChatIn(s) {
+  if (chat === null || typeof s.name !== 'string' || typeof s.value !== 'string') return;
+  const wc = chat.view.webContents;
+  const url = chat.config.url;
+  const put = () => {
+    if (!wc.getURL().startsWith(`${new URL(url).origin}/`)) return;
+    wc.executeJavaScript(`localStorage.setItem(${JSON.stringify(s.name)}, ${JSON.stringify(s.value)}); location.replace(${JSON.stringify(url)});`).catch(() => {});
+  };
+  if (wc.isLoading()) wc.once('did-finish-load', put);
+  else put();
+}
+
 /** The stamp of the newest daemon message seen; null until the daemon has answered once. */
 let noticeMark = null;
 
@@ -1386,12 +1407,13 @@ async function askDaemon() {
   daemonAnswered(r.restarting === true);
   if (win === null) return;
   if (chat === null && r.chat && typeof r.chat.url === 'string' && Array.isArray(r.chat.readRequests)) createChat(r.chat);
+  if (r.chatSignIn) signChatIn(r.chatSignIn);
   noticeMark = Number(r.mark) || 0;
   for (const item of r.voice ?? []) {
     const tag = 'voice-' + item.key;
     if (notices.has(tag)) continue;
     notify({
-      tag, title: 'Senka', silent: true, body: 'Glasovni zadatak je završen.',
+      tag, title: 'Senka', silent: true, body: 'The voice task is finished.',
       onClick: () => { showWindow(); openInPage('/?session=' + encodeURIComponent(item.session)); },
       onShown: () => {
         const url = loopback() + '/api/voice/jobs';
@@ -1443,7 +1465,7 @@ function trayMenu() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Senka', click: showWindow },
-      { label: 'Prikaži ikonicu', click: showFigure },
+      { label: 'Show the icon', click: showFigure },
       ...(chat === null
         ? []
         : [

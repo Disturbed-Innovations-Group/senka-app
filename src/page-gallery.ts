@@ -55,17 +55,17 @@ ${GALLERY_SECTION_CSS}
 figcaption{color:var(--ink-2)}@media (max-width:640px){h1{font-size:28px}}@media print{section{break-inside:avoid}}`;
 
 /** "Download" beside a file Senka itself serves; anywhere else the address may not be a file at all. */
-export const saveLink = (src: string, serbian: boolean): string =>
-  src.startsWith('/dl/') ? ` <a class="save" href="${esc(`${src}${src.includes('?') ? '&' : '?'}download=1`)}">${serbian ? 'Preuzmi' : 'Download'}</a>` : '';
+export const saveLink = (src: string): string =>
+  src.startsWith('/dl/') ? ` <a class="save" href="${esc(`${src}${src.includes('?') ? '&' : '?'}download=1`)}">Download</a>` : '';
 
 /** One picture or clip. */
 const pic = (src: string, f: string, alt: string): string =>
   /\.(mp4|webm|mov|m4v)$/i.test(f.split('?')[0] ?? f) ? `<video src="${esc(src)}" controls preload="metadata" aria-label="${esc(alt)}"></video>` : `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy">`;
 
 /** The items: the new pictures beside the old ones, what changed, what is not done. */
-export function gallerySections(g: Gallery, url: (image: string) => string, serbian: boolean): string {
-  const w = serbian ? { now: 'Novo', before: 'Pre', changed: 'Promenjeno', open: 'Nije urađeno' } : { now: 'New', before: 'Before', changed: 'Changed', open: 'Not done' };
-  const figs = (list: readonly string[], label: string, t: string): string => list.map((f) => `<figure>${pic(url(f), f, `${t}, ${label}`)}<figcaption>${label}${saveLink(url(f), serbian)}</figcaption></figure>`).join('');
+export function gallerySections(g: Gallery, url: (image: string) => string): string {
+  const w = { now: 'New', before: 'Before', changed: 'Changed', open: 'Not done' };
+  const figs = (list: readonly string[], label: string, t: string): string => list.map((f) => `<figure>${pic(url(f), f, `${t}, ${label}`)}<figcaption>${label}${saveLink(url(f))}</figcaption></figure>`).join('');
   const list = (xs: readonly string[] | undefined, head: string, cls: string): string =>
     xs === undefined || xs.length === 0 ? '' : `<div><h3>${head}</h3><ul class="${cls}">${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
   return g.items.map((it) => {
@@ -75,7 +75,7 @@ export function gallerySections(g: Gallery, url: (image: string) => string, serb
   }).join('');
 }
 
-/** The page. `url` turns each picture into the address it is served from (already checked by the caller). */
+/** The page. `url` turns each picture into the address it is served from (already checked by the caller); `serbian`: the texts on it are. */
 export function galleryHtml(title: string, g: Gallery, url: (image: string) => string, serbian: boolean): string {
-  return `<!doctype html><html lang="${serbian ? 'sr-Latn' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body><main><h1>${esc(title)}</h1>${g.lede === undefined ? '' : `<p>${esc(g.lede)}</p>`}<div class="all">${g.items.flatMap((it) => it.now.map((f) => pic(url(f), f, it.title))).join('')}</div>${gallerySections(g, url, serbian)}</main></body></html>`;
+  return `<!doctype html><html lang="${serbian ? 'sr-Latn' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body><main><h1>${esc(title)}</h1>${g.lede === undefined ? '' : `<p>${esc(g.lede)}</p>`}<div class="all">${g.items.flatMap((it) => it.now.map((f) => pic(url(f), f, it.title))).join('')}</div>${gallerySections(g, url)}</main></body></html>`;
 }

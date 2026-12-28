@@ -16,7 +16,7 @@ import { TOOLS, execute, gate, shownLines, shownMany, type FileProposal, type To
 import { newFolderRulesState } from './folder-rules.ts';
 import { ProviderFailure, attachSpent, redact, redactKnown, type Attachment, type Message, type Provider, type Turn } from './providers.ts';
 import { latinTurn } from './latin.ts';
-import { panelLang, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
+import { replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { ANSWER_POINTS, missesTodoPoint, pointsSummary, todoPointMessage } from './turn-summary.ts';
 import { CREATIVE_BACK, CREATIVE_INSTRUCTION, WORK_BACK, reportMode, turnFacts } from './report-mode.ts';
 import { decide, fingerprint as approvalFingerprint, copilotUnscopedTool, type PolicyContext } from './policy.ts';
@@ -164,15 +164,13 @@ function pendingFor(
   messages: readonly { readonly role: string; readonly content?: unknown }[] = [],
   /** A card built by the caller, when the generic one would not say what is asked. */
   card?: StopCard,
-  /** The person's language (Settings -> Profile); the card's own words follow it. */
-  lang?: ReplyLang,
 ): PendingApproval {
   const exact = typeof call.input['command'] === 'string' ? (call.input['command'] as string) : `${call.name} ${JSON.stringify(call.input)}`;
   return {
     reason,
     fingerprint,
     call: approvalFingerprint({ tool: call.name, input: call.input }),
-    card: card ?? approvalCard(reason, exact, lastIntent(messages), lang === undefined ? undefined : panelLang(lang)),
+    card: card ?? approvalCard(reason, exact, lastIntent(messages)),
   };
 }
 
@@ -372,9 +370,10 @@ export function doneResult(input: Readonly<Record<string, unknown>>): { result?:
   return v !== undefined && v !== null ? { result: v } : {};
 }
 
-/** A misfit field, said for the owner: "nalazi[1].dokaz" -> „dokaz" u nalazi 2. */
-export function resultProblemLine(path: string): string {
+/** A misfit field, said in the reply language: "nalazi[1].dokaz" -> „dokaz" u nalazi 2. */
+export function resultProblemLine(path: string, serbian: boolean): string {
   const m = /^(.*?)\[(\d+)\]\.([^.[\]]+)$/.exec(path);
+  if (!serbian) return `**The result is not complete:** ${m ? `the field “${m[3]}” is missing in ${m[1]} ${Number(m[2]) + 1}` : `the field “${path}” is missing`}.`;
   const where = m ? `polje „${m[3]}" u ${m[1]} ${Number(m[2]) + 1}` : `polje „${path}"`;
   return `**Rezultat nije potpun:** nedostaje ${where}.`;
 }
@@ -3388,7 +3387,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             const blockedText = `BLOCKED, awaiting human approval: ${verdict.reason}`;
             emit({ type: 'approval', provider: opts.provider.id, detail: verdict.reason });
             messages.push({ role: 'tool', content: blockedText, toolCallId: call.id });
-            const pending = pendingFor(call, verdict.reason, verdict.fingerprint, messages, undefined, opts.replyLang);
+            const pending = pendingFor(call, verdict.reason, verdict.fingerprint, messages);
             return {
               status: 'blocked',
               report: stoppedReport(pending),
@@ -3493,7 +3492,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           emit({ type: 'approval', provider: opts.provider.id, detail: reason });
           const text = `BLOCKED, awaiting human approval: ${reason}`;
           messages.push({ role: 'tool', content: text, toolCallId: call.id });
-          const pending = pendingFor(call, reason, fp, messages, undefined, opts.replyLang);
+          const pending = pendingFor(call, reason, fp, messages);
           return {
             status: 'blocked',
             report: stoppedReport(pending),
@@ -3867,7 +3866,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       if (!r.ok && 'needsApproval' in r) {
         emit({ type: 'approval', provider: opts.provider.id, detail: r.reason });
         messages.push({ role: 'tool', content: resultText(r), toolCallId: call.id });
-        const pending = pendingFor(call, r.reason, r.fingerprint, messages, undefined, opts.replyLang);
+        const pending = pendingFor(call, r.reason, r.fingerprint, messages);
         return {
           status: 'blocked',
           report: stoppedReport(pending),
@@ -4103,7 +4102,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         if (!stoppedForBudget) emit({ type: 'done', provider: opts.provider.id, detail: r.content, callId: call.id });
         return {
           status: stoppedForBudget ? 'exhausted' : 'done',
-          report: resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path)}`,
+          report: resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path, opts.replyLang === 'sr')}`,
           ...doneEvidence(call.input),
           ...donePlan(call.input),
           ...doneResult(call.input),
@@ -4118,7 +4117,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           usage: tally,
           proof: verdict,
           ...openNote(),
-          ...visualEnd(resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path)}`),
+          ...visualEnd(resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path, opts.replyLang === 'sr')}`),
         };
       }
 
@@ -4161,7 +4160,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         if (!stoppedForBudget) emit({ type: 'done', provider: opts.provider.id, detail: r.content, callId: call.id });
         return {
           status: stoppedForBudget ? 'exhausted' : 'done',
-          report: resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path)}`,
+          report: resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path, opts.replyLang === 'sr')}`,
           ...doneEvidence(call.input),
           ...donePlan(call.input),
           ...doneResult(call.input),
@@ -4173,7 +4172,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
           steps: step + 1,
           usage: tally,
           ...openNote(),
-          ...visualEnd(resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path)}`),
+          ...visualEnd(resultProblem === undefined ? r.content : `${r.content}\n\n${resultProblemLine(resultProblem.path, opts.replyLang === 'sr')}`),
         };
       }
     }

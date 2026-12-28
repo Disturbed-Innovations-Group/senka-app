@@ -14,13 +14,15 @@ function el(tag, className, text) {
 }
 
 const OTHER = { TIM: 'KREATOR', KREATOR: 'TIM' };
-const KIND = { skill: 'veština', mcp: 'MCP server', rule: 'pravilo', finding: 'nalaz', decision: 'odluka', incident: 'incident' };
+const KIND = { skill: 'skill', mcp: 'MCP server', rule: 'rule', finding: 'finding', decision: 'decision', incident: 'incident' };
+/** The registry's own values (config/systems.json), as the page names them. */
+const SIDE = { TIM: 'TEAM', KREATOR: 'CREATOR' };
 const errText = (e) => (e instanceof Error ? e.message : String(e));
 
 export function creatorSection(host) {
   const box = el('div', 'fo-set-group fo-creator');
-  box.append(el('h3', 'fo-set-title', 'Tim / Kreator'));
-  box.append(el('p', 'fo-set-note', 'TIM = napravljeno za ljude koji koriste Senku. KREATOR = napravljeno za tebe, koji Senku održavaš. Ceo sistem premešten ovde važi za tim od sledećeg ship it; zapis (veština, MCP server) važi odmah. Premeštaš samo ti.'));
+  box.append(el('h3', 'fo-set-title', 'Team / Creator'));
+  box.append(el('p', 'fo-set-note', 'TEAM = made for the people who use Senka. CREATOR = made for you, who maintain it. A whole system moved here reaches the team with the next ship it; a record (skill, MCP server) at once. Only you can move them.'));
   const counts = el('p', 'fo-set-help');
   const msg = el('p', 'fo-set-help');
   const waiting = el('div', 'fo-set-sub');
@@ -30,9 +32,9 @@ export function creatorSection(host) {
   cols.style.gap = '12px';
   const col = { TIM: el('div', 'fo-set-sub'), KREATOR: el('div', 'fo-set-sub') };
   cols.append(col.TIM, col.KREATOR);
-  const recTitle = el('h4', 'fo-set-title', 'Zapisi');
+  const recTitle = el('h4', 'fo-set-title', 'Records');
   const records = el('div', 'fo-set-sub');
-  const logTitle = el('h4', 'fo-set-title', 'Trag premeštanja');
+  const logTitle = el('h4', 'fo-set-title', 'Move history');
   const log = el('ul', 'fo-set-sub');
   box.append(counts, msg, waiting, cols, recTitle, records, logTitle, log);
 
@@ -46,25 +48,25 @@ export function creatorSection(host) {
     c.style.flexWrap = 'wrap';
     c.append(el('strong', undefined, s.ime));
     const marks = s.marked.code + s.marked.other;
-    const facts = [`${s.files} fajlova`, `put: ${s.kanal}`];
-    if (s.zakljucan) facts.push(`brava: ${s.zakljucan}`);
-    if (marks > 0) facts.push(`označeno: ${s.marked.other} fajlova ostaje u javnoj kopiji${s.marked.code > 0 ? `, ${s.marked.code} fajlova koda još radi kod tima` : ''}`);
-    if (s.waitingShip) facts.push(`premešteno u ${s.waitingShip} · čeka ship it`);
+    const facts = [`${s.files} files`, `channel: ${s.kanal}`];
+    if (s.zakljucan) facts.push(`locked: ${s.zakljucan}`);
+    if (marks > 0) facts.push(`marked: ${s.marked.other} files stay in the public copy${s.marked.code > 0 ? `, ${s.marked.code} code files still run for the team` : ''}`);
+    if (s.waitingShip) facts.push(`moved to ${SIDE[s.waitingShip] ?? s.waitingShip} · waiting for ship it`);
     c.append(el('span', 'fo-set-help', facts.join(' · ')));
     if (s.markedFiles.length > 0) {
       const d = el('details');
       d.style.flexBasis = '100%';
-      d.append(el('summary', 'fo-set-help', `Označeni fajlovi (${s.markedFiles.length})`));
+      d.append(el('summary', 'fo-set-help', `Marked files (${s.markedFiles.length})`));
       const ul = el('ul');
       for (const f of s.markedFiles) {
-        const use = f.usedByTeam === undefined ? '' : f.usedByTeam.length > 0 ? ` · kod tima ga koristi: ${f.usedByTeam.join(', ')} -- gašenjem bi to prestalo` : ' · nijedan deo tima ga ne koristi';
+        const use = f.usedByTeam === undefined ? '' : f.usedByTeam.length > 0 ? ` · used by the team in: ${f.usedByTeam.join(', ')} -- turning it off would stop that` : ' · no part of the team uses it';
         ul.append(el('li', 'fo-set-help', `${f.file}${use}`));
       }
       d.append(ul);
       c.append(d);
     }
     if (!s.zakljucan && !s.waitingShip) {
-      const b = el('button', 'fo-btn', s.namena === 'TIM' ? 'Vrati kreatoru' : 'Dodeli timu');
+      const b = el('button', 'fo-btn', s.namena === 'TIM' ? 'Return to creator' : 'Give to team');
       b.type = 'button';
       b.onclick = () => moveSystem(s, b);
       c.append(b);
@@ -77,10 +79,10 @@ export function creatorSection(host) {
     b.disabled = true;
     try {
       const p = await host.api('/api/creator/system', { method: 'POST', body: JSON.stringify({ id: s.id, to }) });
-      const ok = window.confirm(`${s.ime}: ${s.namena} -> ${to}\n\n${p.preview.says.join('\n')}\n\nSenka otvara radnu sesiju koja menja registar, dokazuje i šalje u development. Nastaviti?`);
+      const ok = window.confirm(`${s.ime}: ${SIDE[s.namena]} -> ${SIDE[to]}\n\n${p.preview.says.join('\n')}\n\nSenka opens a work session that changes the registry, proves it and sends it to development. Go on?`);
       if (!ok) { b.disabled = false; return; }
       await host.api('/api/creator/system', { method: 'POST', body: JSON.stringify({ id: s.id, to, confirm: true }) });
-      say(`${s.ime}: premeštanje u ${to} je otvoreno kao radna sesija; za tim važi od sledećeg ship it.`);
+      say(`${s.ime}: the move to ${SIDE[to]} is open as a work session; the team gets it with the next ship it.`);
       refresh();
     } catch (e) {
       b.disabled = false;
@@ -90,11 +92,11 @@ export function creatorSection(host) {
 
   const moveRecord = async (r, b) => {
     const to = OTHER[r.namena];
-    if (to === 'KREATOR' && !window.confirm(`Tim gubi "${r.title ?? r.name}" odmah. Nastaviti?`)) return;
+    if (to === 'KREATOR' && !window.confirm(`The team loses "${r.title ?? r.name}" at once. Go on?`)) return;
     b.disabled = true;
     try {
       await host.api('/api/creator/move', { method: 'POST', body: JSON.stringify({ kind: r.kind, name: r.name, to }) });
-      say(`"${r.title ?? r.name}" je sada ${to}${r.kind === 'skill' || r.kind === 'mcp' ? '' : ' -- kod člana važi od njegove sledeće sinhronizacije (do 15 min)'}.`);
+      say(`"${r.title ?? r.name}" is now ${SIDE[to]}${r.kind === 'skill' || r.kind === 'mcp' ? '' : ' -- a member gets it with their next sync (up to 15 min)'}.`);
       refresh();
     } catch (e) {
       b.disabled = false;
@@ -108,9 +110,9 @@ export function creatorSection(host) {
     for (const r of data.rows ?? []) {
       const row = el('div', 'fo-dict-row');
       const kind = KIND[r.kind] ?? r.kind;
-      const by = r.by ? ` · objavio ${r.by}${r.at ? ` ${String(r.at).slice(0, 10)}` : ''}` : '';
-      row.append(el('span', 'fo-set-help', `${r.namena} · ${kind} · ${r.title ?? r.name}${by}${r.isNew ? ' · novo' : ''}`));
-      const b = el('button', 'fo-btn', r.namena === 'TIM' ? 'Vrati kreatoru' : 'Dodeli timu');
+      const by = r.by ? ` · published by ${r.by}${r.at ? ` ${String(r.at).slice(0, 10)}` : ''}` : '';
+      row.append(el('span', 'fo-set-help', `${SIDE[r.namena] ?? r.namena} · ${kind} · ${r.title ?? r.name}${by}${r.isNew ? ' · new' : ''}`));
+      const b = el('button', 'fo-btn', r.namena === 'TIM' ? 'Return to creator' : 'Give to team');
       b.type = 'button';
       b.onclick = () => moveRecord(r, b);
       row.append(b);
@@ -121,21 +123,21 @@ export function creatorSection(host) {
   const paint = (data) => {
     const by = { TIM: [], KREATOR: [] };
     for (const s of data.systems) by[s.namena].push(s);
-    counts.textContent = `TIM: ${by.TIM.length} sistema · KREATOR: ${by.KREATOR.length} sistema · čeka dodelu: ${data.waiting.length + (data.newRecords ?? []).length}`;
+    counts.textContent = `TEAM: ${by.TIM.length} systems · CREATOR: ${by.KREATOR.length} systems · waiting for a place: ${data.waiting.length + (data.newRecords ?? []).length}`;
     for (const n of ['TIM', 'KREATOR']) {
-      col[n].replaceChildren(el('h4', 'fo-set-title', n), ...by[n].map(card));
+      col[n].replaceChildren(el('h4', 'fo-set-title', SIDE[n]), ...by[n].map(card));
     }
     waiting.replaceChildren();
     if (data.waiting.length > 0) {
-      waiting.append(el('p', 'fo-set-help fo-err', 'Čeka dodelu (nema mesto u registru):'));
+      waiting.append(el('p', 'fo-set-help fo-err', 'Waiting for a place (not in the registry):'));
       const ul = el('ul');
       for (const w of data.waiting) ul.append(el('li', undefined, w));
       waiting.append(ul);
     }
     for (const r of data.newRecords ?? []) {
       const row = el('div', 'fo-dict-row');
-      row.append(el('span', 'fo-set-help fo-err', `Novo, čeka dodelu: ${KIND[r.kind] ?? r.kind} · ${r.title ?? r.name}`));
-      const keep = el('button', 'fo-btn', 'Ostavi kreatoru');
+      row.append(el('span', 'fo-set-help fo-err', `New, waiting for a place: ${KIND[r.kind] ?? r.kind} · ${r.title ?? r.name}`));
+      const keep = el('button', 'fo-btn', 'Keep with creator');
       keep.type = 'button';
       keep.onclick = async () => {
         keep.disabled = true;
@@ -147,14 +149,14 @@ export function creatorSection(host) {
           say(errText(e), true);
         }
       };
-      const give = el('button', 'fo-btn', 'Dodeli timu');
+      const give = el('button', 'fo-btn', 'Give to team');
       give.type = 'button';
       give.onclick = () => moveRecord(r, give);
       row.append(keep, give);
       waiting.append(row);
     }
-    log.replaceChildren(...data.moves.map((m) => el('li', 'fo-set-help', `${String(m.at).slice(0, 16).replace('T', ' ')} · ${m.who} · ${m.kind} ${m.name}: ${m.from} -> ${m.to}`)));
-    if (data.moves.length === 0) log.append(el('li', 'fo-set-help', 'Još ništa nije premeštano.'));
+    log.replaceChildren(...data.moves.map((m) => el('li', 'fo-set-help', `${String(m.at).slice(0, 16).replace('T', ' ')} · ${m.who} · ${m.kind} ${m.name}: ${SIDE[m.from] ?? m.from} -> ${SIDE[m.to] ?? m.to}`)));
+    if (data.moves.length === 0) log.append(el('li', 'fo-set-help', 'Nothing was moved yet.'));
   };
 
   const refresh = () => {

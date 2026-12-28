@@ -175,7 +175,7 @@ test('a gallery takes any number of pictures, only this session\'s, and shows ol
   assert.equal((JSON.parse(r.text) as { images: string[] }).images.length, 30);
   const html = (await s.store.html('kuca'))?.html ?? '';
   assert.equal(html.match(/<img src="\/dl\//g)?.length, 90, 'overview + new + old');
-  assert.ok(html.includes('Soba &lt;0&gt;') && html.includes('Nije urađeno'));
+  assert.ok(html.includes('Soba &lt;0&gt;') && html.includes('Not done'));
   const kept = (await s.store.meta('kuca'))?.gallery;
   assert.equal(kept?.items.length, 30, 'the page keeps its gallery, so the session page can draw it');
   assert.match(kept?.items[0]?.now[0] ?? '', /^\/dl\//, 'with the served addresses, not the paths on the disk');

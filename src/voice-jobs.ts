@@ -98,7 +98,7 @@ export class VoiceJobs {
         let session = target;
         if (target === 'new') {
           const opened = await post('/api/session', {
-            title: 'Glas', ...(repo ? { workDir: repo } : {}), ...(b.child === true && source !== null ? { parent: source } : {}),
+            title: 'Voice', ...(repo ? { workDir: repo } : {}), ...(b.child === true && source !== null ? { parent: source } : {}),
             seedMessage: task, goal: task, doneWhen: 'The requested result was opened and verified.',
           });
           const id = (opened.body as { id?: unknown })?.id;

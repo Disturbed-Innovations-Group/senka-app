@@ -131,19 +131,19 @@ export function promptSend(data: unknown):
   if (req === undefined || req === null || typeof req !== 'object' || req.state !== 'queued' || typeof req.id !== 'string') return null;
   const draft = d['draft'] !== null && typeof d['draft'] === 'object' ? (d['draft'] as Record<string, unknown>) : {};
   const v = promptVersions(d).find((x) => x.n === req.version);
-  if (v === undefined) return { request: req, error: `verzija v${String(req.version)} ne postoji na stranici` };
-  if (req.generator !== 'image' && req.generator !== 'video') return { request: req, error: 'nije rečeno u koji generator (slika ili video)' };
+  if (v === undefined) return { request: req, error: `version v${String(req.version)} is not on the page` };
+  if (req.generator !== 'image' && req.generator !== 'video') return { request: req, error: 'no generator was named (image or video)' };
   const folderId = typeof draft['folderId'] === 'string' ? draft['folderId'] : '';
-  if (promptPageId(folderId) === null) return { request: req, error: 'stranica ne zna svoj folder u aplikaciji' };
+  if (promptPageId(folderId) === null) return { request: req, error: 'the page does not know its folder in the app' };
   const prompt = req.generator === 'image' && draft['generator'] === 'both' ? v.text.replace(/#ref(\d+)/g, '#image$1') : v.text;
   const limit = typeof draft['limit'] === 'number' ? draft['limit'] : 4000;
-  if (prompt.trim() === '') return { request: req, error: 'prompt je prazan' };
-  if (prompt.length > limit) return { request: req, error: `prompt ima ${prompt.length} znakova, a generator prima najviše ${limit}` };
+  if (prompt.trim() === '') return { request: req, error: 'the prompt is empty' };
+  if (prompt.length > limit) return { request: req, error: `the prompt has ${prompt.length} characters, and the generator takes at most ${limit}` };
   const refs = Array.isArray(d['refs']) ? (d['refs'] as PromptRef[]) : [];
   const validRefs = refs.filter((r) => r !== null && typeof r === 'object' && typeof r.tag === 'string' && typeof r.url === 'string' && /^https:\/\//.test(r.url));
   const requiredTags = [...new Set(v.text.match(/#(?:ref|image|video)\d+|#(?:startFrame|endFrame)|@[A-Za-z0-9_]+/g) ?? [])];
   const missingTags = requiredTags.filter((tag) => !validRefs.some((ref) => ref.tag === tag));
-  if (missingTags.length > 0) return { request: req, error: `prompt traži ${missingTags.join(', ')}, ali mediji nisu izabrani za pregled` };
+  if (missingTags.length > 0) return { request: req, error: `the prompt asks for ${missingTags.join(', ')}, but that media is not chosen for the review` };
   const references = validRefs.filter((r) => r.from !== 'generator').map((r) => r.url).slice(0, 16);
   return { request: req, folderId, prompt, references };
 }

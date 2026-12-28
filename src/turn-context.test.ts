@@ -47,9 +47,9 @@ test('a rule text repeated in a later turn is stored once and still shown, never
   const parts = sessionDocParts(records);
   assert.equal(parts.turnContext, second);
   const html = planDocHtml({ sessionId: 's', title: 'T', steps: [], planOnly: false, at: '2026-11-28T10:00:00Z', lang: 'sr', report: parts.report!, turnContext: second, ruleTexts: ruleTexts(records) });
-  assert.match(html, /Prostor u razgovoru/);
-  assert.match(html, /Primenjena pravila i uputstva/);
-  assert.match(html, /\(procena\)/);
+  assert.match(html, /Context window/);
+  assert.match(html, /Applied rules and instructions/);
+  assert.match(html, /\(estimate\)/);
   assert.match(html, /Global rule one\./, 'the stored text is resolved by hash');
   assert.match(html, /C:\\r\\senka\\CLAUDE\.md/);
   assert.equal((shareableRecord(rec1) as unknown as Record<string, unknown>)['turnContext'], undefined);
@@ -67,6 +67,6 @@ test('the reported turn carries one line with where its time went', () => {
     return planDocHtml({ sessionId: 's', title: 'T', steps: [], planOnly: false, at: 'x', lang: 'sr', report: parts.report!, turnContext: parts.turnContext!, ...(parts.turnTiming !== null ? { turnTiming: parts.turnTiming } : {}) });
   };
   const user = { t: 'user', at: 'u1', text: 'a' } as unknown as Record_;
-  assert.match(page([user, outcome({ timing })]), /Vreme poteza: 3 min 5 s \(model \(ostatak\) 1 min 0 s · testovi 20 s · proof 1 min 30 s · čekanje 5 s · ostali alati 10 s\)/);
-  assert.match(page([user, outcome({})]), /Vreme poteza: nije izmereno/, 'an outcome without timing says so, never a zero');
+  assert.match(page([user, outcome({ timing })]), /Turn time: 3 min 5 s \(model \(remainder\) 1 min 0 s · tests 20 s · proof 1 min 30 s · waiting 5 s · other tools 10 s\)/);
+  assert.match(page([user, outcome({})]), /Turn time: not measured/, 'an outcome without timing says so, never a zero');
 });

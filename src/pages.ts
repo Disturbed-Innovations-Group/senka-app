@@ -1247,7 +1247,7 @@ export interface PageToolOptions {
   readonly workDir?: () => string;
   /** The address a gallery picture is served from; null when it is not a picture this session saved. Absent, no galleries. */
   readonly image?: (path: string) => Promise<string | null>;
-  /** The gallery's own words are in Serbian. */
+  /** The gallery's texts are written in Serbian (the page's lang attribute; its labels are English). */
   readonly serbian?: boolean;
 }
 

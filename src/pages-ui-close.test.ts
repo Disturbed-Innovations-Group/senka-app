@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 class FakeEl {
   [k: string]: unknown;
   style = { cssText: '' };
+  dataset: Record<string, string> = {};
   children: FakeEl[] = [];
   append(...c: FakeEl[]): void { this.children.push(...c); }
   replaceChildren(...c: FakeEl[]): void { this.children = c; }

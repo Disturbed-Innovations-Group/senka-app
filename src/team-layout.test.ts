@@ -40,12 +40,12 @@ function inOrder(src: string, marks: string[], what: string): void {
 const team = async () => slice(await read('web', 'settings-ui.js'), 'function teamSection(', 'function cloudSection(');
 const members = async () => slice(await team(), 'async function drawMembers(', 'async function drawUsage(');
 
-describe('Team tab layout (owner, 2026-10-19; two folds and the passkeys above Delete team, 2026-10-27)', () => {
-  it('signed in: team name, members, invites, passkeys, delete team; usage and knowledge in the usage fold', async () => {
+describe('Team tab layout (owner, 2026-10-19; two folds, 2026-10-27; no passkeys, 2026-12-28)', () => {
+  it('signed in: team name, members, invites, delete team; usage and knowledge in the usage fold', async () => {
     const draw = slice(await team(), 'async function draw()', 'void draw();');
     inOrder(
       draw,
-      ['drawHeader(team)', 'drawMembers(team)', 'drawInvites(team)', 'drawPasskeys()', 'drawDeleteTeam(team)', 'drawUsage(team, usage)', 'drawTeamKnowledge(team, usage)'],
+      ['drawHeader(team)', 'drawMembers(team)', 'drawInvites(team)', 'drawDeleteTeam(team)', 'drawUsage(team, usage)', 'drawTeamKnowledge(team, usage)'],
       'draw()',
     );
     assert.match(draw, /drawEach\(\[\(\) => drawUsage\(team, usage\), \(\) => drawTeamKnowledge\(team, usage\)\], usage\)/, 'usage and knowledge draw into the usage fold');
@@ -63,7 +63,7 @@ describe('Team tab layout (owner, 2026-10-19; two folds and the passkeys above D
     assert.match(draw, /usageFold\.hidden = team === null;\s*if \(team === null\) teamFold\.open = true;/);
     // The explanations are behind (?) marks, not above the sections; the
     // members count sits in the team row.
-    for (const head of [/boxHead\(\s*'Invite someone'/, /boxHead\(\s*'Passkeys'/, /boxHead\('Delete team'/]) assert.match(src, head);
+    for (const head of [/boxHead\(\s*'Invite someone'/, /boxHead\('Delete team'/]) assert.match(src, head);
     assert.match(src, /teamFold\.firstChild\.append\(tip\(note\)\)/);
     assert.match(src, /membersCount\.textContent = `Members \(\$\{members\.length\}\)`/);
   });
@@ -97,7 +97,7 @@ describe('Team tab layout (owner, 2026-10-19; two folds and the passkeys above D
     assert.match(slice(src, 'const signOutButton = ', 'async function adopt('), /Signed out on this computer; your other computers stay signed in/);
     // Drawn exactly twice: your row, and the no-team screen.
     assert.equal(src.split('signOutButton()').length - 1, 2);
-    assert.match(slice(src, 'function drawNoTeam()', 'async function drawPasskeys('), /signOutButton\(\)/);
+    assert.match(slice(src, 'function drawNoTeam()', 'async function drawPendingInvites('), /signOutButton\(\)/);
     assert.equal(src.split("'Leave team'").length - 1, 1, 'Leave team is in your own row only');
   });
 
@@ -130,50 +130,43 @@ describe('Team tab layout (owner, 2026-10-19; two folds and the passkeys above D
     assert.match(await members(), /tip\(\[m\.display_name, m\.email, m\.role, flags\]/);
   });
 
-  it('not signed in: the passkey first, then the email with Stvorio and the code, the password folded away', async () => {
-    const signIn = slice(await team(), 'function drawSignIn()', 'function drawNoTeam()');
-    inOrder(
-      signIn,
-      [
-        "'Sign in with a passkey'",
-        "input('Email', 'email')",
-        '`Sign in with ${a.label}`',
-        "'Email me a code'",
-        "'Use a password instead'",
-        "input('Password', 'password')",
-        "'Create account'",
-        "'Forgot password'",
-      ],
-      'drawSignIn()',
-    );
-    assert.match(signIn, /pwBox\.hidden = true;/, 'the password form starts folded');
-    assert.match(signIn, /pwBox\.append\(reset\)/, 'the reset form folds with it');
+  it("not signed in: the app's one connection and nothing else -- no passkey, no code of Senka's own, no password (owner, 2026-12-28)", async () => {
+    const signIn = slice(await team(), 'function drawSignIn()', 'function drawAppLink()');
+    // The SAME form the rail's link card draws: the Team tab has no app sign-in of its own.
+    assert.match(signIn, /appConnectForm\(host, \{/);
+    assert.doesNotMatch(signIn, /\/api\/cloud\//, "the one sign-in is appConnectForm's alone");
+    assert.match(await read('web', 'app.js'), /settings\.connectForm\(host, \{ app: setup\.signInApp/);
+    // Signed in, on a team or on none: the rail's own green tick above it, on the rail's own condition.
+    assert.match(await read('web', 'app.js'), /settings\.connectedMark\(product\)/);
+    assert.match(await team(), /link\?\.copilotLink\?\.state === 'up'\) body\.append\(appConnectedMark\(product\)\)/);
+    // Connected from here, the rail shows it now: the tab says a key was saved, the rail asks the daemon again.
+    assert.match(signIn, /if \(data\.connected\?\.key === 'saved'\) \{\s*keysChanged\(\);/);
+    assert.match(await read('web', 'app.js'), /addEventListener\('senka:keys-changed', \(\) => void refreshStatus\(\)\)/);
+    inOrder(await team(), ['drawAppLink();', 'if (team === null) return drawNoTeam();', 'drawHeader(team);'], 'draw()');
+    // Nothing in the whole panel offers, or calls, a closed door.
+    const all = await read('web', 'settings-ui.js');
+    assert.doesNotMatch(all, /\/api\/cloud\/(?:sign-up|sign-in|code|passkey|reset-password)/);
+    assert.doesNotMatch(all, /navigator\.credentials|Sign in with a passkey|Use a password instead|'Create account'|Forgot password/);
   });
 });
 
 describe('Sign out signs out this computer only', () => {
   it('cloud.ts asks the cloud for scope=local', async () => {
-    const out = slice(await read('src', 'cloud.ts'), 'async signOut()', 'async resetPassword(');
+    const out = slice(await read('src', 'cloud.ts'), 'async signOut()', '// Team');
     assert.match(out, /'\/auth\/v1\/logout\?scope=local'/);
   });
 });
 
 describe('Waiting for a typed code is plain to see (owner, 2026-12-06)', () => {
-  it('an email sent opens the framed code box, says where and when, and puts the cursor in it; Send again and Change email beside it', async () => {
-    const signIn = slice(await team(), 'function drawSignIn()', 'function drawNoTeam()');
-    assert.match(signIn, /el\('div', 'fo-set-keylist fo-set-await'\)/);
-    const wait = slice(signIn, 'const awaitCode = ', 'codeBox.append(');
-    assert.match(wait, /codeBox\.hidden = false;/);
-    assert.match(wait, /emailCode\.focus\(\);/);
-    assert.match(wait, /Waiting for the code \$\{sender\} emailed to/);
-    assert.match(signIn, /awaitCode\(\{ app: a\.id \}, a\.label\)/);
-    assert.match(signIn, /awaitCode\(\{ app: null \}, 'Senka'\)/);
-    inOrder(signIn, ["button('Send again'", "button('Change email'"], 'drawSignIn()');
+  it('an email sent opens the code row, says where it went, and puts the cursor in it', async () => {
+    // The app's code is waited for in its one form (appConnectForm): the code row opens, says where it went, takes the cursor.
+    const connect = slice(await read('web', 'settings-ui.js'), 'export function appConnectForm(', 'function appKeySection(');
+    assert.match(connect, /second\.hidden = false;[\s\S]*emailed a code to \$\{email\.value\.trim\(\)\}[\s\S]*code\.focus\(\);/);
     assert.match(await read('web', 'app.css'), /\.fo-set-await \{/);
   });
 
   it('not on a team: email and code are two framed choices, making a team is folded', async () => {
-    const noTeam = slice(await team(), 'function drawNoTeam()', 'async function drawPasskeys(');
+    const noTeam = slice(await team(), 'function drawNoTeam()', 'async function drawPendingInvites(');
     inOrder(noTeam, ["'Join by email'", "'Or join with an invite code'", "'Create a new team instead'"], 'drawNoTeam()');
     assert.match(noTeam, /makeBox\.hidden = true;/);
   });

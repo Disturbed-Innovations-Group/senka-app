@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="sr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -60,19 +60,19 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 <body>
 <main>
   <header>
-    <div class="kicker" id="kicker">Prompt na pregled</div>
+    <div class="kicker" id="kicker">Prompt for review</div>
     <h1 id="title">Prompt</h1>
     <p class="meta" id="meta"></p>
   </header>
   <section class="summary" id="summary" hidden></section>
-  <h2>Reference koje idu uz prompt</h2>
+  <h2>References sent with the prompt</h2>
   <section class="media-grid" id="refs"></section>
   <section class="warnings" id="warnings" hidden></section>
   <h2>Prompt</h2>
   <section class="prompt" id="prompt"></section>
   <div class="counter" id="counter"></div>
   <div class="actions">
-    <button type="button" id="send">Pošalji</button>
+    <button type="button" id="send">Send</button>
     <span class="state" id="send-state" aria-live="polite"></span>
   </div>
 </main>
@@ -80,8 +80,8 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 (function () {
   'use strict';
   var TAG = /@[A-Za-z0-9_]+|#[A-Za-z][A-Za-z0-9_]*|#\d+/g;
-  var FROM = { senka:'Senka', generator:'već u generatoru', copilot:'Stvorio Copilot', person:'iz četa' };
-  var GEN = { image:'slika', video:'video', both:'video' };
+  var FROM = { senka:'Senka', generator:'already in the generator', copilot:'Stvorio Copilot', person:'from the chat' };
+  var GEN = { image:'image', video:'video', both:'video' };
   var data = null;
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) { var node=document.createElement(tag); if(cls)node.className=cls; if(text!==undefined)node.textContent=text; return node; }
@@ -105,11 +105,11 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
     return /\.(mp4|webm|mov|m4v)$/i.test(url)?'video':'image';
   }
   function sourceOf(ref) {
-    if(ref.from==='generator')return 'već izabrano u generatoru';
+    if(ref.from==='generator')return 'already chosen in the generator';
     if(ref.from==='stvorio'||ref.from==='element')return 'Stvorio';
-    if(ref.from==='upload')return 'otpremljeno';
+    if(ref.from==='upload')return 'uploaded';
     if(ref.from==='url')return 'link';
-    return ref.from||'referenca';
+    return ref.from||'reference';
   }
   function when(iso) {
     var date=new Date(iso); if(isNaN(date.getTime()))return '';
@@ -120,7 +120,7 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
   function renderRefs() {
     var box=$('refs'), list=refs(); box.textContent='';
-    if(!list.length){box.appendChild(el('p','empty','Nema izabranih referenci.'));return;}
+    if(!list.length){box.appendChild(el('p','empty','No references chosen.'));return;}
     list.forEach(function(ref){
       var card=el('article','media-card'); card.id='ref-'+ref.tag.replace(/[^A-Za-z0-9_-]/g,'');
       var kind=mediaType(ref), media;
@@ -132,9 +132,9 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
       media.src=kind==='image'?(ref.thumb||ref.url):ref.url; card.appendChild(media);
       var body=el('div','media-card-body'), pills=el('div','media-pills');
       pills.appendChild(el('span','pill',ref.tag));
-      pills.appendChild(el('span','pill type-pill',kind==='video'?'Video':'Slika'));
+      pills.appendChild(el('span','pill type-pill',kind==='video'?'Video':'Image'));
       body.appendChild(pills);
-      body.appendChild(el('div','media-role',ref.role||ref.alt||'Referenca za prompt'));
+      body.appendChild(el('div','media-role',ref.role||ref.alt||'Reference for the prompt'));
       body.appendChild(el('div','media-source',sourceOf(ref)));
       card.appendChild(body); box.appendChild(card);
     });
@@ -169,20 +169,20 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
       else if(tag){
         var ref=byTag[tag.tag]; piece=el('span','pill'+(ref?'':' missing')); piece.tabIndex=ref?0:-1;
         if(ref&&(ref.thumb||ref.url)){var image=el('img');image.src=ref.thumb||ref.url;image.alt='';piece.appendChild(image);}
-        piece.appendChild(document.createTextNode(tag.tag)); piece.title=ref?(ref.role||ref.alt||ref.tag):'nema reference za ovaj tag';
+        piece.appendChild(document.createTextNode(tag.tag)); piece.title=ref?(ref.role||ref.alt||ref.tag):'no reference for this tag';
         if(ref)piece.addEventListener('click',function(r){return function(){var target=$('ref-'+r.tag.replace(/[^A-Za-z0-9_-]/g,''));if(target)target.scrollIntoView({behavior:'smooth',block:'center'});};}(ref));
       }else piece=el('span','',text.slice(a,b));
       box.appendChild(piece);
     }
-    if(!text)box.appendChild(el('span','empty','Još nema prompta za pregled.'));
+    if(!text)box.appendChild(el('span','empty','No prompt to review yet.'));
   }
 
   function renderWarnings(text,limit) {
     var warnings=[],known={},seen={},tags=tagsIn(text),list=refs();
     list.forEach(function(ref){known[ref.tag]=true;});
-    tags.forEach(function(tag){if(!known[tag.tag]&&!seen[tag.tag]){seen[tag.tag]=true;warnings.push('Tag '+tag.tag+' nema referencu.');}});
-    list.forEach(function(ref){if(!tags.some(function(tag){return tag.tag===ref.tag;}))warnings.push(ref.tag+' nije pomenuta u promptu.');});
-    if(text.length>limit)warnings.push('Prompt ima '+text.length+' znakova, a limit je '+limit+'.');
+    tags.forEach(function(tag){if(!known[tag.tag]&&!seen[tag.tag]){seen[tag.tag]=true;warnings.push('Tag '+tag.tag+' has no reference.');}});
+    list.forEach(function(ref){if(!tags.some(function(tag){return tag.tag===ref.tag;}))warnings.push(ref.tag+' is not mentioned in the prompt.');});
+    if(text.length>limit)warnings.push('The prompt has '+text.length+' characters; the limit is '+limit+'.');
     var box=$('warnings'); box.textContent=''; box.hidden=warnings.length===0;
     warnings.forEach(function(message){box.appendChild(el('div','',message));});
   }
@@ -191,17 +191,17 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
     var button=$('send'), state=$('send-state'), req=sendState();
     var busy=req&&(req.state==='queued'||req.state==='sending')&&!(Date.now()-Date.parse(req.at)>120000);
     button.disabled=!current||busy;
-    if(req&&busy)state.textContent='Šaljem v'+req.version+'…';
-    else if(req&&(req.state==='queued'||req.state==='sending')){state.className='state bad';state.textContent='Prethodno slanje nije završeno — pokušaj ponovo.';}
-    else if(req&&req.state==='done'){state.className='state';state.textContent='Poslato v'+req.version+' u '+(GEN[req.generator]||req.generator)+'.';}
-    else if(req&&req.state==='failed'){state.className='state bad';state.textContent='Nije poslato: '+(req.error||'nepoznata greška');}
-    else{state.className='state';state.textContent='Šalje ovaj tekst i upravo prikazane reference.';}
+    if(req&&busy)state.textContent='Sending v'+req.version+'…';
+    else if(req&&(req.state==='queued'||req.state==='sending')){state.className='state bad';state.textContent='The previous send did not finish — try again.';}
+    else if(req&&req.state==='done'){state.className='state';state.textContent='Sent v'+req.version+' to '+(GEN[req.generator]||req.generator)+'.';}
+    else if(req&&req.state==='failed'){state.className='state bad';state.textContent='Not sent: '+(req.error||'unknown error');}
+    else{state.className='state';state.textContent='Sends this text and exactly the references shown.';}
     button.onclick=function(){
       if(!current)return;
       var request={id:'s-'+Math.random().toString(36).slice(2,8),version:current.n,generator:sendTarget(d),at:new Date().toISOString(),state:'queued'};
       data.sendRequest=request;
-      try{var promise=window.senkaPage.set('sendRequest',request);if(promise&&promise.catch)promise.catch(function(e){toast('Nije poslato: '+e);});}
-      catch(e){toast('Nije poslato: '+e);}
+      try{var promise=window.senkaPage.set('sendRequest',request);if(promise&&promise.catch)promise.catch(function(e){toast('Not sent: '+e);});}
+      catch(e){toast('Not sent: '+e);}
       renderAction(d,current);
     };
   }
@@ -209,19 +209,19 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   function render() {
     if(data===null)return;
     var d=data.draft&&typeof data.draft==='object'?data.draft:{},current=currentVersion(),text=current?current.text:'',limit=typeof d.limit==='number'?d.limit:4000;
-    $('kicker').textContent='Prompt na pregled · '+(GEN[d.generator]||d.generator||'');
+    $('kicker').textContent='Prompt for review · '+(GEN[d.generator]||d.generator||'');
     $('title').textContent=d.folderTitle||'Prompt';
     document.title=d.folderTitle?'Prompt · '+d.folderTitle:'Prompt';
     var meta=[]; if(d.eventTitle)meta.push(d.eventTitle); if(d.model)meta.push(d.model); if(current)meta.push('v'+current.n+(current.at?' · '+when(current.at):''));
     $('meta').textContent=meta.join(' · ');
     var summary=$('summary'); summary.textContent=''; summary.hidden=!(current&&current.note);
-    if(current&&current.note){summary.appendChild(el('b','','Ukratko'));summary.appendChild(document.createTextNode(current.note));}
+    if(current&&current.note){summary.appendChild(el('b','','In short'));summary.appendChild(document.createTextNode(current.note));}
     renderRefs(); renderWarnings(text,limit); renderPrompt(text);
-    $('counter').textContent=text.length+' / '+limit+' znakova'; $('counter').className='counter'+(text.length>limit?' over':'');
+    $('counter').textContent=text.length+' / '+limit+' characters'; $('counter').className='counter'+(text.length>limit?' over':'');
     renderAction(d,current);
   }
 
-  if(!window.senkaPage){toast('Stranica nema vezu sa Senkom.');return;}
+  if(!window.senkaPage){toast('The page has no connection to Senka.');return;}
   window.senkaPage.onChange(function(next){data=next&&typeof next==='object'?next:{};render();});
 })();
 </script>

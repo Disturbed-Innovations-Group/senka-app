@@ -8,9 +8,9 @@
  *
  * Two things this deliberately does NOT cover:
  *
- *   - Most of the interface. UI copy is English; only the panel's own words
- *     that used to be Serbian (buttons, failure and stop cards, the branch
- *     line) follow this choice, through /api/status `lang` (owner, 2026-10-27).
+ *   - The interface. Buttons, titles, menus, cards, notifications and the
+ *     branch line are English for everyone (owner, 2026-12-28; from 2026-10-27
+ *     to then they followed this choice for Serbian).
  *   - What a person writes. Serbian INPUT keeps being understood everywhere
  *     (classify.ts, knowledge.ts diacritic folding, stop-promise.ts): the owner
  *     dictates in Serbian, and a colleague who answers in English must not make
@@ -26,8 +26,7 @@ import { isOwner, type Person } from './auth.ts';
 /**
  * Every language a person can pick: its id, its own name (what the Profile
  * setting lists) and its English name (what a prompt calls it). Adding a
- * language is one line here: the model writes it, and the panel's own words
- * fall back to English (panelLang) -- they exist only in English and Serbian.
+ * language is one line here: the model writes it.
  */
 const LANGS = [
   { id: 'en', label: 'English', name: 'English' },
@@ -50,14 +49,6 @@ export const REPLY_LANGS: readonly ReplyLang[] = LANGS.map((l) => l.id);
 
 /** What the Profile setting lists, in each language's own name. */
 export const REPLY_LANG_OPTIONS: ReadonlyArray<{ readonly id: ReplyLang; readonly label: string }> = LANGS.map(({ id, label }) => ({ id, label }));
-
-/** The languages the panel's own words and Senka's fixed messages are written in. */
-export type PanelLang = 'en' | 'sr';
-
-/** The panel's language for a reply language: Serbian stays Serbian, every other one reads English. */
-export function panelLang(lang: ReplyLang): PanelLang {
-  return lang === 'sr' ? 'sr' : 'en';
-}
 
 /** A stored or submitted value, or undefined when it is not one of ours. */
 export function parseReplyLang(v: unknown): ReplyLang | undefined {

@@ -24,7 +24,7 @@ test('audio is appended to one webm before anything is transcribed, and segments
     return { text: `rekao ${audio.toString()}` };
   });
   const { id, base } = await m.start(d, 's1', 'samo mikrofon', at);
-  assert.equal(base, `sastanak-140509-${id}`);
+  assert.equal(base, `meeting-140509-${id}`);
   await m.appendAudio(id, 's1', Buffer.from('AA'));
   await m.appendAudio(id, 's1', Buffer.from('BB'));
   assert.equal(calls, 0, 'the whole-meeting slices never go to a model');
@@ -32,7 +32,7 @@ test('audio is appended to one webm before anything is transcribed, and segments
 
   await m.addSegment(id, 's1', 1, 120, 'audio/webm', Buffer.from('drugi'));
   await m.addSegment(id, 's1', 0, 0, 'audio/webm', Buffer.from('prvi'));
-  const t = await readFile(join(d, `${base}-transkript.md`), 'utf8');
+  const t = await readFile(join(d, `${base}-transcript.md`), 'utf8');
   assert.ok(t.indexOf('[00:00] rekao prvi') < t.indexOf('[02:00] rekao drugi'), t);
   assert.deepEqual(await readdir(join(d, base)), [], 'a transcribed segment file is removed');
 });
@@ -76,7 +76,7 @@ test('mute during finish cancels a retry without losing the summary or starting 
   assert.equal(calls, 3);
   assert.equal(cancelled, true);
   assert.equal(done.missing, 2);
-  assert.match(done.task, /sažetak/);
+  assert.match(done.task, /meeting summary/);
 });
 
 test('two recordings started together keep separate audio and transcripts', async () => {
@@ -112,16 +112,16 @@ test('a failed transcription keeps the segment audio, marks the gap, and finish 
     const r = await m.addSegment(id, 's1', 0, 0, 'audio/webm', Buffer.from('zvuk'));
     assert.equal(r.text, null);
     assert.ok(existsSync(join(d, base, 'seg-000.webm')), 'the audio of a failed segment stays');
-    assert.match(await readFile(join(d, `${base}-transkript.md`), 'utf8'), /\[00:00\] \(nije prepisano\)/);
+    assert.match(await readFile(join(d, `${base}-transcript.md`), 'utf8'), /\[00:00\] \(not transcribed\)/);
 
     fail = false;
     const done = await m.finish(id, 's1');
     assert.equal(done.missing, 0);
-    assert.match(await readFile(join(d, `${base}-transkript.md`), 'utf8'), /\[00:00\] sada radi/);
-    assert.ok(done.task.includes(`${base}-transkript.md`));
-    assert.ok(done.task.includes(`${base}-sazetak.md`));
-    assert.match(done.task, /akcione stavke/);
-    assert.match(done.task, /Ne izmišljaj citate/);
+    assert.match(await readFile(join(d, `${base}-transcript.md`), 'utf8'), /\[00:00\] sada radi/);
+    assert.ok(done.task.includes(`${base}-transcript.md`));
+    assert.ok(done.task.includes(`${base}-summary.md`));
+    assert.match(done.task, /action items/);
+    assert.match(done.task, /Do not invent quotes/);
     assert.equal(fetched, false, 'finish calls no model of its own: the summary is the worker\'s');
     await assert.rejects(m.appendAudio(id, 's1', Buffer.from('x')), (e: unknown) => e instanceof MeetingError && e.status === 404);
   } finally {
@@ -139,7 +139,7 @@ test('a recording stopped half way keeps what reached the disk', async () => {
   }
   // No finish: the panel died. Nothing is held back in memory.
   assert.equal((await readFile(join(d, `${base}.webm`))).toString(), '0123');
-  const t = await readFile(join(d, `${base}-transkript.md`), 'utf8');
+  const t = await readFile(join(d, `${base}-transcript.md`), 'utf8');
   for (let i = 0; i < 4; i++) assert.match(t, new RegExp(`deo${i}`));
 });
 
@@ -168,5 +168,5 @@ test('discard removes this recording and leaves the rest of the folder', async (
 test('obvious credentials read aloud are masked in the transcript', () => {
   const out = maskSecrets('ključ je sk-abcdefghijklmnopqrstu i AIzaSyA1234567890abcdefghijklmnopqrstu, Bearer abcdefghijklmnop1234');
   assert.doesNotMatch(out, /sk-abc|AIzaSy|abcdefghijklmnop1234/);
-  assert.match(out, /\[skriveno\]/);
+  assert.match(out, /\[hidden\]/);
 });

@@ -131,14 +131,14 @@ export function fillParameters(
     const raw = g[p.key];
     const v = (typeof raw === 'string' ? raw : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : '').trim().slice(0, PARAM_VALUE_MAX);
     if (v === '') {
-      if (p.requirement === 'required') return { ok: false, field: p.key, why: `Polje „${labelOf(p)}" je obavezno.` };
+      if (p.requirement === 'required') return { ok: false, field: p.key, why: `The field “${labelOf(p)}” is required.` };
       values[p.key] = p.default ?? '';
       continue;
     }
     const choices = p.optionsFrom === 'repos' ? repos : (p.options ?? []);
-    if (p.inputType === 'select' && !choices.includes(v)) return { ok: false, field: p.key, why: `„${v}" nije jedan od izbora za „${labelOf(p)}".` };
-    if (p.inputType === 'number' && !Number.isFinite(Number(v))) return { ok: false, field: p.key, why: `„${labelOf(p)}" mora biti broj.` };
-    if (p.inputType === 'boolean' && v !== 'true' && v !== 'false') return { ok: false, field: p.key, why: `„${labelOf(p)}" mora biti da ili ne.` };
+    if (p.inputType === 'select' && !choices.includes(v)) return { ok: false, field: p.key, why: `“${v}” is not one of the choices for “${labelOf(p)}”.` };
+    if (p.inputType === 'number' && !Number.isFinite(Number(v))) return { ok: false, field: p.key, why: `“${labelOf(p)}” must be a number.` };
+    if (p.inputType === 'boolean' && v !== 'true' && v !== 'false') return { ok: false, field: p.key, why: `“${labelOf(p)}” must be yes or no.` };
     values[p.key] = v;
   }
   return { ok: true, values };

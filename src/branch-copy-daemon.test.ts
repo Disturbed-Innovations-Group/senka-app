@@ -35,7 +35,7 @@ test('recordsUpTo keeps the turns before the message, after rewinds, and none of
 
 test('the rewind menu offers the copy on every message, and the copy says where it starts', async () => {
   const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
-  assert.match(app, /tr\('↳ Try another idea from here', '↳ Isprobaj drugu ideju odavde'\)/);
+  assert.match(app, /tr\('Try another idea from here', 'Isprobaj drugu ideju odavde'\)/);
   assert.match(app, /host\.api\(`\/api\/session\/\$\{id\}\/copy`/);
   assert.match(app, /r\.t === 'copied'/);
   assert.match(app, /Nesačuvane \(nekomitovane\) izmene originala nisu prenete u kopiju/);

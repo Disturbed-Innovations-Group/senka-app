@@ -13,8 +13,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import ts from 'typescript';
 
 const web = (f: string) => readFile(join(process.cwd(), 'web', f), 'utf8');
 
@@ -175,25 +176,48 @@ describe('the share… flow in the session bar', () => {
   });
 });
 
-describe('the panel speaks the person\'s language', () => {
-  it('no Serbian literal in the panel outside tr(...) or the Serbian half of a table', async () => {
-    const src = await web('app.js');
-    const sr = slice(src, '    sr: {', '\n    },');
+describe('the interface is English for everyone (owner, 2026-12-28)', () => {
+  /** Every text in the file, without the old Serbian second argument of tr() and what a Serbian voice reads aloud (say). */
+  const texts = (file: string, src: string): string[] => {
+    const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, file.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS);
+    const out: string[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && ['tr', 'say'].includes(n.expression.getText(sf)) && n.arguments[0] !== undefined) return visit(n.arguments[0]);
+      // Patterns of what a person may SAY to her are not her words.
+      if (ts.isTaggedTemplateExpression(n) || (ts.isNewExpression(n) && n.expression.getText(sf) === 'RegExp')) return;
+      if (ts.isStringLiteralLike(n) || ts.isTemplateHead(n) || ts.isTemplateMiddleOrTemplateTail(n)) {
+        out.push(`${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}: ${n.text.replace(/<!--[\s\S]*?-->/g, '')}`);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    return out;
+  };
+  // Common words too: plenty of Serbian has none of its letters ("Prompt na pregled", "Sesije").
+  const SERBIAN = /[čćžšđ]|(?<![\p{L}\p{N}_-])(?:nije|nisam|nema|sesij\p{L}*|poruk\p{L}*|otvori|zatvori|nastavi|prekini|ponovo|gotovo|ukloni|dodaj|izaberi|slik[aeu]|snim\p{L}*|mikrofon|posao|prijav\p{L}*|samo|jer|koj[iae]|ova[j]?|radi|spava|stranic\p{L}*|pauza|izmereno|sakrij|vrati|dodeli|zapis\p{L}*|nov[oi]|pregled|fajl\p{L}*)(?![\p{L}\p{N}_-])/iu;
+  // A character's name, and what the voice itself says in Serbian.
+  const KEPT = /Oblačko|Da je zaustavim\?|Ćao! Šta ti treba\?/;
+
+  it('no Serbian text in the panel, the window, or what the daemon puts on the screen', async () => {
+    const read = (path: string) => readFile(join(process.cwd(), ...path.split('/')), 'utf8');
+    const panel = (await readdir(join(process.cwd(), 'web'))).filter((f) => f.endsWith('.js')).map((f) => `web/${f}`);
+    const daemon = ['push-words', 'stop-card', 'branch-state', 'plan-doc', 'page-gallery', 'page-lightbox', 'chat-share-page', 'google-budget', 'live-relay', 'handoff', 'playbooks', 'prompt-page', 'meeting', 'accounts'];
     const left: string[] = [];
-    let inHtmlComment = false;
-    for (const [i, line] of src.split('\n').entries()) {
-      if (line.includes('<!--')) inHtmlComment = true;
-      const wasComment = inHtmlComment;
-      if (line.includes('-->')) inHtmlComment = false;
-      if (wasComment || /^\s*(\/\/|\*|\/\*)/.test(line) || line.includes('tr(') || sr.includes(line) || line.includes('const REJECTED_GOES_ON')) continue;
-      if (/['`"][^'`"]*[čćžšđČĆŽŠĐ][^'`"]*['`"]/.test(line)) left.push(`${i + 1}: ${line.trim()}`);
+    for (const f of [...panel, 'app/main.js', ...daemon.map((d) => `src/${d}.ts`)]) {
+      left.push(...texts(f, await read(f)).filter((t) => SERBIAN.test(t.slice(t.indexOf(': ') + 2)) && !KEPT.test(t)));
+    }
+    for (const f of ['web/index.html', 'web/figure.html', '.claude/skills/prompt-editor/page.html']) {
+      const shown = (await read(f)).replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ''));
+      left.push(...shown.split('\n').flatMap((l, i) => (SERBIAN.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
     }
     assert.deepEqual(left, []);
   });
 
-  it('reads the language from /api/status', async () => {
+  it('the reply language in Settings does not reach the panel\'s words', async () => {
     const src = await web('app.js');
-    assert.match(src, /state\.lang = s\.lang === 'sr' \? 'sr' : 'en';/);
+    const tr = new Function(`${slice(src, '  function tr(en) {', '\n  }')}\n  }\nreturn tr;`)() as (en: string, sr?: string) => string;
+    assert.equal(tr('Sessions', 'Sesije'), 'Sessions');
+    assert.doesNotMatch(src, /state\.lang|\bs\.lang\b/);
   });
 });
 

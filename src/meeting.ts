@@ -61,9 +61,9 @@ export class MeetingError extends Error {
 /** Obvious credentials read aloud, masked before the transcript touches the disk. */
 export function maskSecrets(text: string): string {
   return text
-    .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '[skriveno]')
-    .replace(/\bAIza[0-9A-Za-z_-]{30,}/g, '[skriveno]')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi, 'Bearer [skriveno]');
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '[hidden]')
+    .replace(/\bAIza[0-9A-Za-z_-]{30,}/g, '[hidden]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi, 'Bearer [hidden]');
 }
 
 const two = (n: number): string => String(n).padStart(2, '0');
@@ -85,7 +85,7 @@ export class Meetings {
   async start(dir: string, sessionId: string, source: string, now: Date = new Date()): Promise<{ id: string; base: string }> {
     await mkdir(dir, { recursive: true });
     const id = randomUUID();
-    const base = `sastanak-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}-${id}`;
+    const base = `meeting-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}-${id}`;
     const m: Meeting = {
       id,
       sessionId,
@@ -133,7 +133,7 @@ export class Meetings {
   }
 
   private transcriptFile(m: Meeting): string {
-    return join(m.dir, `${m.base}-transkript.md`);
+    return join(m.dir, `${m.base}-transcript.md`);
   }
 
   /** One timeslice of the whole-meeting recorder, appended in arrival order. */
@@ -188,14 +188,14 @@ export class Meetings {
   private async writeTranscript(m: Meeting): Promise<void> {
     if (m.gone) return;
     const lines = [
-      `# Zapis sastanka ${m.startedAt.getFullYear()}-${two(m.startedAt.getMonth() + 1)}-${two(m.startedAt.getDate())} ${two(m.startedAt.getHours())}:${two(m.startedAt.getMinutes())}`,
+      `# Meeting transcript ${m.startedAt.getFullYear()}-${two(m.startedAt.getMonth() + 1)}-${two(m.startedAt.getDate())} ${two(m.startedAt.getHours())}:${two(m.startedAt.getMinutes())}`,
       '',
-      `Izvor zvuka: ${m.source}`,
+      `Sound source: ${m.source}`,
       `Audio: ${m.base}.webm`,
       '',
     ];
     for (const [, s] of [...m.segments.entries()].sort((a, b) => a[0] - b[0])) {
-      lines.push(`[${stamp(s.atSec)}] ${s.text === null ? '(nije prepisano)' : s.text}`, '');
+      lines.push(`[${stamp(s.atSec)}] ${s.text === null ? '(not transcribed)' : s.text}`, '');
     }
     const file = this.transcriptFile(m);
     await writeFile(`${file}.tmp`, lines.join('\n'), 'utf8');
@@ -222,10 +222,10 @@ export class Meetings {
     this.open.delete(m.id);
     const transcript = this.transcriptFile(m);
     const audio = this.audioFile(m);
-    return { task: summaryTask(transcript, audio, join(m.dir, `${m.base}-sazetak.md`), missing), transcript, audio, missing };
+    return { task: summaryTask(transcript, audio, join(m.dir, `${m.base}-summary.md`), missing), transcript, audio, missing };
   }
 
-  /** The owner's "Obriši snimak": every file of this recording, and nothing else in the folder. */
+  /** The person's "Delete": every file of this recording, and nothing else in the folder. */
   async discard(id: string, sessionId: string): Promise<void> {
     const m = this.get(id, sessionId);
     m.done = true;
@@ -242,10 +242,10 @@ export class Meetings {
 /** The message the panel submits to the worker when the recording ends (no review step: owner, 2026-12-03). */
 export function summaryTask(transcript: string, audio: string, summary: string, missing: number): string {
   return [
-    `Snimanje sastanka je završeno. Zapis: ${transcript} (audio: ${audio}).`,
-    missing > 0 ? `${missing} deo/delova nije prepisano; audio za njih je sačuvan pored zapisa.` : '',
-    'Pročitaj zapis i napravi sažetak sastanka: kratak pregled, donete odluke, akcione stavke sa zaduženom osobom i rokom kad se pominje, otvorena pitanja, i nacrt kratke poruke timu (samo nacrt, ne šalji je nikome).',
-    'Ne izmišljaj citate ni imena kojih nema u zapisu. Ne prepisuj lozinke, ključeve ni druge pristupne podatke.',
-    `Sačuvaj sažetak kao ${summary} i daj ga u odgovoru.`,
+    `The meeting recording is finished. Transcript: ${transcript} (audio: ${audio}).`,
+    missing > 0 ? `${missing} part(s) not transcribed; their audio is kept beside the transcript.` : '',
+    'Read the transcript and write the meeting summary: a short overview, the decisions made, action items with the person responsible and the date when one is mentioned, open questions, and a draft of a short message to the team (a draft only, send it to nobody).',
+    'Do not invent quotes or names that are not in the transcript. Do not copy passwords, keys or other credentials.',
+    `Save the summary as ${summary} and give it in the answer.`,
   ].filter((l) => l !== '').join(' ');
 }

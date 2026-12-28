@@ -50,7 +50,7 @@ test('the relay sends its own setup and cuts the talk when the money is gone', (
   // 4 s of the voice speaking at 0.018 USD a minute is over a tenth of a cent.
   const speech = { serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: 'A'.repeat(256_000) } }] } } };
   up.onmessage!({ data: JSON.stringify(speech) });
-  assert.match(ended, /potrošen/);
+  assert.match(ended, /is used up/);
   assert.ok(closed);
   assert.equal(toClient.filter((t) => t.includes('serverContent')).length, 0);
 });

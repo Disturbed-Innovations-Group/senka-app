@@ -75,8 +75,8 @@ test('the fullest window of the subscription decides, and a spent one is said in
   assert.deepEqual(w, { usedPercent: 72, resetsAt: 1798000000, weekly: true, reached: false });
   assert.equal(planWindow({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300 }, secondary: null } })?.reached, true);
   assert.equal(planWindow({ rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300 }, rateLimitReachedType: 'workspace_owner_usage_limit_reached' } })?.reached, true);
-  assert.match(limitMessage(w), /^Nedeljni ChatGPT limit je potrošen \(obnavlja se [^)]+\)\. Glas staje dok se ne obnovi, a pisanje sa Senkom radi dalje\.$/);
-  assert.match(limitMessage({ resetsAt: null, weekly: false }), /^ChatGPT limit pretplate je potrošen\. Glas staje/);
+  assert.match(limitMessage(w), /^The weekly ChatGPT limit is used up \(it renews on [^)]+\)\. Voice stops until it renews; writing with Senka goes on\.$/);
+  assert.match(limitMessage({ resetsAt: null, weekly: false }), /^The ChatGPT subscription limit is used up\. Voice stops/);
 });
 
 /** A stand-in for `codex app-server`: answers the calls a talk makes and writes down everything it was sent. */
@@ -218,7 +218,7 @@ test('a spent limit stops the voice and says so: before the talk, and in the mid
   await assert.rejects(talkOf(spent), (e: unknown) => {
     assert.ok(e instanceof ChatgptVoiceUnavailable);
     assert.equal(e.reason, 'limit');
-    assert.match(e.message, /^Nedeljni ChatGPT limit je potrošen .*Glas staje dok se ne obnovi, a pisanje sa Senkom radi dalje\.$/);
+    assert.match(e.message, /^The weekly ChatGPT limit is used up .*Voice stops until it renews; writing with Senka goes on\.$/);
     return true;
   });
   assert.equal((await spent.got()).some((m) => m.method === 'thread/start' || m.method === 'thread/realtime/start'), false, 'no talk is opened on a spent limit');
@@ -229,7 +229,7 @@ test('a spent limit stops the voice and says so: before the talk, and in the mid
   const session = talk.attach({ send: () => {}, end: (code, reason) => void ends.push([code, reason]) });
   session.fromClient(JSON.stringify({ tell: 'LIMIT' }));
   await until('the talk to end', () => ends.length === 1);
-  assert.deepEqual(ends[0], [4000, 'ChatGPT limit je potrošen. Glas staje, a pisanje sa Senkom radi dalje.']);
+  assert.deepEqual(ends[0], [4000, 'The ChatGPT limit is used up. Voice stops; writing with Senka goes on.']);
   assert.ok(Buffer.byteLength(ends[0]![1]) <= 123, 'a WebSocket close reason holds 123 bytes');
 
   // OpenAI closing the talk over the limit is the limit too, not "the talk was closed".
@@ -258,7 +258,7 @@ test('a turn of the mind that fails is said to the owner once, and the talk goes
   const session = talk.attach({ send: (t) => void events.push(JSON.parse(t)), end: (...a) => void ends.push(a) });
   session.fromClient(JSON.stringify({ tell: 'BROKEN' }));
   await until('the failed turn to end', () => events.some((e) => e.brain === 'ended'));
-  assert.deepEqual(events.filter((e) => e.senkaWarn !== undefined), [{ senkaWarn: 'Senka nije uspela da odgovori: the model is overloaded' }]);
+  assert.deepEqual(events.filter((e) => e.senkaWarn !== undefined), [{ senkaWarn: 'Senka could not answer: the model is overloaded' }]);
   assert.deepEqual(ends, [], 'one failed answer does not end the talk');
   session.stop();
 });
@@ -268,7 +268,7 @@ test('no talk without the ChatGPT sign-in: an API key sign-in and a missing Code
   await assert.rejects(talkOf(keyed), (e: unknown) => {
     assert.ok(e instanceof ChatgptVoiceUnavailable);
     assert.equal(e.reason, 'not-chatgpt');
-    assert.match(e.message, /Glas ne sme da troši plaćeni API ključ/);
+    assert.match(e.message, /Voice must not spend a paid API key/);
     return true;
   });
   assert.equal((await keyed.got()).some((m) => m.method === 'thread/start'), false);
@@ -452,7 +452,7 @@ test('the microphone listens before the session loads, releases the start once, 
       } else {
         if (outcome === 'timeout') expire();
         else controller.abort();
-        await assert.rejects(pending, outcome === 'timeout' ? /Snimak je odbačen/ : /abort/i);
+        await assert.rejects(pending, outcome === 'timeout' ? /recording was discarded/ : /abort/i);
         resume();
         assert.deepEqual(s.events, []);
         assert.equal(s.fetched.length, 1);
@@ -576,7 +576,7 @@ test('voice.js: the local reply hands back its own stop, which cuts that reply o
     const count = { cancelled: 0, done: 0 };
     const env = {
       seq: 1, liveSeq: 1, hushed: false, cancelSpeech: null as (() => void) | null, states: [] as string[],
-      tr: (_en: string, sr: string) => sr,
+      root: { senkaReplyLang: () => 'sr' },
       setState: (st: string) => void env.states.push(st),
       SpeechSynthesisUtterance: class {},
       window: { speechSynthesis: { getVoices: () => [{ localService: true, lang: 'sr-RS' }], speak: (u: object) => void said.push(u), cancel: () => void count.cancelled++ } },
@@ -661,7 +661,7 @@ test('the panel: heard, said, tools, her states read from her sound, a tap that 
     assert.deepEqual(s.ws.sent.at(-1), { tell: '[SENKA] gotovo' });
 
     // The subscription ran out in the middle: the daemon's sentence reaches the owner whole, marked as the limit.
-    const sentence = 'ChatGPT limit je potrošen. Glas staje, a pisanje sa Senkom radi dalje.';
+    const sentence = 'The ChatGPT limit is used up. Voice stops; writing with Senka goes on.';
     s.ws.onclose!({ code: 4000, reason: sentence });
     assert.deepEqual(seen.closed, [[sentence, 'limit']]);
     assert.equal(s.track.stopped, true, 'the microphone is released');
@@ -673,7 +673,7 @@ test('the panel: heard, said, tools, her states read from her sound, a tap that 
 });
 
 test('the panel: a refused ChatGPT talk is final, said in the daemon\'s words, and releases the microphone', async () => {
-  const sentence = 'Nedeljni ChatGPT limit je potrošen (obnavlja se 24. 12.). Glas staje dok se ne obnovi, a pisanje sa Senkom radi dalje.';
+  const sentence = 'The weekly ChatGPT limit is used up (it renews on 24 Dec). Voice stops until it renews; writing with Senka goes on.';
   const s = stage({ status: 402, body: { error: sentence, reason: 'limit' } });
   try {
     const { openLive, LiveVoiceError } = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
@@ -702,7 +702,7 @@ test('voice.js: the strip shows the subscription instead of Google\'s bill, a fi
   for (const [used, beside] of [[37, false], [85, true]] as const) {
     const env = { detailEl: { textContent: '', hidden: true }, spendLine: null as string | null };
     (new Function('env', `with (env) {\n${source}\nreturn showPlan;\n}`)(env) as (p: { usedPercent: number | null }) => void)({ usedPercent: used });
-    assert.equal(env.detailEl.textContent, `ChatGPT pretplata: potrošeno ${used} % limita`);
+    assert.equal(env.detailEl.textContent, `ChatGPT subscription: ${used}% of the limit used`);
     assert.equal(env.detailEl.hidden, false);
     // spendLine is the line NOT repeated beside the icon: only a nearly spent limit is said there.
     assert.equal(env.spendLine, beside ? null : env.detailEl.textContent);

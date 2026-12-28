@@ -49,6 +49,22 @@ export class ConnectApp {
     return this.checking;
   }
 
+  /**
+   * The person is signed in at the app in this very move (owner, 2026-12-28: one
+   * connection for everything): the key is registered with that sign-in, so
+   * there is no page to approve. Saved only once the app accepts it.
+   */
+  async withSession(register: (hash: string, prefix: string) => Promise<void>, mcpUrl: string, save: (key: string) => Promise<void>): Promise<void> {
+    const key = PREFIX + randomBytes(32).toString('base64url');
+    await register(createHash('sha256').update(key).digest('hex'), key.slice(0, 12));
+    const pending: PendingConnection = { key, url: '', code: '', expires: this.now() + EXPIRES_MS, nextPoll: 0 };
+    for (let tries = 0; ; tries++) {
+      if ((await this.finish(pending, mcpUrl, save)) === 'connected') return;
+      if (tries === 2) throw new Error('The app did not accept the new key.');
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
+  }
+
   private async finish(pending: PendingConnection, mcpUrl: string, save: (key: string) => Promise<void>): Promise<'pending' | 'connected' | 'expired'> {
     const response = await this.request(mcpUrl, {
       method: 'POST',

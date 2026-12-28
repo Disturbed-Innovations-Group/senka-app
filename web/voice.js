@@ -601,7 +601,7 @@ export function mount(root, host) {
   /** How much of the ChatGPT subscription's limit is used, under the strip until the first words replace it. Nothing of Google's is read for it. */
   function showPlan(plan) {
     if (plan.usedPercent === null || !detailEl.hidden) return;
-    detailEl.textContent = `ChatGPT pretplata: potrošeno ${Math.round(plan.usedPercent)} % limita`;
+    detailEl.textContent = `ChatGPT subscription: ${Math.round(plan.usedPercent)}% of the limit used`;
     detailEl.hidden = false;
     // Beside the icon only once most of the limit is gone, as with Google's bill.
     spendLine = plan.usedPercent >= 80 ? null : detailEl.textContent;
@@ -616,7 +616,7 @@ export function mount(root, host) {
       // Asked only once the whole answer is read: End or a new talk in between must not get an old bill.
       if (seq !== liveSeq || !active || !detailEl.hidden) return;
       // The live voice IS Google's (src/live-voice.ts LIVE_MODEL), paid from the owner's key: this is its bill for today.
-      detailEl.textContent = `Google glas danas: ${s.spentUsd.toFixed(2)} $ od ${s.limitUsd} $`;
+      detailEl.textContent = `Google voice today: $${s.spentUsd.toFixed(2)} of $${s.limitUsd}`;
       detailEl.hidden = false;
       // Beside the icon only once most of the day's money is gone: at every start it was noise (owner, 2026-12-19).
       spendLine = s.spentUsd >= s.limitUsd * 0.8 ? null : detailEl.textContent;
@@ -648,7 +648,6 @@ export function mount(root, host) {
     tellFigure();
   };
   function tellFigure() {
-    const lang = tr('en', 'sr');
     const mic = hushed ? tr('microphone off', 'mikrofon isključen')
       : captures.size ? tr('mic active', 'mikrofon aktivan')
       : active && state !== 'error' ? tr('listening', 'sluša')
@@ -659,7 +658,7 @@ export function mount(root, host) {
     const working = state !== 'speaking' && state !== 'error' && (handsBusy || (state === 'listening' && busy));
     const now = !active ? 'idle' : asking ? 'waiting' : working && state !== 'idle' ? 'working' : state;
     const waiting = now === 'waiting';
-    const detail = waiting ? 'Čekam tvoju potvrdu u Senki.' : active && !detailEl.hidden && detailEl.textContent !== spendLine ? detailEl.textContent : '';
+    const detail = waiting ? 'Waiting for your approval in Senka.' : active && !detailEl.hidden && detailEl.textContent !== spendLine ? detailEl.textContent : '';
     // Whose words the line is: the strip writes them as "You: ..." and "Senka: ...".
     const who = waiting ? '' : detail.startsWith('You: ') ? 'owner' : detail.startsWith('Senka: ') ? 'senka' : '';
     const text = who === '' ? detail : detail.slice(detail.indexOf(': ') + 2);
@@ -667,7 +666,7 @@ export function mount(root, host) {
     const line = `${jobs}|${mic}|${now}|${muted}|${who}|${text}`;
     if (line === told) return;
     told = line;
-    figure.postMessage({ state: now, text, who, muted, mic, jobs, lang });
+    figure.postMessage({ state: now, text, who, muted, mic, jobs });
   }
   setInterval(tellFigure, 1000);
 
@@ -717,7 +716,7 @@ export function mount(root, host) {
   addEventListener('senka-talk', () => {
     if (active) endBtn.click();
     else if (hushed) tellFigure();
-    else if (voiceBtn.hidden) figure?.postMessage({ state: 'error', text: liveEngine === 'chatgpt' ? 'Glas nije dostupan. Proveri da li je Codex na ovom računaru prijavljen ChatGPT nalogom.' : 'Glas nije dostupan. Proveri Google ključ u Settings.' });
+    else if (voiceBtn.hidden) figure?.postMessage({ state: 'error', text: liveEngine === 'chatgpt' ? 'Voice is not available. Check that Codex on this computer is signed in with a ChatGPT account.' : 'Voice is not available. Check the Google key in Settings.' });
     else voiceBtn.click();
   });
 
@@ -1112,9 +1111,11 @@ export function mount(root, host) {
   function recallHere(query) {
     const lines = talks.recent(sourceSession, query);
     if (!lines.length) return false;
-    const words = lines.map(r => (r.role === 'user' ? tr('You said ', 'Rekao si ') : tr('I said ', 'Rekla sam ')) +
-      r.text.slice(0, 140) + (r.interrupted ? tr(' (interrupted)', ' (prekinuto)') : '')).join('. ');
     const voice = window.speechSynthesis?.getVoices().find(v => v.localService && /^(sr|hr|bs)\b/i.test(v.lang));
+    // Read aloud by a Serbian voice, so in Serbian; written, it is the panel's own line.
+    const say = (en, sr) => (voice ? sr : en);
+    const words = lines.map(r => (r.role === 'user' ? say('You said ', 'Rekao si ') : say('I said ', 'Rekla sam ')) +
+      r.text.slice(0, 140) + (r.interrupted ? say(' (interrupted)', ' (prekinuto)') : '')).join('. ');
     if (voice && live && !playingJob) {
       live.interrupt();
       live.mute(true);
@@ -1360,7 +1361,7 @@ export function mount(root, host) {
       live?.tell(r.content);
     } catch (e) {
       console.warn('voice: the screen could not be read back after the voice stopped', e);
-      if (seq === liveSeq) figure?.postMessage({ note: 'Nisam mogla da proverim šta je na ekranu.', tone: 'bad' });
+      if (seq === liveSeq) figure?.postMessage({ note: 'Could not check what is on the screen.', tone: 'bad' });
     }
   }
 
@@ -1550,9 +1551,11 @@ export function mount(root, host) {
           greeting: !fromWake && liveEngine === 'chatgpt' ? wake?.greeting : null,
           reply: done => {
             if (seq !== liveSeq || hushed) return done();
-            const words = tr('Hi! What do you need?', 'Ćao! Šta ti treba?');
+            // Spoken by Senka, so it follows the reply language, unlike the panel's copy.
+            const sr = root.senkaReplyLang?.() === 'sr';
+            const words = sr ? 'Ćao! Šta ti treba?' : 'Hi! What do you need?';
             const local = window.speechSynthesis?.getVoices().filter(v => v.localService) ?? [];
-            const voice = local.find(v => (tr('en', 'sr') === 'sr' ? /^(sr|bs|hr)/ : /^en/).test(v.lang));
+            const voice = local.find(v => (sr ? /^(sr|bs|hr)/ : /^en/).test(v.lang));
             const fallback = local.find(v => /^(it|en)/.test(v.lang));
             if (!voice && !fallback) {
               setState('listening', 'Senka: ' + words);
@@ -1688,7 +1691,7 @@ export function mount(root, host) {
             // name; a failure is said beside the icon instead of parking here.
             if (fromWake && wakeOn) {
               end();
-              if (!/^ended after \d+ s of silence$/.test(reason)) figure?.postMessage({ note: limit ? reason : `Razgovor je prekinut: ${reason}` });
+              if (!/^ended after \d+ s of silence$/.test(reason)) figure?.postMessage({ note: limit ? reason : `The talk was cut off: ${reason}` });
               return;
             }
             setState('error', limit ? reason : `Live voice stopped: ${reason}. Tap the circle to reconnect.`);

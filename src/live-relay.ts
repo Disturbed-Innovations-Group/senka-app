@@ -187,14 +187,14 @@ export function meter(
       if (flush || out || pending >= 0.002) {
         const after = budget.add(pending);
         pending = 0;
-        if (after.warn) client.send(JSON.stringify({ senkaWarn: `Potrošeno je 80% dnevnog limita od ${after.limitUsd} $ za Google.` }));
+        if (after.warn) client.send(JSON.stringify({ senkaWarn: `80% of the daily $${after.limitUsd} limit for Google is used.` }));
       }
       // A close reason holds at most 123 bytes.
-      if (out) finish(4000, `Dnevni limit od ${s.limitUsd} $ za Google je potrošen. Radi od ponoći.`);
+      if (out) finish(4000, `The daily $${s.limitUsd} limit for Google is used up. It works again from midnight.`);
       return !out;
     } catch (e) {
       console.error(`live relay: ${(e as Error).message}`);
-      finish(4001, 'Brojač potrošnje ne radi, razgovor je prekinut.');
+      finish(4001, 'The spend counter does not work, the talk was cut off.');
       return false;
     }
   };
@@ -213,7 +213,7 @@ export function meter(
     try {
       msg = JSON.parse(text) as Record<string, any>;
     } catch {
-      return finish(4002, 'Google je poslao nečitljivu poruku.');
+      return finish(4002, 'Google sent an unreadable message.');
     }
     const flowing = estimateUsd(msg);
     estimated += flowing;

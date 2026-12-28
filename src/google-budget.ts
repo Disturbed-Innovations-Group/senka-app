@@ -36,11 +36,11 @@ export class BudgetError extends Error {
 }
 
 export const spentMessage = (limit: number): string =>
-  `Dnevni limit od ${limit} $ za Google je potrošen. Radi ponovo od ponoći, ili ga povećaj u Settings.`;
+  `The daily limit of $${limit} for Google is used up. It works again from midnight, or raise it in Settings.`;
 
 function ratesFor(model: string): { in: Rates; out: Rates } {
   const p = PRICES[model.replace(/^models\//, '')];
-  if (p === undefined) throw new BudgetError(`nema poznate cene za ${model}, zato Google nije pozvan`);
+  if (p === undefined) throw new BudgetError(`no known price for ${model}, so Google was not called`);
   return p;
 }
 
@@ -94,7 +94,7 @@ export class GoogleBudget {
         try {
           raw = readFileSync(this.file, 'utf8');
         } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new BudgetError(`brojač potrošnje ne može da se pročita (${(e as Error).message}), zato Google nije pozvan`);
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new BudgetError(`the spend counter cannot be read (${(e as Error).message}), so Google was not called`);
         }
       }
       if (raw === null) this.cache = { day: today, spentUsd: 0, limitUsd: DEFAULT_LIMIT_USD };
@@ -106,7 +106,7 @@ export class GoogleBudget {
           /* refused just below */
         }
         if (typeof v.day !== 'string' || !(typeof v.spentUsd === 'number' && v.spentUsd >= 0) || !(typeof v.limitUsd === 'number' && v.limitUsd >= 0)) {
-          throw new BudgetError(`brojač potrošnje je pokvaren (${this.file}), zato Google nije pozvan`);
+          throw new BudgetError(`the spend counter is broken (${this.file}), so Google was not called`);
         }
         this.cache = { day: v.day, spentUsd: v.spentUsd, limitUsd: v.limitUsd };
       }
@@ -122,7 +122,7 @@ export class GoogleBudget {
         writeFileSync(`${this.file}.tmp`, JSON.stringify(next));
         renameSync(`${this.file}.tmp`, this.file);
       } catch (e) {
-        throw new BudgetError(`brojač potrošnje ne može da se upiše (${(e as Error).message}), zato Google nije pozvan`);
+        throw new BudgetError(`the spend counter cannot be written (${(e as Error).message}), so Google was not called`);
       }
     }
     this.cache = next;

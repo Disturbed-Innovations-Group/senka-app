@@ -18,7 +18,9 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, it } from 'node:test';
 
+import { Cloud } from './cloud.ts';
 import { Daemon } from './daemon.ts';
+import { KeyStore } from './keys.ts';
 import { OWNER_TEST_TOKEN, ownerFetch } from './test-fixtures/owner-http.ts';
 import { Store } from './state.ts';
 import { invite } from './people.ts';
@@ -54,6 +56,12 @@ it('a priced turn reaches the team report', { skip }, async () => {
       return { text: 'done', toolCalls: [], stop: 'end', model: 'deepseek-v4-pro', usage: { inputTokens: 1234, outputTokens: 56 } };
     },
   };
+  // The account is signed up where the daemon reads it, before it starts: no route
+  // signs anyone in by password since 2026-12-28 (the app account is the one way in).
+  const account = new Cloud({ stateRoot, secrets: new KeyStore(stateRoot, 'keys-cloud.enc.json') });
+  await account.load();
+  await account.signUp(`d-${randomUUID().slice(0, 8)}@senka.test`, 'correct horse battery staple 9');
+  account.stop();
   const daemon = new Daemon({ port: 0, stateRoot, providers: [spender], system: 'test system', token: OWNER_TEST_TOKEN });
   const { port, close } = await daemon.start();
   const base = `http://127.0.0.1:${port}`;
@@ -69,10 +77,8 @@ it('a priced turn reaches the team report', { skip }, async () => {
   try {
     const first = await api('/api/cloud');
     assert.equal((first.body['cloud'] as { configured: boolean }).configured, true);
-    assert.equal((first.body['cloud'] as { signedIn: boolean }).signedIn, false);
+    assert.equal((first.body['cloud'] as { signedIn: boolean }).signedIn, true);
 
-    const up = await api('/api/cloud/sign-up', { method: 'POST', body: { email: `d-${randomUUID().slice(0, 8)}@senka.test`, password: 'correct horse battery staple 9' } });
-    assert.equal(up.status, 200, JSON.stringify(up.body));
     const team = await api('/api/cloud/team', { method: 'POST', body: { name: 'Daemon team', displayName: 'Tester' } });
     assert.equal(team.status, 200, JSON.stringify(team.body));
     assert.equal((team.body['cloud'] as { reporting: boolean }).reporting, true);

@@ -25,6 +25,8 @@ export interface ChatConfig {
   /** The chat page. */
   readonly url: string;
   readonly readRequests: readonly string[];
+  /** The id of the sign-in app (config/sign-in.json) whose account this chat is signed in with; a sign-in with it signs the column in too. */
+  readonly signInApp?: string;
 }
 
 /** https anywhere; plain http only on this machine, for a test. */
@@ -64,5 +66,6 @@ export function loadChatConfig(file: string): { chat: ChatConfig | null; problem
   if (!Array.isArray(list) || !list.every((p): p is string => typeof p === 'string' && /^\/[A-Za-z0-9_./-]{3,200}$/.test(p))) {
     return { chat: null, problem: `${file}: readRequests must be a list of request paths such as "/rest/v1/rpc/<name>"` };
   }
-  return { chat: { label, url, readRequests: list }, problem: null };
+  const app = typeof o['signInApp'] === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(o['signInApp']) ? o['signInApp'] : undefined;
+  return { chat: { label, url, readRequests: list, ...(app === undefined ? {} : { signInApp: app }) }, problem: null };
 }

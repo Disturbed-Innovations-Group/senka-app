@@ -68,11 +68,11 @@ export function handoffTask(chain: Chain, index: number, previousReport?: string
   ].join('\n');
 }
 
-export const APPROVAL_CHOICES = ['Odobri', 'Vrati na doradu', 'Odbij'] as const;
+export const APPROVAL_CHOICES = ['Approve', 'Send back for changes', 'Reject'] as const;
 
 /** What the owner sees when the chain is through: every step's report and three choices. */
 export function approvalCard(chain: Chain, reports: readonly string[]): string {
   const parts = chain.steps.map((s, i) => `### ${i + 1}. ${s.role}\n\n${reports[i]?.trim() || '(no report)'}`);
-  const form = { questions: [{ id: 'handoff', text: `Lanac je završen: ${chain.goal}`, options: [...APPROVAL_CHOICES], multiSelect: false, allowOther: true }] };
-  return [`## Lanac predaje: ${chain.goal}`, ...parts, `<!-- senka:form ${JSON.stringify(form)} -->`].join('\n\n');
+  const form = { questions: [{ id: 'handoff', text: `The chain is finished: ${chain.goal}`, options: [...APPROVAL_CHOICES], multiSelect: false, allowOther: true }] };
+  return [`## The chain hands over: ${chain.goal}`, ...parts, `<!-- senka:form ${JSON.stringify(form)} -->`].join('\n\n');
 }

@@ -211,10 +211,10 @@ test('the panel waits for the public /senka build even after main has the page',
   const before = await panel();
   assert.equal(before.warn, true);
   assert.match(before.text, /Stvorio still serves a build/);
-  assert.doesNotMatch(before.text, /Živo u produkciji/);
+  assert.doesNotMatch(before.text, /Live in production/);
   served = current;
   now += 30_001;
-  assert.deepEqual(await panel(), { text: 'Živo u produkciji.', warn: false });
+  assert.deepEqual(await panel(), { text: 'Live in production.', warn: false });
 });
 
 // Owner, 2026-10-29: Gledao read "✓ in prod" at 10:15, gledao.com served it only at 10:21.

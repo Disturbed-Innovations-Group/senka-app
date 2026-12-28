@@ -32,5 +32,5 @@ test('handoff chain: order, report carried forward and cut, final card with thre
   assert.match(long, /cut at 8000 characters/);
   assert.match(long, /last step/);
   const card = approvalCard(chain, ['A', 'B', 'C']);
-  for (const w of ['A', 'B', 'C', 'Odobri', 'Vrati na doradu', 'Odbij', 'senka:form']) assert.ok(card.includes(w), w);
+  for (const w of ['A', 'B', 'C', 'Approve', 'Send back for changes', 'Reject', 'senka:form']) assert.ok(card.includes(w), w);
 });

@@ -486,10 +486,7 @@ export function setupPages(token) {
   b.className = 'fo-icon';
   b.title = 'Pages';
   b.setAttribute('aria-label', 'Pages');
-  // A line drawing in the panel's own ink, like the icons beside it -- the
-  // emoji it replaced was a solid white sheet (owner, 2026-10-26).
-  b.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    + '<path d="M8 3h7l4 4v11a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"></path><path d="M15 3v4h4"></path><path d="M9.5 12h6M9.5 15.5h4"></path></svg>';
+  b.dataset['i'] = 'file-text';
   b.onclick = () => openList(auth);
   // The side panel's marked-part badge (web/app.js) opens this same list.
   document.addEventListener('senka:open-pages', () => openList(auth));

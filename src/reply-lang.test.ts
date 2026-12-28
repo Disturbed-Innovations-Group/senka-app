@@ -15,7 +15,6 @@ import {
   REPLY_LANGS,
   REPLY_LANG_OPTIONS,
   defaultReplyLang,
-  panelLang,
   parseReplyLang,
   replyLangFor,
   replyLangKey,
@@ -74,11 +73,6 @@ describe('who gets which language', () => {
     assert.match(replyLanguageInstruction('ar'), /^REPLY LANGUAGE: Arabic\. .*is in Arabic, /);
     assert.equal(REPLY_LANG_OPTIONS.find((o) => o.id === 'ar')?.label, 'العربية');
     for (const id of REPLY_LANGS) assert.doesNotMatch(replyLanguageInstruction(id), /undefined/);
-  });
-
-  it('the panel reads Serbian only for Serbian, English for every other language', () => {
-    assert.equal(panelLang('sr'), 'sr');
-    for (const id of REPLY_LANGS.filter((l) => l !== 'sr')) assert.equal(panelLang(id), 'en');
   });
 
   it('the answer labels are English for English and German readers, and German ones are told to translate them', () => {

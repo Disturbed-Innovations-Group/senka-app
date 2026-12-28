@@ -53,10 +53,10 @@ async function shown(error: string) {
   const start = app.indexOf('  function showShipRefusal(error) {');
   assert.notEqual(start, -1);
   const src = app.slice(start, app.indexOf('\n  }\n', start) + 4);
-  type El = { className: string; textContent: string; attrs: Record<string, string>; kids: El[]; parent?: El; type?: string; title?: string; onclick?: unknown; setAttribute: (k: string, v: string) => void; append: (...k: El[]) => void; remove: () => void };
+  type El = { className: string; textContent: string; attrs: Record<string, string>; dataset: Record<string, string>; kids: El[]; parent?: El; type?: string; title?: string; onclick?: unknown; setAttribute: (k: string, v: string) => void; append: (...k: El[]) => void; remove: () => void };
   const make = (): El => {
     const e: El = {
-      className: '', textContent: '', attrs: {}, kids: [],
+      className: '', textContent: '', attrs: {}, dataset: {}, kids: [],
       setAttribute: (k, v) => void (e.attrs[k] = v),
       append: (...k) => k.forEach((c) => { c.parent = e; e.kids.push(c); }),
       remove: () => { if (e.parent) e.parent.kids = e.parent.kids.filter((x) => x !== e); },

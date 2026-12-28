@@ -577,7 +577,7 @@ test('a direct Chat order starts work with context, while discussion stays in Ch
     assert.equal(retry.existing, true);
     const links = (await read()).records.filter(r => r['chatChild'] === childId);
     assert.equal(links.length, 1);
-    assert.match(String(links[0]!['report']), /radnu sesiju/);
+    assert.match(String(links[0]!['report']), /started a work session/);
     assert.ok(child.records.some(r => r['t'] === 'user' && r['text'] === order.text));
     assert.doesNotMatch(prompts[3]!, /Multiplan: prepare/);
     assert.ok(!(await read()).records.some(r => r['t'] === 'branch-state'));
@@ -632,7 +632,7 @@ test('Chat reports a refused worker start and never publishes a success link', a
     });
     const body = await res.json() as { error: string };
     assert.equal(res.status, 409);
-    assert.match(body.error, /nije pokrenut/);
+    assert.match(body.error, /No task started/);
     assert.equal((await get<SessionJson>(path)).records.some(r => r['chatChild']), false);
   } finally {
     await close();

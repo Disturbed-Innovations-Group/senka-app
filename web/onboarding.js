@@ -21,65 +21,33 @@
 /** Set once the tour was finished or skipped; Settings can still reopen it. */
 export const SEEN_KEY = 'fo-onboarded';
 
-const COPY = {
-  en: {
-    of: (n, all) => `Step ${n} of ${all}`,
-    skip: 'Skip',
-    back: 'Back',
-    next: 'Next',
-    done: 'Done',
-    steps: [
-      {
-        id: 'welcome',
-        title: 'This is Senka',
-        body: 'You describe the work. Senka gives it to whichever model is available, keeps to your rules, and shows you every step.',
-      },
-      {
-        id: 'folder',
-        title: 'Choose a folder',
-        body: 'Senka works inside one folder: your project. The next session will work in:',
-        act: 'Change folder',
-      },
-      {
-        id: 'message',
-        title: 'Write your first message',
-        body: 'Say what you need, in your own words. Enter sends it.',
-        example: 'Look through this folder and tell me what is in it.',
-      },
-    ],
-  },
-  sr: {
-    of: (n, all) => `Korak ${n} od ${all}`,
-    skip: 'Preskoči',
-    back: 'Nazad',
-    next: 'Dalje',
-    done: 'Gotovo',
-    steps: [
-      {
-        id: 'welcome',
-        title: 'Ovo je Senka',
-        body: 'Ti opišeš posao. Senka ga daje modelu koji je dostupan, drži se tvojih pravila i pokazuje ti svaki korak.',
-      },
-      {
-        id: 'folder',
-        title: 'Izaberi folder',
-        body: 'Senka radi u jednom folderu: tvom projektu. Sledeća sesija radi u:',
-        act: 'Promeni folder',
-      },
-      {
-        id: 'message',
-        title: 'Napiši prvu poruku',
-        body: 'Reci šta ti treba, svojim rečima. Enter šalje poruku.',
-        example: 'Pregledaj ovaj folder i reci mi šta se u njemu nalazi.',
-      },
-    ],
-  },
+/** The tour's words: English, like the rest of the panel. */
+export const COPY = {
+  of: (n, all) => `Step ${n} of ${all}`,
+  skip: 'Skip',
+  back: 'Back',
+  next: 'Next',
+  done: 'Done',
+  steps: [
+    {
+      id: 'welcome',
+      title: 'This is Senka',
+      body: 'You describe the work. Senka gives it to whichever model is available, keeps to your rules, and shows you every step.',
+    },
+    {
+      id: 'folder',
+      title: 'Choose a folder',
+      body: 'Senka works inside one folder: your project. The next session will work in:',
+      act: 'Change folder',
+    },
+    {
+      id: 'message',
+      title: 'Write your first message',
+      body: 'Say what you need, in your own words. Enter sends it.',
+      example: 'Look through this folder and tell me what is in it.',
+    },
+  ],
 };
-
-/** The tour's words in the panel's language (English for every language but Serbian, like the panel). */
-export function copyFor(lang) {
-  return COPY[lang === 'sr' ? 'sr' : 'en'];
-}
 
 /** Where a button or a key takes the tour from `step`; null means the tour is over. */
 export function advance(step, action, count = 3) {
@@ -222,26 +190,13 @@ function typingIn(target) {
 
 /** The open tour's own close, so opening it again replaces it rather than stacking a second one. */
 let closeOpen = null;
-/** Counts the openings, so of two asked for at once only the newer one is mounted. */
-let opening = 0;
 
-async function openTour(token) {
-  const mine = ++opening;
+function openTour() {
   closeOpen?.();
   const shell = document.querySelector('.fo-shell');
   if (shell === null) return;
 
-  // The panel's own rule: English until the language is read, and Serbian only when the profile says so.
-  let lang = 'en';
-  try {
-    const res = await fetch('/api/status', token === '' ? {} : { headers: { authorization: `Bearer ${token}` } });
-    if (res.ok) lang = (await res.json()).lang === 'sr' ? 'sr' : 'en';
-  } catch {
-    // The daemon is unreachable; the app says so itself, and the tour stays in English.
-  }
-  // The language was awaited: a newer opening may have started meanwhile, and it wins.
-  if (mine !== opening) return;
-  const t = copyFor(lang);
+  const t = COPY;
   const count = t.steps.length;
 
   if (document.getElementById('fo-onb-style') === null) {
@@ -443,6 +398,6 @@ async function openTour(token) {
  * Settings to show it again.
  */
 export function setupOnboarding(token) {
-  window.senkaOnboarding = { open: () => openTour(token) };
-  if (!seen()) void openTour(token);
+  window.senkaOnboarding = { open: () => openTour() };
+  if (!seen()) openTour();
 }

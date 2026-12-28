@@ -61,6 +61,20 @@ export interface SignInApp {
   readonly key: string;
   /** The app's own "email me a code" function, when it has one; absent = its Auth's /otp. */
   readonly sendCode?: { readonly path: string; readonly body: Readonly<Record<string, unknown>> };
+  /** Where a signed-in person's own key for this computer is registered at the app (a table of its REST API), when it has one. */
+  readonly registerKey?: { readonly path: string; readonly body: Readonly<Record<string, unknown>> };
+}
+
+/** The app's session of the person who just signed in with it, open for as long as `signInWithApp`'s `also` runs. */
+export interface AppSession {
+  /** The person's user id AT THE APP. */
+  readonly userId: string;
+  /** What the app's Auth answered: tokens and user. Never stored by the cloud client. */
+  readonly session: Readonly<Record<string, unknown>>;
+  /** A request to the app as that person. */
+  post(path: string, body: unknown): Promise<{ status: number; body: unknown }>;
+  /** Close the app's session on this device; whoever took it over calls this when it is not used after all. */
+  close(): Promise<void>;
 }
 
 /** What a person pasted from a sign-in email: the code, or the link (its token hash). */
@@ -312,7 +326,7 @@ export interface CloudOptions {
    * them before an error can quote one.
    */
   readonly onSecrets?: (values: readonly string[]) => void;
-  /** Apps whose accounts may sign in here (config/sign-in.json). Empty: email and password only. */
+  /** Apps whose accounts may sign in here (config/sign-in.json). Empty: no person can sign in. */
   readonly apps?: readonly SignInApp[];
   /** Owner/admin only: people who joined the picked team since the last look (emails). The daemon turns it into a phone notice. */
   readonly onNewMembers?: (emails: readonly string[]) => void;
@@ -882,7 +896,12 @@ export class Cloud {
   // Account
   // -------------------------------------------------------------------------
 
-  /** Returns whether the project wants the email confirmed before a sign-in works. */
+  /**
+   * The password is a cloud worker's own account (cloud-setup.ts makes it,
+   * cloud-worker.ts signs in with it). No route of the daemon leads here: a
+   * person enters with the app account (signInWithApp; owner, 2026-12-28).
+   * Returns whether the project wants the email confirmed before a sign-in works.
+   */
   async signUp(email: string, password: string): Promise<{ confirmEmail: boolean }> {
     const r = await this.call('/auth/v1/signup', { method: 'POST', body: { email: email.trim(), password } });
     if (r.status < 200 || r.status >= 300) throw new CloudError(errorText(r.body, r.status), r.status);
@@ -895,8 +914,8 @@ export class Cloud {
   }
 
   /**
-   * Where EVERY way of signing in ends: password, email code, a reset, an app
-   * account (signInWithApp). One identity -- the Senka Cloud user -- however
+   * Where EVERY way of signing in ends: a person's app account (signInWithApp),
+   * a worker's password. One identity -- the Senka Cloud user -- however
    * the person got here, so the team, the jobs and the outbox follow the user
    * id and never the door. A second, parallel "signed in via X" state is
    * exactly how data would be lost when someone switched doors.
@@ -930,7 +949,9 @@ export class Cloud {
   }
 
   /**
-   * Email me a sign-in: no password. The email carries a code and/or a link
+   * Senka's own email code. No route of the daemon leads here since 2026-12-28;
+   * the cloud's tests sign an account in with it (an email-proven session, as
+   * the app sign-in ends in). The email carries a code and/or a link
    * (which one depends on the project's email template); signInWithCode takes
    * either. A new address gets a new account, like "Create account" does --
    * the owner's team accounts are his own addresses (2026-10-18).
@@ -975,14 +996,26 @@ export class Cloud {
    * the same email (cloud/supabase/functions/app-sign-in). The app's session
    * is then closed again (this device only) and never stored: Senka keeps the
    * Senka Cloud sign-in, nothing of the app's.
+   *
+   * `also` runs once the Senka sign-in landed, while the app's session is
+   * still open: what else that one sign-in connects (the daemon's
+   * connectAppWith). It answers true when it took the session over; only then
+   * is the session left open here.
    */
-  async signInWithApp(app: SignInApp, email: string, codeOrLink: string): Promise<void> {
+  async signInWithApp(app: SignInApp, email: string, codeOrLink: string, also?: (s: AppSession) => Promise<boolean>): Promise<void> {
     const target: CloudConfig = { url: app.url, key: app.key };
     const appSession = await this.verifyAt(target, email, codeOrLink, app.label);
     const appToken = typeof appSession['access_token'] === 'string' ? appSession['access_token'] : '';
     if (appToken === '') throw new CloudError(`${app.label} answered without a session`, 502);
     const appRefresh = typeof appSession['refresh_token'] === 'string' ? appSession['refresh_token'] : '';
     this.onSecrets?.(appRefresh === '' ? [appToken] : [appToken, appRefresh]);
+    // scope=local: the default (global) would sign the person out of the
+    // app in every browser they use it in. Best effort -- the token expires
+    // on its own within the hour, and nothing here kept it.
+    const close = async (): Promise<void> => {
+      await this.callAt(target, '/auth/v1/logout?scope=local', { method: 'POST', bearer: appToken }).catch(() => undefined);
+    };
+    let taken = false;
     try {
       const x = await this.call('/functions/v1/app-sign-in', { method: 'POST', body: { app: app.id, access_token: appToken } });
       const xb = (x.body ?? {}) as Record<string, unknown>;
@@ -994,58 +1027,13 @@ export class Cloud {
       await this.adoptSession(this.sessionFrom(v.body));
       // Signed in either way; a team that could not be linked is said, not swallowed.
       if (typeof xb['team_error'] === 'string') this.lastError = `signed in, but your ${app.label} team could not be linked: ${xb['team_error']}`;
+      const appUser = (appSession['user'] ?? {}) as Record<string, unknown>;
+      if (also !== undefined && typeof appUser['id'] === 'string') {
+        taken = await also({ userId: appUser['id'], session: appSession, post: (path, body) => this.callAt(target, path, { method: 'POST', bearer: appToken, body }), close });
+      }
     } finally {
-      // scope=local: the default (global) would sign the person out of the
-      // app in every browser they use it in. Best effort -- the token expires
-      // on its own within the hour, and nothing here kept it.
-      await this.callAt(target, '/auth/v1/logout?scope=local', { method: 'POST', bearer: appToken }).catch(() => undefined);
+      if (!taken) await close();
     }
-  }
-
-  // -------------------------------------------------------------------------
-  // Passkeys: one more door into the same account. The browser does the
-  // ceremony (navigator.credentials -- only a page can); this class only talks
-  // to the cloud's passkey function (cloud/supabase/functions/passkey).
-  // -------------------------------------------------------------------------
-
-  private async passkeyCall(body: Record<string, unknown>, signedIn: boolean): Promise<Record<string, unknown>> {
-    const payload = signedIn ? { ...body, access_token: await this.accessToken() } : body;
-    const r = await this.call('/functions/v1/passkey', { method: 'POST', body: payload });
-    const b = (r.body ?? {}) as Record<string, unknown>;
-    if (r.status !== 200 || b['ok'] === false) throw new CloudError(`passkey: ${errorText(r.body, r.status)}`, r.status === 200 ? 502 : r.status);
-    return b;
-  }
-
-  /** The challenge for signing in with a passkey on a page at `origin`. */
-  async passkeyLoginOptions(origin: string): Promise<unknown> {
-    return (await this.passkeyCall({ action: 'login-options', origin }, false))['options'];
-  }
-
-  /** Finish a passkey sign-in with what the browser's navigator.credentials.get returned. */
-  async signInWithPasskey(origin: string, credential: unknown): Promise<void> {
-    const b = await this.passkeyCall({ action: 'login', origin, credential }, false);
-    if (typeof b['token_hash'] !== 'string') throw new CloudError('passkey: the cloud answered without a sign-in', 502);
-    const v = await this.call('/auth/v1/verify', { method: 'POST', body: { type: 'magiclink', token_hash: b['token_hash'] } });
-    if (v.status !== 200) throw new CloudError(`passkey: ${errorText(v.body, v.status)}`, v.status);
-    await this.adoptSession(this.sessionFrom(v.body));
-  }
-
-  /** The challenge for adding a passkey to the signed-in account. */
-  async passkeyRegisterOptions(origin: string): Promise<unknown> {
-    return (await this.passkeyCall({ action: 'register-options', origin }, true))['options'];
-  }
-
-  async registerPasskey(origin: string, credential: unknown, label: string): Promise<void> {
-    await this.passkeyCall({ action: 'register', origin, credential, label }, true);
-  }
-
-  async listPasskeys(): Promise<unknown[]> {
-    const b = await this.passkeyCall({ action: 'list' }, true);
-    return Array.isArray(b['passkeys']) ? (b['passkeys'] as unknown[]) : [];
-  }
-
-  async deletePasskey(id: string): Promise<void> {
-    await this.passkeyCall({ action: 'delete', id }, true);
   }
 
   /** Check an email code or pasted link at a project; the raw session body on success. */
@@ -1081,32 +1069,6 @@ export class Cloud {
     this.expiredUser = null;
     this.teamId = null;
     await this.saveConfigFile();
-  }
-
-  async resetPassword(email: string): Promise<void> {
-    const r = await this.call('/auth/v1/recover', { method: 'POST', body: { email: email.trim() } });
-    if (r.status < 200 || r.status >= 300) throw new CloudError(errorText(r.body, r.status), r.status);
-  }
-
-  /**
-   * Finish a reset with the CODE from the email, not its link.
-   *
-   * The link lands on the project's Site URL, a web page Senka does not have;
-   * the code is typed here instead, which also keeps the new password off any
-   * page but this one. Verifying the code yields a session, which is then used
-   * to set the password -- and kept, so the person is signed in afterwards.
-   */
-  async completeReset(email: string, code: string, newPassword: string): Promise<void> {
-    if (newPassword.length < 8) throw new CloudError('the new password needs at least 8 characters', 400);
-    const v = await this.call('/auth/v1/verify', {
-      method: 'POST',
-      body: { type: 'recovery', email: email.trim(), token: code.trim() },
-    });
-    if (v.status !== 200) throw new CloudError(errorText(v.body, v.status), v.status);
-    const s = this.sessionFrom(v.body);
-    const u = await this.call('/auth/v1/user', { method: 'PUT', bearer: s.accessToken, body: { password: newPassword } });
-    if (u.status !== 200) throw new CloudError(errorText(u.body, u.status), u.status);
-    await this.adoptSession(s);
   }
 
   // -------------------------------------------------------------------------

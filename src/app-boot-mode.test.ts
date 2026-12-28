@@ -95,7 +95,7 @@ test('a voice result is silent even with the window focused, and only a shown no
     `, ctx);
     assert.equal(shown.length, 1);
     assert.equal(shown[0].silent, true);
-    assert.equal(shown[0].body, 'Glasovni zadatak je završen.');
+    assert.equal(shown[0].body, 'The voice task is finished.');
     assert.equal(sent.length, 0);
     windows[0]!.emit('show');
     await vm.runInContext('askDaemon()', ctx);
@@ -247,6 +247,6 @@ test('a boot mode that is down is started by its own task; one never installed i
   assert.deepEqual(missing.tasks, [['/Run', '/TN', 'SenkaSafeMode']]);
   assert.equal(missing.t.showing, 'offline');
   const last = decodeURIComponent(missing.loads.filter((u) => u.startsWith('data:')).at(-1)!);
-  assert.match(last, /nije postavljen/);
+  assert.match(last, /is not set up on this computer/);
   assert.match(last, /id="boot"/, 'the button is there again, to try once more');
 });

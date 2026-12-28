@@ -7,7 +7,7 @@
  * command, a hint written for the worker, and said nothing of why the work
  * stopped, where it stood, what is asked of the owner, or what happens next.
  *
- * Every stop now carries these fields, in plain Serbian: why it stopped, where
+ * Every stop now carries these fields, in plain words: why it stopped, where
  * the work stands, the ONE thing asked, and what a yes and a no each lead to.
  * The exact text stays available (an approval is bound to it), but folded.
  */
@@ -24,13 +24,12 @@ export interface StopCard {
   readonly ifNo: string;
   /** The exact command or call text, shown folded. */
   readonly exact?: string;
-  /** What the folded text is, when it is not a command ("Stanje tog repoa"); absent means "Tačna komanda". */
+  /** What the folded text is, when it is not a command ("State of that repo"); absent means "Exact command". */
   readonly exactLabel?: string;
 }
 
 /** Said openly instead of leaving a field empty. */
-export const NO_INTENT = 'radnik nije rekao zašto mu ovo treba';
-const NO_INTENT_EN = 'the worker did not say why it needs this';
+export const NO_INTENT = 'the worker did not say why it needs this';
 
 const FIELDS = ['why', 'where', 'ask', 'ifYes', 'ifNo'] as const;
 
@@ -76,37 +75,20 @@ interface Effect {
   readonly ifNo: string;
 }
 
-type Lang = 'en' | 'sr';
-
-/** [why, ifYes, ifNo] per language, by the start of what the gate said. */
-const EFFECTS: ReadonlyArray<readonly [readonly string[], Readonly<Record<Lang, readonly [string, string, string]>>]> = [
-  [['dropping a database object', 'deleting rows', 'truncating a table'], {
-    sr: ['Komanda briše podatke iz baze, a obrisani podaci se ne mogu vratiti.', 'podaci se brišu i to se ne može poništiti', 'baza ostaje netaknuta, radnik traži drugi put'],
-    en: ['The command deletes data from the database, and deleted data cannot be brought back.', 'the data is deleted and this cannot be undone', 'the database stays untouched, the worker looks for another way'],
-  }],
-  [['desktop:'], {
-    sr: ['Radnik hoće da koristi tvoj ekran, miš ili tastaturu.', 'radnik radi tu jednu radnju na ekranu', 'ekran se ne dira, radnik traži drugi put'],
-    en: ['The worker wants to use your screen, mouse or keyboard.', 'the worker does that one action on the screen', 'the screen is not touched, the worker looks for another way'],
-  }],
-  [['schedule:'], {
-    sr: ['Radnik hoće da napravi ili izmeni posao koji se sam pokreće kasnije.', 'raspored se upisuje i posao će se pokretati sam', 'raspored se ne menja'],
-    en: ['The worker wants to create or change a job that runs by itself later.', 'the schedule is written and the job will run by itself', 'the schedule does not change'],
-  }],
-  [['create_skill'], {
-    sr: ['Radnik hoće da upiše novu proceduru u tvoju globalnu biblioteku, koja važi u svim budućim sesijama.', 'procedura se upisuje i svaka nova sesija je vidi', 'ništa se ne upisuje'],
-    en: ['The worker wants to write a new procedure into your global library, used in every future session.', 'the procedure is written and every new session sees it', 'nothing is written'],
-  }],
+/** [why, ifYes, ifNo], by the start of what the gate said. */
+const EFFECTS: ReadonlyArray<readonly [readonly string[], readonly [string, string, string]]> = [
+  [['dropping a database object', 'deleting rows', 'truncating a table'], ['The command deletes data from the database, and deleted data cannot be brought back.', 'the data is deleted and this cannot be undone', 'the database stays untouched, the worker looks for another way']],
+  [['desktop:'], ['The worker wants to use your screen, mouse or keyboard.', 'the worker does that one action on the screen', 'the screen is not touched, the worker looks for another way']],
+  [['schedule:'], ['The worker wants to create or change a job that runs by itself later.', 'the schedule is written and the job will run by itself', 'the schedule does not change']],
+  [['create_skill'], ['The worker wants to write a new procedure into your global library, used in every future session.', 'the procedure is written and every new session sees it', 'nothing is written']],
 ];
 
-const GIT_EFFECT: Readonly<Record<Lang, readonly [string, string, string]>> = {
-  sr: ['Komanda menja ili briše rad u gitu (može se vratiti), pa čeka tebe.', 'komanda se izvršava tačno onako kako je napisana', 'radnik traži drugi put bez te komande'],
-  en: ['The command changes or removes work in git (it can be brought back), so it waits for you.', 'the command runs exactly as written', 'the worker looks for another way without that command'],
-};
+const GIT_EFFECT: readonly [string, string, string] = ['The command changes or removes work in git (it can be brought back), so it waits for you.', 'the command runs exactly as written', 'the worker looks for another way without that command'];
 
 /** Plain words for what a gated action does, by what the gate said. */
-function effectOf(reason: string, lang: Lang): Effect {
+function effectOf(reason: string): Effect {
   const hit = EFFECTS.find(([starts]) => starts.some((p) => reason.startsWith(p)));
-  const [why, ifYes, ifNo] = (hit?.[1] ?? GIT_EFFECT)[lang];
+  const [why, ifYes, ifNo] = hit?.[1] ?? GIT_EFFECT;
   return { why, ifYes, ifNo };
 }
 
@@ -125,16 +107,16 @@ export function triggerOf(reason: string): string | null {
 }
 
 /** The card for a gated action waiting for a yes. */
-export function approvalCard(reason: string, exact: string, intent: string, lang: Lang = 'sr'): StopCard {
-  const e = effectOf(reason, lang);
+export function approvalCard(reason: string, exact: string, intent: string): StopCard {
+  const e = effectOf(reason);
   const hit = triggerOf(reason);
   return {
     kind: 'approval',
     // The words that stopped it come first: the owner then sees at a glance
     // whether `TRUNCATE users` is in the command or only a word in a search.
-    why: hit === null ? e.why : lang === 'en' ? `The command contains “${hit}”. ${e.why}` : `U komandi stoji „${hit}”. ${e.why}`,
-    where: intent === NO_INTENT && lang === 'en' ? NO_INTENT_EN : intent,
-    ask: lang === 'en' ? 'Press “Approve” if it is fine; if not, write what to do instead.' : 'Pritisni „Odobri” ako je u redu; ako nije, napiši šta da radi umesto toga.',
+    why: hit === null ? e.why : `The command contains “${hit}”. ${e.why}`,
+    where: intent,
+    ask: 'Press “Approve” if it is fine; if not, write what to do instead.',
     ifYes: e.ifYes,
     ifNo: e.ifNo,
     exact: clip(exact, 2000),
@@ -145,21 +127,21 @@ export function approvalCard(reason: string, exact: string, intent: string, lang
 export function stepsCard(done: string, next: string): StopCard {
   return {
     kind: 'steps',
-    why: 'Potrošeni su svi koraci za ovaj potez pre nego što je rad završen.',
-    where: `${done} · sledeće: ${next}`,
-    ask: 'Pritisni „Nastavi” ili pošalji bilo koju poruku.',
-    ifYes: 'rad se nastavlja od sledećeg koraka, bez ponavljanja',
-    ifNo: 'rad ostaje na grani, ništa se ne gubi',
+    why: 'All the steps of this turn were used before the work was finished.',
+    where: `${done} · next: ${next}`,
+    ask: 'Press “Continue” or send any message.',
+    ifYes: 'the work goes on from the next step, repeating nothing',
+    ifNo: 'the work stays on the branch, nothing is lost',
   };
 }
 
 const FAIL_WHY: Readonly<Record<string, string>> = {
-  stall: 'Radnik je stao u mestu: ponavljao je isto bez napretka.',
-  repeat: 'Radnik je ponavljao isti poziv koji ne vodi nigde.',
-  provider: 'Model koji je radio nije odgovorio.',
-  tool: 'Alat koji je radnik pozvao vratio je grešku.',
-  steps: 'Potrošeni su svi koraci pre kraja.',
-  other: 'Potez je pukao pre kraja.',
+  stall: 'The worker was stuck: it repeated the same thing without progress.',
+  repeat: 'The worker repeated the same call that leads nowhere.',
+  provider: 'The model that was working did not answer.',
+  tool: 'A tool the worker called returned an error.',
+  steps: 'All the steps were used before the end.',
+  other: 'The turn broke before the end.',
 };
 
 /** A turn that fell over. `kind` is fix-it.ts fixKind(). */
@@ -167,10 +149,10 @@ export function failedCard(kind: string, done: string, next: string): StopCard {
   return {
     kind: 'failed',
     why: FAIL_WHY[kind] ?? FAIL_WHY['other']!,
-    where: `${done} · sledeće: ${next}`,
-    ask: 'Pritisni „Nastavi” ili pošalji bilo koju poruku.',
-    ifYes: 'radnik nastavlja od mesta gde je stao',
-    ifNo: 'rad ostaje na grani, ništa se ne gubi',
+    where: `${done} · next: ${next}`,
+    ask: 'Press “Continue” or send any message.',
+    ifYes: 'the worker goes on from where it stopped',
+    ifNo: 'the work stays on the branch, nothing is lost',
   };
 }
 
@@ -188,7 +170,7 @@ export function questionCard(input: {
     why: clip(input.problem, 300) || NO_INTENT,
     where: clip(input.where ?? '', 300) || NO_INTENT,
     ask: clip(`${input.question}${input.expected ? ` (${input.expected})` : ''}`, 300),
-    ifYes: opts[0] !== undefined ? `1: ${clip(opts[0], 160)}` : 'radnik nastavlja po tvom odgovoru',
-    ifNo: opts[1] !== undefined ? `2: ${clip(opts[1], 160)}` : 'radnik traži drugi put',
+    ifYes: opts[0] !== undefined ? `1: ${clip(opts[0], 160)}` : 'the worker goes on by your answer',
+    ifNo: opts[1] !== undefined ? `2: ${clip(opts[1], 160)}` : 'the worker looks for another way',
   };
 }

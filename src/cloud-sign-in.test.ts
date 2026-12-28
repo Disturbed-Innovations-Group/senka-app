@@ -13,6 +13,8 @@
  */
 
 import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +22,8 @@ import { after, describe, it } from 'node:test';
 
 import { Cloud, CloudError, parseEmailProof, type SecretBox, type SignInApp } from './cloud.ts';
 import { loadSignInApps } from './sign-in-apps.ts';
+import { Daemon } from './daemon.ts';
+import { OWNER_TEST_TOKEN, ownerFetch } from './test-fixtures/owner-http.ts';
 import { adminDeps, fetchAppTeamOwners, fetchAppUser, handleSignIn, parseApps } from '../cloud/supabase/functions/app-sign-in/core.ts';
 
 class MemoryBox implements SecretBox {
@@ -64,6 +68,7 @@ function world() {
   const ownerRpc = { on: false, emails: new Map<string, string>() }; // the app's my_team_owner_emails
   const appMemberships = new Map<string, { owner_id: string; invited_by: string | null }[]>(); // app user id -> accepted rows
   const appAccounts = new Map<string, string>(); // app user id -> email, as app_sign_in_teams records it
+  const appKeys = new Map<string, string>(); // key hash -> app user id (the app's table of MCP keys)
   const log: string[] = [];
 
   const res = (status: number, body: unknown) => new Response(body === null ? '' : JSON.stringify(body), { status });
@@ -197,6 +202,20 @@ function world() {
       if (url.searchParams.get('user_id') !== `eq.${me}`) return res(200, []);
       return res(200, (appMemberships.get(me) ?? []).map((m) => ({ invited_by: m.invited_by, teams: { owner_id: m.owner_id } })));
     }
+    if (where === `${APP_URL}/rest/v1/mcp_api_keys`) {
+      const e = appTokens.get(bearer);
+      if (e === undefined) return res(401, { message: 'JWT expired' });
+      // The app's row rule: a person registers a key for themselves only.
+      if (body['user_id'] !== appUsers.get(e)!.id) return res(403, { message: 'new row violates row-level security policy' });
+      appKeys.set(String(body['key_hash']), String(body['user_id']));
+      return res(201, null);
+    }
+    if (where === `${APP_URL}/functions/v1/mcp-server`) {
+      return appKeys.has(createHash('sha256').update(bearer).digest('hex')) ? res(200, { result: {} }) : res(401, { error: {} });
+    }
+    if (where === `${APP_URL}/functions/v1/copilot-agent-bridge`) {
+      return appKeys.has(createHash('sha256').update(bearer).digest('hex')) ? res(200, { ok: true, turn: null }) : res(401, { error: 'Invalid or revoked API key' });
+    }
     if (where === `${APP_URL}/auth/v1/logout`) {
       appTokens.delete(bearer);
       return res(204, null);
@@ -204,7 +223,7 @@ function world() {
     return res(404, { message: `no route ${where}` });
   }) as typeof fetch;
 
-  return { fetchFn, cloudUsers, teams, appUsers, appTokens, appMemberships, ownerRpc, log, userOf };
+  return { fetchFn, cloudUsers, teams, appUsers, appTokens, appMemberships, appKeys, ownerRpc, log, userOf };
 }
 
 const roots: string[] = [];
@@ -541,6 +560,168 @@ describe('what a person pastes from a sign-in email', () => {
   });
 });
 
+describe('one sign-in connects everything the email carries (owner, 2026-12-28)', () => {
+  it('the app session is open while `also` runs, closed after it, and left open only when taken over', async () => {
+    const w = world();
+    w.appUsers.set('owner@example.com', { id: 'st-owner', confirmed: true });
+    const { c } = await cloudIn(w);
+    const run = async (take: boolean) => {
+      await c.sendAppCode(APP, 'owner@example.com');
+      let seen = '';
+      await c.signInWithApp(APP, 'owner@example.com', '654321', async (s) => {
+        assert.equal(s.userId, 'st-owner');
+        assert.equal(c.status()['signedIn'], true, 'the Senka sign-in landed first');
+        seen = String(s.session['access_token']);
+        assert.equal(w.appTokens.has(seen), true, 'still open');
+        assert.equal((await s.post('/rest/v1/mcp_api_keys', { user_id: 'someone-else', key_hash: 'x' })).status, 403, "as that person, under the app's own rules");
+        return take;
+      });
+      return seen;
+    };
+    assert.equal(w.appTokens.has(await run(false)), false, 'not taken: closed, as before');
+    assert.equal(w.appTokens.has(await run(true)), true, 'taken over: whoever took it closes it');
+    c.stop();
+  });
+
+  it('LIVE daemon: not connected -> email -> code -> account, team, key and chat at once; a second email carries its own team; a connected computer keeps its key', async () => {
+    const w = world();
+    // The owner's Senka team; the app itself answers whose team a member is on (its my_team_owner_emails).
+    w.teams.set(w.userOf('owner@example.com'), [{ team_id: 'team-1', name: 'Owner team', role: 'owner', members: 1 }]);
+    w.appUsers.set('owner@example.com', { id: 'st-owner', confirmed: true });
+    w.ownerRpc.on = true;
+    w.ownerRpc.emails.set('st-owner', 'owner@example.com');
+    w.appUsers.set('colleague@example.com', { id: 'st-colleague', confirmed: true });
+    w.appMemberships.set('st-colleague', [{ owner_id: 'st-owner', invited_by: 'st-owner' }]);
+    w.appUsers.set('solo@example.com', { id: 'st-solo', confirmed: true });
+
+    /** The in-memory cloud and app, each behind a real port: the daemon reaches them as it reaches the real ones. */
+    const front = async (origin: string) => {
+      const srv = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (d: Buffer) => chunks.push(d));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          const headers: Record<string, string> = {};
+          for (const h of ['authorization', 'apikey']) {
+            const v = req.headers[h];
+            if (typeof v === 'string') headers[h] = v;
+          }
+          void w.fetchFn(`${origin}${req.url ?? ''}`, { method: req.method ?? 'GET', headers, ...(body === '' ? {} : { body }) }).then(async (r) => {
+            res.writeHead(r.status, { 'content-type': 'application/json' });
+            res.end(await r.text());
+          });
+        });
+      });
+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+      return {
+        base: `http://127.0.0.1:${(srv.address() as { port: number }).port}`,
+        close: () => new Promise<void>((r) => { srv.closeAllConnections(); srv.close(() => r()); }),
+      };
+    };
+    const cloud = await front(CLOUD);
+    const app = await front(APP_URL);
+    const stateRoot = await mkdtemp(join(tmpdir(), 'senka-connect-all-'));
+    const keyDir = await mkdtemp(join(tmpdir(), 'senka-connect-all-key-'));
+    roots.push(stateRoot, keyDir);
+    // Linux has a key store only when a key file is named (keys.ts); Windows and macOS have their own.
+    if (process.platform === 'linux') process.env['SENKA_KEY_FILE'] ??= join(keyDir, 'wrap.key');
+    const daemon = new Daemon({
+      port: 0, stateRoot, providers: [], system: 't', token: OWNER_TEST_TOKEN,
+      signInApps: [{ id: 'stvorio', label: 'Stvorio', url: app.base, key: 'sb_publishable_app', sendCode: APP.sendCode!, registerKey: { path: '/rest/v1/mcp_api_keys', body: { name: 'Senka desktop', team_id: null } } }],
+      copilotSetup: { product: 'Stvorio', mcpServer: '', keyName: 'CONNECT_ALL_FIXTURE_MCP_KEY', connect: { page: 'https://example.test/senka/connect', mcpUrl: `${app.base}/functions/v1/mcp-server` } },
+      copilotBridgeWith: async (key) => ({ url: `${app.base}/functions/v1/copilot-agent-bridge`, headers: { Authorization: `Bearer ${key}` }, label: 'test', names: { product: 'Stvorio', mcpServer: '' } }),
+      chat: { label: 'Stvorio', url: 'https://chat.example.test/chat', readRequests: [], signInApp: 'stvorio' },
+    });
+    const { port, close } = await daemon.start();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const api = async (path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<{ status: number; body: Record<string, any> }> => {
+      const r = await ownerFetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      return { status: r.status, body: (await r.json()) as Record<string, any> };
+    };
+    const connect = async (email: string) => {
+      const sent = await api('/api/cloud/app/code', { app: 'stvorio', email });
+      assert.equal(sent.status, 200, JSON.stringify(sent.body));
+      const done = await api('/api/cloud/app/verify', { app: 'stvorio', email, code: '654321' });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      return done.body;
+    };
+    try {
+      assert.equal((await api('/api/cloud/config', { url: cloud.base, key: 'sb_publishable_cloud' }, 'PUT')).status, 200);
+      // Not connected: no key, and the panel is told which sign-in connects it.
+      const status = (await api('/api/status')).body;
+      const before = status['copilotSetup'];
+      assert.equal(before.keySource, null);
+      assert.equal(status['copilotLink'], undefined, 'no bridge without a key');
+      assert.deepEqual(before.signInApp, { id: 'stvorio', label: 'Stvorio' });
+
+      // The closed doors (owner, 2026-12-28): what used to sign in -- a password, Senka's own
+      // code, a reset, a passkey -- is refused by name, and this Senka stays signed out.
+      const owner = 'owner@example.com';
+      const pw = 'correct horse battery staple 9';
+      for (const [p, sent] of [
+        ['/api/cloud/sign-up', { email: owner, password: pw }],
+        ['/api/cloud/sign-in', { email: owner, password: pw }],
+        ['/api/cloud/code', { email: owner }],
+        ['/api/cloud/code/verify', { email: owner, code: '123456' }],
+        ['/api/cloud/reset-password', { email: owner }],
+        ['/api/cloud/reset-password/complete', { email: owner, code: '123456', password: pw }],
+        ['/api/cloud/passkey/login-options', { origin: 'http://localhost:7777' }],
+        ['/api/cloud/passkey/login', { origin: 'http://localhost:7777', credential: {} }],
+        ['/api/cloud/passkey/register-options', { origin: 'http://localhost:7777' }],
+        ['/api/cloud/passkey/register', { origin: 'http://localhost:7777', credential: {}, label: '' }],
+        ['/api/cloud/passkey/delete', { id: 'pk-1' }],
+        ['/api/cloud/passkeys', undefined],
+      ] as const) {
+        const r = await api(p, sent);
+        assert.equal(r.status, 410, `${p}: ${JSON.stringify(r.body)}`);
+        assert.match(r.body['error'], /this way of signing in is closed/, p);
+        assert.equal(r.body['cloud'].signedIn, false, p);
+      }
+
+      // 1. An email that is on the owner's team at the app.
+      const first = await connect('colleague@example.com');
+      assert.equal(first['cloud'].email, 'colleague@example.com');
+      assert.equal(first['cloud'].teamId, 'team-1', 'the team the cloud answered for this email');
+      assert.equal(first['cloud'].member, true);
+      assert.deepEqual(first['connected'], { key: 'saved', chat: true });
+      assert.deepEqual([...w.appKeys.values()], ['st-colleague'], 'the app holds the hash of one key, registered as that person');
+      // The same state wherever it is read: the panel's status and the Team tab's own question.
+      const now = (await api('/api/status')).body;
+      assert.equal(now['copilotSetup'].keySource, 'store');
+      // The green tick's own condition, on the first look after the code and with no restart: the app answered this key.
+      assert.deepEqual(now['copilotLink'], { state: 'up', why: '' });
+      assert.equal(now['copilotSetup'].bridge, true, 'nothing left that asks for a restart');
+      assert.equal(now['copilotProduct'], 'Stvorio');
+      const team = (await api('/api/cloud')).body['cloud'];
+      assert.equal(team.email, 'colleague@example.com');
+      assert.equal(team.teamId, 'team-1');
+      // The chat column takes the app's session once; nobody is handed it twice, and it was not closed.
+      const handed = (await api('/api/desktop')).body['chatSignIn'];
+      assert.equal(handed.name, 'sb-127-auth-token');
+      const session = JSON.parse(handed.value) as Record<string, unknown>;
+      assert.equal(w.appTokens.get(String(session['access_token'])), 'colleague@example.com');
+      assert.equal(typeof session['expires_at'], 'number');
+      assert.equal((await api('/api/desktop')).body['chatSignIn'], undefined);
+
+      // 2. Another email, on no team: its own account, no team -- and the computer's key is kept, not replaced.
+      const second = await connect('solo@example.com');
+      assert.equal(second['cloud'].email, 'solo@example.com');
+      assert.equal(second['cloud'].teamId, null, "the last person's team does not stay");
+      assert.equal(second['cloud'].member, false);
+      assert.deepEqual(second['connected'], { key: 'kept', chat: true });
+      assert.equal(w.appKeys.size, 1);
+      assert.equal((await api('/api/status')).body['copilotLink'].state, 'up', 'still connected, on no team');
+
+      // Nothing secret in the answers: no key, no token of the app.
+      assert.doesNotMatch(JSON.stringify([first, second]), /stv_mcp_|app-at-|app-rt-/);
+    } finally {
+      await close();
+      await cloud.close();
+      await app.close();
+    }
+  });
+});
+
 describe('config/sign-in.json', () => {
   it('the shipped file loads, with Stvorio and its own code sender', () => {
     const r = loadSignInApps(join(import.meta.dirname, '..', 'config', 'sign-in.json'));
@@ -548,6 +729,7 @@ describe('config/sign-in.json', () => {
     assert.deepEqual(r.apps.map((a) => [a.id, a.label]), [['stvorio', 'Stvorio']]);
     assert.equal(r.apps[0]!.sendCode?.path, '/functions/v1/send-magic-link');
     assert.equal(r.apps[0]!.sendCode?.body['createIfMissing'], false, 'signing in never creates an app account');
+    assert.equal(r.apps[0]!.registerKey?.path, '/rest/v1/mcp_api_keys', 'the same sign-in leaves the key for this computer');
   });
 
   it('a missing file is no apps; a broken one is no apps AND a reason', async () => {
@@ -558,5 +740,7 @@ describe('config/sign-in.json', () => {
     assert.match(loadSignInApps(join(dir, 'bad.json')).problem ?? '', /sendCode.path must be/);
     await writeFile(join(dir, 'http.json'), '{"apps": [{"id": "x", "url": "http://a.test", "key": "k"}]}');
     assert.match(loadSignInApps(join(dir, 'http.json')).problem ?? '', /url must be https/);
+    await writeFile(join(dir, 'key.json'), '{"apps": [{"id": "x", "url": "https://a.test", "key": "k", "registerKey": {"path": "/functions/v1/anything"}}]}');
+    assert.match(loadSignInApps(join(dir, 'key.json')).problem ?? '', /registerKey.path must be \/rest\/v1\/<table>/);
   });
 });

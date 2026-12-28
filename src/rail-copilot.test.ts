@@ -147,7 +147,9 @@ const names = (box: FakeEl) =>
     });
 
 /** A fold head's text: caret, name and count are spans of their own. */
-const txt = (c: FakeEl): string => (c.children.length > 0 ? c.children.map(txt).join(' ') : c.textContent);
+/** The caret is a drawing named by data-i; read here as the arrow it shows. */
+const CARET: Record<string, string> = { 'chevron-right': '▸', 'chevron-down': '▾' };
+const txt = (c: FakeEl): string => (c.children.length > 0 ? c.children.map(txt).join(' ') : c.textContent || (CARET[c.dataset['i'] ?? ''] ?? ''));
 /** Event › Folder, the line under each Copilot row's name. */
 const places = (box: FakeEl) => box.children
   .filter((c) => c.className.split(' ').includes('fo-row'))
@@ -299,7 +301,7 @@ test("the app's list: Opened is the browser's one session; Active, History, Shar
   const opened = part('fo-copilot-opened');
   assert.equal(box.children[0], opened, 'no line of its own for the buttons');
   assert.deepEqual(opened.children.length, 1, 'one line: the session');
-  assert.deepEqual(opened.children[0]!.children.filter((c) => /fo-row-(reload|new)/.test(c.className)).map((c) => c.textContent), ['↻', '+'], 'refresh and + sit among the buttons of the row');
+  assert.deepEqual(opened.children[0]!.children.filter((c) => /fo-row-(reload|new)/.test(c.className)).map((c) => c.dataset['i']), ['refresh-cw', 'plus'], 'refresh and + sit among the buttons of the row');
   assert.deepEqual(names(opened), ['T e'], 'only the session open in the browser');
   assert.equal(opened.children.find((c) => c.className.includes('fo-row'))!.className.includes('fo-copilot-live'), true, 'drawn blue');
   const heads = () => part('fo-copilot-folds').children.filter((c) => c.className.includes('fo-copilot-fold') && !c.className.includes('fo-copilot-fold-body'));
@@ -362,7 +364,7 @@ test("the app's list: nothing open in the browser says so at the top", async () 
   const { get } = await rail(SESSIONS, { 'fo:test:copilot-open': '1' }, { copilotProduct: 'Stvorio', copilotSessions: [one] });
   const opened = get('[data-copilot-sessions]').children.find((c) => c.className === 'fo-copilot-opened')!;
   assert.equal(opened.children[0]!.textContent.startsWith('Nothing open in the browser'), true);
-  assert.deepEqual(opened.children.slice(1).map((c) => c.textContent), ['↻', '+'], 'refresh and + on the same line');
+  assert.deepEqual(opened.children.slice(1).map((c) => c.dataset['i']), ['refresh-cw', 'plus'], 'refresh and + on the same line');
 });
 
 test("the app's list: a row linked to a Senka session that is not a Copilot one carries MCP; a Copilot one does not", async () => {

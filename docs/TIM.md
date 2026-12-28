@@ -123,14 +123,13 @@ svaki potez ima svoj id, pa se ponovljeno slanje ne broji dvaput.
      Supabase mejl šalje samo članovima Supabase organizacije, pa kolega ne bi
      dobio mejl za potvrdu i ne bi mogao da se prijavi. Pristup timu ionako čuva
      pozivni kod, ne potvrda mejla.
-   - *Email Templates → Reset Password*: u tekst dodati `Code: {{ .Token }}`.
-     Senka resetuje lozinku **kodom iz mejla**, jer link iz mejla vodi na veb
-     stranu koju Senka nema. Da bi reset stigao kolegama (ne samo članovima
-     organizacije), treba sopstveni SMTP (*Settings → Auth → SMTP*).
+   - Lozinku ovde imaju samo nalozi cloud radnika (pravi ih `cloud-setup.ts`).
+     Ljudi ulaze isključivo Stvorio nalogom (od 2026-12-28), pa reset lozinke
+     u Senki više ne postoji.
 4. **URL i publishable key** su u `DEFAULT_CLOUD` u `src/cloud.ts` (projekat `senka`, `vxzhwyhxwmxewdtzugkp`, eu-west-3). Oba su
    javna po dizajnu (ključ sme u browser); tako kolegina Senka ne traži nikakvo
    podešavanje.
-5. U svojoj Senki: Settings → **Team** → Create account → Create team.
+5. U svojoj Senki: Settings → **Team** → **Connect Stvorio** (tvoj Stvorio mejl, pa kod iz tog mejla) → Create team.
 6. **New member code** → pošalji kod kolegi. Kod radi jednom i važi 7 dana.
 
 ## Za kolegu
@@ -144,9 +143,11 @@ Pa, jednom:
 
 1. U novom terminalu: `claude` (prijava na Claude nalog) i `codex login` (ChatGPT nalog).
 2. U Senki, Settings → **Accounts**: tvoji ključevi, ako ih imaš.
-3. Settings → **Team** → Create account (tvoj mejl i lozinka) → **Join** sa kodom.
+3. Settings → **Team** → **Connect Stvorio**: tvoj Stvorio mejl, pa kod iz tog
+   mejla. Ako je taj mejl u timu, odmah si u njemu; inače **Join** sa pozivnim kodom.
 
-Zaboravljena lozinka: Team → Forgot password → kod iz mejla → nova lozinka.
+U Senku se ulazi samo Stvorio nalogom (od 2026-12-28): lozinke, Senkinog koda na
+mejl i passkey-a više nema. Isto dugme stoji i gore u desnom panelu.
 
 ## Lokalni test
 

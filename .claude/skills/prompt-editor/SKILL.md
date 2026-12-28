@@ -12,7 +12,7 @@ The page is the approval preview, not a second editor. Before publishing it, fin
 1. the prompt text;
 2. every selected reference image or video, in the order that will be sent.
 
-Never show a text-only preview and postpone choosing references until the person clicks **Pošalji**. If the generation will use media, the preview must already show that media. The page has one action only: **Pošalji**. The person asks for additions or changes in the chat; that produces a new version of the same preview.
+Never show a text-only preview and postpone choosing references until the person clicks **Send**. If the generation will use media, the preview must already show that media. The page has one action only: **Send**. The person asks for additions or changes in the chat; that produces a new version of the same preview.
 
 ## One record per folder
 
@@ -63,7 +63,7 @@ The page renders refs above the prompt as media cards and type/tag pills, and re
 4. Assign tags in the exact order used by the target generator: image `#image1..N`; video `#startFrame` / `#endFrame` when requested, then `#ref1..N`; videos `#video1..N`. Never create a tag without a matching ref.
 5. Write the prompt with every selected ref cited where it matters. Keep it within the generator limit.
 6. Publish or update the page with the whole package. A ref uses `from: "generator"` only when that exact media is already present in the open generator; every other selected ref must remain attachable on send.
-7. Return the page link. Do not add chat action buttons for editing or sending; the visible page already has the single **Pošalji** button.
+7. Return the page link. Do not add chat action buttons for editing or sending; the visible page already has the single **Send** button.
 
 ## Revise from the chat
 
@@ -76,7 +76,7 @@ When the person says what to add, remove or change:
 
 ## Send
 
-The page’s **Pošalji** writes `sendRequest`. Senka’s daemon sends that named version through `create_stvorio_prompt`:
+The page’s **Send** writes `sendRequest`. Senka’s daemon sends that named version through `create_stvorio_prompt`:
 
 - `project_id`: `draft.folderId`;
 - `generator`: the page target;

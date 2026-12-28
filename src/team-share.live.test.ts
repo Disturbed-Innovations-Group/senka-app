@@ -24,6 +24,7 @@ import { after, before, describe, it } from 'node:test';
 
 import { Cloud, CloudError, type SecretBox } from './cloud.ts';
 import { Daemon } from './daemon.ts';
+import { KeyStore } from './keys.ts';
 import { buildSkillIndex } from './skills.ts';
 import { Store, toMessages } from './state.ts';
 import { teamKnowledgeRoute, type TeamRouteDeps } from './team-routes.ts';
@@ -398,6 +399,11 @@ describe('client + sync + routes, against a real Supabase', { skip: skipLive }, 
     process.env['SENKA_CLOUD_KEY'] = KEY;
     const stateRoot = await mkdtemp(join(tmpdir(), 'senka-cp3-daemon-'));
     roots.push(stateRoot);
+    // Signed up where the daemon reads it, before it starts: no route signs anyone in by password since 2026-12-28.
+    const account = new Cloud({ stateRoot, secrets: new KeyStore(stateRoot, 'keys-cloud.enc.json') });
+    await account.load();
+    await account.signUp(`cp3d-${randomUUID().slice(0, 8)}@senka.test`, 'correct horse battery staple 9');
+    account.stop();
     const daemon = new Daemon({ port: 0, stateRoot, providers: [], system: 'test system' });
     const { port, close } = await daemon.start();
     const api = async (path: string, init?: { method?: string; body?: unknown }) => {
@@ -409,7 +415,6 @@ describe('client + sync + routes, against a real Supabase', { skip: skipLive }, 
       return { status: r.status, body: (await r.json()) as Record<string, unknown> };
     };
     try {
-      await api('/api/cloud/sign-up', { method: 'POST', body: { email: `cp3d-${randomUUID().slice(0, 8)}@senka.test`, password: 'correct horse battery staple 9' } });
       const noTeam = await api('/api/cloud/shares');
       assert.deepEqual([noTeam.status, noTeam.body['available'], noTeam.body['reason']], [200, false, 'no-team'], JSON.stringify(noTeam.body));
       await api('/api/cloud/team', { method: 'POST', body: { name: 'CP3 daemon', displayName: 'D' } });

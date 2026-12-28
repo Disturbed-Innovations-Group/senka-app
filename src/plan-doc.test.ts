@@ -226,7 +226,7 @@ test('the report page carries the pictures, and the latest fix round under the p
   assert.deepEqual(p.media.map((m) => m.title), ['a', 'b']);
   const base = { sessionId: 's', title: 'T', planOnly: false, steps: [], report: 'the report' };
   const html = planDocHtml({ ...base, at, after: p.after ?? '', media: p.media, lang: 'sr' });
-  assert.ok(html.includes('src="/dl/a.png?s=1"') && html.includes('Posle ispravki') && html.includes('fixed twice'));
+  assert.ok(html.includes('src="/dl/a.png?s=1"') && html.includes('After fixes') && html.includes('fixed twice'));
   assert.notEqual(sessionDocFingerprint({ ...base, media: p.media }), sessionDocFingerprint(base));
   assert.equal(sessionDocFingerprint({ ...base, media: [] }), sessionDocFingerprint(base), 'a page without pictures keeps its fingerprint');
   assert.deepEqual(sessionDocParts([user('owner'), shown('one', img('a')), user('owner'), outcome('two')]).media, [], 'a new report starts clean');
@@ -266,12 +266,12 @@ test('the session page is the one page of visual work: its pictures on top, each
     galleries: [{ items: [{ title: 'Meni', now: [now], before: [old], changed: ['Zaobljen'], open: [] }] }],
   });
   const at_ = (s: string): number => html.indexOf(s);
-  assert.ok(at_('Slike i mediji</h2>') < at_('posle.png') && at_('posle.png') < at_('pre.png') && at_('pre.png') < at_('snimak.mp4'));
-  assert.ok(at_('snimak.mp4') < at_('Izveštaj</h2>') && at_('Izveštaj</h2>') < at_('Gotovo je.') && at_('Gotovo je.') < at_('Dokazi</h2>') && at_('Dokazi</h2>') < at_('exit 0'));
+  assert.ok(at_('Pictures and media</h2>') < at_('posle.png') && at_('posle.png') < at_('pre.png') && at_('pre.png') < at_('snimak.mp4'));
+  assert.ok(at_('snimak.mp4') < at_('Report</h2>') && at_('Report</h2>') < at_('Gotovo je.') && at_('Gotovo je.') < at_('Evidence</h2>') && at_('Evidence</h2>') < at_('exit 0'));
   assert.equal(html.match(/<img src="[^"]*posle\.png/g)?.length, 1, 'a gallery picture is not repeated among the loose ones');
   assert.match(html, /<audio src="\/dl\/[^"]*glas\.mp3/);
-  assert.equal(html.match(/<a class="save" href="\/dl\/[^"]*download=1">Preuzmi<\/a>/g)?.length, 4, 'every file can be downloaded');
-  assert.doesNotMatch(planDocHtml(base), /Slike i mediji|Izveštaj<\/h2>/, 'no pictures, no empty section');
+  assert.equal(html.match(/<a class="save" href="\/dl\/[^"]*download=1">Download<\/a>/g)?.length, 4, 'every file can be downloaded');
+  assert.doesNotMatch(planDocHtml(base), /Pictures and media|Report<\/h2>/, 'no pictures, no empty section');
   assert.doesNotMatch(planDocHtml({ ...base, report: 'Gotovo je.\n\nDokazi su na stranici sesije.' }), /na stranici sesije/, 'the page does not point at itself');
   assert.notEqual(sessionDocFingerprint({ ...base, galleries: [] }), sessionDocFingerprint({ ...base, galleries: [{ items: [{ title: 'Meni', now: [now] }] }] }), 'a page written before its gallery is behind');
 });

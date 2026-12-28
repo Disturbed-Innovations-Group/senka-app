@@ -90,7 +90,7 @@ describe('Team tab: joining by an email invite', () => {
   });
 
   it('a pending email invite has no Approve button (it would use the invite up)', async () => {
-    const pending = slice(await web('settings-ui.js'), 'async function drawPendingInvites(', 'async function drawPasskeys(');
+    const pending = slice(await web('settings-ui.js'), 'async function drawPendingInvites(', 'function drawHeader(');
     assert.doesNotMatch(pending, /button\('Approve'/);
     assert.match(pending, /button\('Reject'/);
   });
@@ -100,7 +100,7 @@ describe('Team tab sections', () => {
   it('each section runs in its own try, so one failure does not hide the rest', async () => {
     const draw = slice(await web('settings-ui.js'), 'const sections = [', 'void draw();');
     assert.match(draw, /for \(const section of list\) \{\s*try \{\s*await section\(\);/);
-    for (const s of ['drawMembers', 'drawPendingInvites', 'drawInvites', 'drawUsage', 'drawTeamKnowledge', 'drawPasskeys']) {
+    for (const s of ['drawMembers', 'drawPendingInvites', 'drawInvites', 'drawUsage', 'drawTeamKnowledge']) {
       assert.match(draw, new RegExp(`${s}\\(`));
     }
   });

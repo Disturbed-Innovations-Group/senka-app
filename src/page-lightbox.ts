@@ -22,14 +22,14 @@ const LIGHTBOX_CSS = `
 `;
 
 const LIGHTBOX_HTML = `
-<div id="sk-lbx" role="dialog" aria-modal="true" aria-label="Pregled slike">
+<div id="sk-lbx" role="dialog" aria-modal="true" aria-label="Picture viewer">
 <img alt="">
 <div class="sk-bar">
-<button type="button" data-sk="out" title="Umanji (−)" aria-label="Umanji">−</button>
-<button type="button" data-sk="reset" title="Stvarna veličina (0)" aria-label="Stvarna veličina">1:1</button>
-<button type="button" data-sk="in" title="Uvećaj (+)" aria-label="Uvećaj">+</button>
-<a data-sk="save" download title="Preuzmi" aria-label="Preuzmi"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg></a>
-<button type="button" data-sk="close" title="Zatvori (Esc)" aria-label="Zatvori">&#10005;</button>
+<button type="button" data-sk="out" title="Zoom out (−)" aria-label="Zoom out"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+<button type="button" data-sk="reset" title="Actual size (0)" aria-label="Actual size">1:1</button>
+<button type="button" data-sk="in" title="Zoom in (+)" aria-label="Zoom in"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></button>
+<a data-sk="save" download title="Download" aria-label="Download"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg></a>
+<button type="button" data-sk="close" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
 </div>
 </div>
 `;

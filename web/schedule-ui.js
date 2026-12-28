@@ -348,7 +348,9 @@ export function cloudSchedulesSection(host) {
     for (const c of rows) {
       const row = el('div', 'fo-set-provrow');
       const head = el('div', 'fo-set-provhead');
-      head.append(el('strong', 'fo-set-provname', `☁ ${c.name}`));
+      const name = el('strong', 'fo-set-provname', c.name);
+      name.dataset['i'] = 'cloud';
+      head.append(name);
       const badge = el('span', 'fo-set-provstate');
       badge.dataset['state'] = c.enabled ? 'ready' : 'off';
       badge.textContent = c.enabled ? 'Enabled' : 'Paused';

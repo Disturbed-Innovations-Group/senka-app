@@ -70,7 +70,7 @@ describe('what a public link carries', () => {
     for (const kept of ['[email]', 'refund.ts', 'Popravljeno', 'Pročitaj refund', 'https://primer.rs/a', 'DRUGIODGOVOR', 'handlers[name](arg)']) assert.ok(html.includes(kept), `${kept} missing`);
     assert.ok(!html.includes('<script'), 'a message cannot bring its own script');
     assert.match(html, /<meta name="robots" content="noindex, nofollow, noarchive">/);
-    assert.match(html, /<title>Razgovor iz Senke<\/title>/);
+    assert.match(html, /<title>Conversation from Senka<\/title>/);
     assert.ok(red.redactedCount >= 4, String(red.redactedCount));
   });
 
@@ -239,7 +239,7 @@ describe('the online half', () => {
     const made = await call('POST', { confirm: true, online: true, days: 7 });
     assert.equal(made.status, 200, JSON.stringify(made.body));
     assert.equal(state.sent[0]!['kind'], 'chat-share');
-    assert.equal(state.sent[0]!['title'], 'Razgovor iz Senke');
+    assert.equal(state.sent[0]!['title'], 'Conversation from Senka');
     assert.ok(Date.parse(state.sent[0]!['expiresAt']) > Date.now());
     for (const gone of NEVER) assert.ok(!JSON.stringify(state.sent[0]).includes(gone), `${gone} sent`);
 

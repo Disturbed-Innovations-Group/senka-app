@@ -42,10 +42,10 @@ test('the bar mark is a compass glyph, not the flag', async () => {
   const at = src.indexOf('data-act="compass-info"');
   const button = src.slice(at, src.indexOf('</button>', at));
   assert.doesNotMatch(button, /&#9873;|⚑/, 'the flag is gone');
-  assert.match(button, /<svg class="fo-compass-glyph"/, 'a compass glyph is drawn');
+  assert.match(button, /class="fo-compass-glyph" data-i="compass"/, 'a compass glyph is drawn');
   assert.match(src.slice(src.lastIndexOf('<button', at), at), /fo-compass-mark/, 'with its own class');
   const style = await css();
-  assert.match(style, /\.fo-compass-glyph \{[^}]*width: 17px;/, 'bigger than the 13px glyphs beside it');
+  assert.match(style, /\.fo-compass-glyph \{[^}]*width: 18px;/, 'bigger than the 16px glyphs beside it');
   assert.match(style, /\.fo-branch\[data-compass="open"\] > \.fo-branch-row > \.fo-compass-mark \{/, 'pinned has its own look');
 });
 

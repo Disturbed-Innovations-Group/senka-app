@@ -142,7 +142,7 @@ test('folding is one attribute, not a walk over the log', async () => {
 test('the top-right controls use accessible line icons and the log scroll container', async () => {
   const app = await read('app.js');
   for (const action of ['first-q', 'prev-q', 'next-q', 'fold', 'chat', 'restart', 'side-sheet']) {
-    assert.match(app, new RegExp(`data-act="${action}"[\\s\\S]{0,500}<svg`), `${action} has a line icon`);
+    assert.match(app, new RegExp(`data-act="${action}" data-i="[a-z0-9-]+"`), `${action} has a line icon`);
   }
   assert.match(app, /title="Top of conversation"/, 'the top action is named plainly');
   assert.match(app, /title="Bottom of conversation"/, 'the bottom action is named plainly');

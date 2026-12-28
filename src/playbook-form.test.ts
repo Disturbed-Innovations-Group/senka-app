@@ -25,7 +25,7 @@ test('the form is checked at save time, field by field', () => {
 
 test('a run fills the form: required named in words, optional defaulted, a repository must be known', () => {
   const repos = ['C:\\r\\senka', 'C:\\r\\stvorio'];
-  assert.deepEqual(fillParameters([projekat, period], {}, repos), { ok: false, field: 'projekat', why: 'Polje „Projekat" je obavezno.' });
+  assert.deepEqual(fillParameters([projekat, period], {}, repos), { ok: false, field: 'projekat', why: 'The field “Projekat” is required.' });
   assert.equal(fillParameters([projekat, period], { projekat: 'C:\\elsewhere' }, repos).ok, false);
   const optionalRepo = { ...projekat, requirement: 'optional' as const };
   assert.equal(validatePlaybookParameters([optionalRepo, period], brief).ok, true);
@@ -93,8 +93,8 @@ test('after two send-backs the result is accepted, marked incomplete with the fi
   const out = await runAgentLoop({ system: 'test', task: 'do it', ctx, provider: s.provider });
   assert.equal(s.seen.filter((m) => m.startsWith('NOT DONE. Your result')).length, 2, 'exactly two send-backs');
   assert.equal(out.resultProblem?.path, 'nalazi[1].dokaz');
-  assert.match(out.report ?? '', /Rezultat nije potpun:\*\* nedostaje polje „dokaz" u nalazi 2\./);
-  assert.equal(resultProblemLine('nalazi'), '**Rezultat nije potpun:** nedostaje polje „nalazi".');
+  assert.match(out.report ?? '', /The result is not complete:.* the field “dokaz” is missing in nalazi 2/);
+  assert.equal(resultProblemLine('nalazi', true), '**Rezultat nije potpun:** nedostaje polje „nalazi".');
 });
 
 test('the panel asks for the form before a run and shows a refused field under it', async () => {

@@ -65,7 +65,6 @@ test('an unavailable-worker answer has a warning or failure colour on both its l
   );
 
   assert.match(app, /'production-unconfirmed': \['The branch was sent, but production is not confirmed\.'/);
-  assert.match(app, /'production-unconfirmed': \['Grana je poslata, ali produkcija nije potvrđena\.'/);
 
   // Every failed status, not only this one: none may resolve to green.
   for (const status of ['failed', 'merge-failed', 'production-unconfirmed', 'no_eligible_worker', 'rejected', 'interrupted']) {

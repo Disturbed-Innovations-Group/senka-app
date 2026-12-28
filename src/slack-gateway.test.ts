@@ -241,7 +241,7 @@ describe('POST /webhook', () => {
     const r = await handle(hook(mention()), deps);
     assert.equal(r.status, 500);
     assert.equal(api.messages.length, 1);
-    assert.match(api.messages[0]!.text, /Nisam uspela da primim posao/);
+    assert.match(api.messages[0]!.text, /I could not take the task/);
     assert.equal(api.messages[0]!.thread_ts, '1700000000.000100');
   });
 });
@@ -272,7 +272,7 @@ describe('POST /reply', () => {
     assert.equal(r.status, 201);
     assert.equal(api.messages.length, 1);
     const posted = api.messages[0]!;
-    assert.match(posted.text, /Gotovo — pogledaj u Senki/);
+    assert.match(posted.text, /Done — see it in Senka/);
     assert.match(posted.text, /job 33333333/);
     assert.ok(!posted.text.includes('TAJNA'), 'the answer never reaches the channel');
     assert.equal(db.postedTs, posted.ts);
@@ -283,7 +283,7 @@ describe('POST /reply', () => {
     const { api, deps } = setup();
     const r = await handle(worker('reply', { answer: null, error: 'model down' }), deps);
     assert.equal(r.status, 201);
-    assert.match(api.messages[0]!.text, /Nije uspelo/);
+    assert.match(api.messages[0]!.text, /It failed/);
   });
   it('neither an answer nor an error is 400 and posts nothing', async () => {
     const { api, deps } = setup();
@@ -301,7 +301,7 @@ describe('POST /reply', () => {
   });
   it('a post that was never recorded is found by its marker, not posted twice', async () => {
     const { api, db, deps } = setup();
-    api.messages.push({ channel: 'C123', thread_ts: '1700000000.000100', text: 'Gotovo — pogledaj u Senki (☁ x). · job 33333333', ts: '1700000001.000100' });
+    api.messages.push({ channel: 'C123', thread_ts: '1700000000.000100', text: 'Done — see it in Senka (☁ x). · job 33333333', ts: '1700000001.000100' });
     const r = await handle(worker('reply', { answer: 'x', error: null }), deps);
     assert.equal(r.status, 200);
     assert.equal(r.body['already'], true);

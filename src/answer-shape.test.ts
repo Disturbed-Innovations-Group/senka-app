@@ -130,7 +130,7 @@ test('a question: the chat is the five points and the evidence line, the proof i
   const parts = sessionDocParts(records);
   assert.equal(parts.evidence, QUESTION_EVIDENCE);
   const html = planDocHtml({ sessionId: 's', title: 'Funko', planOnly: false, at, steps: [], lang: 'sr', report: parts.report!, evidence: parts.evidence! });
-  assert.match(html, /<h2 class="evidence">Dokazi<\/h2>/);
+  assert.match(html, /<h2 class="evidence">Evidence<\/h2>/);
   assert.match(html, /f323a007/, 'the ids are on the page');
   assert.match(html, /\.report ol\{list-style:decimal/, 'the numbers of the five points are drawn (the plan list hides its own)');
   assert.ok(html.indexOf('Koji je problem') < html.indexOf('class="evidence"'), 'the answer first, the proof under it');

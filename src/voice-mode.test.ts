@@ -203,9 +203,9 @@ test('each character in the icon menu is one the page knows, with all its pictur
 
 test('the icon hidden from its own menu comes back from the one beside the clock', async () => {
   const main = await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8');
-  assert.match(main, /label: 'Prikaži ikonicu', click: showFigure/);
+  assert.match(main, /label: 'Show the icon', click: showFigure/);
   // Hidden for good: remembered across starts, offered only when the tray can bring it back, and that way back forgets it.
-  assert.match(main, /tray === null \? \[\] : \[\{ label: 'Sakrij ikonicu trajno'/);
+  assert.match(main, /tray === null \? \[\] : \[\{ label: 'Hide the icon for good'/);
   assert.match(main, /if \(figure === null && cornerPrefs\(\)\.hidden !== true\) createFigure\(\);/);
   assert.match(main, /function showFigure\(\) \{\s*saveCorner\(\{ hidden: undefined \}\);/);
   // Shown again it lets clicks through; only a page that reports every move takes them back.
@@ -236,7 +236,7 @@ test('the icon follows the voice at once: asleep the moment the talk ends, a gre
   const js = await readFile(join(WEB, 'figure.js'), 'utf8');
   assert.match(html, /#corner:not\(\[data-state="idle"\]\) #nap \{ --on: #4fd38a;/, 'green while she is on');
   assert.match(html, /#corner:not\(\[data-state="idle"\]\) #nap::before \{[^}]*background: var\(--on\)/);
-  assert.match(js, /const doing = \(sr \? DOING : DOING_EN\)\[state\] \?\? state;/);
+  assert.match(js, /const doing = DOING\[state\] \?\? state;/);
   // The mute button: its word is said to the panel, and the icon says she is muted.
   assert.match(js, /channel\.postMessage\(\{ mute: 'toggle' \}\)/);
   assert.match(voice, /if \(e\.data\?\.mute === 'toggle'\) setHushed\(!hushed\);/);
@@ -266,7 +266,7 @@ test('a Google bill that answers after the talk ended is thrown away, one that a
     }
     release({ spentUsd: 0.19, limitUsd: 2 });
     await pending;
-    const line = ended ? '' : 'Google glas danas: 0.19 $ od 2 $';
+    const line = ended ? '' : 'Google voice today: $0.19 of $2';
     assert.equal(env.detailEl.textContent, line);
     assert.equal(env.detailEl.hidden, ended);
     assert.equal(env.spendLine, ended ? null : line);
@@ -290,7 +290,7 @@ test('the icon sleeps while idle and is awake otherwise, and its line says whose
   assert.match(html, /#bubble\[data-who="senka"\]::after/);
   assert.doesNotMatch(html, /#bubble\[data-who="owner"\]::after/);
   const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
-  assert.match(voice, /figure\.postMessage\(\{ state: now, text, who, muted, mic, jobs, lang \}\)/);
+  assert.match(voice, /figure\.postMessage\(\{ state: now, text, who, muted, mic, jobs \}\)/);
   // A turn that ends while a step is on its way waits for the step: the verdict is never read mid-click.
   assert.match(voice, /if \(stepping > 0\) \{\s*turnEnded = \(\) => ended\(spoke\);\s*return;/);
   assert.match(voice, /if \(stepping === 0 && turnEnded !== null\) \{/);

@@ -11,7 +11,7 @@
 import { BIDI_STYLE, esc, markdownToHtml } from './pages.ts';
 import type { Record_ } from './state.ts';
 
-export const CHAT_SHARE_TITLE = 'Razgovor iz Senke';
+export const CHAT_SHARE_TITLE = 'Conversation from Senka';
 const MARK: Record<string, string> = { done: '✓', running: '▸', pending: '·' };
 
 const STYLE = `:root{color-scheme:light dark}body{margin:0;font:15px/1.6 "Segoe UI",system-ui,sans-serif;background:#faf8f4;color:#1f1d1a}
@@ -22,25 +22,25 @@ table{border-collapse:collapse;display:block;overflow-x:auto}th,td{border:1px so
 @media (prefers-color-scheme:dark){body{background:#141312;color:#e9e4da}h1.t{color:#e9e4da}header,.who{color:#a39d92}header,th,td{border-color:#33302b}section.user{background:#23211d}pre{background:#ffffff10}}`;
 
 function section(r: Record_): string {
-  if (r.t === 'user') return `<section class="user"><div class="who">Pitanje</div>${markdownToHtml(r.text)}</section>`;
-  if (r.t === 'assistant') return `<section><div class="who">Odgovor</div>${markdownToHtml(r.text)}</section>`;
+  if (r.t === 'user') return `<section class="user"><div class="who">Question</div>${markdownToHtml(r.text)}</section>`;
+  if (r.t === 'assistant') return `<section><div class="who">Answer</div>${markdownToHtml(r.text)}</section>`;
   if (r.t === 'plan') {
     const items = r.steps.map((s) => `<li>${MARK[s.state] ?? '·'} ${esc(s.text)}</li>`).join('');
-    return `<section><div class="who">Koraci</div><ul class="steps">${items}</ul></section>`;
+    return `<section><div class="who">Steps</div><ul class="steps">${items}</ul></section>`;
   }
   throw new Error(`a public page may not carry a "${r.t}" record`);
 }
 
 export function renderSharedChatHtml(records: readonly Record_[], opts: { readonly sharedAt: string; readonly redactedCount: number }): string {
   const day = opts.sharedAt.slice(0, 10);
-  const hidden = opts.redactedCount > 0 ? ` Sakriveno podataka: ${opts.redactedCount}.` : '';
+  const hidden = opts.redactedCount > 0 ? ` Details hidden: ${opts.redactedCount}.` : '';
   return (
-    '<!doctype html>\n<html lang="sr">\n<head>\n<meta charset="utf-8">\n' +
+    '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n' +
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">\n` +
     '<meta name="referrer" content="no-referrer">\n<meta name="robots" content="noindex, nofollow, noarchive">\n' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
     `<title>${CHAT_SHARE_TITLE}</title>\n<style>${STYLE}</style>\n</head>\n<body>\n<main>\n` +
-    `<header><h1 class="t">${CHAT_SHARE_TITLE}</h1>Snimak od ${esc(day)}, samo za čitanje.${hidden}</header>\n` +
+    `<header><h1 class="t">${CHAT_SHARE_TITLE}</h1>Snapshot of ${esc(day)}, read-only.${hidden}</header>\n` +
     `${records.map(section).join('\n')}\n</main>\n</body>\n</html>\n`
   );
 }

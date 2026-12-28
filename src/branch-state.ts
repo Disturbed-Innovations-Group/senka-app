@@ -125,23 +125,22 @@ export function branchState(f: BranchFacts): BranchState {
  * on, in words for the state line. null when nothing about the running daemon
  * holds it back (another repository, not on main yet, or live).
  */
-export function runtimeWhy(f: BranchFacts, lang: 'en' | 'sr' = 'sr'): string | null {
+export function runtimeWhy(f: BranchFacts): string | null {
   if (branchState(f) !== 'on-main' || f.remoteVerified !== true || f.inProduction !== true) return null;
   if (typeof f.production !== 'string' || f.production === f.target || f.branch === f.target) return null;
-  const en = lang === 'en';
   if (typeof f.runningCommit !== 'string' || f.runningCommit === '') {
-    return en ? 'which code the running Senka executes was not measured' : 'nije izmereno koji kod živa Senka izvršava';
+    return 'which code the running Senka executes was not measured';
   }
-  if (typeof f.headCommit !== 'string' || f.headCommit === '') return en ? 'this branch\'s commit was not measured' : 'commit ove grane nije izmeren';
+  if (typeof f.headCommit !== 'string' || f.headCommit === '') return 'this branch\'s commit was not measured';
   if (f.runningCommit !== f.headCommit && f.runningContainsHead === null) {
-    return en ? 'git could not tell whether the running Senka holds this work' : 'git nije mogao da kaže da li živa Senka nosi ovaj rad';
+    return 'git could not tell whether the running Senka holds this work';
   }
   if (f.runningCommit !== f.headCommit && f.runningContainsHead !== true) {
-    return en ? 'the running Senka executes older code without this work — it waits for a restart' : 'živa Senka izvršava stariji kod bez ovog rada — čeka restart';
+    return 'the running Senka executes older code without this work — it waits for a restart';
   }
-  if (f.runningClean === false) return en ? 'the running Senka\'s folder has uncommitted changes' : 'folder žive Senke ima necommitovane izmene';
-  if (f.runningClean !== true) return en ? 'whether the running Senka\'s folder is clean was not measured' : 'nije izmereno da li je folder žive Senke čist';
-  if (f.runningHealthy !== true) return en ? 'the running Senka did not pass its health check' : 'živa Senka nije prošla proveru zdravlja';
+  if (f.runningClean === false) return 'the running Senka\'s folder has uncommitted changes';
+  if (f.runningClean !== true) return 'whether the running Senka\'s folder is clean was not measured';
+  if (f.runningHealthy !== true) return 'the running Senka did not pass its health check';
   return null;
 }
 
@@ -197,8 +196,8 @@ export function taskState(repos: readonly TaskRepo[]): {
   const state = worstState(counted.map((r) => r.state));
   const partial = new Set(counted.map((r) => r.state)).size > 1;
   const lagging = partial ? counted.filter((r) => r.state === state).map((r) => r.label) : [];
-  const head = partial ? `Posao nije ceo na istom mestu, zaostaje: ${lagging.join(', ')}. ` : '';
-  const parts = repos.map((r) => `${r.label}: ${r.untouched === true ? 'ova sesija ovde nema izmena.' : r.line.text}`);
+  const head = partial ? `The work is not all in the same place, behind: ${lagging.join(', ')}. ` : '';
+  const parts = repos.map((r) => `${r.label}: ${r.untouched === true ? 'this session has no changes here.' : r.line.text}`);
   return { state, partial, line: { text: head + parts.join(' · '), warn: partial || counted.some((r) => r.line.warn) } };
 }
 
@@ -215,8 +214,6 @@ export function stateLine(state: BranchState, ctx: {
   readonly scratchCount?: number | null;
   readonly behindMain?: number | null;
   readonly branchLabel?: string | null;
-  /** The language of the person whose session it is (Settings -> Profile). */
-  readonly lang?: 'en' | 'sr';
   /** Why production is not confirmed (measureProduction's answer): said on the "on-main" line, never a bare "not checked". */
   readonly prodWhy?: string | null;
   /** The target of the merge job that stopped: a Ship it to production is not "merging into development". */
@@ -225,65 +222,37 @@ export function stateLine(state: BranchState, ctx: {
   const target = ctx.target ?? 'development';
   const prod = ctx.production ?? 'main';
   const shipStuck = typeof ctx.stuckTarget === 'string' && ctx.stuckTarget === prod && prod !== target;
-  const en = ctx.lang === 'en';
   const why = typeof ctx.prodWhy === 'string' && ctx.prodWhy.trim() !== '' ? ctx.prodWhy.trim().replace(/\.$/, '') : null;
   const scratch = typeof ctx.scratchCount === 'number' && ctx.scratchCount > 0
-    ? en ? ` · ${ctx.scratchCount} scratch files (not part of the work)` : ` · ${ctx.scratchCount} privremenih fajlova (nije deo rada)`
+    ? ` · ${ctx.scratchCount} scratch files (not part of the work)`
     : '';
   const behind = typeof ctx.behindMain === 'number' && ctx.behindMain > 0
-    ? en ? ` · the branch is ${ctx.behindMain} commits behind ${prod}` : ` · grana je ${ctx.behindMain} commitova iza ${prod}-a`
+    ? ` · the branch is ${ctx.behindMain} commits behind ${prod}`
     : '';
-
-  if (en) {
-    switch (state) {
-      case 'unmeasured':
-        return { text: 'Branch state not measured — git did not answer.', warn: true };
-      case 'no-work':
-        return { text: `This session has no changes to publish.${scratch}${behind}`, warn: false };
-      case 'gone':
-        return { text: `Branch ${ctx.branchLabel ?? 'this one'} was deleted, and its work was found neither in ${target} nor in ${prod}.`, warn: true };
-      case 'uncommitted':
-        return { text: `There are uncommitted changes${scratch}.`, warn: true };
-      case 'merge-stuck':
-        return { text: shipStuck ? `Ship it to ${prod} stopped — see the merge queue.` : `Merging into ${target} stopped — see the merge queue.`, warn: true };
-      case 'committed':
-        return { text: `Committed, not merged into ${target} yet.`, warn: true };
-      case 'merging':
-        return { text: `Merging into ${target} is queued, waiting its turn.`, warn: false };
-      case 'in-development':
-        return { text: `Everything is in ${target}, waiting for Ship it.${scratch}${behind}`, warn: false };
-      case 'on-main':
-        return why === null
-          ? { text: `On ${prod}; production not checked.${scratch}${behind}`, warn: false }
-          : { text: `On ${prod}; not confirmed in production: ${why}.${scratch}${behind}`, warn: true };
-      case 'live':
-        return { text: `Live in production.${scratch}${behind}`, warn: false };
-    }
-  }
 
   switch (state) {
     case 'unmeasured':
-      return { text: 'Stanje grane nije izmereno — git nije odgovorio.', warn: true };
+      return { text: 'Branch state not measured — git did not answer.', warn: true };
     case 'no-work':
-      return { text: `Ova sesija nema izmena za objavu.${scratch}${behind}`, warn: false };
+      return { text: `This session has no changes to publish.${scratch}${behind}`, warn: false };
     case 'gone':
-      return { text: `Grana ${ctx.branchLabel ?? 'ova'} je obrisana, a njen rad nije pronađen ni u ${target} ni u ${prod}-u.`, warn: true };
+      return { text: `Branch ${ctx.branchLabel ?? 'this one'} was deleted, and its work was found neither in ${target} nor in ${prod}.`, warn: true };
     case 'uncommitted':
-      return { text: `Ima necommitovanih izmena${scratch}.`, warn: true };
+      return { text: `There are uncommitted changes${scratch}.`, warn: true };
     case 'merge-stuck':
-      return { text: shipStuck ? `Ship it ka ${prod}-u je stao — vidi merge red.` : `Spajanje u ${target} je stalo — vidi merge red.`, warn: true };
+      return { text: shipStuck ? `Ship it to ${prod} stopped — see the merge queue.` : `Merging into ${target} stopped — see the merge queue.`, warn: true };
     case 'committed':
-      return { text: `Commitovano, nije još spojeno u ${target}.`, warn: true };
+      return { text: `Committed, not merged into ${target} yet.`, warn: true };
     case 'merging':
-      return { text: `Spajanje u ${target} je u redu, čeka na red.`, warn: false };
+      return { text: `Merging into ${target} is queued, waiting its turn.`, warn: false };
     case 'in-development':
-      return { text: `Sve je u ${target}, čeka Ship it.${scratch}${behind}`, warn: false };
+      return { text: `Everything is in ${target}, waiting for Ship it.${scratch}${behind}`, warn: false };
     case 'on-main':
       return why === null
-        ? { text: `Na ${prod}-u; produkcija nije proverena.${scratch}${behind}`, warn: false }
-        : { text: `Na ${prod}-u; u produkciji nije potvrđeno: ${why}.${scratch}${behind}`, warn: true };
+        ? { text: `On ${prod}; production not checked.${scratch}${behind}`, warn: false }
+        : { text: `On ${prod}; not confirmed in production: ${why}.${scratch}${behind}`, warn: true };
     case 'live':
-      return { text: `Živo u produkciji.${scratch}${behind}`, warn: false };
+      return { text: `Live in production.${scratch}${behind}`, warn: false };
   }
 }
 

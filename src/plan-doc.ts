@@ -97,12 +97,12 @@ export interface PlanDocInput {
   readonly turnTiming?: TurnTiming;
 }
 
-const CATEGORY: Record<ContextCategory['id'], [string, string]> = {
-  system: ['System instructions', 'Sistemska uputstva'],
-  tools: ['Tools', 'Alati'],
-  rules: ['Project and global rules', 'Projektna i globalna pravila'],
-  history: ['Conversation history', 'Istorija razgovora'],
-  files: ['Files and tool results', 'Učitani fajlovi i rezultati alata'],
+const CATEGORY: Record<ContextCategory['id'], string> = {
+  system: 'System instructions',
+  tools: 'Tools',
+  rules: 'Project and global rules',
+  history: 'Conversation history',
+  files: 'Files and tool results',
 };
 const kb = (b: number): string => `${(b / 1024).toFixed(1)} KB`;
 
@@ -113,42 +113,41 @@ const secs = (ms: number): string => {
 };
 
 /** The turn's wall time on one line. The model's share is what the tool calls left over, and is named so. */
-function timingHtml(t: TurnTiming | undefined, sr: boolean): string {
-  if (t === undefined) return `<div class="sub">${sr ? 'Vreme poteza: nije izmereno' : 'Turn time: not measured'}</div>`;
+function timingHtml(t: TurnTiming | undefined): string {
+  if (t === undefined) return `<div class="sub">Turn time: not measured</div>`;
   const parts = [
-    `${sr ? 'model (ostatak)' : 'model (remainder)'} ${secs(t.modelMs)}`,
-    `${sr ? 'testovi' : 'tests'} ${secs(t.testsMs)}`,
+    `model (remainder) ${secs(t.modelMs)}`,
+    `tests ${secs(t.testsMs)}`,
     `proof ${secs(t.proofMs)}`,
-    `${sr ? 'čekanje' : 'waiting'} ${secs(t.waitMs)}`,
-    `${sr ? 'ostali alati' : 'other tools'} ${secs(t.toolsMs)}`,
+    `waiting ${secs(t.waitMs)}`,
+    `other tools ${secs(t.toolsMs)}`,
   ];
-  return `<div class="sub">${sr ? 'Vreme poteza' : 'Turn time'}: ${secs(t.wallMs)} (${parts.join(' · ')})</div>`;
+  return `<div class="sub">Turn time: ${secs(t.wallMs)} (${parts.join(' · ')})</div>`;
 }
 
-function turnContextHtml(tc: TurnContextSnapshot, texts: ReadonlyMap<string, string>, sr: boolean, timing?: TurnTiming): string {
-  const w = (en: string, s: string): string => (sr ? s : en);
+function turnContextHtml(tc: TurnContextSnapshot, texts: ReadonlyMap<string, string>, timing?: TurnTiming): string {
   const rows = tc.categories
-    .map((c) => `<tr><td>${esc(w(...CATEGORY[c.id]))}</td><td>${kb(c.bytes)} · ${c.chars.toLocaleString('en')} ${w('chars', 'znakova')}</td><td>${tc.totalBytes === 0 ? 0 : Math.round((c.bytes / tc.totalBytes) * 100)}%</td><td>~${c.estimatedTokens.toLocaleString('en')} (${w('estimate', 'procena')})</td><td>${esc(c.detail)}</td></tr>`)
+    .map((c) => `<tr><td>${esc(CATEGORY[c.id])}</td><td>${kb(c.bytes)} · ${c.chars.toLocaleString('en')} chars</td><td>${tc.totalBytes === 0 ? 0 : Math.round((c.bytes / tc.totalBytes) * 100)}%</td><td>~${c.estimatedTokens.toLocaleString('en')} (estimate)</td><td>${esc(c.detail)}</td></tr>`)
     .join('\n');
   const usage = tc.measuredUsage
-    ? `${w('Measured by the provider', 'Izmereno kod provajdera')}: ${tc.measuredUsage.inputTokens.toLocaleString('en')} ${w('input', 'ulaznih')}${tc.measuredUsage.cachedTokens ? ` (${tc.measuredUsage.cachedTokens.toLocaleString('en')} ${w('from cache', 'iz keša')})` : ''} / ${tc.measuredUsage.outputTokens.toLocaleString('en')} ${w('output tokens', 'izlaznih tokena')}`
-    : w('Provider tokens: not measured', 'Tokeni provajdera: nije izmereno');
+    ? `Measured by the provider: ${tc.measuredUsage.inputTokens.toLocaleString('en')} input${tc.measuredUsage.cachedTokens ? ` (${tc.measuredUsage.cachedTokens.toLocaleString('en')} from cache)` : ''} / ${tc.measuredUsage.outputTokens.toLocaleString('en')} output tokens`
+    : 'Provider tokens: not measured';
   const warn = tc.warnings.length > 0 ? `<div class="ctx-warn">${tc.warnings.map(esc).join('<br>')}</div>\n` : '';
   const rules = tc.rules
     .map((r) => {
       const text = r.text ?? texts.get(r.hash) ?? '';
-      const status = r.kind === 'skipped' ? w('skipped', 'preskočeno') : w('loaded', 'učitano');
-      const cache = r.cachedPrefix ? w('cache prefix', 'keš prefiks') : w('per turn', 'po potezu');
-      return `<details class="rule"><summary><b>${esc(r.title)}</b> · ${esc(r.source)} · ${status} · ${cache} · ${kb(r.bytes)}${r.redactedCount > 0 ? ` · ${r.redactedCount} ${w('secret(s) hidden', 'tajni skriveno')}` : ''}${r.note ? ` · ${esc(r.note)}` : ''}</summary><pre><code>${esc(text)}</code></pre></details>`;
+      const status = r.kind === 'skipped' ? 'skipped' : 'loaded';
+      const cache = r.cachedPrefix ? 'cache prefix' : 'per turn';
+      return `<details class="rule"><summary><b>${esc(r.title)}</b> · ${esc(r.source)} · ${status} · ${cache} · ${kb(r.bytes)}${r.redactedCount > 0 ? ` · ${r.redactedCount} secret(s) hidden` : ''}${r.note ? ` · ${esc(r.note)}` : ''}</summary><pre><code>${esc(text)}</code></pre></details>`;
     })
     .join('\n');
-  return `<h2 id="context">${w('Context window', 'Prostor u razgovoru')}</h2>
-<div class="sub">${kb(tc.totalBytes)} · ~${tc.totalEstimatedTokens.toLocaleString('en')} ${w('tokens (estimate)', 'tokena (procena)')} · ${esc(usage)}</div>
-${timingHtml(timing, sr)}
-<table class="ctx"><tr><th>${w('Category', 'Kategorija')}</th><th>${w('Measured', 'Izmereno')}</th><th>%</th><th>${w('Tokens', 'Tokeni')}</th><th></th></tr>
+  return `<h2 id="context">Context window</h2>
+<div class="sub">${kb(tc.totalBytes)} · ~${tc.totalEstimatedTokens.toLocaleString('en')} tokens (estimate) · ${esc(usage)}</div>
+${timingHtml(timing)}
+<table class="ctx"><tr><th>Category</th><th>Measured</th><th>%</th><th>Tokens</th><th></th></tr>
 ${rows}
 </table>
-<h2>${w('Applied rules and instructions', 'Primenjena pravila i uputstva')}</h2>
+<h2>Applied rules and instructions</h2>
 ${warn}${rules}
 `;
 }
@@ -435,13 +434,12 @@ export function planDocHtml(p: PlanDocInput): string {
   // every character of the text: a report is words, never markup.
   // The chat's pointer to this very page is left out of it.
   const report = hasReport(p.report) ? markdownToHtml(p.report.replace(/^(?:Dokazi su na stranici sesije|The evidence is on the session page)\.[ \t]*$/gim, '')) : null;
-  // The proof the chat answer points at ("Dokazi su na stranici sesije"),
-  // named in the words that line uses, so the reader finds it at a glance.
+  // The proof the chat answer points at ("The evidence is on the session page").
   const evidence =
     report !== null && hasReport(p.evidence)
-      ? `<h2 class="evidence">${p.lang === 'sr' ? 'Dokazi' : 'Evidence'}</h2>\n<section class="report evidence">\n${markdownToHtml(p.evidence)}\n</section>\n`
+      ? `<h2 class="evidence">Evidence</h2>\n<section class="report evidence">\n${markdownToHtml(p.evidence)}\n</section>\n`
       : '';
-  const after = report !== null && hasReport(p.after) ? `<h2 class="evidence">${p.lang === 'sr' ? 'Posle ispravki' : 'After fixes'}</h2>\n<section class="report">\n${markdownToHtml(p.after)}\n</section>\n` : '';
+  const after = report !== null && hasReport(p.after) ? `<h2 class="evidence">After fixes</h2>\n<section class="report">\n${markdownToHtml(p.after)}\n</section>\n` : '';
   // Senka's own saved files by path alone: the page then works on whatever address it is opened at.
   const path = (u: string): string => /^https?:\/\/[^/]+(\/dl\/.*)$/.exec(u)?.[1] ?? u;
   const src = (u: string): string => esc(path(u));
@@ -455,14 +453,14 @@ export function planDocHtml(p: PlanDocInput): string {
         : `<img src="${src(m.url)}" alt="${esc(m.title ?? '')}" loading="lazy">`;
   const shots =
     loose.length > 0
-      ? `<section class="shots">\n${loose.map((m) => `<figure>${drawn(m)}<figcaption>${esc(m.title ?? '')}${saveLink(path(m.url), p.lang === 'sr')}</figcaption></figure>`).join('\n')}\n</section>\n`
+      ? `<section class="shots">\n${loose.map((m) => `<figure>${drawn(m)}<figcaption>${esc(m.title ?? '')}${saveLink(path(m.url))}</figcaption></figure>`).join('\n')}\n</section>\n`
       : '';
   // What was made comes first, then the words about it, each part under its own named line (owner, 2026-12-26).
   const shown =
     galleries.length + loose.length === 0
       ? ''
-      : `<h2 class="div">${p.lang === 'sr' ? 'Slike i mediji' : 'Pictures and media'}</h2>\n<div class="shown">${galleries.map((g) => gallerySections(g, path, p.lang === 'sr')).join('')}</div>\n${shots}<h2 class="div">${p.lang === 'sr' ? 'Izveštaj' : 'Report'}</h2>\n`;
-  const context = report !== null && p.turnContext !== undefined ? turnContextHtml(p.turnContext, p.ruleTexts ?? new Map(), p.lang === 'sr', p.turnTiming) : '';
+      : `<h2 class="div">Pictures and media</h2>\n<div class="shown">${galleries.map((g) => gallerySections(g, path)).join('')}</div>\n${shots}<h2 class="div">Report</h2>\n`;
+  const context = report !== null && p.turnContext !== undefined ? turnContextHtml(p.turnContext, p.ruleTexts ?? new Map(), p.turnTiming) : '';
   const stamp = esc(p.at.replace('T', ' ').slice(0, 16));
   // A report with no plan behind it is the page alone: no "0/0 steps".
   const plan =
@@ -478,7 +476,7 @@ ${rows}
   const head =
     report === null
       ? ''
-      : `${shown}${proposal ? '<div class="sub proposal">Proposal — waiting for you to accept it in Senka</div>\n' : ''}<section class="report">\n${report}\n</section>\n${after}${evidence}${context}${p.steps.length > 0 ? `<h2 class="steps">${p.lang === 'sr' ? 'Koraci rada' : 'Steps'}</h2>\n` : ''}`;
+      : `${shown}${proposal ? '<div class="sub proposal">Proposal — waiting for you to accept it in Senka</div>\n' : ''}<section class="report">\n${report}\n</section>\n${after}${evidence}${context}${p.steps.length > 0 ? `<h2 class="steps">Steps</h2>\n` : ''}`;
   // "Steps", not "Plan" (2026-10-16): the plan the person asked for has its
   // own page (planPageHtml); these are the worker's progress checklist.
   return `<!doctype html>

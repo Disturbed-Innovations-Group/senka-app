@@ -233,7 +233,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   let enabled = true;
   let rejectOpening;
   const failed = new Promise((_, reject) => { rejectOpening = reject; });
-  const fail = () => rejectOpening(new LiveVoiceError('socket', 'Veza se nije otvorila na vreme. Snimak je odbačen. Pokušaj ponovo.'));
+  const fail = () => rejectOpening(new LiveVoiceError('socket', 'The connection did not open in time. The recording was discarded. Try again.'));
   const mic = {
     set(on) {
       enabled = on;
@@ -265,7 +265,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       timer = setTimeout(fail, 15_000);
       for (const track of s.getAudioTracks()) {
         track.enabled = enabled;
-        track.onended = () => rejectOpening(new LiveVoiceError('mic', 'Mikrofon je prestao da radi.'));
+        track.onended = () => rejectOpening(new LiveVoiceError('mic', 'The microphone stopped working.'));
       }
     }, e => { throw new LiveVoiceError('mic', `Microphone access was refused (${e?.name ?? e}).`); });
     ctx = new AudioContext();
@@ -275,10 +275,10 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     const destination = ctx.createMediaStreamDestination();
     output = destination.stream;
     node = new AudioWorkletNode(ctx, 'opening-mic', { outputChannelCount: [1], processorOptions: { seconds: 15, checkHello: !!hooks.greeting } });
-    node.onprocessorerror = () => rejectOpening(new LiveVoiceError('audio', 'Snimanje je prekinuto. Pokušaj ponovo.'));
+    node.onprocessorerror = () => rejectOpening(new LiveVoiceError('audio', 'Recording was interrupted. Try again.'));
     if (!enabled) mic.set(false);
     await new Promise(resolve => {
-      watchdog = setTimeout(() => rejectOpening(new LiveVoiceError('mic', 'Mikrofon ne šalje zvuk. Pokušaj ponovo.')), MIC_WATCHDOG_MS);
+      watchdog = setTimeout(() => rejectOpening(new LiveVoiceError('mic', 'The microphone is not sending sound. Try again.')), MIC_WATCHDOG_MS);
       node.port.onmessage = ({ data }) => {
         if (signal.aborted) return;
         if (data === 'overflow') return fail();
@@ -314,7 +314,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     stopReply?.();
     node.onprocessorerror = () => {
       session.close();
-      hooks.closed('Snimanje je prekinuto.');
+      hooks.closed('Recording was interrupted.');
     };
     return session;
   } catch (e) {

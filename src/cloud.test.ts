@@ -250,39 +250,6 @@ describe('a team, end to end, against a real Supabase', { skip: skipLive }, () =
     assert.equal(st.dropped, 1);
   });
 
-  it('a forgotten password is reset with the CODE from the email, inside Senka', { skip: process.env['SENKA_CLOUD_TEST_MAIL'] ? false : 'set SENKA_CLOUD_TEST_MAIL to the local mailpit URL' }, async () => {
-    const mail = process.env['SENKA_CLOUD_TEST_MAIL']!;
-    const c = await makeCloud();
-    const who = email('reset');
-    await c.cloud.signUp(who, pw);
-    await c.cloud.signOut();
-    await c.cloud.resetPassword(who);
-
-    // Read the real email the project sent, the way the person would.
-    let code = '';
-    const deadline = Date.now() + 10_000;
-    while (code === '' && Date.now() < deadline) {
-      const list = (await (await fetch(`${mail}/api/v1/search?query=${encodeURIComponent(`to:${who}`)}`)).json()) as { messages: { ID: string }[] };
-      const id = list.messages?.[0]?.ID;
-      if (id !== undefined) {
-        const msg = (await (await fetch(`${mail}/api/v1/message/${id}`)).json()) as { Text: string };
-        code = /\b(\d{6})\b/.exec(msg.Text)?.[1] ?? '';
-        assert.notEqual(code, '', `the recovery email carries no code; its text was: ${msg.Text.slice(0, 300)}`);
-      } else {
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    }
-    assert.notEqual(code, '', 'no recovery email arrived');
-
-    await rejects(c.cloud.completeReset(who, '000000', 'a brand new password 1'), /.+/);
-    await c.cloud.completeReset(who, code, 'a brand new password 1');
-    assert.equal(c.cloud.status()['signedIn'], true);
-    await c.cloud.signOut();
-    await rejects(c.cloud.signIn(who, pw), /invalid/i);
-    await c.cloud.signIn(who, 'a brand new password 1');
-    c.cloud.stop();
-  });
-
   it('turns recorded by one person are never sent as another’s on the same machine', async () => {
     const box = new MemoryBox();
     const c = await makeCloud(box);

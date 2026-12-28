@@ -21,30 +21,22 @@ test('an approval card for a real TRUNCATE names the statement and says the rows
   const cmd = 'psql "$DB" -c "TRUNCATE users"';
   const card = approvalCard(askReason(cmd), cmd, 'čistim test bazu pre seed-a');
   assert.deepEqual(stopCardProblems(card), []);
-  assert.match(card.why, /^U komandi stoji „TRUNCATE u”\./);
-  assert.match(card.why, /ne mogu vratiti/);
+  assert.match(card.why, /^The command contains “TRUNCATE u”\. The command deletes data/);
+  assert.match(card.why, /cannot be brought back/);
   assert.equal(card.where, 'čistim test bazu pre seed-a');
   assert.equal(card.exact, cmd, 'the exact text stays whole, folded, because the approval binds to it');
 });
 
-test('an English-speaking person gets the approval card in English, Serbian left out', () => {
+test('the approval card is English for everyone', () => {
   const cmd = 'psql "$DB" -c "TRUNCATE users"';
-  const card = approvalCard(askReason(cmd), cmd, NO_INTENT, 'en');
+  const card = approvalCard(askReason(cmd), cmd, NO_INTENT);
   assert.deepEqual(stopCardProblems(card), []);
   assert.match(card.why, /^The command contains “TRUNCATE u”\. The command deletes data/);
   assert.equal(card.where, 'the worker did not say why it needs this');
   assert.match(card.ask, /Approve/);
   for (const t of [card.why, card.where, card.ask, card.ifYes, card.ifNo]) assert.doesNotMatch(t, /[čćžšđ]|radnik|komanda/i, t);
-  const git = approvalCard('reset --hard discards uncommitted work', 'git reset --hard', NO_INTENT, 'en');
+  const git = approvalCard('reset --hard discards uncommitted work', 'git reset --hard', NO_INTENT);
   assert.match(git.why, /changes or removes work in git/);
-});
-
-test('no language given (a Copilot session, no profile): the card stays Serbian, as the owner always saw it', () => {
-  const cmd = 'psql "$DB" -c "TRUNCATE users"';
-  const card = approvalCard(askReason(cmd), cmd, NO_INTENT, undefined);
-  assert.match(card.why, /^U komandi stoji „TRUNCATE u”\./);
-  assert.equal(card.where, NO_INTENT);
-  assert.match(card.ask, /Odobri/);
 });
 
 test('a reason without a matched fragment still makes a whole card', () => {

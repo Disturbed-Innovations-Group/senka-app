@@ -137,10 +137,9 @@ test('the page draws the brief as five points above the details and the three bu
   const standing = { sr: attemptsText([target], true), en: attemptsText([target], false) };
   const out = vm.runInNewContext(
     `const ASK_MARK = '[question]';
-    const state = { autoMerge: false, lang: 'sr' };
+    const state = { autoMerge: false };
     ${goesOnLine}
     ${words}
-    ${fn('lang')}
     ${fn('tr')}
     ${fn('rejectionGoesOn')}
     ${fn('failureView')}
@@ -155,41 +154,33 @@ test('the page draws the brief as five points above the details and the three bu
     r.madeEn = failureView('gpt · failed', made.en, 'failed', undefined);
     state.autoMerge = true;
     r.goesOn = failureView('supervisor · rejected', raw, 'rejected', brief);
-    state.lang = 'en';
-    r.goesOnEn = failureView('supervisor · rejected', raw, 'rejected', brief);
-    state.autoMerge = false;
-    r.failedEn = failureView('gpt · failed', 'boom', 'failed', brief);
     r`,
     { raw, brief, made: { sr: `boom\n\n${standing.sr}`, en: `boom\n\n${standing.en}` } },
   ) as Record<string, { label: string; report: string; detail: string }>;
   const w = out['withBrief']!;
-  assert.equal(w.label, '✕ Nije uspelo · supervisor');
-  assert.match(w.report, /^1\. \*\*Šta je urađeno:\*\* Radnik je završio posao/);
-  assert.match(w.report, /\n\n2\. \*\*Koji je problem:\*\* Rezime nestaje kad se sesija ponovo otvori\./);
-  assert.match(w.report, /\n\n3\. \*\*Zašto je odbijeno:\*\* /);
-  assert.match(w.report, /\n\n4\. \*\*Predlog:\*\* /);
-  assert.match(w.report, /\n\n5\. \*\*Kako nastavljamo:\*\* Da li prihvatamo rad/);
-  assert.equal(w.detail, raw, 'the reviewer\'s whole answer stays folded under "Prikaži detalje"');
-  assert.equal(out['old']!.report, 'Recenzent je odbio rad. Ispod su tri načina da nastavite.', 'an older record draws as before');
-  assert.equal(out['broken']!.report, 'Recenzent je odbio rad. Ispod su tri načina da nastavite.', 'a brief missing a line is not drawn half');
-  assert.equal(out['failed']!.report, 'Model nije uspeo da završi zadatak. Fix ispod šalje isti zadatak iznova.', 'only a rejection takes a brief');
+  assert.equal(w.label, '✕ Failed · supervisor');
+  assert.match(w.report, /^1\. \*\*What was done:\*\* Radnik je završio posao/);
+  assert.match(w.report, /\n\n2\. \*\*What the problem is:\*\* Rezime nestaje kad se sesija ponovo otvori\./);
+  assert.match(w.report, /\n\n3\. \*\*Why it was rejected:\*\* /);
+  assert.match(w.report, /\n\n4\. \*\*Proposal:\*\* /);
+  assert.match(w.report, /\n\n5\. \*\*How we go on:\*\* Da li prihvatamo rad/);
+  assert.equal(w.detail, raw, 'the reviewer\'s whole answer stays folded under "Show details"');
+  assert.equal(out['old']!.report, 'The reviewer rejected the work. Below are three ways to go on.', 'an older record draws as before');
+  assert.equal(out['broken']!.report, 'The reviewer rejected the work. Below are three ways to go on.', 'a brief missing a line is not drawn half');
+  assert.equal(out['failed']!.report, 'The model could not finish the task. Fix below sends the same task again.', 'only a rejection takes a brief');
 
   // To-do 664: what was made before the stop is read at once; only the technical words stay folded.
-  assert.equal(out['made']!.report, `Model nije uspeo da završi zadatak. Fix ispod šalje isti zadatak iznova.\n\n${standing.sr}`);
+  assert.equal(out['made']!.report, `The model could not finish the task. Fix below sends the same task again.\n\n${standing.sr}`);
   assert.equal(out['made']!.detail, 'boom');
   assert.ok(out['madeEn']!.report.endsWith(standing.en), 'in English too');
   assert.equal(out['madeEn']!.detail, 'boom');
 
   // Owner 2026-10-23: with auto-merge on, a rejection is one sentence, the review folded, no decision asked.
   const g = out['goesOn']!;
-  assert.equal(g.label, 'Supervizor nije prihvatio · supervisor');
-  assert.match(g.report, /^Supervizor nije prihvatio rad, a rad ipak ide u development/);
+  assert.equal(g.label, 'Supervisor did not accept · supervisor');
+  assert.match(g.report, /^The supervisor did not accept the work, and it still goes to development/);
   assert.equal(g.detail, raw);
-  // Settings -> Profile "English": the panel's own words follow it.
-  assert.equal(out['goesOnEn']!.label, 'Supervisor did not accept · supervisor');
-  assert.match(out['goesOnEn']!.report, /^The supervisor did not accept the work/);
-  assert.equal(out['failedEn']!.label, '✕ Failed · gpt');
-  assert.equal(out['failedEn']!.report, 'The model could not finish the task. Fix below sends the same task again.');
+  assert.equal(out['failed']!.label, '✕ Failed · gpt');
   assert.match(source, /r\.status === 'rejected' && r === lastOutcome && !rejectionGoesOn\(\)\) box\.append\(rejectedActions/);
   assert.match(source, /if \(!rejectionGoesOn\(\)\) el\.append\(rejectedActions\(e\.report\)\)/);
 

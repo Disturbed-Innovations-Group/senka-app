@@ -37,7 +37,7 @@ export function setupProcs(token) {
   const btn = el('button', 'display:none;position:relative');
   btn.type = 'button';
   btn.className = 'fo-icon';
-  btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"></path></svg>';
+  btn.dataset['i'] = 'activity';
   const count = el('span', 'position:absolute;top:-5px;right:-5px;min-width:15px;height:15px;padding:0 3px;box-sizing:border-box;border-radius:999px;background:var(--fo-accent);color:var(--fo-on-accent);font:600 10px/15px var(--fo-sans)');
   btn.append(count);
   const label = (text, badge) => {

@@ -50,9 +50,10 @@ function el(tag, className, text) {
  * instead of standing above every section. Inside a <summary> the click stays
  * here, so reading the text does not fold the section.
  */
-function tip(text, glyph = '?', label = 'What is this?') {
+function tip(text, icon = '', label = 'What is this?') {
   const t = el('span', 'fo-tip');
-  const mark = el('button', 'fo-tip-mark', glyph);
+  const mark = el('button', 'fo-tip-mark', icon === '' ? '?' : '');
+  if (icon !== '') mark.dataset['i'] = icon;
   mark.type = 'button';
   mark.setAttribute('aria-label', label);
   mark.onclick = (e) => {
@@ -256,21 +257,11 @@ function profileSection(host) {
   // Small, under the picture, with a camera mark (owner, 2026-11-26).
   const pick = el('button', 'fo-btn fo-btn-quiet fo-set-pick', 'Choose a picture');
   pick.type = 'button';
-  const NS = 'http://www.w3.org/2000/svg';
-  const camera = document.createElementNS(NS, 'svg');
-  camera.setAttribute('viewBox', '0 0 24 24');
-  camera.setAttribute('aria-hidden', 'true');
-  const lens = document.createElementNS(NS, 'path');
-  lens.setAttribute('d', 'M4 8h3l2-3h6l2 3h3v11H4zM12 10.5a3 3 0 1 0 0 6a3 3 0 1 0 0-6');
-  lens.setAttribute('fill', 'none');
-  lens.setAttribute('stroke', 'currentColor');
-  lens.setAttribute('stroke-width', '1.8');
-  lens.setAttribute('stroke-linejoin', 'round');
-  camera.append(lens);
-  pick.prepend(camera);
+  pick.dataset['i'] = 'camera';
   pick.onclick = () => file.click();
 
-  const drop = el('button', 'fo-icon', '✕');
+  const drop = el('button', 'fo-icon');
+  drop.dataset['i'] = 'x';
   drop.type = 'button';
   drop.title = 'Remove the picture';
   drop.hidden = true;
@@ -521,7 +512,7 @@ function replyLanguageRow(host) {
   const select = el('select', 'fo-set-select');
   select.dataset['setting'] = 'reply-language';
   select.disabled = true;
-  const help = el('p', 'fo-set-help', "Senka's replies to you use this language; the panel's own words (buttons, cards, the branch line) follow it in English and Serbian and stay English for the others.");
+  const help = el('p', 'fo-set-help', "Senka's replies to you use this language. The app itself (buttons, titles, menus, notifications) is in English for everyone.");
   // What the daemon holds, so a failed save puts the picker back on it rather
   // than leaving it showing a language that was never stored.
   let stored = '';
@@ -569,7 +560,7 @@ function replyLanguageRow(host) {
       // What the daemon stored, not what was picked.
       select.value = data.lang;
       stored = data.lang;
-      help.textContent = 'Saved. Senka uses it from your next message; the panel follows within a few seconds.';
+      help.textContent = 'Saved. Senka uses it from your next message.';
     } catch (e) {
       help.textContent = String((e && e.message) || e);
       help.className = 'fo-set-help fo-err';
@@ -1263,6 +1254,107 @@ function keyEditor(host, { names, who, source }) {
   return part;
 }
 
+/** "Stvorio ✓ Connected": drawn only for a link the app itself answers on now (/api/status copilotLink 'up'), in the rail and on the Team tab alike. */
+export function appConnectedMark(product) {
+  const on = el('div', 'fo-link-on');
+  on.title = `${product} is connected`;
+  const tick = el('span', 'fo-link-tick');
+  tick.dataset['i'] = 'check';
+  on.append(tick, el('span', 'fo-link-name', product), el('span', 'fo-link-word', 'Connected'));
+  return on;
+}
+
+/**
+ * ONE way to connect the app (owner, 2026-12-28: "jedno povezivanje za sve"):
+ * the email, then the code from the app's sign-in email. That one sign-in is
+ * the Senka account with whatever team the email carries, the app's key for
+ * this computer and the chat column (daemon.ts connectAppWith). The rail's
+ * link card, the Team tab and the key's own section all draw THIS form --
+ * there is no second one to drift from it.
+ *
+ * `app` is { id, label } of a sign-in app; `onDone(data)` gets the daemon's
+ * answer ({ cloud, connected }) once the sign-in landed.
+ */
+export function appConnectForm(host, { app, onDone }) {
+  const box = el('div', 'fo-connect');
+  const field = (placeholder, type) => {
+    const i = el('input', 'fo-set-text');
+    i.type = type;
+    i.placeholder = placeholder;
+    i.setAttribute('aria-label', placeholder);
+    return i;
+  };
+  const email = field(`Your ${app.label} email`, 'email');
+  email.autocomplete = 'email';
+  const code = field('Code from the email, or the whole sign-in link', 'text');
+  code.autocomplete = 'one-time-code';
+  const note = el('p', 'fo-set-help');
+  note.setAttribute('role', 'status');
+  const said = el('ul', 'fo-connect-said');
+  const say = (text, bad) => {
+    note.textContent = text;
+    note.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
+  };
+  /** A button that is off while its work runs and says what went wrong. */
+  const button = (label, quiet, work) => {
+    const b = el('button', quiet ? 'fo-btn fo-btn-quiet' : 'fo-btn', label);
+    b.type = 'button';
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await work();
+      } catch (e) {
+        say(String((e && e.message) || e), true);
+      } finally {
+        b.disabled = false;
+      }
+    };
+    return b;
+  };
+  const post = (payload) => ({ method: 'POST', body: JSON.stringify(payload) });
+  const sendCode = async () => {
+    await host.api('/api/cloud/app/code', post({ app: app.id, email: email.value }));
+    second.hidden = false;
+    send.textContent = 'Send again';
+    send.className = 'fo-btn fo-btn-quiet';
+    say(`${app.label} emailed a code to ${email.value.trim()}. Type it here, or paste the link from that email.`);
+    code.focus();
+  };
+  const send = button('Email me a code', false, sendCode);
+  const go = button(`Connect ${app.label}`, false, async () => {
+    const data = await host.api('/api/cloud/app/verify', post({ app: app.id, email: email.value, code: code.value }));
+    code.value = '';
+    const c = data.connected ?? {};
+    const line = (tone, text) => {
+      const li = el('li', 'fo-connect-line', text);
+      li.dataset['tone'] = tone;
+      said.append(li);
+    };
+    said.replaceChildren();
+    line('ok', `Signed in as ${data.cloud?.email ?? email.value.trim()}`);
+    // The team is what the cloud answered for this email, never a guess made here.
+    line(data.cloud?.member === true ? 'ok' : 'off', data.cloud?.member === true ? 'This email is on a team: you are in it' : 'This email is on no team');
+    if (c.key === 'saved') line('ok', `${app.label} is connected to this computer`);
+    else if (c.key === 'kept') line('ok', `${app.label} was already connected to this computer`);
+    else if (typeof c.key === 'string' && c.key.startsWith('failed')) line('bad', `${app.label} tools are not connected: ${c.key.slice(8)}`);
+    if (c.chat === true) line('ok', 'The chat signs in with the same account');
+    first.hidden = true;
+    second.hidden = true;
+    say('');
+    await onDone?.(data);
+  });
+  email.onkeydown = (e) => { if (e.key === 'Enter') send.click(); };
+  code.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
+  const first = el('div', 'fo-connect-row');
+  first.append(email, send);
+  const second = el('div', 'fo-connect-row');
+  second.hidden = true;
+  second.append(code, go);
+  box.append(first, second, note, said);
+  box.focusFirst = () => email.focus();
+  return box;
+}
+
 /**
  * The bridged app's MCP key (status.copilotSetup, config/copilot-bridge.json):
  * where to make one, the shared key editor above, and what saving it did.
@@ -1289,7 +1381,18 @@ function appKeySection(host, status) {
   const said = el('ol', 'fo-set-steps');
   const steps = el('p', 'fo-set-help', `1. Open ${product}, go to Account, MCP access, and make a key.  2. Paste it below.`);
   box.append(state);
-  if (!hasKey && setup.canConnect) {
+  if (!hasKey && setup.signInApp) {
+    // The one connection (appConnectForm); the key it leaves is connected like a pasted one.
+    const form = appConnectForm(host, {
+      app: setup.signInApp,
+      onDone: async (data) => {
+        if (data.connected?.key !== 'saved') return;
+        hasKey = true;
+        await connect();
+      },
+    });
+    box.append(form);
+  } else if (!hasKey && setup.canConnect) {
     const pair = el('button', 'fo-btn', `Connect ${product}`);
     pair.type = 'button';
     const pairing = el('p', 'fo-set-help');
@@ -1418,7 +1521,9 @@ function appKeySection(host, status) {
       return void paintState();
     }
     if (row) step('ok', `${product} MCP connected (${row.tools} tools)`);
-    if (setup.bridge) step('ok', `Done — ${product} is ready`);
+    // Asked again: the one connection starts the bridge by itself (daemon.ts startSavedBridge).
+    const running = await host.api('/api/status').then((s) => s?.copilotSetup?.bridge, () => setup.bridge);
+    if (running) step('ok', `Done — ${product} is ready`);
     else offerRestart();
     void paintState();
   };
@@ -1782,7 +1887,8 @@ function daemonFacts(status, host) {
   for (const p of status?.all ?? []) {
     const chip = el('span', 'fo-set-key');
     chip.dataset['ok'] = p.state === 'ready' ? 'yes' : 'no';
-    chip.textContent = p.state === 'ready' ? `${p.id} ✓` : `${p.id} — ${p.why || 'no key'}`;
+    chip.textContent = p.state === 'ready' ? p.id : `${p.id} — ${p.why || 'no key'}`;
+    if (p.state === 'ready') chip.dataset['i'] = 'check';
     chip.title = p.state === 'ready' ? `${p.label} (${p.model})` : p.why;
     keys.append(chip);
   }
@@ -2195,27 +2301,20 @@ function teamSection(host, openSession, part = 'team', recovery) {
   let teamsError = null;
   /** Teams this email is invited to; GET /api/cloud answers it beside `teams`, not inside `cloud`. */
   let emailInvited = [];
+  /** Team tab, signed in: the status the rail's link card draws from, so both say the same. */
+  let link = null;
   let days = 30;
   /** "Members (N)" at the right of the team row: drawHeader draws it, drawMembers fills it. */
   let membersCount = null;
 
-  /** Sign-in screen only: the answer to a click shows right under the buttons, where the eye is, not in the footer `msg`. */
-  let near = null;
   const say = (text, bad = false) => {
-    const live = near !== null && near.isConnected;
-    const t = live ? near : msg;
-    if (live) msg.textContent = '';
-    t.textContent = text;
-    t.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
-    if (live && text) {
-      t.style.cssText = 'font-weight:600;padding:8px 10px;border-left:3px solid currentColor;margin:8px 0';
-      t.scrollIntoView({ block: 'nearest' });
-    }
+    msg.textContent = text;
+    msg.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
   };
 
-  const input = (placeholder, type = 'text') => {
+  const input = (placeholder) => {
     const i = el('input', 'fo-set-text fo-set-grow');
-    i.type = type;
+    i.type = 'text';
     i.placeholder = placeholder;
     return i;
   };
@@ -2234,7 +2333,7 @@ function teamSection(host, openSession, part = 'team', recovery) {
         say(String((e && e.message) || e), true);
       } finally {
         b.disabled = false;
-        if (b.textContent === busy) b.textContent = before; // onClick may have relabelled it (the password toggle)
+        if (b.textContent === busy) b.textContent = before; // onClick may have relabelled it
       }
     };
     return b;
@@ -2284,6 +2383,7 @@ function teamSection(host, openSession, part = 'team', recovery) {
     teams = data.teams ?? null;
     teamsError = data.teamsError ?? null;
     emailInvited = Array.isArray(data.emailInvitedTeams) ? data.emailInvitedTeams : [];
+    link = skillsTab || cloud?.signedIn !== true ? null : await host.api('/api/status').catch(() => null);
     await draw();
   }
 
@@ -2298,243 +2398,46 @@ function teamSection(host, openSession, part = 'team', recovery) {
     })));
   }
 
-  // --- Passkeys: the browser does the ceremony, the daemon relays it to the cloud.
-  const b64uToBuf = (t) => {
-    const s = t.replace(/-/g, '+').replace(/_/g, '/');
-    const bin = atob(s + '='.repeat((4 - (s.length % 4)) % 4));
-    return Uint8Array.from(bin, (c) => c.charCodeAt(0)).buffer;
-  };
-  const bufToB64u = (b) =>
-    btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  // A passkey belongs to a site name, and an IP address is not one: 127.0.0.1
-  // is refused by the browser, http://localhost:<port> works.
-  const passkeyPage = () => {
-    if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('this browser has no passkey support');
-    const h = location.hostname;
-    if (/^[\d.]+$/.test(h) || h.includes(':')) {
-      throw new Error(`passkeys need a name, not an IP address: open Senka as ${location.protocol}//localhost:${location.port || ''}${location.pathname} and try again`);
-    }
-    return location.origin;
-  };
-  async function passkeySignIn() {
-    const origin = passkeyPage();
-    const o = (await adopt(host.api('/api/cloud/passkey/login-options', postInit({ origin })))).options;
-    const cred = await navigator.credentials.get({
-      publicKey: { challenge: b64uToBuf(o.challenge), rpId: o.rpId, userVerification: o.userVerification, timeout: o.timeout, allowCredentials: [] },
-    });
-    if (!cred) throw new Error('no passkey was chosen');
-    const r = cred.response;
-    await adopt(
-      host.api(
-        '/api/cloud/passkey/login',
-        postInit({
-          origin,
-          credential: { id: cred.id, clientDataJSON: bufToB64u(r.clientDataJSON), authenticatorData: bufToB64u(r.authenticatorData), signature: bufToB64u(r.signature) },
-        }),
-      ),
-    );
-  }
-  async function passkeyAdd(label) {
-    const origin = passkeyPage();
-    const o = (await adopt(host.api('/api/cloud/passkey/register-options', postInit({ origin })))).options;
-    const cred = await navigator.credentials.create({
-      publicKey: {
-        challenge: b64uToBuf(o.challenge),
-        rp: o.rp,
-        user: { id: b64uToBuf(o.user.id), name: o.user.name, displayName: o.user.displayName },
-        pubKeyCredParams: o.pubKeyCredParams,
-        authenticatorSelection: o.authenticatorSelection,
-        excludeCredentials: o.excludeCredentials.map((c) => ({ type: c.type, id: b64uToBuf(c.id) })),
-        timeout: o.timeout,
-        attestation: o.attestation,
-      },
-    });
-    if (!cred) throw new Error('no passkey was made');
-    const r = cred.response;
-    const pub = typeof r.getPublicKey === 'function' ? r.getPublicKey() : null;
-    const alg = typeof r.getPublicKeyAlgorithm === 'function' ? r.getPublicKeyAlgorithm() : null;
-    if (!pub || alg === null) throw new Error('this browser does not report the passkey key; try Chrome, Edge or Safari');
-    await adopt(
-      host.api(
-        '/api/cloud/passkey/register',
-        postInit({
-          origin,
-          label,
-          credential: {
-            id: cred.id,
-            clientDataJSON: bufToB64u(r.clientDataJSON),
-            publicKey: bufToB64u(pub),
-            alg,
-            transports: typeof r.getTransports === 'function' ? r.getTransports() : [],
-          },
-        }),
-      ),
-    );
-  }
-
   /**
-   * Not signed in. The doors come in the owner's order (2026-10-19): the
-   * fastest first -- a passkey needs nothing typed -- then the email with the
-   * two doors that send a code to it (Stvorio, Senka Cloud itself), and the
-   * password folded away under a button: it is the slowest door and the one
-   * most people never set up, since a code creates the account by itself.
-   *
-   * Every door ends the same way: the daemon signs in to ONE Senka Cloud
-   * account for that email (cloud.ts adoptSession), then this screen redraws
-   * from its answer.
+   * Not signed in: the app's one connection and nothing else (owner,
+   * 2026-12-28 -- the passkey, Senka's own email code and the password are
+   * gone, and the daemon refuses their routes). The daemon signs in to ONE
+   * Senka Cloud account for that email (cloud.ts adoptSession), then this
+   * screen redraws from its answer. The SAME form the rail's link card draws.
    */
   function drawSignIn() {
-    near = null; // a redraw starts clean; say() also falls back to the footer when `near` is detached
-    const signedIn = async () => {
-      emailCode.value = '';
-      codeBox.hidden = true;
-      near = null;
-      if (recovery) {
-        await recovery.verify();
-        recovery = undefined;
-      }
-      say('Signed in.');
-      await refresh();
-    };
-
-    // 1. A passkey: the browser knows the account, so no email is asked for.
-    if (window.PublicKeyCredential) {
+    const apps = Array.isArray(cloud && cloud.signInApps) ? cloud.signInApps : [];
+    if (apps.length === 0) body.append(el('p', 'fo-set-help fo-err', 'This Senka names no app account to sign in with (config/sign-in.json), so nobody can sign in here.'));
+    for (const a of apps) {
       body.append(
-        row(
-          button('Sign in with a passkey', async () => {
-            await passkeySignIn();
-            await signedIn();
-          }),
-          el('span', 'fo-set-help', 'Your fingerprint, face, screen lock or security key -- on a computer where you added one.'),
-        ),
+        boxHead(`Connect ${a.label}`, `One sign-in with your ${a.label} email connects everything that account carries: this Senka account, your team if that email is on one, ${a.label} on this computer and the chat.`),
+        appConnectForm(host, {
+          app: a,
+          onDone: async (data) => {
+            await adopt(Promise.resolve(data));
+            if (recovery) {
+              await recovery.verify();
+              recovery = undefined;
+            }
+            say('Signed in.');
+            await refresh();
+            if (data.connected?.key === 'saved') {
+              keysChanged(); // the rail's tick follows now (app.js), not at its next poll
+              say(`Signed in, and ${a.label} is connected to this computer.`);
+            }
+          },
+        }),
       );
-      body.append(el('p', 'fo-set-help', 'or, with your email:'));
     }
+  }
 
-    // 2. The email, and the doors that send a code to it. Stvorio needs the
-    // address too: its code goes to the Stvorio account with that email.
-    const email = input('Email', 'email');
-    body.append(row(email));
-
-    // The code (or the whole link) from whichever email was sent last.
-    let door = null;
-    // Framed and focused when an email goes out, so it is plain that Senka now waits for that code.
-    const codeBox = el('div', 'fo-set-keylist fo-set-await');
-    codeBox.hidden = true;
-    const waitLine = el('p', 'fo-set-keyname');
-    const emailCode = input('Code from the email, or paste the whole sign-in link');
-    /** An email went out: say where and when, open the code field and put the cursor in it. */
-    const awaitCode = (d, sender) => {
-      door = d;
-      const at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      waitLine.textContent = `Waiting for the code ${sender} emailed to ${email.value.trim()} at ${at}`;
-      codeBox.hidden = false;
-      emailCode.value = '';
-      emailCode.focus();
-    };
-    codeBox.append(
-      waitLine,
-      row(
-        emailCode,
-        button('Sign in', async () => {
-          if (door === null) throw new Error('send yourself a code first');
-          if (door.app === null) {
-            await adopt(host.api('/api/cloud/code/verify', postInit({ email: email.value, code: emailCode.value })));
-          } else {
-            await adopt(host.api('/api/cloud/app/verify', postInit({ app: door.app, email: email.value, code: emailCode.value })));
-          }
-          await signedIn();
-        }),
-      ),
-    );
-
-    // One sender per door; "Send again" repeats the last one.
-    let lastSend = null;
-    const doors = [];
-    for (const a of Array.isArray(cloud && cloud.signInApps) ? cloud.signInApps : []) {
-      const send = async () => {
-        await adopt(host.api('/api/cloud/app/code', postInit({ app: a.id, email: email.value })));
-        lastSend = send;
-        awaitCode({ app: a.id }, a.label);
-        say(`${a.label} sent its sign-in email. Type its 6-digit code, or paste the whole sign-in link — you land on the same Senka account as with your email.`);
-      };
-      doors.push(button(`Sign in with ${a.label}`, send));
-    }
-    const sendOwn = async () => {
-      await adopt(host.api('/api/cloud/code', postInit({ email: email.value })));
-      lastSend = sendOwn;
-      awaitCode({ app: null }, 'Senka');
-      say('Sign-in email sent. Type its 6-digit code, or paste the whole sign-in link.');
-    };
-    doors.push(button('Email me a code', sendOwn));
-    codeBox.append(
-      row(
-        button('Send again', async () => {
-          if (lastSend !== null) await lastSend();
-        }),
-        button('Change email', async () => {
-          codeBox.hidden = true;
-          door = null;
-          say('');
-          email.focus();
-          email.select();
-        }),
-      ),
-    );
-    near = el('p', 'fo-set-help');
-    body.append(row(...doors), near, codeBox);
-    body.append(el('p', 'fo-set-help', 'No account yet? The code makes one. If your team owner invited you by email, use that exact email address.'));
-
-    // 3. The password, folded until asked for.
-    const pwBox = el('div', 'fo-set-keylist');
-    pwBox.hidden = true;
-    const toggle = button('Use a password instead', async () => {
-      pwBox.hidden = !pwBox.hidden;
-      toggle.textContent = pwBox.hidden ? 'Use a password instead' : 'Hide the password form';
-      if (!pwBox.hidden) pw.focus();
-    });
-    body.append(row(toggle));
-    const pw = input('Password', 'password');
-    pwBox.append(row(pw));
-    pwBox.append(
-      row(
-        button('Sign in', async () => {
-          await adopt(host.api('/api/cloud/sign-in', postInit({ email: email.value, password: pw.value })));
-          pw.value = '';
-          await signedIn();
-        }),
-        button('Create account', async () => {
-          const r = await adopt(host.api('/api/cloud/sign-up', postInit({ email: email.value, password: pw.value })));
-          pw.value = '';
-          say(r.confirmEmail ? 'Account created. Open the email we sent, confirm it, then sign in here.' : 'Account created and signed in.');
-          await refresh();
-        }),
-        button('Forgot password', async () => {
-          await adopt(host.api('/api/cloud/reset-password', postInit({ email: email.value })));
-          reset.hidden = false;
-          say('If that email has an account, a reset email with a 6-digit code is on its way. Enter it below.');
-        }),
-      ),
-    );
-
-    // The code from the reset email, typed here: the email's link opens a web
-    // page Senka does not have.
-    const reset = el('div', 'fo-set-keylist');
-    reset.hidden = true;
-    const code = input('6-digit reset code from the email');
-    const fresh = input('New password (8+ characters)', 'password');
-    reset.append(
-      row(code, fresh),
-      row(
-        button('Set new password', async () => {
-          await adopt(host.api('/api/cloud/reset-password/complete', postInit({ email: email.value, code: code.value, password: fresh.value })));
-          fresh.value = '';
-          await signedIn();
-        }),
-      ),
-    );
-    pwBox.append(reset);
-    body.append(pwBox);
+  /** Signed in: the app's connection above the team, the rail's own tick or the same form. */
+  function drawAppLink() {
+    const setup = link?.copilotSetup;
+    const product = link?.copilotProduct ?? setup?.signInApp?.label;
+    if (link?.copilotLink?.state === 'up') body.append(appConnectedMark(product));
+    else if (setup?.signInApp && !setup.keySource) body.append(appConnectForm(host, { app: setup.signInApp, onDone: async () => { keysChanged(); await refresh(); } }));
+    else if (link?.copilotLink) body.append(el('p', 'fo-set-help', `${product} is not connected: ${link.copilotLink.why || 'waiting for its first answer'}`));
   }
 
   function drawNoTeam() {
@@ -2564,7 +2467,7 @@ function teamSection(host, openSession, part = 'team', recovery) {
       const byEmail = el('div', 'fo-set-keylist fo-set-await');
       byEmail.append(
         el('p', 'fo-set-keyname', 'Join by email'),
-        el('p', 'fo-set-help', `Ask the team owner to invite ${mine} (Settings → Team → Invite by email), then press Check for an invite. Accepted only after a sign-in by a code or link sent to that email, not by a password.`),
+        el('p', 'fo-set-help', `Ask the team owner to invite ${mine} (Settings → Team → Invite by email), then press Check for an invite.`),
         row(button('Check for an invite', async () => {
           await refresh();
           if (emailInvited.length === 0) say(`No invite for ${mine} yet.`);
@@ -2624,46 +2527,6 @@ function teamSection(host, openSession, part = 'team', recovery) {
       wrap.append(r);
     }
     body.append(wrap);
-  }
-
-  /** Passkeys of the signed-in account: add this device, see them, remove one. */
-  async function drawPasskeys() {
-    if (!window.PublicKeyCredential) return;
-    const pk = el('div', 'fo-set-box');
-    pk.append(
-      boxHead(
-        'Passkeys',
-        'A passkey signs you in with your fingerprint, face, screen lock or security key -- no email code. ' +
-          'Add one here, then on any computer press "Sign in with a passkey". It opens the same Senka account.',
-      ),
-    );
-    const list = await adopt(host.api('/api/cloud/passkeys'));
-    for (const p of list.passkeys ?? []) {
-      const r = el('div', 'fo-set-keyrow');
-      r.append(el('span', 'fo-set-keyname', p.label || 'Passkey'));
-      r.append(el('span', 'fo-set-keydate', 'added ' + String(p.createdAt).slice(0, 10) + (p.lastUsedAt ? ', used ' + String(p.lastUsedAt).slice(0, 10) : ', not used yet')));
-      r.append(
-        button('Remove', async () => {
-          if (!confirm('Remove this passkey? You can still sign in with an email code.')) return;
-          await adopt(host.api('/api/cloud/passkey/delete', postInit({ id: p.id })));
-          say('Passkey removed.');
-          await refresh();
-        }),
-      );
-      pk.append(r);
-    }
-    const label = input('Name for this device (optional)');
-    pk.append(
-      row(
-        label,
-        button('Add a passkey on this device', async () => {
-          await passkeyAdd(label.value);
-          say('Passkey added. Next time press "Sign in with a passkey".');
-          await refresh();
-        }),
-      ),
-    );
-    body.append(pk);
   }
 
   /**
@@ -2752,7 +2615,7 @@ function teamSection(host, openSession, part = 'team', recovery) {
       if (fivePct != null) out.push(`5 hours ${Number(fivePct)}%${used('five_hour')}`);
       return out.length > 0 ? ` · share: ${out.join(', ')}` : '';
     }
-    const mark = (text) => tip(text, '⚙︎', 'Server models');
+    const mark = (text) => tip(text, 'server', 'Server models');
     if (!hub.policies) {
       // A member: their own state only; nobody else's is sent to them.
       if (!isSelf) return;
@@ -2940,7 +2803,7 @@ function teamSection(host, openSession, part = 'team', recovery) {
       const pending = m.pending === true ? 'waiting for approval' : '';
       const flags = [pending, unverified].filter(Boolean).join(' · ');
       if (flags !== '') left.append(el('span', 'fo-set-keydate fo-member-meta', flags));
-      left.append(tip([m.display_name, m.email, m.role, flags].filter(Boolean).join(' · '), '✉︎', 'Name, email and role'));
+      left.append(tip([m.display_name, m.email, m.role, flags].filter(Boolean).join(' · '), 'circle-user', 'Name, email and role'));
       const actions = el('div', 'fo-member-actions');
       if (isSelf) {
         // The owner cannot leave: a team always has one. They hand it over
@@ -3514,9 +3377,10 @@ function teamSection(host, openSession, part = 'team', recovery) {
       else await drawSkillsTab(team);
       return;
     }
+    drawAppLink();
     if (team === null) return drawNoTeam();
     // The owner's order (2026-10-27): the team and its people, the invites,
-    // the passkeys, and deleting the team last; usage in the fold beside.
+    // and deleting the team last; usage in the fold beside.
     drawHeader(team);
     // Each section on its own: one the cloud cannot answer (e.g. a function a
     // migration has not added yet) says why and the rest still draw. Until
@@ -3524,7 +3388,6 @@ function teamSection(host, openSession, part = 'team', recovery) {
     const sections = [
       () => drawMembers(team),
       ...(team.role !== 'member' ? [() => drawPendingInvites(team), () => drawInvites(team)] : []),
-      () => drawPasskeys(),
       ...(team.role === 'owner' ? [() => drawDeleteTeam(team)] : []),
     ];
     const drawEach = async (list, into) => {
@@ -4592,7 +4455,8 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
 
   const head = el('div', 'fo-set-bar');
   head.append(el('h2', 'fo-set-heading', 'Settings'));
-  const close = el('button', 'fo-icon', '✕');
+  const close = el('button', 'fo-icon');
+  close.dataset['i'] = 'x';
   close.type = 'button';
   close.title = 'Close';
   head.append(close);
@@ -4658,7 +4522,8 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
         const picker = row.querySelector('.fo-set-color');
         picker.querySelector('input').setAttribute('aria-label', item.label);
         const reset = picker.querySelector('.fo-set-color-reset');
-        reset.textContent = '↺';
+        reset.textContent = '';
+        reset.dataset['i'] = 'rotate-ccw';
         reset.title = `${item.label}: back to the theme's colour`;
         reset.setAttribute('aria-label', `Reset ${item.label}`);
         unit.append(el('span', 'fo-set-colorname', item.short), picker);

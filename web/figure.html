@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="sr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Senka</title>
@@ -9,7 +9,7 @@
   full-frame mouth and blink layers of the SAME size so a layer can never sit a
   pixel off the face beneath it. What it shows comes from the main page
   (figure.js), and the two looks follow that state and nothing else:
-    asleep  (data-state="idle": the voice is off) eyes shut, a night background and frame, "z z z" and the word "spava";
+    asleep  (data-state="idle": the voice is off) eyes shut, a night background and frame, "z z z" and the word "asleep";
     awake   (every other state) eyes open and blinking, the outline glowing and
             pulsing in the state's colour, and under her a green light with what
             she is doing -- the sign that she is on (owner, 2026-12-19).
@@ -66,10 +66,11 @@
 
   /* Mute is always available: she goes on working, hears nothing and says nothing. */
   #mute { position: absolute; left: 4px; bottom: 20px; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: 1px solid #574c40; background: rgb(24 21 19 / .94); color: #f3e6cf; cursor: pointer; display: grid; place-items: center; }
-  #mute svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-  #mute .slash { display: none; }
+  /* Senka's icon family (web/app.css, --fo-glyph tokens); this window does not load that sheet. */
+  #mute .off { display: none; }
   #mute[aria-pressed="true"] { background: #ff6464; border-color: #ff6464; color: #2a0d0d; }
-  #mute[aria-pressed="true"] .slash { display: inline; }
+  #mute[aria-pressed="true"] .on { display: none; }
+  #mute[aria-pressed="true"] .off { display: inline; }
   #corner[data-muted="true"] #nap { color: #ffbdbd; border-color: #a24d4d; padding-inline: 4px; }
   #corner:not([data-state="idle"])[data-muted="true"] #nap { --on: #ff6464; }
 
@@ -91,10 +92,10 @@
   #bubble[data-who="ok"] { border-color: #4fd38a; }
   #bubble[data-who="bad"] { border-color: #ff6464; }
   /* The mark sits on the bubble's corner, so a long line cannot push it out of sight. */
-  #bubble[data-who="owner"]::before, #bubble[data-who="ok"]::before, #bubble[data-who="bad"]::before { position: absolute; left: -8px; top: -9px; width: 20px; height: 20px; border-radius: 50%; background: #4fd38a; color: #10241a; font: 700 12px/20px "Segoe UI Symbol", "Segoe UI", sans-serif; text-align: center; }
-  #bubble[data-who="owner"]::before { content: "🎙"; }
-  #bubble[data-who="ok"]::before { content: "✔"; }
-  #bubble[data-who="bad"]::before { content: "✖"; background: #ff6464; color: #2a0d0d; }
+  #bubble[data-who="owner"]::before, #bubble[data-who="ok"]::before, #bubble[data-who="bad"]::before { position: absolute; left: -8px; top: -9px; width: 20px; height: 20px; border-radius: 50%; content: ""; background: #4fd38a no-repeat center / 14px; text-align: center; }
+  #bubble[data-who="owner"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310241a' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19v3'/%3E%3Cpath d='M19 10v2a7 7 0 0 1-14 0v-2'/%3E%3Crect x='9' y='2' width='6' height='13' rx='3'/%3E%3C/svg%3E"); }
+  #bubble[data-who="ok"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310241a' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"); }
+  #bubble[data-who="bad"]::before { background-color: #ff6464; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232a0d0d' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18'/%3E%3Cpath d='m6 6 12 12'/%3E%3C/svg%3E"); }
 </style>
 </head>
 <body>
@@ -108,10 +109,11 @@
     <img data-part="mouth-2" class="layer mouth-2" src="/figure-senka-mouth-2.png" alt="">
   </div>
   <div id="zzz" aria-hidden="true"><span>z</span><span>z</span><span>Z</span></div>
-  <div id="nap" aria-hidden="true">spava</div>
+  <div id="nap" aria-hidden="true">asleep</div>
   <div id="badge">!</div>
-  <button id="mute" type="button" aria-pressed="false" aria-label="Utišaj Senku" title="Utišaj: ne sluša i ne čuje se, posao teče">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>
+  <button id="mute" type="button" aria-pressed="false" aria-label="Mute Senka" title="Mute: she does not listen, the work goes on">
+    <svg class="on" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg>
+    <svg class="off" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19v3"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M16.95 16.95A7 7 0 0 1 5 12v-2"/><path d="M18.89 13.23A7 7 0 0 0 19 12v-2"/><path d="m2 2 20 20"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/></svg>
   </button>
 </div>
 <script type="module" src="/figure.js"></script>

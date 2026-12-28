@@ -15,9 +15,9 @@ test('one repository moved forward, the other not: not green, the lagging one is
   assert.equal(t.state, 'in-development', 'the slowest repository leads');
   assert.equal(t.partial, true);
   assert.equal(t.line.warn, true, 'never green while a repository lags');
-  assert.match(t.line.text, /zaostaje: api\./);
-  assert.match(t.line.text, /app: Na main-u/);
-  assert.match(t.line.text, /api: Sve je u development, čeka Ship it\./);
+  assert.match(t.line.text, /behind: api\./);
+  assert.match(t.line.text, /app: On main/);
+  assert.match(t.line.text, /api: Everything is in development, waiting for Ship it\./);
 });
 
 test('both repositories moved forward: green, both listed', () => {
@@ -25,22 +25,22 @@ test('both repositories moved forward: green, both listed', () => {
   assert.equal(t.state, 'on-main');
   assert.equal(t.partial, false);
   assert.equal(t.line.warn, false);
-  assert.doesNotMatch(t.line.text, /zaostaje/);
-  assert.match(t.line.text, /^app: Na main-u.* · api: Na main-u/);
+  assert.doesNotMatch(t.line.text, /behind:/);
+  assert.match(t.line.text, /^app: On main.* · api: On main/);
 });
 
 test('three repositories: any one behind holds the task back', () => {
   const t = taskState([repo('a', 'live'), repo('b', 'on-main'), repo('c', 'committed')]);
   assert.equal(t.state, 'committed');
   assert.equal(t.partial, true);
-  assert.match(t.line.text, /zaostaje: c\./);
+  assert.match(t.line.text, /behind: c\./);
 });
 
 test('a repository this session never changed is listed, never claimed as waiting, never holds the task', () => {
   const t = taskState([repo('app', 'on-main', true), repo('api', 'in-development')]);
   assert.equal(t.state, 'in-development');
   assert.equal(t.partial, false);
-  assert.match(t.line.text, /^app: ova sesija ovde nema izmena\. · api: Sve je u development/);
+  assert.match(t.line.text, /^app: this session has no changes here\. · api: Everything is in development/);
 });
 
 test('a single repository keeps its own line unchanged', () => {

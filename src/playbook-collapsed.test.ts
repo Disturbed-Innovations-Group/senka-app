@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 interface FakeEl {
+  dataset: Record<string, string>;
   tag: string;
   className: string;
   textContent: string;
@@ -32,6 +33,7 @@ function el(tag: string): FakeEl {
     textContent: '',
     title: '',
     style: {},
+    dataset: {},
     children: [],
     onclick: null,
     classList: { add: (c: string) => { e.className = `${e.className} ${c}`.trim(); } },
@@ -83,14 +85,14 @@ test('every category is closed when the panel loads: only the roots are drawn', 
   const p = await panel(tree);
   assert.deepEqual(p.rows(), ['Marketing', 'Repo']);
   const arrow = p.row('Marketing').children[0]!;
-  assert.equal(arrow.textContent, '▸', 'a closed category shows the closed arrow');
+  assert.equal(arrow.dataset['i'], 'chevron-right', 'a closed category shows the closed arrow');
 });
 
 test('a click on a category opens it, a second click closes it again', async () => {
   const p = await panel(tree);
   p.row('Marketing').onclick!();
   assert.deepEqual(p.rows(), ['Marketing', 'TikTok', 'YouTube', 'Repo']);
-  assert.equal(p.row('Marketing').children[0]!.textContent, '▾');
+  assert.equal(p.row('Marketing').children[0]!.dataset['i'], 'chevron-down');
 
   p.row('Marketing').onclick!();
   assert.deepEqual(p.rows(), ['Marketing', 'Repo']);

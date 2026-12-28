@@ -8,6 +8,10 @@
       "sendCode": {
         "path": "/functions/v1/send-magic-link",
         "body": { "createIfMissing": false, "redirectTo": "https://www.stvorio.com/" }
+      },
+      "registerKey": {
+        "path": "/rest/v1/mcp_api_keys",
+        "body": { "name": "Senka desktop", "team_id": null }
       }
     }
   ]

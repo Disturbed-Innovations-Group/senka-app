@@ -244,9 +244,9 @@ async function gate(req: Record<string, unknown>, signal?: AbortSignal): Promise
   const before = await probe(at, signal);
   const why = decide(before);
   if (why === null) return null;
-  const where = before?.window ? `\nProzor: ${before.window.slice(0, 120)}` : '';
-  const text = req['action'] === 'type' ? `\nTekst: ${String(req['text']).slice(0, 200)}` : '';
-  const h = await callHelper({ action: 'confirm', text: `Senka hoće: ${why}.${where}${text}` }, signal);
+  const where = before?.window ? `\nWindow: ${before.window.slice(0, 120)}` : '';
+  const text = req['action'] === 'type' ? `\nText: ${String(req['text']).slice(0, 200)}` : '';
+  const h = await callHelper({ action: 'confirm', text: `Senka wants: ${why}.${where}${text}` }, signal);
   if (h.ok !== true || h['confirmed'] !== true) return `not done: the person did not confirm (${why}). Do not try another way; ask them.`;
   const after = await probe(at, signal);
   if (JSON.stringify(after) !== JSON.stringify(before)) return 'not done: the screen changed while the person was confirming. Look again, then ask again.';

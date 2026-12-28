@@ -195,16 +195,16 @@ test('worstState: najgore stanje vodi', () => {
 test('stateLine: nikad ne tvrdi više nego što stanje kaže', () => {
   // on-main ne sme reći "produkcija je ažurna"
   const onMain = stateLine('on-main');
-  assert.match(onMain.text, /produkcija nije proverena/);
+  assert.match(onMain.text, /production not checked/);
   assert.equal(onMain.warn, false);
   // Owner, 2026-11-13: unmeasured is said with its reason, never a bare "not checked".
   const why = stateLine('on-main', { prodWhy: 'Stvorio PROD database: no way to read the production backend' });
-  assert.match(why.text, /u produkciji nije potvrđeno: Stvorio PROD database: no way to read the production backend\./);
+  assert.match(why.text, /not confirmed in production: Stvorio PROD database: no way to read the production backend\./);
   assert.equal(why.warn, true);
 
   // live sme reći "živo"
   const live = stateLine('live');
-  assert.match(live.text, /Živo u produkciji/);
+  assert.match(live.text, /Live in production/);
   assert.equal(live.warn, false);
 
   // uncommitted je crveno
@@ -213,12 +213,12 @@ test('stateLine: nikad ne tvrdi više nego što stanje kaže', () => {
 
   // scratch napomena ne menja stanje
   const withScratch = stateLine('in-development', { scratchCount: 106 });
-  assert.match(withScratch.text, /106 privremenih fajlova/);
+  assert.match(withScratch.text, /106 scratch files/);
   assert.equal(withScratch.warn, false);
 
   // behind main napomena
   const behind = stateLine('on-main', { behindMain: 125 });
-  assert.match(behind.text, /125 commitova iza/);
+  assert.match(behind.text, /125 commits behind/);
 
   // gone stanje
   const gone = stateLine('gone', { branchLabel: 'fix/x' });
@@ -238,22 +238,20 @@ test('stateTone: live je svetlo zeleno, ostala su po grupama', () => {
   assert.equal(stateTone('unmeasured'), 'unknown');
 });
 
-test('stateLine: an English-speaking person reads every state in English', () => {
+test('stateLine: every state is said in English', () => {
   for (const s of ['unmeasured', 'gone', 'uncommitted', 'merge-stuck', 'committed', 'merging', 'in-development', 'on-main', 'live'] as const) {
-    const l = stateLine(s, { lang: 'en', scratchCount: 2, behindMain: 3 });
+    const l = stateLine(s, { scratchCount: 2, behindMain: 3 });
     assert.doesNotMatch(l.text, /[čćžšđ]|nije|grana|čeka|Živo/i, `${s}: ${l.text}`);
-    assert.equal(l.warn, stateLine(s).warn, `${s}: same warning as in Serbian`);
   }
-  assert.equal(stateLine('committed', { lang: 'en' }).text, 'Committed, not merged into development yet.');
+  assert.equal(stateLine('committed').text, 'Committed, not merged into development yet.');
 });
 
 // 2026-11-15: Senka Ship ka main-u je pao, a rail je pisao "Spajanje u development je stalo".
 test('merge-stuck: pao Ship ka produkciji imenuje Ship it, ne development', () => {
-  assert.equal(stateLine('merge-stuck', { target: 'development', production: 'main', stuckTarget: 'main' }).text, 'Ship it ka main-u je stao — vidi merge red.');
-  assert.equal(stateLine('merge-stuck', { target: 'development', production: 'main', stuckTarget: 'main', lang: 'en' }).text, 'Ship it to main stopped — see the merge queue.');
-  assert.equal(stateLine('merge-stuck', { target: 'development', production: 'main', stuckTarget: 'development' }).text, 'Spajanje u development je stalo — vidi merge red.');
+  assert.equal(stateLine('merge-stuck', { target: 'development', production: 'main', stuckTarget: 'main' }).text, 'Ship it to main stopped — see the merge queue.');
+  assert.equal(stateLine('merge-stuck', { target: 'development', production: 'main', stuckTarget: 'development' }).text, 'Merging into development stopped — see the merge queue.');
   // Repo whose integration branch IS main: a stuck merge into main is the everyday merge.
-  assert.equal(stateLine('merge-stuck', { target: 'main', production: 'main', stuckTarget: 'main' }).text, 'Spajanje u main je stalo — vidi merge red.');
+  assert.equal(stateLine('merge-stuck', { target: 'main', production: 'main', stuckTarget: 'main' }).text, 'Merging into main stopped — see the merge queue.');
 });
 
 // Vlasnik 2026-10-29: repo bez development-a (Bahamas) je na produkciji tek kad sajt pokazuje rad.
@@ -282,23 +280,22 @@ test('runtimeWhy: the state line names why Senka\'s own work on main is not live
   assert.equal(branchState(shipped), 'live');
   assert.equal(runtimeWhy(shipped), null, 'live: no reason');
   const cases: Array<[Record<string, unknown>, string]> = [
-    [{ runningCommit: null }, 'nije izmereno koji kod živa Senka izvršava'],
-    [{ headCommit: null }, 'commit ove grane nije izmeren'],
-    [{ runningContainsHead: null }, 'git nije mogao da kaže da li živa Senka nosi ovaj rad'],
-    [{ runningContainsHead: false }, 'živa Senka izvršava stariji kod bez ovog rada — čeka restart'],
-    [{ runningClean: false }, 'folder žive Senke ima necommitovane izmene'],
-    [{ runningClean: null }, 'nije izmereno da li je folder žive Senke čist'],
-    [{ runningHealthy: false }, 'živa Senka nije prošla proveru zdravlja'],
+    [{ runningCommit: null }, 'which code the running Senka executes was not measured'],
+    [{ headCommit: null }, 'this branch\'s commit was not measured'],
+    [{ runningContainsHead: null }, 'git could not tell whether the running Senka holds this work'],
+    [{ runningContainsHead: false }, 'the running Senka executes older code without this work — it waits for a restart'],
+    [{ runningClean: false }, 'the running Senka\'s folder has uncommitted changes'],
+    [{ runningClean: null }, 'whether the running Senka\'s folder is clean was not measured'],
+    [{ runningHealthy: false }, 'the running Senka did not pass its health check'],
   ];
   for (const [change, why] of cases) {
     const f = { ...shipped, ...change };
     assert.equal(branchState(f), 'on-main', JSON.stringify(change));
     assert.equal(runtimeWhy(f), why);
     const line = stateLine('on-main', { production: 'main', prodWhy: runtimeWhy(f) });
-    assert.equal(line.text, `Na main-u; u produkciji nije potvrđeno: ${why}.`);
+    assert.equal(line.text, `On main; not confirmed in production: ${why}.`);
     assert.equal(line.warn, true);
   }
-  assert.match(String(runtimeWhy({ ...shipped, runningContainsHead: false }, 'en')), /waits for a restart/);
   // Not on main yet: no runtime reason, the line stays as it was.
   assert.equal(runtimeWhy({ ...shipped, inProduction: false }), null);
 });

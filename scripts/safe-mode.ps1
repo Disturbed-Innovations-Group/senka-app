@@ -321,18 +321,18 @@ textarea{width:100%;box-sizing:border-box;height:90px;font:inherit;background:#1
 pre{white-space:pre-wrap;background:#1c1a17;padding:12px;border-radius:6px;font-size:12px;max-height:60vh;overflow:auto}#s{font-weight:600;font-size:18px}</style>
 <h2>Senka safe mode</h2>
 <p id="s">...</p>
-<button onclick="st()">Stanje</button><button onclick="act('/restart')">Restartuj Senku</button>
-<p>&Scaron;ta agent treba da popravi:</p>
-<textarea id="p">Senka ne radi. Pro&#269;itaj logove, na&#273;i uzrok i popravi tako da se Senka ponovo podigne.</textarea>
-<button onclick="act('/repair',{prompt:document.getElementById('p').value,agent:document.getElementById('a').value})">Pokreni agenta za popravku</button>
-<select id="a"><option value="">automatski</option><option>claude</option><option>codex</option></select>
+<button onclick="st()">Status</button><button onclick="act('/restart')">Restart Senka</button>
+<p>What the agent should repair:</p>
+<textarea id="p">Senka does not run. Read the logs, find the cause and repair it so that Senka starts again.</textarea>
+<button onclick="act('/repair',{prompt:document.getElementById('p').value,agent:document.getElementById('a').value})">Start the repair agent</button>
+<select id="a"><option value="">automatic</option><option>claude</option><option>codex</option></select>
 <pre id="o"></pre>
 <script>
-let t=location.hash.slice(1);if(!t){t=prompt('Klju\u010d za safe mode:')||''}
+let t=location.hash.slice(1);if(!t){t=prompt('Safe mode key:')||''}
 const H={'X-Safe-Token':t,'Content-Type':'application/json'},o=document.getElementById('o'),s=document.getElementById('s');
 async function call(m,u,b){const r=await fetch(u,{method:m,headers:H,body:b?JSON.stringify(b):undefined});return [r.status,await r.json().catch(()=>({}))]}
-async function st(){const [c,j]=await call('GET','/status');if(c!==200){s.textContent='Gre\u0161ka '+c+': '+(j.error||'');return}
-s.textContent=j.senka.up?'Senka radi':'Senka NE radi';o.textContent=JSON.stringify(j,null,2)}
+async function st(){const [c,j]=await call('GET','/status');if(c!==200){s.textContent='Error '+c+': '+(j.error||'');return}
+s.textContent=j.senka.up?'Senka is running':'Senka is NOT running';o.textContent=JSON.stringify(j,null,2)}
 async function act(u,b){const [c,j]=await call('POST',u,b||{});o.textContent=c+'\n'+JSON.stringify(j,null,2);setTimeout(st,5000)}
 st();setInterval(st,15000);
 </script>

@@ -9,7 +9,7 @@
  *             single playable .webm (at most 10 s of sound lives only here);
  *   segments  a recorder restarted every 2 min, each piece self-contained, sent
  *             for transcription (dictation's key rule, never a worker's).
- * "Završi" (or the 2 h limit) hands the transcript to the session's worker
+ * "Finish" (or the 2 h limit) hands the transcript to the session's worker
  * through the SAME composer a human types into -- no review step (owner,
  * 2026-12-03) -- so the summary runs on the subscription, not on a key.
  */
@@ -47,9 +47,9 @@ export function mount(root, host) {
       <span class="fo-meet-time" data-meet="time">00:00:00</span>
       <span class="fo-meet-src" data-meet="src"></span>
       <span class="fo-meet-line" data-meet="line"></span>
-      <button type="button" class="fo-btn" data-meet="pause">Pauza</button>
-      <button type="button" class="fo-btn" data-meet="finish">Završi</button>
-      <button type="button" class="fo-btn" data-meet="discard" title="Obriši ceo snimak">Obriši</button>
+      <button type="button" class="fo-btn" data-meet="pause">Pause</button>
+      <button type="button" class="fo-btn" data-meet="finish">Finish</button>
+      <button type="button" class="fo-btn" data-meet="discard" title="Delete the whole recording">Delete</button>
     </div>`;
   form.parentNode.insertBefore(wrap, form);
   const el = (k) => wrap.querySelector(`[data-meet="${k}"]`);
@@ -111,11 +111,11 @@ export function mount(root, host) {
       for (const t of display.getVideoTracks()) t.stop();
       if (display.getAudioTracks().length === 0) {
         display = null;
-        why = 'zvuk računara nije dat';
+        why = 'the computer\'s sound was not shared';
       }
     } catch (e) {
       display = null;
-      why = `zvuk računara nije dostupan (${e?.name || e})`;
+      why = `the computer's sound is not available (${e?.name || e})`;
     }
     let ctx;
     let closed = false;
@@ -169,9 +169,9 @@ export function mount(root, host) {
         .then((j) => {
           if (mine.signal.aborted) return;
           if (rec === mine && typeof j.text === 'string' && j.text !== '') say(j.text.slice(-140));
-          else if (rec === mine && j.text === null) say('deo nije prepisan; audio je sačuvan, ponoviće se na kraju', true);
+          else if (rec === mine && j.text === null) say('a part was not transcribed; its audio is kept and it is tried again at the end', true);
         })
-        .catch((e) => { if (!mine.signal.aborted && rec === mine) say(`deo snimka nije poslat: ${e.message}`, true); });
+        .catch((e) => { if (!mine.signal.aborted && rec === mine) say(`a part of the recording was not sent: ${e.message}`, true); });
       mine.sends.push(sent);
     };
     rec.seg = r;
@@ -197,21 +197,21 @@ export function mount(root, host) {
 
   async function openRecording() {
     const signal = root.senkaMicrophone?.();
-    if (!signal || signal.aborted) return alert('Mikrofon je isključen.');
+    if (!signal || signal.aborted) return alert('The microphone is off.');
     const sid = root.senkaSessionId ?? null;
     if (sid === null) {
       say('');
-      alert('Otvori sesiju u kojoj sastanak treba da se zapiše, pa pokreni snimanje.');
+      alert('Open the session the meeting should be written in, then start recording.');
       return;
     }
-    if (!confirm('Snimanje sastanka: pobrini se da svi učesnici znaju da se snima i da pristaju. Počni?')) return;
+    if (!confirm('Recording a meeting: make sure everyone in it knows and agrees. Start?')) return;
     let src;
     try {
       src = await sources(signal);
       if (signal.aborted) return src.stop();
       signal.addEventListener('abort', src.stop, { once: true });
     } catch (e) {
-      if (!signal.aborted) alert(`Mikrofon nije dostupan: ${e?.message || e}`);
+      if (!signal.aborted) alert(`The microphone is not available: ${e?.message || e}`);
       return;
     }
     let meeting;
@@ -220,14 +220,14 @@ export function mount(root, host) {
     } catch (e) {
       signal.removeEventListener('abort', src.stop);
       src.stop();
-      alert(`Snimanje nije počelo: ${e.message}`);
+      alert(`Recording did not start: ${e.message}`);
       return;
     }
     if (signal.aborted) {
       try {
         await postJson('/api/meeting/finish', { sessionId: sid, id: meeting.id, muted: true });
       } catch (e) {
-        alert(`Zapis nije zatvoren: ${e.message}`);
+        alert(`The transcript was not closed: ${e.message}`);
       }
       return;
     }
@@ -242,7 +242,7 @@ export function mount(root, host) {
       // A finish already in flight can be retrying gaps. Keep its summary, cancel only transcription.
       if (mine.stopping) {
         void postJson('/api/meeting/mute', { sessionId: mine.sid, id: mine.id })
-          .catch(e => { if (mine === rec) say('Prekid prepisa nije potvrđen: ' + e.message, true); });
+          .catch(e => { if (mine === rec) say('Stopping the transcription was not confirmed: ' + e.message, true); });
       }
       if (!mine.paused) mine.activeMs += Date.now() - mine.resumedAt;
       mine.paused = true;
@@ -250,7 +250,7 @@ export function mount(root, host) {
       clearTimeout(mine.segTimer);
       pauseBtn.disabled = true;
       mine.finalAudio = Promise.all([mine.seg, mine.whole].filter(Boolean).map(stopped));
-      say('Snimanje je zaustavljeno. Pritisni „Završi“ da sačuvaš dosadašnji rad.');
+      say('Recording stopped. Press “Finish” to keep what was recorded.');
     };
     signal.addEventListener('abort', mine.mute, { once: true });
     try {
@@ -263,7 +263,7 @@ export function mount(root, host) {
           withRetry(() => post(`/api/meeting/audio?${new URLSearchParams({ session: mine.sid, id: mine.id })}`, piece, { 'content-type': 'application/octet-stream' }))
             .catch((e) => {
               mine.audioFailed = true;
-              if (rec === mine) say(`deo zvuka nije sačuvan: ${e.message}`, true);
+              if (rec === mine) say(`a part of the sound was not saved: ${e.message}`, true);
             }),
         );
       };
@@ -275,28 +275,28 @@ export function mount(root, host) {
         if (recorder && recorder.state !== 'inactive') recorder.stop();
       }
       close(mine);
-      let problem = `Snimanje nije počelo: ${e?.message ?? e}`;
+      let problem = `Recording did not start: ${e?.message ?? e}`;
       try {
         await postJson('/api/meeting/finish', { sessionId: mine.sid, id: mine.id });
       } catch (err) {
-        problem += `\nZapis nije zatvoren: ${err?.message ?? err}`;
+        problem += `\nThe transcript was not closed: ${err?.message ?? err}`;
       }
       alert(problem);
       return;
     }
 
     // Said for as long as it lasts: a meeting recorded without the other side is not a silent surprise.
-    srcEl.textContent = src.system ? 'Mikrofon + računar' : `Samo mikrofon — ${src.why || 'zvuk računara nije dostupan'}`;
+    srcEl.textContent = src.system ? 'Microphone + computer' : `Microphone only — ${src.why || 'the computer\'s sound is not available'}`;
     srcEl.classList.toggle('fo-err', !src.system);
-    say('snima se…');
+    say('recording…');
     pauseBtn.disabled = false;
-    pauseBtn.textContent = 'Pauza';
+    pauseBtn.textContent = 'Pause';
     startBtn.hidden = true;
     bar.hidden = false;
     rec.tick = setInterval(() => {
       const ms = activeMs();
       timeEl.textContent = clock(ms);
-      if (ms >= MAX_ACTIVE_MS && rec !== null && !rec.stopping) void finish('dostignut limit od 2 sata');
+      if (ms >= MAX_ACTIVE_MS && rec !== null && !rec.stopping) void finish('the 2 hour limit is reached');
     }, 1000);
   }
 
@@ -308,15 +308,15 @@ export function mount(root, host) {
       clearTimeout(rec.segTimer);
       rec.seg?.stop();
       rec.whole.pause();
-      pauseBtn.textContent = 'Nastavi';
-      say('pauzirano');
+      pauseBtn.textContent = 'Resume';
+      say('paused');
     } else {
       rec.paused = false;
       rec.resumedAt = Date.now();
       rec.whole.resume();
       startSegment();
-      pauseBtn.textContent = 'Pauza';
-      say('snima se…');
+      pauseBtn.textContent = 'Pause';
+      say('recording…');
     }
   }
 
@@ -338,7 +338,7 @@ export function mount(root, host) {
     if (!mine.paused) mine.activeMs += Date.now() - mine.resumedAt;
     mine.paused = true;
     mine.stopping = true;
-    say(why ? `${why} — završavam…` : 'završavam, čekam poslednje delove…');
+    say(why ? `${why} — finishing…` : 'finishing, waiting for the last parts…');
     clearTimeout(mine.segTimer);
     if (mine.seg !== null) await stopped(mine.seg);
     await stopped(mine.whole);
@@ -350,13 +350,13 @@ export function mount(root, host) {
       done = await withRetry(() => postJson('/api/meeting/finish', { sessionId: mine.sid, id: mine.id, muted: mine.signal.aborted }));
     } catch (e) {
       // The audio and what was transcribed stay on the disk either way.
-      say(`zapis je na disku, ali sažetak nije pokrenut: ${e.message}`, true);
+      say(`the transcript is on the disk, but the summary was not started: ${e.message}`, true);
       mine.stopping = false;
       return;
     }
     close(mine);
-    if (mine.signal.aborted) done.task += ' Mikrofon je isključen. Poslednji deo zvuka možda nije prepisan. Koristi samo dosadašnji prepis.';
-    if (mine.audioFailed) done.task += ' Napomena: neki delovi zvuka nisu stigli do diska, pa audio fajl može imati rupe.';
+    if (mine.signal.aborted) done.task += ' The microphone was turned off. The last part of the sound may not be transcribed. Use only what is in the transcript.';
+    if (mine.audioFailed) done.task += ' Note: some parts of the sound did not reach the disk, so the audio file may have gaps.';
     handOver(mine.sid, done.task);
   }
 
@@ -372,7 +372,7 @@ export function mount(root, host) {
     bar.hidden = false;
     timeEl.textContent = '';
     srcEl.textContent = '';
-    say('Snimak je gotov. Sažetak kreće čim se vratiš u sesiju u kojoj je snimljen.');
+    say('The recording is done. The summary starts when you go back to the session it was recorded in.');
   }
   setInterval(() => {
     if (waiting !== null && (root.senkaSessionId ?? null) === waiting.sid) {
@@ -385,7 +385,7 @@ export function mount(root, host) {
 
   async function discard() {
     if (rec === null) return;
-    if (!confirm('Obriši ceo ovaj snimak — audio i zapis? Ovo se ne može vratiti.')) return;
+    if (!confirm('Delete this whole recording, audio and transcript? This cannot be undone.')) return;
     const mine = rec;
     mine.dropped = true;
     mine.stopping = true;
@@ -399,7 +399,7 @@ export function mount(root, host) {
     try {
       await postJson('/api/meeting/discard', { sessionId: mine.sid, id: mine.id });
     } catch (e) {
-      alert(`Snimak nije obrisan: ${e.message}`);
+      alert(`The recording was not deleted: ${e.message}`);
     }
   }
 

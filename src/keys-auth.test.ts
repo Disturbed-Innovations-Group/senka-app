@@ -239,7 +239,7 @@ describe('a worker on loopback cannot reach the credential routes', () => {
       });
       assert.doesNotMatch(await models.text(), /Set up a Senka owner token/);
       assert.notEqual(models.status, 401);
-      for (const [method, path] of [['POST', '/api/cloud/sign-in'], ['POST', '/api/cloud/code'], ['POST', '/api/accounts/claude/sign-in'], ['PUT', '/api/keys']] as const) {
+      for (const [method, path] of [['POST', '/api/cloud/app/code'], ['POST', '/api/cloud/app/verify'], ['POST', '/api/accounts/claude/sign-in'], ['PUT', '/api/keys']] as const) {
         const r = await fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: '{}' });
         assert.doesNotMatch(await r.text(), /Set up a Senka owner token/, `${method} ${path}`);
       }
@@ -353,16 +353,16 @@ describe('the fresh-install setup exemption is narrow', async () => {
   const { freshSetupOwner } = await import('./local-authority.ts');
   const none = { token: '', people: [] };
   it('lets the person at the machine reach team sign-in, accounts and models', () => {
-    for (const p of ['/api/cloud/sign-in', '/api/cloud/code', '/api/accounts/claude/sign-in', '/api/keys', '/api/providers', '/api/providers/claude/verify']) {
+    for (const p of ['/api/cloud/app/code', '/api/cloud/app/verify', '/api/accounts/claude/sign-in', '/api/keys', '/api/providers', '/api/providers/claude/verify']) {
       assert.equal(freshSetupOwner(none, p, '127.0.0.1', '127.0.0.1:7777'), true, p);
       assert.equal(freshSetupOwner(none, p, '::1', 'localhost:7777'), true, p);
     }
   });
   it('never applies from another address, whatever the headers claim, or for a non-local Host', () => {
-    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', '100.64.0.7', '127.0.0.1:7777'), false);
-    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', '192.168.1.5', 'localhost'), false);
-    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', undefined, 'localhost'), false);
-    assert.equal(freshSetupOwner(none, '/api/cloud/sign-in', '127.0.0.1', 'evil.example:7777'), false);
+    assert.equal(freshSetupOwner(none, '/api/cloud/app/code', '100.64.0.7', '127.0.0.1:7777'), false);
+    assert.equal(freshSetupOwner(none, '/api/cloud/app/code', '192.168.1.5', 'localhost'), false);
+    assert.equal(freshSetupOwner(none, '/api/cloud/app/code', undefined, 'localhost'), false);
+    assert.equal(freshSetupOwner(none, '/api/cloud/app/code', '127.0.0.1', 'evil.example:7777'), false);
   });
   it('never applies once a token or a person exists, even on loopback', () => {
     assert.equal(freshSetupOwner({ token: TOKEN, people: [] }, '/api/keys', '127.0.0.1', 'localhost'), false);

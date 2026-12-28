@@ -50,17 +50,17 @@ describe('versionsFromTurn', () => {
 });
 
 describe('prompt preview page', () => {
-  it('shows the selected media before the prompt and has one action only: Pošalji', () => {
+  it('shows the selected media before the prompt and has one action only: Send', () => {
     assert.ok(html.indexOf('id="refs"') < html.indexOf('id="prompt"'));
     assert.equal((html.match(/<button\b/g) ?? []).length, 1);
-    assert.match(html, /<button[^>]+id="send"[^>]*>Pošalji<\/button>/);
+    assert.match(html, /<button[^>]+id="send"[^>]*>Send<\/button>/);
     assert.doesNotMatch(html, />\s*(Promeni|Sačuvaj|Dodaj|Pošalji AI-ju)/);
-    assert.match(html, /Šalje ovaj tekst i upravo prikazane reference/);
+    assert.match(html, /Sends this text and exactly the references shown/);
   });
 
   it('renders image/video type pills, source and alt/role from the same refs record', () => {
     assert.match(html, /type-pill/);
-    assert.match(html, /kind==='video'\?'Video':'Slika'/);
+    assert.match(html, /kind==='video'\?'Video':'Image'/);
     assert.match(html, /ref\.role\|\|ref\.alt\|\|ref\.tag/);
     assert.match(html, /media\.src=kind==='image'\?\(ref\.thumb\|\|ref\.url\):ref\.url/);
     assert.match(html, /sourceOf\(ref\)/);
@@ -130,15 +130,15 @@ describe('promptSend', () => {
       versions: [{ n: 2, text: 'Use #ref1 and #video1.', at: AT, from: 'senka' }],
       refs: [{ tag: '#ref1', url: 'https://a/1.png', from: 'upload' }],
     };
-    assert.match((promptSend(incomplete) as { error: string }).error, /#video1.*mediji nisu izabrani za pregled/);
+    assert.match((promptSend(incomplete) as { error: string }).error, /#video1.*not chosen for the review/);
   });
 
   it('rejects a missing, completed or invalid request', () => {
     assert.equal(promptSend(base), null);
     assert.equal(promptSend(request({ state: 'done' })), null);
-    assert.match((promptSend(request({ version: 9 })) as { error: string }).error, /v9 ne postoji/);
+    assert.match((promptSend(request({ version: 9 })) as { error: string }).error, /v9 is not on the page/);
     assert.match((promptSend(request({ generator: 'audio' })) as { error: string }).error, /generator/);
-    assert.match((promptSend({ ...request(), draft: { ...base.draft, limit: 5 } }) as { error: string }).error, /najviše 5/);
+    assert.match((promptSend({ ...request(), draft: { ...base.draft, limit: 5 } }) as { error: string }).error, /at most 5/);
     assert.match((promptSend({ ...request(), draft: {} }) as { error: string }).error, /folder/);
   });
 });

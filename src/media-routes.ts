@@ -474,7 +474,7 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
           d.json(res, 400, { error: 'unknown session' });
           return true;
         }
-        const source = body['source'] === 'mic+system' ? 'mikrofon + zvuk računara' : 'samo mikrofon';
+        const source = body['source'] === 'mic+system' ? 'microphone + computer sound' : 'microphone only';
         d.json(res, 200, await d.meetings.start(await d.downloadsFor(sid, snap.title), sid, source));
         return true;
       }
