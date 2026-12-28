@@ -113,3 +113,8 @@ test('the body and shell clip, so no script can scroll the rail off a phone scre
   assert.match(src, /\.fo-body \{[^}]*overflow: clip;/, 'the body clips');
   assert.match(src, /\n\.fo-shell \{[^}]*overflow: clip;/, 'the shell clips');
 });
+
+test('an open Playbooks segment scrolls inside its own height', async () => {
+  // The scroll sat on the list inside an unbounded body, so rows past the segment were cut off (owner's phone, 2026-12-27).
+  assert.match(await css(), /\[data-playbooks-body\] \{[^}]*overflow-y: auto;[^}]*min-height: 0/, 'the body is the bounded scroller');
+});

@@ -15,6 +15,7 @@
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readCard } from './blocking-craft.ts';
 import { PART_SECONDS, type BlockingFilm } from './blocking-film.ts';
 import { renderFilm, type RenderOptions } from './blocking-render.ts';
 import { directTimeline, planTimeline, writeFilm, writeShot, type Timeline } from './blocking-write.ts';
@@ -265,7 +266,7 @@ export class BlockingWorker {
     if (task === 'brief' && story.trim() === '' && pictures.length === 0) throw new Error(missed.length > 0 ? `There is no story, and Senka could not open ${missed.join(', ')}.` : 'Say what happens first.');
     const made = await directTimeline(
       writer,
-      { task, story, about: text(req['about']), chat, shots: shots.map((s) => ({ id: ids.to(s['id']), seconds: Number(s['seconds']), text: text(s['text']), camera: text(s['camera']) })) },
+      { task, story, about: text(req['about']), look: text(req['look']), chat, shots: shots.map((s) => ({ id: ids.to(s['id']), seconds: Number(s['seconds']), text: text(s['text']), camera: text(s['camera']), card: readCard(s['card']).card })) },
       pictures,
       signal,
     );
@@ -281,7 +282,7 @@ export class BlockingWorker {
     const { pictures, missed } = await this.open(shots.map((s) => ({ shot: ids.to(s['id']), name: `the picture of shot ${ids.to(s['id'])}`, url: text(s['imageUrl']) })));
     const blind = shots.findIndex((s) => text(s['text']).trim() === '' && !pictures.some((p) => p.shot === ids.to(s['id'])));
     if (blind >= 0) throw new Error(`Shot ${blind + 1} has no words and no picture Senka could open. Say what happens in it.`);
-    const made = await planTimeline(writer, text(req['about']), shots.map((s) => ({ id: ids.to(s['id']), seconds: Number(s['seconds']), text: text(s['text']), camera: text(s['camera']) })), pictures, signal);
+    const made = await planTimeline(writer, text(req['about']), shots.map((s) => ({ id: ids.to(s['id']), text: text(s['text']), camera: text(s['camera']), card: readCard(s['card']).card })), pictures, signal);
     return { shots: made.shots.map((s) => ({ ...s, id: ids.back(s.id) })), attempts: made.attempts, missed };
   }
 

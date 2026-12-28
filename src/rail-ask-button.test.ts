@@ -69,7 +69,7 @@ test('Approve/Answer button opens the session on click and is gone once the sess
     render();
     assert.deepEqual(asks().map(e => [e.textContent, e.className]), [[label, 'fo-row-merge fo-row-ask' + tone]], stop);
     assert.match(asks()[0]!.title, /Open it/, `${stop} says what to do`);
-    assert.deepEqual(stopsBar().map(e => e.textContent), ['1 stopped — waiting on you'], `${stop} is counted on top of the rail`);
+    assert.equal(stopsBar().length, 0, 'only the individual row shows the stop');
   }
 
   // His own Stop is shown, calmly, and is not an alarm.
@@ -78,12 +78,11 @@ test('Approve/Answer button opens the session on click and is gone once the sess
   assert.deepEqual(asks().map(e => e.className), ['fo-row-merge fo-row-ask fo-row-ask-calm']);
   assert.equal(stopsBar().length, 0, 'a stop he pressed himself is not counted');
 
-  // A stopped merge keeps its own mark -- one alert, not two -- and still counts.
+  // A stopped merge keeps its own mark.
   session.state = 'attention'; session.stop = 'merge';
   session.merge = { state: 'needs-owner', target: 'development', words: 'stopped', at: '2026-11-19T10:00:00Z' };
   render();
   assert.equal(asks().length, 0);
-  assert.equal(stopsBar().length, 1);
   delete session.merge;
 
   // The alert goes out the moment work goes on: the live running set wins over the polled state.
@@ -96,76 +95,14 @@ test('Approve/Answer button opens the session on click and is gone once the sess
   session.state = 'running'; session.stop = 'quiet'; session.quietMin = 17;
   render();
   assert.deepEqual(asks().map(e => e.textContent), ['Quiet 17 min']);
-  assert.equal(stopsBar().length, 1);
   state.running.delete('s1');
   render();
   assert.equal(asks().length, 0, 'the turn ended since the poll: not quiet any more');
 
-  // The bar opens the LIST on a click (not hover, owner 2026-12-09); a row in it opens the stop; a row marked done is dismissed.
   session.state = 'attention'; session.stop = 'failed';
   render();
-  stopsBar()[0]!.onclick();
-  assert.equal((state as any).stopsMenuPinned, true, 'a click opens the list');
-  assert.deepEqual(opened, ['s1'], 'the bar itself opens no session');
-  stopsBar()[0]!.onclick();
-  assert.equal((state as any).stopsMenuPinned, false, 'a second click closes it');
-  all(box).find(e => e.className === 'fo-rail-stops-open')!.onclick();
-  assert.deepEqual(opened, ['s1', 's1']);
+  assert.equal(asks()[0]!.textContent, 'Failed');
   session.done = true;
   render();
-  assert.equal(asks().length + stopsBar().length, 0, 'marked done: dismissed');
-
-  // The hover list: one row per stop, x clears one (a different stop on the same session shows again), Clear all clears the rest.
-  session.done = false; session.state = 'attention'; session.stop = 'failed';
-  render();
-  const items = () => all(box).filter(e => e.className === 'fo-rail-stops-item');
-  assert.equal(items().length, 1);
-  all(items()[0]!).find(e => e.className === 'fo-rail-stops-clear')!.onclick({ stopPropagation() {} });
-  assert.equal(stopsBar().length, 0, 'cleared');
-  session.stop = 'approval';
-  render();
-  assert.equal(stopsBar().length, 1, 'a new kind of stop is not hidden by the old clear');
-  all(box).find(e => e.className === 'fo-rail-stops-all')!.onclick();
-  assert.equal(stopsBar().length, 0, 'clear all');
-});
-
-test('stops list: x clears one row and the count, Clear all empties the bar, a row opens its own session, clears survive a reload', async () => {
-  const src = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
-  const store = new Map<string, string>();
-  const mk = () => {
-    const sessions: any[] = ['a', 'b', 'c'].map((id, i) => ({ id, title: 'S' + id, at: '2026-11-13T09:0' + i + ':00Z', state: 'attention', why: 'approval', done: false }));
-    const state: any = { sessions, sessionId: null, status: {}, running: new Set<string>(), selected: new Set<string>(),
-      parked: new Set<string>(), worker: new Map(), selectMode: false, filterWord: '', filterRepo: '', place: '', sortBy: 'newest' };
-    const box = new El();
-    const opened: string[] = [];
-    const env = { state, document: { createElement: () => new El() },
-      $: (s: string) => s === '[data-sessions]' ? box : null,
-      localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } }, key: (s: string) => s,
-      renderBatch: () => {}, renderRepoFilter: () => {}, openSession: (id: string) => { opened.push(id); },
-      newSession: () => {}, resumeSession: () => {}, turn: () => {}, host: {}, SESSION_ROWS: 40 };
-    const names = ['shortCount', 'shortBranch', 'repoKey', 'filterSessions', 'stateIcon', 'stopPill', 'sortSessions', 'sessionPlace', 'renderSessions'];
-    const render = new Function(...Object.keys(env), names.map(n => lift(src, n)).join('\n') + '\nreturn renderSessions;')(...Object.values(env)) as () => void;
-    return { box, opened, render };
-  };
-  let { box, opened, render } = mk();
-  const bar = () => all(box).filter(e => e.className === 'fo-rail-stops').map(e => e.textContent);
-  const items = () => all(box).filter(e => e.className === 'fo-rail-stops-item');
-  const label = (it: El) => all(it).find(e => e.className === 'fo-rail-stops-open')!.textContent;
-  render();
-  assert.deepEqual(bar(), ['3 stopped — waiting on you']);
-  assert.equal(items().length, 3);
-  const second = items()[1]!;
-  all(second).find(e => e.className === 'fo-rail-stops-open')!.onclick();
-  assert.equal(opened.length, 1);
-  assert.match(label(second), /S(a|b|c)$/);
-  const gone = label(second);
-  all(second).find(e => e.className === 'fo-rail-stops-clear')!.onclick({ stopPropagation() {} });
-  assert.deepEqual(bar(), ['2 stopped — waiting on you']);
-  assert.equal(items().length, 2);
-  assert.ok(!items().map(label).includes(gone), 'only that row is gone');
-  ({ box, opened, render } = mk()); // page reload: fresh state, same storage
-  render();
-  assert.deepEqual(bar(), ['2 stopped — waiting on you'], 'clear survives a reload');
-  all(box).find(e => e.className === 'fo-rail-stops-all')!.onclick();
-  assert.equal(bar().length + items().length, 0, 'clear all: no bar, no rows');
+  assert.equal(asks().length, 0, 'marked done: dismissed');
 });

@@ -1140,6 +1140,11 @@ async function executeTool(
 
       case 'bash': {
         const command = str('command');
+        // Git Bash on Windows silently cut -lc at 8186 bytes, even halfway through a here-document.
+        const script = SHELL_PREAMBLE + command;
+        if (process.platform === 'win32' && Buffer.byteLength(script) > 8_000) {
+          return { ok: false, error: `Bash command too long for Git Bash on Windows (maximum ${8_000 - Buffer.byteLength(SHELL_PREAMBLE)} UTF-8 bytes). Split it into shorter commands. Nothing ran.` };
+        }
         if (SCRIPTED_INPUT.test(command)) ctx.markDesktopHands?.();
 
         // Named explicitly, never taken from PATH. On Windows PATH answers with
@@ -1159,7 +1164,7 @@ async function executeTool(
         if (call.input['run_in_background'] === true) return { ok: false, error: NO_BACKGROUND_FLAG };
         const base = ctx.bashTimeoutMs ?? DEFAULT_BASH_TIMEOUT_MS;
         const timeoutMs = DB_CLIENT.test(command) ? Math.min(base, DB_TIMEOUT_MS) : base;
-        const out = await runProcess(shellPath, ['-lc', SHELL_PREAMBLE + command], {
+        const out = await runProcess(shellPath, ['-lc', script], {
           cwd: ctx.workDir,
           timeoutMs,
           ...(signal !== undefined ? { signal } : {}),

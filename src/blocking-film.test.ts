@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkReport, expected, filmProblems, frames, PART_SECONDS, splitParts, type BlockingFilm } from './blocking-film.ts';
+import { checkReport, expected, filmProblems, frames, PART_SECONDS, shotSeen, splitParts, type BlockingFilm } from './blocking-film.ts';
 import { PROBE_EXPECTED, PROBE_FILM } from './test-fixtures/blocking-probe-film.ts';
 
 type Loose = { [k: string]: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -134,4 +134,56 @@ test('splitParts: a part ends on a cut, and only a shot longer than a part is cu
     [{ shot: 2, from: 48, to: 72 }],
   ]);
   for (const s of [0.5, 2, 5, 7, 45]) assert.equal(total(PROBE_FILM, s), 240, `${s} s parts keep every frame`);
+});
+
+test('what a shot shows is measured from the film: the figure in the picture, the view, the move', () => {
+  const near = (got: number | null | undefined, want: number, by = 0.005): void => assert.ok(typeof got === 'number' && Math.abs(got - want) <= by, `${got} is not ${want}`);
+  const [push, track, orbit] = PROBE_FILM.shots.map((s) => shotSeen(PROBE_FILM, s));
+  assert.ok(push && track && orbit);
+  // Shot 1 by hand: the 1.8 m hero on the view axis, 9.036 m away on a 40 degree lens, is 1.8 / (2 x 9.036 x tan 20) of the picture.
+  assert.deepEqual(push.frames.map((f) => f.frame), Array.from({ length: 72 }, (_, i) => i));
+  assert.ok(push.frames.every((f) => f.figures.length === 1 && f.figures[0]?.id === 'hero'));
+  const first = push.frames[0]?.figures[0];
+  near(first?.size, 0.2737, 0.0005);
+  near(first?.x, 0.5, 1e-9);
+  assert.deepEqual([first?.head, first?.feet, first?.height_m, first?.camera_above_m], [true, true, 1.8, 1.7]);
+  near(push.frames[0]?.pitch_deg, 5.08, 0.01);
+  near(push.frames[71]?.figures[0]?.size, 0.5373, 0.0005);
+  near(push.move.reach, 0.5093, 0.0005);
+  near(push.move.moved_m, 4.442, 0.001);
+  assert.deepEqual([push.move.zoom, push.move.fov_off, push.move.rose_m < 0], [1, 0, true]);
+  // Shot 2: the camera goes 5.94 m along +Y looking along (5, 0.5): 84 degrees off its own way, which is beside.
+  near(track.move.moved_m, 5.9375, 0.001);
+  near(track.move.side_deg, 84.3, 0.1);
+  near(track.move.aim_deg, 0, 1e-6);
+  // Shot 3: a sixth of a circle of radius 7 m about look_at, rising 3 m.
+  near(orbit.move.around_deg, 59.2, 0.5);
+  near(orbit.move.radius_m[0], 6.76, 0.25);
+  near(orbit.move.radius_m[1], 7, 0.01);
+  near(orbit.move.rose_m, 2.96, 0.01);
+});
+
+test('a figure built of parts on a roof is one figure, and the set is none', () => {
+  const part = (id: string, size: readonly [number, number, number]) => ({ id, shape: 'box' as const, size_xyz_m: size, color: '#d02828' });
+  const film: BlockingFilm = {
+    ...PROBE_FILM,
+    objects: [part('roof', [30, 12, 12]), part('hut', [4, 3, 2.6]), part('legs', [0.3, 0.5, 0.86]), part('torso', [0.34, 0.56, 0.7]), part('head', [0.28, 0.28, 0.3]), part('lying', [1.75, 0.56, 0.32])],
+    shots: [{
+      id: 1,
+      seconds: 1,
+      camera: { keys: [{ t: 0, pos: [0, -8, 13.6], look_at: [0, 0, 12.93], fov_v_deg: 32.3 }] },
+      objects: {
+        roof: { keys: [{ t: 0, pos: [0, 0, 0] }] },
+        hut: { keys: [{ t: 0, pos: [8, 2, 12] }] },
+        legs: { keys: [{ t: 0, pos: [0, 0, 12] }] },
+        torso: { keys: [{ t: 0, pos: [0, 0, 12.86] }] },
+        head: { keys: [{ t: 0, pos: [0, 0, 13.56] }] },
+        lying: { keys: [{ t: 0, pos: [3, 0, 12] }] },
+      },
+    }],
+  };
+  // The close camera shows no corner of the roof, which is another check's matter.
+  assert.deepEqual(filmProblems(film, false), []);
+  const seen = shotSeen(film, film.shots[0]!).frames[0];
+  assert.deepEqual(seen?.figures.map((g) => [g.id, Number(g.height_m.toFixed(2)), Number(g.camera_above_m.toFixed(2))]), [['legs', 1.86, 1.6]]);
 });

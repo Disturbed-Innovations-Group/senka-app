@@ -1536,7 +1536,9 @@ div.fo-copilot-group::before { content: none; }
   padding: 0 8px 8px;
   border-top: 1px solid var(--fo-line);
 }
-.fo-rail-playbooks-list { overflow-y: auto; min-height: 0; display: grid; gap: 2px; align-content: start; }
+/* The body scrolls, not the list: it also holds the + form, and it is what the segment's height bounds. */
+[data-playbooks-body] { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.fo-rail-playbooks-list { display: grid; gap: 2px; align-content: start; }
 .fo-playbook-form { display: grid; gap: 6px; padding: 6px 4px 8px; }
 .fo-playbook-field { display: grid; gap: 3px; font: 500 11px/1.2 var(--fo-mono); color: var(--fo-dim); }
 .fo-playbook-brief { resize: vertical; font: inherit; }
@@ -3215,14 +3217,24 @@ div.fo-copilot-group::before { content: none; }
 .fo-attach-btn:hover { background: var(--fo-raised); }
 .fo-attach-btn:hover::before { background: var(--fo-ink); }
 
-/* Above the composer while Senka waits to restart (refreshStatus). */
 .fo-restart-wait {
-  margin: 0 0 6px; padding: 7px 12px;
-  border-radius: 8px; background: var(--fo-raised); color: var(--fo-ink);
-  border-left: 3px solid var(--fo-warn);
-  font-size: 13px; line-height: 1.4;
+  flex: none;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fo-warn) 14%, transparent);
+  color: var(--fo-warn);
+  font: 600 12px/1.2 var(--fo-sans);
+  letter-spacing: normal;
+  white-space: nowrap;
 }
-.fo-restart-wait[hidden] { display: none; }
+@media (max-width: 480px) {
+  .fo-brand:has(.fo-restart-wait:not([hidden])) { flex-wrap: wrap; gap: 4px 8px; }
+  .fo-restart-wait { padding: 3px 6px; font-size: 11px; }
+}
+@media (max-width: 389px) {
+  .fo-head:has(.fo-restart-wait:not([hidden])) .fo-nav .fo-icon { padding-inline: 3px; }
+  .fo-brand:has(.fo-restart-wait:not([hidden])) { column-gap: 4px; }
+}
 .fo-attach-btn:focus-visible { outline: 2px solid var(--fo-accent); outline-offset: 1px; }
 .fo-cmds:not([hidden]) ~ .fo-attach-btn { visibility: hidden; }
 
@@ -5094,19 +5106,6 @@ button.fo-resume.fo-state:focus-visible {
 /* Every stop wears the same pill (app.js stopPill): amber waits on you, red broke, outline is your own Stop. */
 .fo-row-ask-bad { background: var(--fo-bad); border-color: var(--fo-bad); color: var(--fo-on-bad); }
 .fo-row-ask-calm { background: transparent; color: var(--fo-warn); }
-/* How many sessions stopped and wait on the owner, on top of the rail whatever is filtered or folded. */
-.fo-rail-stops-host { padding: 0 8px; }
-.fo-rail-stops-wrap { position: relative; margin: 0; }
-.fo-rail-stops { display: block; width: 100%; margin: 0; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fo-warn); font: inherit; font-size: 12px; font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; opacity: .85; }
-.fo-rail-stops:hover { opacity: 1; background: rgba(255,255,255,.06); }
-.fo-rail-stops-menu { display: none; position: absolute; left: 0; right: 0; bottom: 100%; z-index: 20; margin: 0 0 2px; padding: 4px; border-radius: 8px; background: var(--fo-panel, #222); border: 1px solid var(--fo-line, #444); max-height: 50vh; overflow-y: auto; }
-/* Opened only by a click on the bar (.fo-rail-stops-pinned, app.js), never on hover (owner, 2026-12-09). */
-.fo-rail-stops-item { display: flex; align-items: center; gap: 4px; }
-.fo-rail-stops-open { flex: 1; min-width: 0; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fo-ink); font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fo-rail-stops-clear, .fo-rail-stops-all { border: 0; border-radius: 6px; background: transparent; color: var(--fo-ink); font: inherit; cursor: pointer; opacity: .7; }
-.fo-rail-stops-clear { padding: 2px 8px; }
-.fo-rail-stops-all { display: block; width: 100%; margin-top: 2px; padding: 5px 8px; text-align: center; border-top: 1px solid var(--fo-line, #444); border-radius: 0 0 6px 6px; }
-.fo-rail-stops-open:hover, .fo-rail-stops-clear:hover, .fo-rail-stops-all:hover { background: rgba(255,255,255,.08); opacity: 1; }
 
 /* ==================================================================
  * Redesign 2026-11-16 (owner: "klasičan izgled jednog vibe kod editora"
@@ -5656,7 +5655,6 @@ button.fo-resume.fo-state:focus-visible {
 .fo-row.fo-on:has(> .fo-row-app) > .fo-row-open > .fo-row-line1 { padding-right: calc(var(--fo-acts) + 22px); }
 
 /* Answering a waiting session from the rail (docs/PLAN-odgovor-iz-reda.md). */
-.fo-rail-stops-pinned .fo-rail-stops-menu { display: block; }
 .fo-row-question-preview { font-size: 12px; color: var(--fo-warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A conversation-search hit under the name: the words around it, the word marked. */
 .fo-row-said { font-size: 12px; color: var(--fo-dim); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }

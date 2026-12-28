@@ -33,6 +33,9 @@ storyboard/bird_of_prey_blocking_preview.mp4
 .env.*
 !.env.example
 
+# Untracked session drafts and test renders
+.scratch/
+
 # storyboard scratch (frame dumps, contact sheets)
 storyboard/p2d*_frames*/
 storyboard/contact_p2d*.png

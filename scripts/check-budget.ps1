@@ -277,8 +277,31 @@ function Get-CheckHolders([string]$HoldDir) {
         elseif (-not [DateTime]::TryParse([string]$h.since, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$since)) { $since = [DateTime]::MaxValue }
         if ($null -eq $p -or ($null -ne $born -and $born -gt $since)) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue; continue }
         # Windows may reuse this PID for a service whose start time we cannot read.
-        if ($null -eq $born -or $since -eq [DateTime]::MaxValue) { $unverified++; continue }
-        $out += "$($h.threads) by pid $($h.pid)$(if ($h.what) { " ($($h.what))" })"
+        if ($null -eq $born -or $since -eq [DateTime]::MaxValue) {
+            $unverified++
+            $reason = if ($null -eq $born) { 'process start time unavailable' } else { 'invalid record time' }
+            $out += "unverified record for pid $($h.pid): $reason"
+            continue
+        }
+        $name = if ($h.what) { $h.what } elseif ($h.merge) { 'merge check' } else { 'check' }
+        $age = [Math]::Max(0, [int]([DateTime]::UtcNow - $since).TotalSeconds)
+        if ($name -notmatch '\babout \d') {
+            # Bound the lookup even on a machine with months of check history.
+            $log = Join-Path (Get-CheckBudgetRoot) 'events.jsonl'
+            $estimate = 'duration unknown (no previous run)'
+            foreach ($line in @(Get-Content -LiteralPath $log -Tail 200 -ErrorAction SilentlyContinue)) {
+                try { $event = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue } # concurrent append
+                if ($event.kind -ne 'check' -or $event.threads -ne $h.threads -or $event.wall -le 0) { continue }
+                if ($name -like '* (whole budget)' -and $event.what -eq 'a check that does not say its size' -and $event.merge -eq $h.merge) {
+                    $estimate = "about $($event.wall) s based on last legacy check"
+                }
+                if ($event.what -eq $name) {
+                    $estimate = "about $($event.wall) s based on last run"
+                }
+            }
+            $name = "$name, $estimate"
+        }
+        $out += "$($h.threads) by pid $($h.pid) ($name, $age s elapsed)"
     }
     if ($unverified -gt 0) { $out += "$unverified holder record(s) could not be verified" }
     return , $out
@@ -372,7 +395,7 @@ function Enter-CheckBudget([int]$Threads = 0, [switch]$Merge, [int]$MaxWaitSec =
             $say = $null -eq $saidAt -or ((Get-Date) - $saidAt).TotalSeconds -ge 60
             if ($spent -or $stuck -or $say) {
                 $held = Get-CheckHolders $holdDir
-                $why = if ($null -ne $blocked) { "behind $blocked" } else { "in use: $(if ($held.Count) { $held -join '; ' } else { 'by checks whose processes could not be confirmed' })" }
+                $why = if ($null -ne $blocked) { "behind $blocked$(if ($held.Count) { "; in use: $($held -join '; ')" })" } else { "in use: $(if ($held.Count) { $held -join '; ' } else { 'by checks whose processes could not be confirmed' })" }
             }
             if ($spent -or $stuck) {
                 $script:CheckBudgetOutcome = 'timeout'
@@ -548,7 +571,9 @@ function Enter-TestSlot([int]$Slots = 0, [int]$MaxWaitSec = 0) {
     $probe = $MaxWaitSec -gt 0
     if ($MaxWaitSec -le 0) { $MaxWaitSec = Get-TestSlotSetting 'PROOF_TEST_SLOT_WAIT_SEC' 0 }
     $isMerge = [bool][Environment]::GetEnvironmentVariable('PROOF_DEADLINE_UTC')
-    $t = Enter-CheckBudget -Threads 0 -MaxWaitSec $MaxWaitSec -NoCap -What 'a check that does not say its size'
+    $caller = if ($MyInvocation.ScriptName) { Split-Path -Leaf $MyInvocation.ScriptName } else { 'Enter-TestSlot' }
+    $label = if ($isMerge) { 'merge' } else { 'local' }
+    $t = Enter-CheckBudget -Threads 0 -MaxWaitSec $MaxWaitSec -NoCap -What "$label check via $caller (whole budget)"
     $script:TestSlotOutcome = $script:CheckBudgetOutcome
     if ($null -ne $t) {
         # heavy.ps1 caps itself right after this call (heavy-cap.ps1, 75% by

@@ -15,6 +15,30 @@
  * length and its index, and `/api/session/:id/detail?n=` returns the rest.
  */
 
+import { turnMedia } from './app-mirror.ts';
+import { linksIn } from './media-links.ts';
+import type { Record_ } from './state.ts';
+
+// Recover only URLs the answer actually offered, before trimming generator results.
+// Keep the signed query intact: two addresses with the same path can be different files.
+function replayMedia(records: readonly Record_[], outcome: Extract<Record_, { t: 'outcome' }>): readonly import('./media-links.ts').AnswerMedia[] | undefined {
+  const media = outcome.media ?? [];
+  const links = linksIn(outcome.report);
+  if (!links.length && !media.some(m => m.kind === 'link')) return outcome.media;
+  const made = new Map(turnMedia(records, '', '').map(m => [m.url, m.kind]));
+  if (!made.size) return outcome.media;
+  const cards = new Map(media.map(m => [m.url, m]));
+  for (const url of [...links, ...cards.keys()]) {
+    const kind = made.get(url);
+    const card = cards.get(url);
+    if (!kind || (card && card.kind !== 'link')) continue;
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { continue; }
+    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) cards.set(url, { ...card, url, kind });
+  }
+  return [...cards.values()];
+}
+
 /** Same number as the panel's `TRACE_SHOWN`: what a trace line draws first. */
 export const SLIM_DETAIL = 2000;
 
@@ -27,7 +51,16 @@ type Rec = { t?: unknown; [k: string]: unknown };
  * into the stored log -- which is what `detailAt` reads.
  */
 export function slimRecords(records: readonly object[]): Rec[] {
+  let start = 0;
   return (records as readonly Rec[]).map((r, n) => {
+    if (r.t === 'outcome') {
+      const turn = (records as readonly Record_[]).slice(start, n);
+      start = n + 1;
+      if (typeof r['report'] === 'string' && (r['media'] === undefined || Array.isArray(r['media']))) {
+        const media = replayMedia(turn, r as Extract<Record_, { t: 'outcome' }>);
+        if (media !== r['media']) r = { ...r, media };
+      }
+    }
     if (r.t === 'result' && typeof r['detail'] === 'string' && r['detail'].length > SLIM_DETAIL) {
       const full = r['detail'];
       return { ...r, detail: full.slice(0, SLIM_DETAIL), detailLength: full.length, n };

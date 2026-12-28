@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filmProblems } from './blocking-film.ts';
-import { filmFromAnswer, timelineBrief, timelineProblems, writeFilm, WriteFailed, WRITE_ATTEMPTS, type Timeline } from './blocking-write.ts';
+import { cardRows } from './blocking-craft.ts';
+import { filmProblems, shotSeen } from './blocking-film.ts';
+import { directTimeline, filmFromAnswer, timelineBrief, timelineProblems, writeFilm, WriteFailed, WRITE_ATTEMPTS, type Timeline } from './blocking-write.ts';
 import { ProviderFailure, type Message, type Provider, type ProviderError } from './providers.ts';
 import { PROBE_FILM } from './test-fixtures/blocking-probe-film.ts';
 
@@ -57,6 +58,41 @@ test('a good description becomes a film on the first attempt, with the frame and
   assert.equal(m.asked[0]?.[0]?.content, timelineBrief(TIMELINE));
   assert.match(m.asked[0]?.[0]?.content ?? '', /^TIMELINE "proba": 3 shot\(s\), 10 s in all\.\nABOUT: A red hero.*\nSHOT id 1, 3 s: push in on a standing hero\n/);
   assert.match(m.systems[0] ?? '', /never code/);
+});
+
+test('a planned shot reaches the writer with its camera words and its card, in the lines the Director writes', async () => {
+  // The card says what the probe film's first shot draws: a film that draws something else is refused (the last test below).
+  const card = { size: 'wide', angle: 'eye-level', lens: '24', move: 'push-in', composition: 'Lead room', light: 'Neon night' };
+  const [first, ...rest] = TIMELINE.shots;
+  const planned: Timeline = { ...TIMELINE, shots: [{ ...first!, camera: ' from her left ', card }, ...rest] };
+  const m = model([good]);
+  await writeFilm(m.provider, planned);
+  const said = m.asked[0]?.[0]?.content ?? '';
+  const lines = ['push in on a standing hero', 'Camera: from her left', 'Shot size: Wide', 'Angle: Eye level', 'Lens: 24 mm', 'Move: Push in', 'Composition: Lead room'].join('\n');
+  assert.ok(said.includes(`\nSHOT id 1, 3 s: ${lines}\nSHOT id 2, `), said);
+  // The blocking has one light: the shot's own is for the video model only.
+  assert.ok(!said.includes('Neon night'));
+  // The Director's form of the same shot -- everything already in the words -- reads the same.
+  assert.equal(timelineBrief({ ...TIMELINE, shots: [{ ...first!, text: lines }, ...rest] }), said);
+  // A term on no list is refused by name before a model is asked, never dropped in silence.
+  assert.deepEqual(timelineProblems({ shots: [{ ...first!, camera: 5, card: { ...card, size: 'gigantic' } }] }), ['shot 1: camera must be words', 'shot 1: card.size "gigantic" is not on the list']);
+});
+
+test('the talk can take out a shot\'s own light, its composition and its camera words; what the answer leaves out stays', async () => {
+  const card = { size: 'medium', angle: 'eye-level', lens: '50', move: 'static', composition: 'Centred', light: 'Neon night' };
+  const shot = { id: 7, seconds: 3, text: 'She crosses the room.', camera: 'locked off', card };
+  const after = async (answered: object): Promise<unknown> => {
+    const m = model([JSON.stringify({ reply: 'Done.', shots: [{ id: 7, seconds: 3, ...answered }] })]);
+    const d = await directTimeline(m.provider, { task: 'chat', about: 'A woman.', look: 'Soft daylight.', story: 'S', shots: [shot], chat: [{ role: 'user', text: 'change it' }] }, []);
+    assert.match(m.systems[0] ?? '', /"" for camera, composition or light takes out what the shot had there/);
+    return d.shots?.[0];
+  };
+  assert.deepEqual(await after({ text: shot.text, camera: shot.camera, card: { ...card, light: '' } }), { ...shot, card: { ...card, light: '' } });
+  // The move goes into the card, so the old camera words, which say the opposite, go.
+  assert.deepEqual(await after({ text: shot.text, camera: '', card: { ...card, move: 'push-in', composition: ' ' } }), { ...shot, camera: '', card: { ...card, move: 'push-in', composition: '' } });
+  // Left out, or empty where a shot may not be empty: nothing is lost.
+  assert.deepEqual(await after({}), shot);
+  assert.deepEqual(await after({ text: '', card: { size: '', lens: '85' } }), { ...shot, card: { ...card, lens: '85' } });
 });
 
 test('a refused description goes back with its reasons, and the corrected one is taken', async () => {
@@ -141,4 +177,43 @@ test('a timeline that is not one is refused before any model is asked', async ()
   ]);
   await assert.rejects(writeFilm(m.provider, { shots: [] }), /the timeline cannot be written as a film:\nthe timeline needs at least one shot/);
   assert.equal(m.asked.length, 0);
+});
+
+test('a shot drawn as something else than its card says goes back in words, and the one that follows the card is taken', async () => {
+  const card = { size: 'close-up', angle: 'eye-level', lens: '85', move: 'static', composition: 'Centred', light: '' };
+  const [first, ...rest] = TIMELINE.shots;
+  const planned: Timeline = { ...TIMELINE, shots: [{ ...first!, card }, ...rest] };
+  // The card says a close-up; the probe film's first shot is a wide push in on a 24 mm lens.
+  const refused = filmFromAnswer(good, planned);
+  assert.ok('problems' in refused);
+  assert.deepEqual(refused.problems, [
+    'shot 1: the card says Shot size "Close-up", but hero is 0.27 times as high as the picture at frame 0 (that reads as Wide). It needs the figure 3.6 to 5.73 times as high as the picture, its head in the picture: with fov_v_deg 13.6 that is the camera 1.32 to 2.09 m from the middle of the figure.',
+    'shot 1: the card says Lens "85 mm", but fov_v_deg 40 (that reads as 24 mm). It needs fov_v_deg 10.8 to 17.6 (a 85 mm lens is 13.6).',
+    'shot 1: the card says Move "Static", but pos moves 4.44 m and the view turns 2.4 degrees. It needs pos, look_at and fov_v_deg the same in every frame.',
+  ]);
+  // The Director sends the same card as lines under the shot's words.
+  assert.deepEqual(filmFromAnswer(good, { ...TIMELINE, shots: [{ ...first!, text: `${first!.text}\nShot size: Close-up\nLens: 85 mm\nMove: Static` }, ...rest] }), refused);
+
+  // Head and shoulders of the 1.8 m hero on an 85 mm lens: the picture is 0.4 m high at 1.66 m.
+  const close = answer((s) => {
+    s[0]!['camera'] = { keys: [{ t: 0, pos: [0, -1.66, 1.69], look_at: [0, 0, 1.69], fov_v_deg: 13.6 }] };
+    s[0]!['objects'] = { hero: s[0]!['objects'].hero };
+  });
+  const m = model([good, close]);
+  const w = await writeFilm(m.provider, planned);
+  assert.equal(w.attempts.length, 2);
+  assert.deepEqual(w.attempts[0]?.problems, refused.problems);
+  assert.match(m.asked[1]?.[2]?.content ?? '', /was refused \(attempt 1 of 3\):\n- shot 1: the card says Shot size "Close-up"/);
+  assert.equal(w.film.shots[0]?.camera.keys[0]?.fov_v_deg, 13.6);
+  // Taken because it was measured, not because nothing could be: in a close-up the figure's middle is below the picture.
+  assert.deepEqual(cardRows(card, shotSeen(w.film, w.film.shots[0]!)).map((r) => [r.field, r.ok]), [['size', true], ['angle', true], ['lens', true], ['move', true], ['composition', true]]);
+
+  // Aimed at the chest, the same distance is no close-up: the head is what the card asks for.
+  const away = answer((s) => {
+    s[0]!['camera'] = { keys: [{ t: 0, pos: [0, -1.66, 1.69], look_at: [0, 0, 1], fov_v_deg: 13.6 }] };
+    s[0]!['objects'] = { hero: s[0]!['objects'].hero };
+  });
+  const low = filmFromAnswer(away, planned);
+  assert.ok('problems' in low);
+  assert.match(low.problems[0] ?? '', /^shot 1: the card says Shot size "Close-up", but hero is 4\.\d+ times as high as the picture at frame 0, and its head is out of the picture\./);
 });

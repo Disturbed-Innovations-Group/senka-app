@@ -518,6 +518,178 @@ export function checkReport(film: BlockingFilm, shot: BlockingShot, i: number, r
   return { worst, problem: null };
 }
 
+// ---------------------------------------------------------------- what a shot shows, in numbers
+
+/** No part of a figure is wider than this, and no figure is taller than FIGURE_M[1]: anything larger is the set. */
+const PART_M = 1;
+/** A standing person, from a short one to a tall one in a hat. */
+const FIGURE_M = [1.4, 2.3] as const;
+/** The widest a figure's parts spread: a runner in full stride. */
+const FIGURE_SPREAD_M = 1.5;
+
+/** One standing figure at one frame, read from the film's own numbers. */
+export interface FigureSeen {
+  /** The id of its lowest part. */
+  readonly id: string;
+  readonly height_m: number;
+  /** Its height over the height the picture spans at its distance: 0.3 is a figure 30% of the picture high, 2 is a picture half a figure high. */
+  readonly size: number;
+  /** Its middle in the picture, as in Seen. */
+  readonly x: number;
+  readonly y: number;
+  /** Is any of it in the picture, from its base to its top: in a close-up its middle is below the picture. */
+  readonly shown: boolean;
+  /** Are its top and its base in the picture. */
+  readonly head: boolean;
+  readonly feet: boolean;
+  /** The camera's height above where the figure stands. */
+  readonly camera_above_m: number;
+}
+
+export interface FrameSeen {
+  readonly frame: number;
+  /** How far below the horizon the camera looks; negative looks up. */
+  readonly pitch_deg: number;
+  readonly fov_v_deg: number;
+  readonly figures: readonly FigureSeen[];
+}
+
+/** What the camera does from a shot's first frame to its last. */
+export interface CameraMove {
+  /** The farthest pos gets from where it starts. */
+  readonly moved_m: number;
+  readonly rose_m: number;
+  /** The distance from pos to look_at at the end over the one at the start. */
+  readonly reach: number;
+  /** The most the view axis turns away from where it first points, then how it ends: to the side and downward. */
+  readonly aim_deg: number;
+  readonly turned_deg: number;
+  readonly tilted_deg: number;
+  /** fov_v_deg at the end over the start, and the most it ever differs from the start (0.1 is 10%). */
+  readonly zoom: number;
+  readonly fov_off: number;
+  /** How far pos goes around look_at, seen from above, and the nearest and farthest it is from it. */
+  readonly around_deg: number;
+  readonly radius_m: readonly [number, number];
+  /** Between the way pos travels and the way the camera looks, seen from above: 0 forward, 90 sideways, 180 backward; null when pos does not travel. */
+  readonly side_deg: number | null;
+}
+
+export interface ShotSeen {
+  /** Every frame of the shot. */
+  readonly frames: readonly FrameSeen[];
+  readonly move: CameraMove;
+}
+
+const deg = (rad: number): number => (rad * 180) / Math.PI;
+const flat = (v: Vec3): number => Math.hypot(v[0], v[1]);
+const turn = (rad: number): number => Math.atan2(Math.sin(rad), Math.cos(rad));
+
+/** The standing figures at time t: small parts that hold one another (legs, a torso, a head, a bag) and together are as tall as a person. */
+function figures(film: BlockingFilm, shot: BlockingShot, t: number): { readonly id: string; readonly at: Vec3; readonly top: number }[] {
+  const small = new Set(film.objects.filter((o) => (o.shape === 'box' ? Math.max(o.size_xyz_m[0], o.size_xyz_m[1]) : 2 * o.radius_m) <= PART_M && heightOf(o) <= FIGURE_M[1]).map((o) => o.id));
+  const left = placed(film, shot, t).filter((p) => small.has(p.id));
+  const out: { readonly id: string; readonly at: Vec3; readonly top: number }[] = [];
+  for (let seed = left.shift(); seed !== undefined; seed = left.shift()) {
+    const body = [seed];
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const p of [...left]) {
+        if (!body.some((q) => holds(q, p) || holds(p, q))) continue;
+        body.push(p);
+        left.splice(left.indexOf(p), 1);
+        grew = true;
+      }
+    }
+    const span = (k: 0 | 1 | 2): readonly [number, number] => [Math.min(...body.map((p) => p.base[k])), Math.max(...body.map((p) => p.base[k]))];
+    const [x, y, z] = [span(0), span(1), span(2)];
+    const top = Math.max(...body.map((p) => p.top));
+    if (top - z[0] < FIGURE_M[0] || top - z[0] > FIGURE_M[1] || Math.hypot(x[1] - x[0], y[1] - y[0]) > FIGURE_SPREAD_M) continue;
+    out.push({ id: body.reduce((a, p) => (p.base[2] < a.base[2] ? p : a)).id, at: [(x[0] + x[1]) / 2, (y[0] + y[1]) / 2, z[0]], top });
+  }
+  return out;
+}
+
+/**
+ * What a shot shows, measured from the film alone: how large each standing figure is in the picture and where,
+ * how the camera looks at it, and what the camera does. It reads no shot card; blocking-craft.ts compares.
+ * shortcut: a figure is found by its size, so a lamp post counts as one and someone crouching or lying does not.
+ */
+export function shotSeen(film: BlockingFilm, shot: BlockingShot): ShotSeen {
+  const n = frames(film, shot);
+  const cams = Array.from({ length: n }, (_, i) => cameraAt(shot, i / film.film.fps));
+  const first = cams[0];
+  const last = cams[n - 1];
+  const mid = cams[Math.floor(n / 2)];
+  if (first === undefined || first === null || last === undefined || last === null || mid === undefined || mid === null) throw new Error(`shot ${shot.id}: the camera keys do not give pos, look_at and fov_v_deg`);
+  const aim = (c: { readonly pos: Vec3; readonly look: Vec3 }): Vec3 => norm(sub(c.look, c.pos));
+  const pitch = (c: { readonly pos: Vec3; readonly look: Vec3 }): number => -deg(Math.asin(aim(c)[2]));
+  const between = (a: Vec3, b: Vec3): number => deg(Math.acos(Math.max(-1, Math.min(1, dot(a, b)))));
+
+  const seen = cams.map((at, i): FrameSeen => {
+    const cam = at ?? first;
+    const see = viewAt(film, shot, i);
+    return {
+      frame: i,
+      pitch_deg: pitch(cam),
+      fov_v_deg: cam.fov,
+      figures: figures(film, shot, i / film.film.fps).flatMap((f): FigureSeen[] => {
+        const height = f.top - f.at[2];
+        const middle = see([f.at[0], f.at[1], f.at[2] + height / 2]);
+        if (middle.depth <= 0) return [];
+        return [{
+          id: f.id,
+          height_m: height,
+          size: height / (2 * middle.depth * Math.tan((cam.fov * Math.PI) / 360)),
+          x: middle.x,
+          y: middle.y,
+          shown: Array.from({ length: 9 }, (_, k) => see([f.at[0], f.at[1], f.at[2] + (height * k) / 8]).in_frame).some(Boolean),
+          head: see([f.at[0], f.at[1], f.top]).in_frame,
+          feet: see(f.at).in_frame,
+          camera_above_m: cam.pos[2] - f.at[2],
+        }];
+      }),
+    };
+  });
+
+  let moved = 0;
+  let aimOff = 0;
+  let fovOff = 0;
+  let around = 0;
+  let before: number | null = null;
+  const radius: [number, number] = [Infinity, 0];
+  for (const c of cams) {
+    if (c === null) continue;
+    const arm = sub(c.pos, c.look);
+    moved = Math.max(moved, Math.hypot(...sub(c.pos, first.pos)));
+    aimOff = Math.max(aimOff, between(aim(c), aim(first)));
+    fovOff = Math.max(fovOff, Math.abs(c.fov / first.fov - 1));
+    radius[0] = Math.min(radius[0], flat(arm));
+    radius[1] = Math.max(radius[1], flat(arm));
+    const at = Math.atan2(arm[1], arm[0]);
+    if (before !== null) around += turn(at - before);
+    before = at;
+  }
+  const went = sub(last.pos, first.pos);
+  const look = aim(mid);
+  return {
+    frames: seen,
+    move: {
+      moved_m: moved,
+      rose_m: went[2],
+      reach: Math.hypot(...sub(last.look, last.pos)) / Math.hypot(...sub(first.look, first.pos)),
+      aim_deg: aimOff,
+      turned_deg: deg(turn(Math.atan2(aim(last)[1], aim(last)[0]) - Math.atan2(aim(first)[1], aim(first)[0]))),
+      tilted_deg: pitch(last) - pitch(first),
+      zoom: last.fov / first.fov,
+      fov_off: fovOff,
+      around_deg: Math.abs(deg(around)),
+      radius_m: radius,
+      side_deg: flat(went) < 1e-6 ? null : between(norm([went[0], went[1], 0]), norm([look[0], look[1], 0])),
+    },
+  };
+}
+
 // ---------------------------------------------------------------- parts
 
 /** Frames `from` (inclusive) to `to` (exclusive) of the shot at index `shot`. */

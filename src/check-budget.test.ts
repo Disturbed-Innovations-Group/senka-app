@@ -139,7 +139,7 @@ function Start-Sleep([int]$Milliseconds) { $script:napped += $Milliseconds; [Sys
 $t = Enter-CheckBudget -Threads 3 -NoCap -MaxWaitSec 2
 Write-Host "B outcome=$script:CheckBudgetOutcome got=$($null -ne $t) napped=$script:napped"`);
     assert.match(b, /B outcome=timeout got=False/, b);
-    assert.match(b, new RegExp(`no room for 3 thread\\(s\\) after \\d+ s -- in use: 3 by pid ${h.child.pid} \\(holder\\)\\.`), b);
+    assert.match(b, new RegExp(`no room for 3 thread\\(s\\) after \\d+ s -- in use: 3 by pid ${h.child.pid} \\(holder, .+, \\d+ s elapsed\\)\\.`), b);
     // The message carries the measured time, which a busy computer stretches; the naps asked for do not
     // depend on load, and whole 1.5 s naps would add up to 3 s of a 2 s limit.
     assert.ok(Number(/after (\d+) s/.exec(b)?.[1]) >= 2, b);
@@ -234,10 +234,13 @@ foreach ($id in 101,102,103) {
     $note = @{ pid = $id; threads = 3; since = $now.AddMinutes(-5).ToString('o'); what = "check-$id" }
     [IO.File]::WriteAllText((Join-Path $held "$id.json"), ($note | ConvertTo-Json -Compress))
 }
+[IO.File]::WriteAllText((Join-Path $env:SENKA_CHECK_DIR 'events.jsonl'), '{"kind":"check","what":"check-101","threads":3,"wall":420}')
 Write-Host "HOLDERS $((Get-CheckHolders $held) -join '; ')"
 `);
   assert.equal(proof.code, 0, proof.out);
-  assert.match(proof.out, /HOLDERS 3 by pid 101 \(check-101\); 1 holder record\(s\) could not be verified\r?\n/);
+  assert.match(proof.out, /3 by pid 101 \(check-101, about 420 s based on last run, 30\d s elapsed\)/);
+  assert.match(proof.out, /unverified record for pid 102: process start time unavailable/);
+  assert.match(proof.out, /1 holder record\(s\) could not be verified/);
   assert.doesNotMatch(proof.out, /check-10[23]/);
 });
 
@@ -255,7 +258,7 @@ test('a merge that stays first in line without room leaves, naming who holds it,
     const next = await start({ ...p, env: { ...p.env, SENKA_CHECK_HEAD_SEC: '8' } }, 'next', waiter('NEXT', 1), /waiting for 1 of 4/);
     started.push(next.child);
     await merge.until(/MERGE timeout/);
-    assert.match(merge.out(), new RegExp(`no room for 4 thread\\(s\\) after \\d+ s \\(\\d+ s of it first in line\\) -- in use: 3 by pid ${a.child.pid} \\(holder\\)\\.`), merge.out());
+    assert.match(merge.out(), new RegExp(`no room for 4 thread\\(s\\) after \\d+ s \\(\\d+ s of it first in line\\) -- in use: 3 by pid ${a.child.pid} \\(holder, .+, \\d+ s elapsed\\)\\.`), merge.out());
     await next.until(/NEXT acquired/);
     await go(p, 'NEXT');
     const events = (await readFile(join(p.dir, 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
@@ -361,9 +364,9 @@ Write-Host "BEFORE $(Enter-TestSlot)"`);
     const out = await run(p, 'through-pointer', `
 . '${join(bin, 'test-slot.ps1')}'
 $s = Enter-TestSlot
-Write-Host "POINTER outcome=$script:TestSlotOutcome threads=$($s.Threads)"
+Write-Host "POINTER outcome=$script:TestSlotOutcome threads=$($s.Threads) name=$($s.What)"
 Exit-TestSlot $s`);
-    assert.match(out, /POINTER outcome=acquired threads=4/, out);
+    assert.match(out, /POINTER outcome=acquired threads=4 name=local check via .+ \(whole budget\)/, out);
     const undo = install('-Uninstall');
     assert.equal(undo.code, 0, undo.out);
     assert.equal(await readFile(join(bin, 'test-slot.ps1'), 'utf8'), old);

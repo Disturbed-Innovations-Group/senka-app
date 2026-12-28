@@ -1657,6 +1657,7 @@ export function mount(root, host) {
             <span class="fo-mark" role="img" aria-label="Senka"></span>
             <span class="fo-title">Senka</span>
           </button>
+          <span class="fo-restart-wait" data-restart-wait role="status" hidden></span>
           <!--
             Where you are, always visible: which session, which branch, what
             this conversation has cost.
@@ -1951,8 +1952,6 @@ export function mount(root, host) {
             above Copilot, closed by default like it, with a coloured count of
             the ones not opened yet. A row continues the session here.
           -->
-          <div class="fo-rail-stops-host" data-stops-host></div>
-
           <div class="fo-rail-copilot" data-parked-segment hidden>
             <button type="button" class="fo-rail-section fo-rail-copilot-head" data-act="parked-toggle"
                     aria-expanded="false" title="Sessions you set aside; still open, just out of the way">
@@ -2315,8 +2314,6 @@ export function mount(root, host) {
             <div class="fo-route-hold" data-route-hold hidden></div>
           </div>
 
-          <!-- Senka waits to restart: from the daemon's status (refreshStatus), never guessed here. -->
-          <div class="fo-restart-wait" data-restart-wait role="status" hidden></div>
           <form class="fo-composer" data-composer>
             <!--
               Pasted images, above the text and inside the composer's border.
@@ -6664,12 +6661,14 @@ export function mount(root, host) {
     // one thing left, cutting that work off, and says what it would cut.
     restartWaitingFor = s.restart?.pending?.waitingFor ?? null;
     if (restartBtn.dataset['armed'] !== '1') restartBtn.title = restartIdleTitle();
-    // Said above the composer while it lasts: a message sent now is kept and runs after the restart (daemon.ts holdForRestart).
     const restartWait = $('[data-restart-wait]');
     if (restartWait) {
       restartWait.hidden = !s.restart?.pending;
-      // Guarded: quiet-main.test.ts runs refreshStatus alone, without tr().
-      if (typeof tr === 'function') restartWait.textContent = tr('Senka is waiting to restart onto new code. A message you send now is saved and starts by itself when Senka is back.', 'Senka čeka restart da učita novi kod. Poruka koju sada pošalješ biće sačuvana i pokrenuće se sama čim se Senka vrati.');
+      if (!restartWait.hidden && typeof tr === 'function') {
+        const label = tr('Restart pending', 'Čeka restart');
+        if (restartWait.textContent !== label) restartWait.textContent = label;
+        restartWait.title = tr('A message you send now is saved and starts by itself when Senka is back.', 'Poruka koju sada pošalješ biće sačuvana i pokrenuće se sama čim se Senka vrati.');
+      }
     }
 
     // The count is on the rail button so it is visible with the rail closed --
@@ -8403,88 +8402,9 @@ export function mount(root, host) {
     if (typeof updateResume === 'function') updateResume();
 
     if (state.workspaceMode === 'creative') {
-      $('[data-stops-host]')?.replaceChildren();
       renderAppCopilot(box, state.status?.copilotSessions ?? [], drawRow);
       return;
     }
-
-    // Every stop that waits on the owner, counted over ALL sessions and said on top: a row
-    // can sit below the cap, behind a filter or inside a closed section, and a stop nobody
-    // sees is work that waits. Guarded: the rail unit tests lift renderSessions alone.
-    // shortcut: cleared alerts live in this browser only (localStorage), keyed by session + stop kind so a NEW stop on the same session shows again.
-    if (!state.stopsCleared) {
-      try { state.stopsCleared = new Set(JSON.parse(localStorage.getItem(key('stops-cleared')) ?? '[]')); } catch { state.stopsCleared = new Set(); }
-    }
-    const clearKey = (x) => `${x.s.id}:${x.pill.kind}`;
-    const saveCleared = () => { try { localStorage.setItem(key('stops-cleared'), JSON.stringify([...state.stopsCleared])); } catch {} };
-    const stops = typeof stopPill === 'function'
-      ? state.sessions.map((s) => ({ s, pill: stopPill(s, state.running.has(s.id)) })).filter((x) => x.pill !== null && x.pill.tone !== 'calm' && !state.stopsCleared.has(clearKey(x)))
-      : [];
-    if (stops.length > 0) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'fo-rail-stops';
-      b.textContent = `${stops.length} stopped — waiting on you`;
-      const wrap = document.createElement('div');
-      wrap.className = 'fo-rail-stops-wrap';
-      wrap._key = 'rail-stops';
-      wrap.append(b);
-      const setStopsOpen = (wrapper, button, open) => {
-        state.stopsMenuPinned = open;
-        wrapper.classList?.toggle('fo-rail-stops-pinned', open);
-        button.setAttribute('aria-expanded', String(open));
-      };
-      setStopsOpen(wrap, b, Boolean(state.stopsMenuPinned));
-      b.onclick = () => setStopsOpen(wrap, b, !state.stopsMenuPinned);
-      // Pinned under the list, above Parked (owner, 2026-12-05); the unit tests have no host and keep it in the box.
-      const stopsHost = $('[data-stops-host]');
-      if (!stopsHost) box.append(wrap);
-      // A click on the bar opens the list: click a row to open it, x clears it, Clear all clears every one.
-      const menu = document.createElement('div');
-      menu.className = 'fo-rail-stops-menu';
-      for (const x of stops) {
-        const row = document.createElement('div');
-        row.className = 'fo-rail-stops-item';
-        const open = document.createElement('button');
-        open.type = 'button';
-        open.className = 'fo-rail-stops-open';
-        open.textContent = `${x.pill.label} · ${x.s.title || x.s.id.slice(0, 8)}`;
-        open.title = x.pill.title;
-        open.onclick = () => void openSession(x.s.id);
-        const clear = document.createElement('button');
-        clear.type = 'button';
-        clear.className = 'fo-rail-stops-clear';
-        clear.textContent = '×';
-        clear.title = 'Clear this alert (the session is not changed)';
-        clear.onclick = (e) => { e?.stopPropagation?.(); state.stopsCleared.add(clearKey(x)); saveCleared(); renderSessions(); };
-        row.append(open, clear);
-        menu.append(row);
-        // The question itself, answered here without leaving the open session (owner, 2026-11-28).
-        if (x.s.pendingPrompt && typeof drawInlineResponder === 'function') menu.append(drawInlineResponder(x.s));
-      }
-      const all = document.createElement('button');
-      all.type = 'button';
-      all.className = 'fo-rail-stops-all';
-      all.textContent = 'Clear all';
-      all.onclick = () => { for (const x of stops) state.stopsCleared.add(clearKey(x)); saveCleared(); renderSessions(); };
-      menu.append(all);
-      wrap.append(menu);
-      wrap.onkeydown = (ev) => {
-        if (ev.key !== 'Escape' || !state.stopsMenuPinned) return;
-        ev.stopPropagation();
-        setStopsOpen(wrap, b, false);
-        b.focus();
-      };
-      // Keep focus in the list when an unchanged poll renders it again.
-      if (stopsHost && stopsHost.firstChild?.outerHTML !== wrap.outerHTML) stopsHost.replaceChildren(wrap);
-      if (!state.stopsPinWatch && typeof document.addEventListener === 'function') {
-        state.stopsPinWatch = true;
-        document.addEventListener('pointerdown', (ev) => {
-          const w = document.querySelector('.fo-rail-stops-wrap');
-          if (state.stopsMenuPinned && w && !w.contains(ev.target)) setStopsOpen(w, w.firstElementChild, false);
-        }, true);
-      }
-    } else { state.stopsMenuPinned = false; $('[data-stops-host]')?.replaceChildren(); }
 
     const app = state.status && Array.isArray(state.status.copilotSessions) ? state.status.copilotSessions : null;
     if (app !== null && !state.chats) renderWorkingCopilot(box, app);
@@ -11662,7 +11582,7 @@ export function mount(root, host) {
         said.hidden = false;
       }
     };
-    seg.insertBefore(form, list);
+    list.before(form);
     name.focus();
   }
 

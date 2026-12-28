@@ -899,6 +899,8 @@ const APP_ALLOWLIST = [
   // plan item 2.2: audio, 3D and storyboard
   'set_marker_prompt', 'set_phase_engine', 'set_phase_params', 'propose_pipeline_steps', 'emit_scenes', 'set_scene', 'remove_scene', 'reorder_scenes',
   'build_canvas', 'update_card', 'connect_cards', 'disconnect_cards',
+  // image editor
+  'add_image_layer', 'replace_layer_image', 'add_text', 'set_text', 'style_text', 'update_layer', 'arrange_layers', 'structure_layers', 'delete_layers', 'style_layer', 'resize_document', 'adjust_layer', 'auto_adjust', 'apply_filter', 'set_render', 'set_layer_intent', 'set_ai_operation', 'propose_export',
 ];
 
 /**
@@ -914,6 +916,8 @@ const LIST_ONLY = [
   'set_count', 'set_seed', 'set_reference_video', 'save_to_folder', 'open_tool',
   'set_marker_prompt', 'set_phase_engine', 'set_phase_params', 'propose_pipeline_steps', 'emit_scenes', 'set_scene', 'remove_scene', 'reorder_scenes',
   'build_canvas', 'update_card', 'connect_cards', 'disconnect_cards',
+  // image editor
+  'add_image_layer', 'replace_layer_image', 'add_text', 'set_text', 'style_text', 'update_layer', 'arrange_layers', 'structure_layers', 'delete_layers', 'style_layer', 'resize_document', 'adjust_layer', 'auto_adjust', 'apply_filter', 'set_render', 'set_layer_intent', 'set_ai_operation', 'propose_export',
 ];
 
 /** Every action type the "Allowed actions" section of a brief names. */
@@ -921,7 +925,7 @@ function actionsNamed(brief: string): Set<string> {
   const from = brief.indexOf('Allowed actions');
   const to = brief.indexOf('End your final answer');
   assert.ok(from > 0 && to > from, 'the brief has its actions section');
-  return new Set([...brief.slice(from, to).matchAll(/\b(?:set|add|remove|propose|suggest|save|open|emit|reorder|build|update|connect|disconnect)_[a-z_]+\b|\bexplain\b/g)].map((x) => x[0]));
+  return new Set([...brief.slice(from, to).matchAll(/\b(?:set|add|remove|propose|suggest|save|open|emit|reorder|build|update|connect|disconnect|replace|style|arrange|structure|delete|resize|adjust|auto|apply)_[a-z_]+\b|\bexplain\b/g)].map((x) => x[0]));
 }
 
 test('the brief\'s actions ARE the app\'s allowlist -- nothing the app drops, nothing it accepts left unnamed (plan 0.4)', () => {
@@ -1124,7 +1128,7 @@ test('the heartbeat names every generator the bridge answers (plan 2.2)', async 
   const f = fake(() => ({ ok: true }), async () => JSON_ANSWER);
   await new CopilotBridge(f.deps, 'Senka').beat();
   // `room`: this Senka runs Copilot turns in the isolated Stvorio room, so Stvorio may hand it a colleague's turn.
-  assert.deepEqual(f.posts, [{ action: 'heartbeat', label: 'Senka', generators: ['image', 'video', 'audio', 'model', 'storyboard', 'canvas'], room: 'room-v1' }]);
+  assert.deepEqual(f.posts, [{ action: 'heartbeat', label: 'Senka', generators: ['image', 'video', 'audio', 'model', 'storyboard', 'canvas', 'editor'], room: 'room-v1' }]);
 });
 
 test('a turn WITH vocabulary: the brief carries it as "Actions for this generator" and no longer claims image/video actions are all there is (plan 2.2)', () => {

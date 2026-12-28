@@ -92,15 +92,16 @@ test('a refresh failure does not report an accepted answer as unsent', async () 
   assert.match(String(warnings[0]?.[1]), /refresh failed/);
 });
 
-test('an approval from the stops list approves then nudges THAT session; other stops still open the session', async () => {
+test('an approval from the session row approves then nudges THAT session; other stops still open the session', async () => {
   const blocked: any = { id: 's-blocked', title: 'Git', at: '2026-11-28T09:00:00Z', state: 'attention', why: 'approval', stop: 'approval', done: false,
     pendingPrompt: { stopId: 'fp1', kind: 'approval', summary: 'git worktree prune', approval: { fingerprint: 'fp1', reason: 'git worktree prune' } } };
   const failed: any = { id: 's-failed', title: 'Broke', at: '2026-11-28T08:00:00Z', state: 'attention', why: 'failed', stop: 'failed', done: false };
   const { state, box, opened, calls, render } = await harness([blocked, failed]);
   render();
-  const menu = all(box).find(e => e.className === 'fo-rail-stops-menu')!;
-  const approve = all(menu).find(e => e.textContent === 'Approve')!;
-  assert.ok(approve, 'Approve is in the stops list');
+  const ask = all(box).find(e => e.className.includes('fo-row-ask') && e.textContent === 'Approve')!;
+  ask.onclick({ preventDefault() {}, stopPropagation() {} });
+  const approve = all(box).find(e => e.className.includes('fo-btn') && e.textContent === 'Approve')!;
+  assert.ok(approve, 'Approve is under the waiting session');
   approve.onclick({ stopPropagation() {} });
   await tick(); await tick();
   assert.deepEqual(calls.map(c => c.path), ['/api/session/s-blocked/approve', '/api/session/s-blocked/send']);

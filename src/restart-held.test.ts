@@ -190,10 +190,10 @@ test('a broken connection is not a refusal: nothing is given back to send twice'
   assert.equal(r.log.find((e) => e.kind === 'user')!.removed, false);
 });
 
-test('the restart line above the composer follows the daemon status', async () => {
+test('the restart pill beside Senka follows the daemon status', async () => {
   const body = lift(await readFile(APP, 'utf8'), 'refreshStatus');
   const any: any = new Proxy(function () {}, { get: () => any, apply: () => any, set: () => true });
-  const line = { hidden: true, textContent: '' };
+  const line = { hidden: true, textContent: '', title: '' };
   let status: unknown = { lang: 'sr', restart: { available: true, pending: { since: 'x', waitingFor: ['1 session(s) running'] } } };
   const known: Record<string, unknown> = {
     host: { api: async () => status },
@@ -209,7 +209,8 @@ test('the restart line above the composer follows the daemon status', async () =
   const fn = new Function('scope', `with (scope) { ${body}\nreturn refreshStatus; }`)(scope) as () => Promise<void>;
   await fn();
   assert.equal(line.hidden, false, 'shown while a restart waits');
-  assert.match(line.textContent, /čeka restart/);
+  assert.equal(line.textContent, 'Čeka restart');
+  assert.match(line.title, /sačuvana/);
   status = { lang: 'sr', restart: { available: true, pending: null } };
   await fn();
   assert.equal(line.hidden, true, 'gone once Senka is back');

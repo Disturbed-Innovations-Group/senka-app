@@ -17,7 +17,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { AIRBORNE_SECONDS, filmProblems, standProblems, type BlockingFilm } from './blocking-film.ts';
+import { CARD_CHOICES, CARD_RULES, EMPTY_CARD, cardInWords, cardLacks, cardLines, cardProblems, cardSaid, fillCard, readCard, type ShotCard } from './blocking-craft.ts';
+import { AIRBORNE_SECONDS, filmProblems, shotSeen, standProblems, type BlockingFilm } from './blocking-film.ts';
 import type { Usage } from './cost.ts';
 import type { Attachment, Message, Provider } from './providers.ts';
 
@@ -27,6 +28,9 @@ export interface TimelineShot {
   readonly seconds: number;
   /** What happens in the shot, in words: who is where, what moves, what the camera does. */
   readonly text: string;
+  /** The camera words and the card of a planned shot. The Director sends neither: it has already written both into `text`. */
+  readonly camera?: string;
+  readonly card?: ShotCard;
 }
 
 export interface Timeline {
@@ -65,8 +69,8 @@ ANSWER FORMAT (one JSON object, exactly these two fields)
       "name": "push in on the hero",
       "seconds": 3,
       "camera": { "keys": [
-        { "t": 0, "pos": [0, -9, 1.7], "look_at": [0, 0, 0.9], "fov_v_deg": 40 },
-        { "t": 3, "pos": [0, -4.5, 1.5], "look_at": [0, 0, 0.9], "fov_v_deg": 40 }
+        { "t": 0, "pos": [0, -9, 1.7], "look_at": [0, 0, 0.9], "fov_v_deg": 32.3 },
+        { "t": 3, "pos": [0, -4.5, 1.5], "look_at": [0, 0, 0.9], "fov_v_deg": 32.3 }
       ] },
       "objects": {
         "hero": { "keys": [ { "t": 0, "pos": [0, 0, 0], "yaw_deg": 0 } ] },
@@ -81,7 +85,7 @@ HOW THE PLAYER READS IT (binding)
 - Shots: one per timeline shot, in the same order, with the SAME id and the SAME seconds. Shots are joined by hard cuts.
 - Time: t is seconds on the shot's own clock, from 0 to the shot's seconds. Keys are in rising t.
 - Keys: every value is interpolated LINEARLY between the two keys around t, with no easing, and holds the nearest key's value before the first and after the last. One key means a constant.
-- Camera: at "pos", looking at "look_at", up is +Z, no roll. "fov_v_deg" is the full VERTICAL field of view (20 is a long lens, 40 is normal, 60 is wide). The picture is 16:9.
+- Camera: at "pos", looking at "look_at", up is +Z, no roll. "fov_v_deg" is the full VERTICAL field of view of the lens, from the Lens table under THE SHOT CARD (24 mm is wide, 35 and 50 mm are normal, 85 mm and more is long). The picture is 16:9; at a distance d from the camera it shows 2 x d x tan(fov_v_deg / 2) metres of height.
 - Between two keys the camera moves in a STRAIGHT line. A curved path (an orbit, an arc around someone) needs a key every half second along the curve.
 - Objects: "pos" is the centre of the object's BASE, where it stands on the ground (z = 0 unless it is lifted). "yaw_deg" turns it about the vertical axis, counter-clockwise seen from above. A box has size_xyz_m = [along its X, along its Y, height]. A cylinder stands upright.
 - A shot draws only the objects it lists: a house left out of a shot is gone from behind its own door.
@@ -96,6 +100,12 @@ HOW TO BLOCK (binding)
 - A chase reads as a chase: the one who is chased runs ahead, alone, with a clear gap (4 m or more) to the pursuers, who run BEHIND along the same path, one a little behind the other, never abreast of the chased one. Put the camera where the picture shows that gap: from the side, or in front of the chased one and off the path, so that nobody covers anybody.
 - A high place the timeline names (a roof, a building, a balcony, a bridge) is BUILT: a box of the real size whose top is where they stand, listed in every shot of that place. Who stands on it has pos z = its top (a 12 m building puts them at z 12). Nobody stands in the air: a lifted object needs something under it, except for a jump of at most ${AIRBORNE_SECONDS} s.
 - People walk at about 1.4 m/s and run at about 4 m/s; keep speeds plausible for the shot's length.
+
+THE SHOT CARD (binding)
+A shot's words may end with the lines "Shot size:", "Angle:", "Lens:", "Move:" and "Composition:". Every such line is binding and means exactly this; "the figure" is the shot's main subject:
+${CARD_RULES}
+- ONE move per shot. fov_v_deg is the same in every key of a shot unless its move is a zoom, and a zoom moves nothing else.
+- Where a shot has no such line, choose as a cinematographer would: the size by what the viewer must read, a short lens (24 or 35 mm) for a place and for speed and a long one (85 mm) for a face, and neighbouring shots that differ in size or angle.
 
 Answer with the complete JSON object and nothing else: no explanation, no code fence.`;
 
@@ -120,9 +130,27 @@ export function timelineProblems(t: unknown): string[] {
       out.push(`shot ${id}: seconds must be above 0 and a whole number of frames at ${fps} fps`);
     }
     if (typeof s['text'] !== 'string' || s['text'].trim() === '') out.push(`shot ${id}: needs words saying what happens`);
+    if (s['camera'] !== undefined && typeof s['camera'] !== 'string') out.push(`shot ${id}: camera must be words`);
+    out.push(...readCard(s['card']).unknown.map((u) => `shot ${id}: ${u}`));
   }
   return out;
 }
+
+/** Everything a shot says, in the form the Director gives it: the words, the camera words, the card's lines. */
+const shotSaid = (s: TimelineShot): string => {
+  const camera = s.camera?.trim() ?? '';
+  return [s.text.trim(), ...(camera !== '' ? [`Camera: ${camera}`] : []), ...cardLines(readCard(s.card).card)].join('\n');
+};
+
+/** A shot's card: sent as data, or written under its words by the Director. */
+export const cardOf = (s: TimelineShot): ShotCard => fillCard(readCard(s.card).card, cardInWords(s.text));
+
+/** Where a written shot is not what its card says. Measured from the film alone (shotSeen), never from the card's own numbers. */
+const offCard = (film: BlockingFilm, t: Timeline, only?: string | number): string[] =>
+  t.shots.flatMap((s) => {
+    const shot = only === undefined || s.id === only ? film.shots.find((x) => x.id === s.id) : undefined;
+    return shot === undefined ? [] : cardProblems(s.id, cardOf(s), shotSeen(film, shot));
+  });
 
 /** The timeline as the model reads it. */
 export function timelineBrief(t: Timeline): string {
@@ -130,7 +158,7 @@ export function timelineBrief(t: Timeline): string {
   return [
     `TIMELINE${t.name !== undefined ? ` "${t.name}"` : ''}: ${t.shots.length} shot(s), ${total} s in all.`,
     ...(t.about !== undefined && t.about.trim() !== '' ? [`ABOUT: ${t.about.trim()}`] : []),
-    ...t.shots.map((s) => `SHOT id ${JSON.stringify(s.id)}, ${s.seconds} s: ${s.text.trim()}`),
+    ...t.shots.map((s) => `SHOT id ${JSON.stringify(s.id)}, ${s.seconds} s: ${shotSaid(s)}`),
   ].join('\n');
 }
 
@@ -166,8 +194,9 @@ export function filmFromAnswer(text: string, t: Timeline): { readonly film: Bloc
     else if (got['seconds'] !== want.seconds) problems.push(`shot ${want.id}: the timeline gives it ${want.seconds} s, the answer ${JSON.stringify(got['seconds'])} s`);
   }
   if (problems.length > 0) return { problems };
-  const stand = standProblems(film as unknown as BlockingFilm, [t.about ?? '', ...t.shots.map((s) => s.text)].join(' '));
-  return stand.length > 0 ? { problems: stand } : { film: film as unknown as BlockingFilm };
+  // Told together: a card told only after the set is right has no attempt left to be put right in.
+  const off = [...standProblems(film as unknown as BlockingFilm, [t.about ?? '', ...t.shots.map(shotSaid)].join(' ')), ...offCard(film as unknown as BlockingFilm, t)];
+  return off.length > 0 ? { problems: off } : { film: film as unknown as BlockingFilm };
 }
 
 export interface WriteAttempt {
@@ -298,8 +327,9 @@ export function filmWithShot(text: string, t: Timeline, film: BlockingFilm, shot
   const before = new Set(others.length > 0 ? judged(others) : []);
   problems.push(...judged([shot, ...others]).filter((x) => !before.has(x)));
   if (problems.length > 0) return { problems };
-  const stand = standProblems({ ...film, objects: all, shots: [shot] } as unknown as BlockingFilm, want.text);
-  if (stand.length > 0) return { problems: stand };
+  const stand = standProblems({ ...film, objects: all, shots: [shot] } as unknown as BlockingFilm, shotSaid(want));
+  const off = [...stand, ...offCard({ ...film, objects: all, shots: [shot] } as unknown as BlockingFilm, t, shotId)];
+  if (off.length > 0) return { problems: off };
   const order = new Map(t.shots.map((s, k) => [s.id, k]));
   const shots = [...others, shot as unknown as BlockingFilm['shots'][number]].sort((x, y) => (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));
   const used = new Set(shots.flatMap((s) => Object.keys(s.objects)));
@@ -340,31 +370,41 @@ export interface PlanShot {
   readonly id: string | number;
   readonly seconds: number;
   readonly text: string;
+  /** What the card cannot say, or all of it in a shot from before the card. */
   readonly camera: string;
+  readonly card: ShotCard;
 }
+
+const SHOT_EXAMPLE = `{ "id": 1, "seconds": 3, "text": "what happens, who is where, what moves", "card": { "size": "medium", "angle": "eye-level", "lens": "50", "move": "push-in", "composition": "Left third", "light": "" }, "camera": "from her left, slowly" }`;
+
+/** How a shot's camera is said: the card's terms, then the words the card has no term for. */
+const CARD_HELP = `- card: the shot in a cinematographer's terms. size, angle, lens and move are each exactly ONE id from these lists:
+${CARD_CHOICES}
+  Pick like a cinematographer: the size by what the viewer must read (a place: wide; a body in action: full or medium-wide; a face or a reaction: close-up), a short lens for space and speed and a long one for faces, ONE move, and neighbouring shots that differ in size or angle. A term that is already picked stays as it is.
+- camera: only what the card cannot say, in a few words: from which side, toward what, how fast, e.g. "from her left, slowly". "" when the card says it all.`;
 
 const PLAN_SYSTEM = `You are the director of a short film. The user gives its shots in order -- storyboard frames or lines of text, some with a picture. For each shot decide how long it lasts and what the camera does, so that the film reads clearly and has rhythm.
 
 Answer with one JSON object and nothing else:
-{ "shots": [ { "id": 1, "seconds": 3, "text": "what happens, who is where, what moves", "camera": "one camera move in plain words" } ] }
+{ "shots": [ ${SHOT_EXAMPLE} ] }
 
 - One entry per shot, the same ids in the same order.
 - seconds: from 1 to 12, in steps of 0.5. Most shots last 2 to 5 seconds; a busy move needs longer than a still look.
-- camera: ONE simple physical move with its framing, e.g. "wide, slow push in from the front", "medium, tracks beside her from the left", "locked off, low angle". Vary neighbouring shots.
+${CARD_HELP}
 - text: keep the user's words when there are any; when a shot has only a picture, say what the picture shows.
 - Write in the language of the user's words; English when there are none.`;
 
-/** Lengths and camera words for every shot. `pictures` go with the request, each named by its shot. */
+/** Lengths, cards and camera words for every shot. `pictures` go with the request, each named by its shot. */
 export async function planTimeline(
   provider: Provider,
   about: string,
-  shots: readonly { readonly id: string | number; readonly text: string; readonly camera: string }[],
+  shots: readonly Omit<PlanShot, 'seconds'>[],
   pictures: readonly { readonly shot: string | number; readonly image: Attachment }[],
   signal?: AbortSignal,
 ): Promise<{ readonly shots: readonly PlanShot[]; readonly attempts: readonly WriteAttempt[] }> {
   const content = [
     ...(about.trim() !== '' ? [`ABOUT: ${about.trim()}`] : []),
-    ...shots.map((s) => `SHOT id ${JSON.stringify(s.id)}: ${s.text.trim() || '(no words)'}${s.camera.trim() !== '' ? ` -- camera already decided: ${s.camera.trim()}` : ''}`),
+    ...shots.map((s) => `SHOT id ${JSON.stringify(s.id)}: ${s.text.trim() || '(no words)'}${s.camera.trim() !== '' ? ` -- camera already decided: ${s.camera.trim()}` : ''}${cardSaid(s.card) !== '' ? ` -- card already picked: ${cardSaid(s.card)}` : ''}`),
     ...(pictures.length > 0 ? [`The attached pictures, in order, belong to shots ${pictures.map((p) => JSON.stringify(p.shot)).join(', ')}.`] : []),
   ].join('\n');
   const r = await asking<readonly PlanShot[]>(
@@ -391,8 +431,13 @@ export async function planTimeline(
         const seconds = f('seconds');
         if (f('id') !== want.id) problems.push(`entry ${k}: the id must be ${JSON.stringify(want.id)}`);
         if (typeof seconds !== 'number' || !(seconds >= 1 && seconds <= 12)) problems.push(`shot ${want.id}: seconds must be from 1 to 12`);
-        if (words('text') === '' || words('camera') === '') problems.push(`shot ${want.id}: needs text and camera`);
-        return { id: want.id, seconds: Math.round(Number(seconds) * 2) / 2, text: words('text'), camera: words('camera') };
+        if (words('text') === '') problems.push(`shot ${want.id}: needs text`);
+        const read = readCard(f('card'));
+        // What the person picked stays; the answer fills the rest.
+        const card = fillCard(want.card, read.card);
+        problems.push(...read.unknown.map((u) => `shot ${want.id}: ${u}`));
+        if (cardLacks(card).length > 0) problems.push(`shot ${want.id}: the card needs ${cardLacks(card).join(', ')}`);
+        return { id: want.id, seconds: Math.round(Number(seconds) * 2) / 2, text: words('text'), camera: words('camera'), card };
       });
       return problems.length > 0 ? { problems } : { made };
     },
@@ -408,6 +453,8 @@ export interface DirectorAsk {
   /** `brief`: make new shots from the story. `chat`: answer the person, changing the shot list when asked. */
   readonly task: 'brief' | 'chat';
   readonly about: string;
+  /** The light and look of the whole film, for the video model; the blocking does not draw it. */
+  readonly look: string;
   readonly story: string;
   /** The shots on the timeline; with `brief` they stay in front of the new ones and only tell what came before. */
   readonly shots: readonly PlanShot[];
@@ -417,6 +464,7 @@ export interface DirectorAsk {
 export interface Directed {
   readonly reply: string;
   readonly about: string;
+  readonly look: string;
   readonly story: string;
   /** The whole list after this answer, a new shot with id null; null when the list stays as it is. */
   readonly shots: readonly (Omit<PlanShot, 'id'> & { readonly id: string | number | null })[] | null;
@@ -427,14 +475,16 @@ const MAX_DIRECTED_SHOTS = 60;
 const DIRECT_SYSTEM = `You are the director of a short film and work out its shot list with the person. The list is then drawn as a "blocking" video, in which plain shapes stand in for the cast and the props, so every shot must say who is where, what moves and what the camera does. You cannot make pictures or videos here.
 
 Answer with one JSON object and nothing else:
-{ "reply": "...", "story": "...", "about": "...", "shots": [ { "id": 1, "seconds": 3, "text": "what happens, who is where, what moves", "camera": "one camera move in plain words" } ] }
+{ "reply": "...", "story": "...", "about": "...", "look": "...", "shots": [ ${SHOT_EXAMPLE} ] }
 
 - reply: one to three plain sentences to the person: what you propose, or the answer to the question.
 - story: what happens in the film, told in a few sentences. Keep the person's words, with any length or number of shots they gave, unless the story itself changes.
 - about: the cast, the props and the place, each with what tells it apart (clothes, colour, size). Keep what is already there and add what is missing.
+- look: the light and the look of the WHOLE film in one or two sentences: time of day, quality of light, colour, mood. Keep what is already there; write one when there is none. The blocking does not draw it; the video model reads it.
 - shots: the WHOLE list in order, as it should be after this answer. A shot that already exists keeps its id, and its words and length unless they are to change; a new shot has id null; a shot left out is removed. null when the list stays as it is.
 - seconds: a new shot lasts 1 to 12, in steps of 0.5; most last 2 to 5.
-- camera: ONE simple physical move with its framing, e.g. "wide, slow push in from the front", "medium, tracks beside her from the left", "locked off, low angle". Vary neighbouring shots.
+${CARD_HELP} Every new shot has all four.
+- In a shot that already exists the camera words and the card come back as they are, unless the person asks to change them. "" for camera, composition or light takes out what the shot had there; a shot without a light of its own has the light of the look again.
 - When the person says how long the film is or how many shots it has, keep to it.
 - Write in the language of the person's words; English when there are none.`;
 
@@ -464,15 +514,22 @@ function directedFrom(text: string, ask: DirectorAsk): { readonly made: Directed
     const long = typeof seconds === 'number' ? seconds : NaN;
     if (!isNew && !known.delete(id)) problems.push(`entry ${k}: the id ${JSON.stringify(id)} is used twice or is not on the list; a new shot has id null`);
     if (!(isNew ? long >= 1 && long <= 12 : long >= 0.5 && long <= 60)) problems.push(`entry ${k}: seconds must be from ${isNew ? '1 to 12' : '0.5 to 60'}`);
-    // A shot that stays and came back without words keeps its own: an empty field is never a request to erase them.
+    // A shot that stays and came back without its text keeps it: a shot is never without one.
     const old = isNew ? undefined : ask.shots.find((x) => x.id === id);
     const what = words(f('text'), 2_000) || (old?.text ?? '');
-    const camera = words(f('camera'), 2_000) || (old?.camera ?? '');
-    if (isNew && (what === '' || camera === '')) problems.push(`entry ${k}: a new shot needs text and camera`);
-    return { id: id as string | number | null, seconds: isNew ? Math.round(long * 2) / 2 : long, text: what, camera };
+    // The camera words, the composition and the shot's own light may be empty, so "" there takes them out; left out of the answer, they stay.
+    const camera = typeof f('camera') === 'string' ? words(f('camera'), 2_000) : (old?.camera ?? '');
+    const given = f('card');
+    const read = readCard(given);
+    const kept = (k: 'composition' | 'light'): string => (isObj(given) && typeof given[k] === 'string' ? '' : (old?.card[k] ?? ''));
+    const card = fillCard(read.card, { ...(old?.card ?? EMPTY_CARD), composition: kept('composition'), light: kept('light') });
+    problems.push(...read.unknown.map((u) => `entry ${k}: ${u}`));
+    if (isNew && what === '') problems.push(`entry ${k}: a new shot needs text`);
+    if (isNew && cardLacks(card).length > 0) problems.push(`entry ${k}: a new shot's card needs ${cardLacks(card).join(', ')}`);
+    return { id: id as string | number | null, seconds: isNew ? Math.round(long * 2) / 2 : long, text: what, camera, card };
   });
   if (problems.length > 0) return { problems };
-  return { made: { reply, about: words(raw['about'], 4_000) || ask.about, story: words(raw['story'], 8_000) || ask.story, shots: shots ?? null } };
+  return { made: { reply, about: words(raw['about'], 4_000) || ask.about, look: words(raw['look'], 1_000) || ask.look, story: words(raw['story'], 8_000) || ask.story, shots: shots ?? null } };
 }
 
 /** The story as shots, or the next answer in the talk about them. */
@@ -483,9 +540,10 @@ export async function directTimeline(provider: Provider, ask: DirectorAsk, pictu
       [
         `STORY: ${ask.story.trim() || '(not written yet)'}`,
         `ABOUT: ${ask.about.trim() || '(not written yet)'}`,
+        `LOOK: ${ask.look.trim() || '(not written yet)'}`,
         ...(ask.task === 'brief' && ask.shots.length > 0 ? ['THE FILM ALREADY STARTS WITH THESE SHOTS. They stay; yours come after them, so do not repeat them:'] : []),
         ...(ask.task === 'chat' && ask.shots.length === 0 ? ['THE LIST HAS NO SHOTS YET.'] : []),
-        ...ask.shots.map((s) => `SHOT id ${JSON.stringify(s.id)}, ${Number(s.seconds.toFixed(2))} s: ${s.text.trim() || '(no words)'}${s.camera.trim() !== '' ? ` -- camera: ${s.camera.trim()}` : ''}`),
+        ...ask.shots.map((s) => `SHOT id ${JSON.stringify(s.id)}, ${Number(s.seconds.toFixed(2))} s: ${s.text.trim() || '(no words)'}${s.camera.trim() !== '' ? ` -- camera: ${s.camera.trim()}` : ''}${cardSaid(s.card) !== '' ? ` -- card: ${cardSaid(s.card)}` : ''}`),
         ...ask.chat.map((m) => `${m.role === 'user' ? 'PERSON' : 'YOU'}: ${m.text}`),
         ask.task === 'brief' ? 'Turn the STORY into shots, every one with id null.' : "Answer the person's last message.",
       ],

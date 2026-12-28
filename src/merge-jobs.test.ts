@@ -243,10 +243,34 @@ test('a promotion already in production still runs its after step (the push), an
 });
 
 test('the job follows the branch: commits made while it waited are checked before they land', async () => {
-  const { job, calls } = await run({ tips: ['def'], ancestor: [false, true] });
+  const { job, calls } = await run({ tips: ['def', 'def'], ancestor: [false, true] });
   assert.equal(job.state, 'merged');
   assert.equal(job.tip, 'def');
   assert.deepEqual(calls.slice(0, 2), ['isAncestor def', 'preCheck']);
+});
+
+test('TODO -883: a commit made during land reaches development before the job says merged', async () => {
+  const store = new MergeJobStore(await mkdtemp(join(tmpdir(), 'senka-mj-')));
+  const { deps } = fakes({});
+  let tip = 'old';
+  const development = new Set<string>();
+  const q = new MergeQueue(store, {
+    ...deps,
+    branchTip: async () => tip,
+    isAncestor: async (_job, ref) => development.has(ref),
+    async land(job) {
+      development.add(job.tip);
+      tip = 'new';
+      return { code: 0, output: '' };
+    },
+  });
+  const job = await q.enqueue({ ...REQ, target: 'development', tip });
+  await q.idle('r');
+  const finished = q.get(job.id);
+  assert.equal(finished?.state, 'merged');
+  assert.equal(finished?.tip, 'new');
+  assert.deepEqual([...development], ['old', 'new']);
+  assert.match((finished?.repairs ?? []).join('; '), /merging the newer commits/);
 });
 
 test('a conflict is resolved on a copy, the copy lands, and the copy is gone before "merged" is said', async () => {

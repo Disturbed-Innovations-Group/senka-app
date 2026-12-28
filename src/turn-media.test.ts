@@ -11,12 +11,18 @@ import { dirname, join } from 'node:path';
 import type { Record_ } from './state.ts';
 import { TURN_MEDIA_MAX, turnMedia } from './app-mirror.ts';
 
+import { slimRecords, SLIM_DETAIL } from './session-slim.ts';
+
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 
-test('chat and replay find signed visuals without treating ordinary links or code as media', async () => {
+async function pictureRenderer() {
   const src = await readFile(join(WEB, 'app.js'), 'utf8');
   const fn = src.slice(src.indexOf('  function answerPictures('), src.indexOf('  function settleAside('));
-  const render = vm.runInNewContext(`${fn}\nanswerPictures`, { URL });
+  return vm.runInNewContext(`${fn}\nanswerPictures`, { URL });
+}
+
+test('chat and replay find signed visuals without treating ordinary links or code as media', async () => {
+  const render = await pictureRenderer();
   const original = 'https://cdn.example/file/42?X-Amz-Signature=' + 'ab'.repeat(140) + '&response-content-type=image%2Fpng&part=a%2Fb';
   const video = 'https://cdn.example/file/43?token=a%2Bbc';
   const keep = '[Izvor](https://example.org) \`https://cdn.example/a.png\`\n\n\`\`\`js\nhttps://cdn.example/b.mp4\n\`\`\`';
@@ -32,6 +38,34 @@ test('chat and replay find signed visuals without treating ordinary links or cod
     assert.equal(render(link).media.length, 0);
   }
 });
+test('reopening a session recovers only signed addresses backed by a generator in that turn', async () => {
+  const render = await pictureRenderer();
+  const url = 'https://cdn.example/file/42?token=a%2Bb';
+  const other = 'https://cdn.example/file/42?token=other';
+  const report = url + '\n' + other;
+  const records = [
+    { t: 'tool', at: '1', name: 'generate_image', input: { prompt: 'private' }, callId: 'g' },
+    { t: 'result', at: '2', ok: true, detail: 'x'.repeat(SLIM_DETAIL) + '\nURL: ' + url, callId: 'g' },
+    { t: 'outcome', at: '3', status: 'done', report },
+    { t: 'outcome', at: '4', status: 'done', report: url },
+  ];
+  const replay = slimRecords(records);
+  const result = render(report, replay[2]?.['media']);
+  assert.equal(result.report, other);
+  assert.equal(result.media[0].url, url);
+  assert.equal(result.media[0].kind, 'image');
+  assert.equal(result.media.length, 1);
+  assert.equal(replay[3]?.['media'], undefined);
+  assert.equal(replay[0]?.['input'], undefined);
+  assert.equal('media' in records[2]!, false);
+  const card = { url, kind: 'link', title: 'Snimak' };
+  const video = slimRecords([
+    { ...records[0], name: 'generate_video' }, records[1]!,
+    { t: 'outcome', report: '', media: [card] },
+  ]);
+  assert.deepEqual(video[2]?.['media'], [{ ...card, kind: 'video' }]);
+});
+
 const IMG = 'https://s3.example/i/a.png';
 const VID = 'https://s3.example/v/harbour.mp4';
 const done = (url: string): string => JSON.stringify({ job_id: 'j9', status: 'completed', progress: 100, result: { wasabiUrl: url, videoUrl: url } }, null, 2);

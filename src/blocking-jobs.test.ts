@@ -96,15 +96,18 @@ test('a shot written alone keeps the house another shot shows, and not one that 
   assert.ok((a.last()['result'] as { film: BlockingFilm }).film.shots[1]?.objects['house']);
 });
 
+const CARD = { size: 'medium', angle: 'eye-level', lens: '50', move: 'push-in', composition: 'Left third', light: '' };
+const NO_CARD = { size: '', angle: '', lens: '', move: '', composition: '', light: '' };
+
 test('a plan gets the pictures, and a shot with neither words nor a picture is named', async () => {
   const shots = [{ id: 'aaa', seconds: 3, text: '', camera: '', imageUrl: 'https://x/a.png' }, { id: 'bbb', seconds: 3, text: 'she runs', camera: '' }];
-  const plan = JSON.stringify({ shots: [{ id: 1, seconds: 2.4, text: 'a door', camera: 'locked off' }, { id: 2, seconds: 4, text: 'she runs', camera: 'tracks' }] });
+  const plan = JSON.stringify({ shots: [{ id: 1, seconds: 2.4, text: 'a door', camera: 'locked off', card: CARD }, { id: 2, seconds: 4, text: 'she runs', camera: '', card: { ...CARD, move: 'track' } }] });
   const a = app({ kind: 'plan', request: { about: '', shots } }, {}, [plan]);
   await a.worker.round();
   assert.equal(a.asked[0]?.[0]?.images?.length, 1);
   assert.deepEqual((a.last()['result'] as { shots: unknown }).shots, [
-    { id: 'aaa', seconds: 2.5, text: 'a door', camera: 'locked off' },
-    { id: 'bbb', seconds: 4, text: 'she runs', camera: 'tracks' },
+    { id: 'aaa', seconds: 2.5, text: 'a door', camera: 'locked off', card: CARD },
+    { id: 'bbb', seconds: 4, text: 'she runs', camera: '', card: { ...CARD, move: 'track' } },
   ]);
   const blind = app({ kind: 'plan', request: { about: '', shots } }, { picture: async () => Promise.reject(new Error('HTTP 404')) });
   await blind.worker.round();
@@ -112,28 +115,46 @@ test('a plan gets the pictures, and a shot with neither words nor a picture is n
   assert.match(String(blind.last()['error']), /^Shot 1 has no words and no picture/);
 });
 
+test('a plan gives every shot a card from the lists, and a term the person picked stays', async () => {
+  const shots = [{ id: 'aaa', seconds: 3, text: 'she runs', camera: '', card: { ...NO_CARD, lens: '85', light: 'Neon night' } }];
+  const answer = (card: unknown): string => JSON.stringify({ shots: [{ id: 1, seconds: 3, text: 'she runs', camera: 'from her left', card }] });
+  const a = app({ kind: 'plan', request: { about: '', shots } }, {}, [
+    answer({ size: 'gigantic', angle: 'eye-level', lens: '24' }), // a size that is on no list, and no move
+    answer({ size: 'Medium close-up', angle: 'low', lens: '24', move: 'follow', composition: 'Lead room', light: '' }), // a label is the term it names
+  ]);
+  await a.worker.round();
+  assert.match(a.asked[0]?.[0]?.content ?? '', /she runs -- card already picked: lens=85, light=Neon night/);
+  assert.match(a.asked[1]?.at(-1)?.content ?? '', /shot 1: card\.size "gigantic" is not on the list[\s\S]*shot 1: the card needs size, move/);
+  assert.deepEqual((a.last()['result'] as { shots: unknown }).shots, [
+    { id: 'aaa', seconds: 3, text: 'she runs', camera: 'from her left', card: { size: 'medium-close-up', angle: 'low', lens: '85', move: 'follow', composition: 'Lead room', light: 'Neon night' } },
+  ]);
+});
+
 test('a story becomes new shots, the shots before it are only told, and a picture that did not open is named', async () => {
   const shots = [{ id: 'aaa', seconds: 3, text: 'a door', camera: 'locked off' }];
   const pictures = [{ url: 'https://x/ok.png', note: 'this is the courier' }, { url: 'https://x/gone.png', note: '' }];
-  const answer = (list: unknown): string => JSON.stringify({ reply: 'Two shots.', story: 'S', about: 'A courier in red.', shots: list });
+  const answer = (list: unknown): string => JSON.stringify({ reply: 'Two shots.', story: 'S', about: 'A courier in red.', look: 'Soft morning light.', shots: list });
   const a = app({ kind: 'plan', request: { task: 'brief', story: 'A courier brings a parcel.', about: '', shots, pictures } }, {
     picture: async (url) => (url.includes('gone') ? Promise.reject(new Error('HTTP 404')) : { mime: 'image/png', base64: 'AA==' }),
-  }, [answer([]), answer([{ id: 1, seconds: 2.4, text: 'he walks', camera: 'tracks' }, { id: null, seconds: 3, text: 'he leaves', camera: 'wide' }])]);
+  }, [answer([]), answer([{ id: 1, seconds: 2.4, text: 'he walks', camera: 'tracks' }]), answer([{ id: 1, seconds: 2.4, text: 'he walks', camera: 'tracks', card: CARD }, { id: null, seconds: 3, text: 'he leaves', camera: '', card: { ...CARD, size: 'wide' } }])]);
   await a.worker.round();
   const first = a.asked[0]?.[0];
   assert.match(first?.content ?? '', /ALREADY STARTS WITH THESE SHOTS[\s\S]*a door[\s\S]*1\. this is the courier/);
   assert.equal(first?.images?.length, 1);
+  assert.match(first?.content ?? '', /LOOK: \(not written yet\)/);
   assert.match(a.asked[1]?.at(-1)?.content ?? '', /must be a list of 1 to 60 shots/);
+  assert.match(a.asked[2]?.at(-1)?.content ?? '', /entry 0: a new shot's card needs size, angle, lens, move/);
   const r = a.last()['result'] as Record<string, unknown>;
-  assert.deepEqual(r['shots'], [{ id: null, seconds: 2.5, text: 'he walks', camera: 'tracks' }, { id: null, seconds: 3, text: 'he leaves', camera: 'wide' }]);
-  assert.deepEqual([r['about'], r['missed']], ['A courier in red.', ['picture 2']]);
+  assert.deepEqual(r['shots'], [{ id: null, seconds: 2.5, text: 'he walks', camera: 'tracks', card: CARD }, { id: null, seconds: 3, text: 'he leaves', camera: '', card: { ...CARD, size: 'wide' } }]);
+  assert.deepEqual([r['about'], r['look'], r['missed']], ['A courier in red.', 'Soft morning light.', ['picture 2']]);
 });
 
 test('the Copilot keeps the shots it was given by their own ids, and may change nothing', async () => {
-  const shots = [{ id: 'aaa', seconds: 20, text: 'a door', camera: '' }, { id: 'bbb', seconds: 3, text: 'she runs', camera: 'tracks' }];
-  const request = { task: 'chat', story: 'S', about: 'A', shots, chat: [{ role: 'user', text: 'add a close-up' }] };
-  const close = { id: null, seconds: 2, text: 'her eyes', camera: 'close' };
-  const same = { id: 1, seconds: 20, text: 'a door', camera: '' };
+  // The first shot is from before the card and stays so; the second one's card comes back untouched.
+  const shots = [{ id: 'aaa', seconds: 20, text: 'a door', camera: '' }, { id: 'bbb', seconds: 3, text: 'she runs', camera: 'tracks', card: CARD }];
+  const request = { task: 'chat', story: 'S', about: 'A', look: 'Night, neon.', shots, chat: [{ role: 'user', text: 'add a close-up' }] };
+  const close = { id: null, seconds: 2, text: 'her eyes', camera: '', card: { ...CARD, size: 'close-up', lens: '85' } };
+  const same = { id: 1, seconds: 20, text: 'a door', camera: '', card: NO_CARD };
   const a = app({ kind: 'plan', request }, {}, [
     JSON.stringify({ reply: 'Added.', story: '', about: '', shots: [same, { ...close, id: 7 }] }), // a shot that does not exist: refused
     JSON.stringify({ reply: 'Added.', story: '', about: '', shots: [{ ...same, text: '' }, close] }), // no words: it keeps its own
@@ -143,7 +164,8 @@ test('the Copilot keeps the shots it was given by their own ids, and may change 
   assert.match(a.asked[1]?.at(-1)?.content ?? '', /the id 7 is used twice or is not on the list/);
   const r = a.last()['result'] as Record<string, unknown>;
   assert.deepEqual(r['shots'], [{ ...same, id: 'aaa' }, close]);
-  assert.deepEqual([r['reply'], r['story'], r['about']], ['Added.', 'S', 'A']);
+  assert.deepEqual([r['reply'], r['story'], r['about'], r['look']], ['Added.', 'S', 'A', 'Night, neon.']);
+  assert.match(a.asked[0]?.[0]?.content ?? '', /LOOK: Night, neon\.[\s\S]*she runs -- camera: tracks -- card: size=medium, angle=eye-level, lens=50, move=push-in, composition=Left third/);
   const talk = app({ kind: 'plan', request }, {}, [JSON.stringify({ reply: 'It is 23 s long.', shots: null })]);
   await talk.worker.round();
   assert.equal((talk.last()['result'] as Record<string, unknown>)['shots'], null);

@@ -272,6 +272,25 @@ const COPILOT_ACTION_LIST: readonly Omit<CopilotActionSpec, 'approval'>[] = [
   { type: 'update_card', applies: 'vocabulary', shown: 'update_card {id, ...fields} (canvas: a draft card by its id from the state; omitted fields keep their value)' },
   { type: 'connect_cards', applies: 'vocabulary', shown: 'connect_cards {from, to, role?} (canvas: wire one card into another by their ids)' },
   { type: 'disconnect_cards', applies: 'vocabulary', shown: 'disconnect_cards {from, to} (canvas: remove one wire)' },
+  // Image Editor: layers of the open document; the page applies them at once through the editor's own handlers
+  { type: 'add_image_layer', applies: 'vocabulary', shown: 'add_image_layer {ref, url, name?} (editor: an existing picture as a new layer on top)' },
+  { type: 'replace_layer_image', applies: 'vocabulary', shown: 'replace_layer_image {id, url} (editor: swaps the picture of one image layer, keeping its place, mask and blend)' },
+  { type: 'add_text', applies: 'vocabulary', shown: 'add_text {ref, text, ...style} (editor: a new text layer)' },
+  { type: 'set_text', applies: 'vocabulary', shown: 'set_text {id, text} (editor: what one text layer says)' },
+  { type: 'style_text', applies: 'vocabulary', shown: 'style_text {id, ...style} (editor: font, size, weight, alignment and effects of one text layer)' },
+  { type: 'update_layer', applies: 'vocabulary', shown: 'update_layer {id, ...fields} (editor: name, visibility, opacity, blend mode, place, size, rotation, flip of one layer)' },
+  { type: 'arrange_layers', applies: 'vocabulary', shown: 'arrange_layers {ids, align? | distribute? | order?} (editor: exactly one of the three)' },
+  { type: 'structure_layers', applies: 'vocabulary', shown: 'structure_layers {op, ids} (editor: group, ungroup, toggle_clip, merge_down, duplicate, flatten)' },
+  { type: 'delete_layers', applies: 'vocabulary', shown: 'delete_layers {ids} (editor: removes ONLY layers the person asked to remove, as one undo step; a locked layer stays)' },
+  { type: 'style_layer', applies: 'vocabulary', shown: 'style_layer {id, ...fields} (editor: drop shadow or glow, stroke, colour overlay)' },
+  { type: 'resize_document', applies: 'vocabulary', shown: 'resize_document {width, height, mode} (editor: image resamples everything, canvas changes the bounds)' },
+  { type: 'adjust_layer', applies: 'vocabulary', shown: 'adjust_layer {id, values?, preset?, reset?} (editor: colour of one image layer, pixels unchanged)' },
+  { type: 'auto_adjust', applies: 'vocabulary', shown: 'auto_adjust {id, kind} (editor: Auto Tone, Auto Contrast or Auto Color of one image layer)' },
+  { type: 'apply_filter', applies: 'vocabulary', shown: 'apply_filter {id, filter, values?} (editor: one filter from the state, rewrites the pixels of the layer)' },
+  { type: 'set_render', applies: 'vocabulary', shown: 'set_render {prompt?, model?, resolution?} (editor: fills in Render; the person presses Render)' },
+  { type: 'set_layer_intent', applies: 'vocabulary', shown: 'set_layer_intent {id, intent} (editor: what a layer means to Render)' },
+  { type: 'set_ai_operation', applies: 'vocabulary', shown: 'set_ai_operation {operation, id? | ids?, ...fields} (editor: prepares ONE paid operation for propose_generate; nothing runs)' },
+  { type: 'propose_export', applies: 'vocabulary', shown: 'propose_export {format, scale?, quality?, transparent?} (editor: an Export button the person clicks)' },
 ];
 
 /** A Copilot action only prepares a setup unless it offers a render or moves content outside the generator. */
@@ -400,7 +419,7 @@ export interface CopilotTurn {
  * because a claimed turn carries that generator's own action list
  * (`turn.vocabulary`), which copilotMessage puts in the brief.
  */
-export const COPILOT_GENERATORS: readonly string[] = ['image', 'video', 'audio', 'model', 'storyboard', 'canvas'];
+export const COPILOT_GENERATORS: readonly string[] = ['image', 'video', 'audio', 'model', 'storyboard', 'canvas', 'editor'];
 
 /** The app caps `turn.vocabulary` at this (MAX_VOCABULARY_CHARS on its side); cut here too, said. */
 export const MAX_VOCABULARY_CHARS = 24_000;
@@ -495,7 +514,7 @@ export function copilotSessionKey(turn: CopilotTurn): string {
 }
 
 /** How a generator is named to the person. */
-export const COPILOT_GENERATOR_NAMES: Readonly<Record<string, string>> = { image: 'Image', video: 'Video', model: '3D', storyboard: 'Storyboard', audio: 'Audio', canvas: 'Canvas' };
+export const COPILOT_GENERATOR_NAMES: Readonly<Record<string, string>> = { image: 'Image', video: 'Video', model: '3D', storyboard: 'Storyboard', audio: 'Audio', canvas: 'Canvas', editor: 'Image Editor' };
 
 /**
  * The session's name: the generator and what the first message is about ("Video ·

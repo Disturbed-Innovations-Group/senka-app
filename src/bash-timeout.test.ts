@@ -83,6 +83,21 @@ const nodeSleeper = (ms = 30_000): string => {
   return `"${node}" -e "console.log('PID=' + process.pid); setTimeout(() => {}, ${ms})"`;
 };
 
+test('TODO -876: a long bash command runs to its last line or is refused before starting', async () => {
+  for (const length of [10_000, 20_000]) {
+    const last = '\nprintf FINISH';
+    const command = '#'.padEnd(length - last.length, 'x') + last;
+    const result = await execute({ tool: 'bash', input: { command } }, ctx());
+    if (process.platform === 'win32') {
+      assert.ok(!result.ok && 'error' in result);
+      assert.match(result.error, /command too long.*Nothing ran/);
+    } else {
+      assert.ok(result.ok);
+      assert.match(result.content, /FINISH/);
+    }
+  }
+});
+
 test('a command that outlives its timeout is killed and reported, quickly', async () => {
   resetBashCache();
   const started = Date.now();

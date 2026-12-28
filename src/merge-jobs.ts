@@ -1216,7 +1216,12 @@ export class MergeQueue {
         // 0, 21 -- and every other code, checked the same way: the exit code
         // says what mq.ps1 believes; git says what is true. A timeout after the
         // merge landed is merged, and a 0 for a merge that is not there is not.
-        if (await this.deps.isAncestor(job, job.tip)) {
+        const tipLanded = await this.deps.isAncestor(job, job.tip);
+        // A second enqueue during land() reuses this job. Check the branch again before closing it.
+        const currentTip = tipLanded && landing === job.branch && !promoting
+          ? await this.deps.branchTip(job)
+          : job.tip;
+        if (tipLanded && (currentTip === job.tip || await this.deps.isAncestor(job, currentTip))) {
           const effects = await this.afterLanding(job);
           const adopt = this.deps.adoptLanded;
           const branch = job.branch;
@@ -1225,10 +1230,8 @@ export class MergeQueue {
             ? null
             : await adopt(job, landing).catch((e: unknown) => `${branch} not brought up to the resolution: ${String(e)}`);
           await end(job, 'merged', { ...effects, ...(adopted !== null ? { adopted } : {}) }, `merged into ${job.target}`);
-        } else if (landing !== job.branch && landing !== healedTo && (await this.deps.isAncestor(job, landing))) {
-          // The copy landed, but the session committed after the copy was made, so the
-          // branch's tip is not in the target yet (2026-12-17 e2e7957f, 2026-12-19 ef178c85:
-          // reported as "not in development"). The newer commits go through the line too.
+        } else if (tipLanded || (landing !== job.branch && landing !== healedTo && (await this.deps.isAncestor(job, landing)))) {
+          // The branch advanced while the merge ran or while the copy was being fixed.
           const effects = await this.afterLanding(job);
           if (job.attempt + 1 >= MAX_ATTEMPTS) {
             await toAuthor(job, `${landing} landed in ${job.target}, but ${job.branch} has newer commits that are not there yet (stopped after ${MAX_ATTEMPTS} tries)`, effects);
