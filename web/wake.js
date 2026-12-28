@@ -131,6 +131,7 @@ export function createWake(hooks) {
   let modelWarning;
   let modelReady = false;
   let busy = false;
+  let onGreeting = null;
   let queued = null;
   let errorsInARow = 0;
   const stats = { runs: 0, wakes: 0, busySkips: 0, lastMs: 0 };
@@ -188,6 +189,12 @@ export function createWake(hooks) {
         if (armed) hooks.status('armed', modelWarning);
       } else if (m.type === 'result') {
         busy = false;
+        if (m.armSeq === -1) {
+          const yes = onGreeting;
+          onGreeting = null;
+          if (!m.error && /^(?:ćao|cao|čao|zdravo|hej|ћао|здраво|хеј)[,\s]+(?:senk[ao]|сенк[ао])[.?!\s]*$/iu.test(m.text?.trim())) yes?.();
+          return recognizeQueued();
+        }
         // A result for an arm that has since ended belongs to nobody.
         if (m.armSeq !== armSeq || !armed) return recognizeQueued();
         stats.runs++;
@@ -397,6 +404,7 @@ export function createWake(hooks) {
   /** Stop listening and release the microphone. A loaded model is kept for the next arm. */
   function disarm(muted = false) {
     armSeq++;
+    onGreeting = null;
     opening?.stop?.();
     opening = null;
     if (muted) dropWorker();
@@ -413,6 +421,15 @@ export function createWake(hooks) {
   return {
     arm,
     disarm,
+    // Reuse the local recognizer only if already loaded. Never download a model on a click.
+    get greeting() {
+      if (!modelReady || armed || busy) return null;
+      return (pcm, yes) => {
+        if (!modelReady || armed || busy) return;
+        onGreeting = yes;
+        recognize(pcm, -1);
+      };
+    },
     get armed() {
       return armed;
     },

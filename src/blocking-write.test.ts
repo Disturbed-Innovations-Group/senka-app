@@ -60,6 +60,17 @@ test('a good description becomes a film on the first attempt, with the frame and
   assert.match(m.systems[0] ?? '', /never code/);
 });
 
+test('the writer is asked what every shape stands for, and the film keeps the answer for the video model', async () => {
+  const named = JSON.stringify({ objects: PROBE_FILM.objects.map((o) => ({ ...o, stands_for: `the ${o.id}` })), shots: PROBE_FILM.shots });
+  const m = model([named]);
+  const w = await writeFilm(m.provider, TIMELINE);
+  assert.deepEqual(w.film.objects.map((o) => o.stands_for), PROBE_FILM.objects.map((o) => `the ${o.id}`));
+  assert.match(m.systems[0] ?? '', /"stands_for": "the hero, a tall woman in a long coat"/);
+  assert.match(m.systems[0] ?? '', /Every object says in "stands_for" what it is in the finished film/);
+  // Measured 2026-12-28: without this Astra wrote "the olive-green hut" from the colour of its boxes; told only "not its colour", it drew the courier in red as a yellow box.
+  assert.match(m.systems[0] ?? '', /A thing they give a colour \(a person in red\) is a shape of that colour; for every other thing the colour is only a marker, never a word in stands_for/);
+});
+
 test('a planned shot reaches the writer with its camera words and its card, in the lines the Director writes', async () => {
   // The card says what the probe film's first shot draws: a film that draws something else is refused (the last test below).
   const card = { size: 'wide', angle: 'eye-level', lens: '24', move: 'push-in', composition: 'Lead room', light: 'Neon night' };

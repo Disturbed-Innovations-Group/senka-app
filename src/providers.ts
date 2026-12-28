@@ -427,6 +427,8 @@ export interface ProviderConfig {
    * token with a key, and only providers in KEY_FUNDED may use one.
    */
   readonly wire: 'anthropic' | 'openai-compat' | 'gemini' | 'cli';
+  /** Chat models on this transport can publish incremental answer text. */
+  readonly chatStream?: boolean;
   /** Which CLI, when `wire` is 'cli'. */
   readonly cli?: CliKind;
   readonly baseUrl: string;
@@ -891,6 +893,9 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
  */
 export async function postStreamed(url: string, headers: Record<string, string>, body: Record<string, unknown>, onText: (text: string) => void, signal?: AbortSignal): Promise<unknown> {
   const res = await request(url, headers, { ...body, stream: true, stream_options: { include_usage: true } }, signal);
+  // Some compatible servers answer a stream request with a single JSON body.
+  if (res.headers.get('content-type')?.includes('application/json')) return res.json();
+  let complete = false;
   let content = '';
   let reasoning = '';
   let finish: string | undefined;
@@ -900,13 +905,18 @@ export async function postStreamed(url: string, headers: Record<string, string>,
   const take = (line: string): void => {
     if (!line.startsWith('data:')) return;
     const data = line.slice(5).trim();
-    if (data === '' || data === '[DONE]') return;
+    if (data === '[DONE]') {
+      complete = true;
+      return;
+    }
+    if (!data) return;
     let c: { usage?: unknown; choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: (OpenAIToolCall & { index: number })[] }; finish_reason?: unknown; usage?: unknown }[] };
     try {
       c = JSON.parse(data) as typeof c;
     } catch {
-      return;
+      throw new Error('Invalid chat stream event');
     }
+    if ('error' in c) throw new Error('The provider interrupted the chat stream');
     const ch = c.choices?.[0];
     // Kimi puts the usage in the last choice, DeepSeek beside the choices.
     if (c.usage != null) usage = c.usage;
@@ -935,6 +945,7 @@ export async function postStreamed(url: string, headers: Record<string, string>,
     for (const l of lines) take(l.trim());
   }
   take((rest + decoder.decode()).trim());
+  if (!complete && !finish) throw new Error('Incomplete chat stream');
   return {
     choices: [{ message: { content, ...(calls.size ? { tool_calls: [...calls.values()] } : {}), ...(reasoning !== '' ? { reasoning_content: reasoning } : {}) }, ...(finish !== undefined ? { finish_reason: finish } : {}) }],
     ...(usage !== undefined ? { usage } : {}),
@@ -1600,7 +1611,11 @@ function withMedia(cfg: ProviderConfig, p: Provider): Provider {
   const wrapped: Provider = {
     ...p,
     ...(inner !== undefined ? { at: (t: Tuning) => withMedia(cfg, inner(t)) } : {}),
-    send: async (messages, tools, system, signal) => p.send(await adaptMedia(messages, media, signal), tools, system, signal),
+    async send(messages, tools, system, signal) {
+      const adapted = await adaptMedia(messages, media, signal);
+      const send = () => p.send(adapted, tools, system, signal);
+      return cfg.chatStream ? send() : liveText.exit(send);
+    },
   };
   MEDIA_WRAPPED.add(wrapped);
   return wrapped;
@@ -1675,6 +1690,7 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
   {
     id: 'claude',
     label: 'Claude (subscription)',
+    chatStream: true,
     // The owner's Claude subscription through the Claude CLI -- never an API
     // key (2026-09-24). Reasoning depth goes as the CLI's own --effort.
     wire: 'cli',
@@ -1698,6 +1714,7 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
   {
     id: 'gpt',
     label: 'GPT (ChatGPT subscription)',
+    chatStream: true,
     // The owner's ChatGPT subscription through the Codex CLI -- never an API
     // key (2026-09-24). Codex's own shell is disabled; Senka runs the tools.
     wire: 'cli',
@@ -1723,6 +1740,7 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
   {
     id: 'gemini',
     label: 'Gemini (Google AI Pro)',
+    chatStream: true,
     // The owner's Google AI Pro plan through the Antigravity CLI (agy) --
     // never an API key (2026-09-24). Google closed the Gemini CLI to personal
     // accounts; agy signs in with the same account. Senka's tools reach it over
@@ -1759,6 +1777,7 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
   {
     id: 'kimi',
     label: 'Kimi k3',
+    chatStream: true,
     wire: 'openai-compat',
     baseUrl: 'https://api.kimi.com/coding/v1',
     model: 'k3.1-pro',
@@ -1793,6 +1812,7 @@ export const KNOWN_PROVIDERS: readonly ProviderConfig[] = [
   {
     id: 'deepseek',
     label: 'DeepSeek v4 Pro',
+    chatStream: true,
     wire: 'openai-compat',
     // DeepSeek-V4-Pro-0813 on DeepSeek's own platform (owner, 2026-11-02).
     baseUrl: 'https://api.deepseek.com',

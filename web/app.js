@@ -12034,12 +12034,9 @@ export function mount(root, host) {
           phaseStart(true);
         }
         return;
+      case 'chat-reset':
       case 'chat-retry':
-        if (chatDraft) {
-          chatDraft.classList.remove('fo-draft');
-          chatDraft.append(document.createTextNode(tr('Interrupted', 'Odgovor je prekinut')));
-          chatDraft = null;
-        }
+        dropDraft();
         return;
 
       case 'delta': {
@@ -12050,12 +12047,13 @@ export function mount(root, host) {
         if (chatDraft === null || !chatDraft.isConnected) {
           // Still running: the composer must know it, or a second question is refused and Stop is gone.
           chatDraft = turn('assistant', e.provider, '', 'fo-draft', into);
-          chatDraft.querySelector('.fo-bubble').style.whiteSpace = 'pre-wrap';
-          chatDraft.dataset['text'] = '';
+          const bubble = chatDraft.querySelector('.fo-bubble');
+          bubble.style.whiteSpace = 'pre-wrap';
+          bubble.replaceChildren(document.createTextNode(''));
         }
-        chatDraft.dataset['text'] += String(e.text ?? '');
-        if (chatDraft.dataset['text'].trim()) chatPaint(false);
-        chatDraft.querySelector('.fo-bubble').textContent = chatDraft.dataset['text'];
+        // Append only new plain text. The final record gets normal formatting once.
+        chatDraft.querySelector('.fo-bubble').firstChild.appendData(String(e.text ?? ''));
+        chatPaint(false);
         if (stick) pinLog();
         return;
       }
@@ -14454,7 +14452,13 @@ export function mount(root, host) {
     appendApps(el, e.apps);
     appendMedia(el, e.media);
     appendSessionPages(el, e);
-    if (e.chatChild) chatWorkLink(el, e.chatChild);
+    if (e.chatChild) {
+      // The POST can win the race with its live event.
+      for (const link of log.querySelectorAll('[data-chat-child]')) {
+        if (link.dataset.chatChild === e.chatChild && link.parentElement?.dataset.dispatch === 'pending') link.parentElement.remove();
+      }
+      chatWorkLink(el, e.chatChild);
+    }
     else if (e.chat && !e.plan && chatClock?.id === state.sessionId) chatActions(el, chatClock.text);
     if (e.reviewDue === true) holdForReview(el);
     if (e.status === 'done' && e.reviewDue !== true && e.chat !== true && !(typeof e.report === 'string' && e.report.startsWith(ASK_MARK))) addRedoButton(el);
@@ -15976,6 +15980,19 @@ export function mount(root, host) {
         method: 'POST',
         body: JSON.stringify({ text, prefer: modelSel.value, preferModel: modelIdSel.value, preferEffort: effortSel.value, images, detach: true, chatPlanAt, ...(plan ? { plan: true } : {}) }),
       });
+      if (sent?.childId && state.sessionId === id) {
+        // A retry and a missed event still have the server's accepted session id.
+        const child = sent.childId;
+        if (![...log.querySelectorAll('[data-chat-child]')].some(b => b.dataset.chatChild === child)) {
+          const message = sent.existing ? tr('This task already has a session.', 'Ovaj zadatak već ima sesiju.')
+            : tr('Work session accepted the task.', 'Radna sesija je prihvatila zadatak.');
+          const row = turn('assistant', 'Senka', message);
+          row.dataset.dispatch = 'pending';
+          chatWorkLink(row, child);
+        }
+        working(false);
+        return true;
+      }
       if (sent?.held === true) {
         // Kept on disk by the daemon; its turn starts by itself after the restart (its 'user' event begins the phase then).
         turn('trace', '', 'Senka is waiting to restart: your message is saved and starts by itself when Senka is back', '', null, null, 'join');
@@ -16054,6 +16071,7 @@ export function mount(root, host) {
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'fo-btn';
+    open.dataset.chatChild = id;
     open.textContent = tr('Open work session', 'Otvori radnu sesiju');
     open.onclick = () => void openSession(id);
     box.append(open);

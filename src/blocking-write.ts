@@ -60,8 +60,8 @@ The user gives a TIMELINE: the shots in order, each with an id, its length in se
 ANSWER FORMAT (one JSON object, exactly these two fields)
 {
   "objects": [
-    { "id": "hero", "shape": "box", "size_xyz_m": [0.5, 0.35, 1.8], "color": "#d02828" },
-    { "id": "can", "shape": "cylinder", "radius_m": 0.3, "height_m": 1.0, "color": "#2878d0" }
+    { "id": "hero", "stands_for": "the hero, a tall woman in a long coat", "shape": "box", "size_xyz_m": [0.5, 0.35, 1.8], "color": "#d02828" },
+    { "id": "can", "stands_for": "a steel oil drum", "shape": "cylinder", "radius_m": 0.3, "height_m": 1.0, "color": "#2878d0" }
   ],
   "shots": [
     {
@@ -92,6 +92,8 @@ HOW THE PLAYER READS IT (binding)
 
 HOW TO BLOCK (binding)
 - Every person and every prop that matters is one object with its own id and its own clearly different, saturated colour ("#rrggbb"). A standing person is a box about 0.5 x 0.35 x 1.8 m; make props their real size.
+- Every object says in "stands_for" what it is in the finished film, in at most eight words that need no other text to be understood: who or what, and what tells it apart ("the courier, a young man with a bag", "a delivery van"). The video model is told "the red box is ..." from it, so say clothes, colour or material only where ABOUT or the shots say them. A thing they give a colour (a person in red) is a shape of that colour; for every other thing the colour is only a marker, never a word in stands_for. The pieces of ONE thing (the walls and the roof of a hut) carry the SAME words.
+- Two objects that stand for different things never have colours a person would call by the same name. The cast and what they carry take strong, pure colours; the set takes duller ones.
 - An object keeps its id, shape and colour through the whole film. Where it stands at the end of one shot is where it stands at the start of the next, unless the timeline says the story jumped.
 - The set (buildings, walls, paths, trees, furniture) stands in the same place in every shot of that place. List all of it in each of those shots, also when the camera sees only a part of it.
 - Everyone and everything that moves in a shot must be seen in that shot, and its main subject must be in the picture in the first, the middle and the last frame.

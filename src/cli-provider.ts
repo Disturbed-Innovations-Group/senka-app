@@ -1776,7 +1776,7 @@ function chatLines(to: (text: string) => void): (chunk: string) => void {
     const lines = (partial + chunk).split('\n');
     partial = lines.pop() ?? '';
     for (const line of lines) {
-      const text = line.includes('"type":"stream_event"') ? claudeDelta(line, blocks) : '';
+      const text = line.includes('"stream_event"') ? claudeDelta(line, blocks) : '';
       if (text !== '') to(text);
     }
   };

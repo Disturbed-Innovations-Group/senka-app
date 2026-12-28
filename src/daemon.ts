@@ -298,7 +298,7 @@ import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
 import { toLatin } from './latin.ts';
 import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, runsPlan, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, PLAN_RUNG, type Rung, type TaskClass } from './classify.ts';
-import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, chatApproval, chatDirective, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
+import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, chatApproval, chatDirective, chatOrderText, chatReply, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
 import { openPermanentFix as openPermanentFixWith, type PermanentFixDeps, type PermanentFixResult } from './permanent-fix.ts';
 import type { Plan } from './plan.ts';
 import { scanWorkspaceRot, fixWorkspaceRot, type RotScan, type Rehome } from './workspace-rot.ts';
@@ -10696,7 +10696,15 @@ export class Daemon {
     const system = typeof prompt === 'string' ? prompt : lightSystem('chat', { lang: replyLanguageName(prompt.lang), web: lookup ? 'result' : !!search });
     const send = async (tools: readonly ToolDefinition[]) => {
       signal.throwIfAborted();
-      const turn = await liveText.run(onText, () => worker.send(messages, tools, system, signal));
+      let visible = false;
+      const turn = await liveText.run(piece => {
+        if (signal.aborted || !piece) return;
+        visible = true;
+        onText(piece);
+      }, () => worker.send(messages, tools, system, signal));
+      // A search preamble belongs to this step, not to the answer after the lookup.
+      if (visible && turn.toolCalls.some(c => c.name === WEB_SEARCH_TOOL.name) && tools.length)
+        this.broadcast(sessionId, { type: 'chat-reset' });
       if (turn.usage) this.ledger.add(sessionId, priceOf(turn.model ?? worker.id, turn.usage, worker.id));
       if (turn.toolCalls.length) messages.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls, ...(turn.native && { native: turn.native }) });
       return turn;
@@ -11013,6 +11021,7 @@ export class Daemon {
           }
         }
       }
+      if (mode === 'chat' && snap.chatSession && status === 'done' && !plan?.trim()) report = chatReply(report, sr);
     } catch (e) {
       status = ctrl.signal.aborted ? 'stopped' : 'failed';
       const reason = e instanceof Error ? e.message : String(e);
@@ -19137,7 +19146,7 @@ This request comes from the person's Senka session, where they asked for the res
           return this.json(res, 409, { error: 'Open the latest plan before starting it.' });
         if (chat && (this.busy.has(id) || this.restartSince !== null || this.consensusWaiting.has(id)))
           return this.json(res, 409, { error: 'This chat cannot start another turn now.' });
-        const directive = chat && b['plan'] !== true ? chatDirective(String(b['text'] ?? '')) : null;
+        const directive = chat && b['plan'] !== true ? chatDirective(String(b['text'] ?? ''), target.records) : null;
         const openChild = chat && !copilotSend && (approval !== null || directive !== null);
         const planOnce = b['plan'] === true || directive === 'plan';
         if (chat && !copilotSend && !openChild && !planOnce && !voiceOrder && (!Array.isArray(b['images']) || !b['images'].length)) {
@@ -19244,16 +19253,24 @@ This request comes from the person's Senka session, where they asked for the res
               this.busy.delete(id);
               return this.json(res, 409, { error: 'Chat changed. Open the latest message.' });
             }
+            // Reopening the same request after a lost reply must not start a second worker.
+            const last = lastTurnOutcome(latest.records);
+            const previous = latest.records.findLast(r => r.t === 'user');
+            if (last?.chatChild && previous?.t === 'user' && previous.text.trim() === typed.trim() && !sendImages.length) {
+              this.busy.delete(id);
+              return this.json(res, 200, { ok: true, childId: last.chatChild, existing: true });
+            }
             turnId = await this.createChatWork(latest, typed, sendImages);
           } catch (err) {
             this.busy.delete(id);
-            throw err;
+            console.error('Chat work session creation failed', err);
+            return this.json(res, 500, { error: 'Zadatak nije pokrenut. Nisam uspela da pripremim radnu sesiju.' });
           }
         }
         try {
           const run = this.send(
             turnId,
-            panel?.text ?? typed,
+            panel?.text ?? (openChild ? chatOrderText(typed) : typed),
             typeof b['prefer'] === 'string' ? b['prefer'] : undefined,
             // From the verdict, never from the body. A name the sender supplies
             // is a claim about themselves; this is what their secret matched.
@@ -19305,6 +19322,8 @@ This request comes from the person's Senka session, where they asked for the res
             await run;
           }
           if (turnId !== id) {
+            // A send may finish early without accepting the order.
+            if (acceptedAt === null) return this.json(res, 409, { error: 'Radna sesija nije prihvatila zadatak.' });
             const at = new Date().toISOString();
             const user = { text: typed, ...(actor !== undefined ? { by: actor } : {}), ...(bodyImages.length ? { images: bodyImages } : {}) };
             const outcome = {
@@ -19319,6 +19338,12 @@ This request comes from the person's Senka session, where they asked for the res
             return this.json(res, 200, { ok: true, childId: turnId });
           }
           return this.json(res, 200, joins ? { ok: true, queued: true } : { ok: true });
+        } catch (err) {
+          if (turnId === id) throw err;
+          console.error('Chat task dispatch failed', turnId, err);
+          if (acceptedAt === null) return this.json(res, 409, { error: 'Zadatak nije pokrenut. Radna sesija ga nije prihvatila.' });
+          // The worker already has the task. Give the caller its link even if the chat log failed.
+          return this.json(res, 200, { ok: true, childId: turnId, unrecorded: true });
         } finally {
           if (turnId !== id) this.busy.delete(id);
         }

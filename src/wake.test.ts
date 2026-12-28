@@ -208,6 +208,16 @@ test('the microphone segments by samples and keeps the latest call while busy', 
   assert.equal(wakes, 2);
   assert.equal(stats.at(-1)?.runs, 3);
 
+  listener.disarm();
+  let greetings = 0;
+  for (const text of ['Ćao Senka, otvori kalendar', 'Senka', 'Ćao, Senka!']) {
+    listener.greeting(new Float32Array(16000), () => { greetings++; });
+    reply({ type: 'result', armSeq: audio.at(-1)!.armSeq, text, ms: 50 });
+  }
+  assert.equal(greetings, 1, 'only a standalone hello is answered locally');
+  assert.equal(permissionRequests, 1, 'recognition reuses the hot model and needs no second microphone');
+  await listener.arm();
+
   utterance(0.05);
   const oldArm = audio.at(-1)!.armSeq;
   listener.disarm();
@@ -217,7 +227,7 @@ test('the microphone segments by samples and keeps the latest call while busy', 
   assert.equal(wakes, 2, 'a result from a previous arm cannot wake the new one');
   assert.notEqual(audio.at(-1)!.armSeq, oldArm, 'the new arm keeps its pending audio');
   listener.disarm();
-  assert.equal(stops, 2);
+  assert.equal(stops, 3);
 });
 
 test('only a bare order sends; agreeing, or a request that contains a go verb, does not', () => {

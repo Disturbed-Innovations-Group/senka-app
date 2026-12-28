@@ -563,16 +563,77 @@ test('a direct Chat order starts work with context, while discussion stays in Ch
     assert.match(prompts[2]!, /Naslov treba da bude plav/);
     assert.match(prompts[2]!, /Napravi mi plan/);
     assert.match(prompts[2]!, /Multiplan: prepare/);
-    const { childId } = await post<{ childId: string }>(path + '/send', { text: 'Hajde uradi.' });
+    const order = { text: 'Hajde napravi', detach: true };
+    const { childId } = await post<{ childId: string }>(path + '/send', order);
     assert.ok(childId);
     const child = await get<SessionJson & { parent: string }>(base + '/api/session/' + childId);
     assert.equal(child.parent, id);
     assert.equal((await read()).chatSession, true);
     for (let i = 0; i < 100 && prompts.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 25));
     assert.match(prompts[3]!, /Naslov treba da bude plav/);
-    assert.match(prompts[3]!, /Hajde uradi/);
+    assert.match(prompts[3]!, /Hajde napravi/);
+    const retry = await post<{ childId: string; existing: boolean }>(path + '/send', order);
+    assert.equal(retry.childId, childId);
+    assert.equal(retry.existing, true);
+    const links = (await read()).records.filter(r => r['chatChild'] === childId);
+    assert.equal(links.length, 1);
+    assert.match(String(links[0]!['report']), /radnu sesiju/);
+    assert.ok(child.records.some(r => r['t'] === 'user' && r['text'] === order.text));
     assert.doesNotMatch(prompts[3]!, /Multiplan: prepare/);
     assert.ok(!(await read()).records.some(r => r['t'] === 'branch-state'));
+  } finally {
+    await close();
+  }
+});
+
+test('Chat distinguishes a model acknowledgment from the original dictated order', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'senka-chat-order-'));
+  const { base, close } = await boot([{
+    ...scripted('alpha', []),
+    async send() {
+      return { text: 'Važi.', stop: 'end', toolCalls: [] };
+    },
+  }]);
+  try {
+    const { id } = await post<{ id: string }>(base + '/api/session', { workDir: work, chatSession: true });
+    const path = base + '/api/session/' + id;
+    const read = () => get<SessionJson>(path);
+    const reply = await post<{ mode: string }>(path + '/send', { text: 'Deder, prioni na posao.' });
+    assert.equal(reply.mode, 'chat');
+    for (let i = 0; i < 150 && !(await read()).records.some(r => r['t'] === 'outcome'); i++)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    const last = (await read()).records.findLast(r => r['t'] === 'outcome');
+    assert.match(String(last?.['report']), /Zadatak nije pokrenut/);
+    assert.equal(last?.['chatChild'], undefined);
+    t.diagnostic(String(last?.['report']));
+    const text = 'Hajdu Vesti streaming odgovor u čet za sve modele koje ga podržavaju.';
+    const { childId } = await post<{ childId: string }>(path + '/send', { text, detach: true });
+    assert.ok(childId);
+    const child = await get<SessionJson & { parent: string }>(base + '/api/session/' + childId);
+    assert.equal(child.parent, id);
+    assert.ok(child.records.some(r => r['t'] === 'user' && r['text'] === 'Uvedi streaming odgovor u čet za sve modele koje ga podržavaju.'));
+    assert.equal((await read()).records.findLast(r => r['t'] === 'outcome')?.['chatChild'], childId);
+    t.diagnostic(text + ' → ' + childId);
+  } finally {
+    await close();
+  }
+});
+
+test('Chat reports a refused worker start and never publishes a success link', async t => {
+  const work = await mkdtemp(join(tmpdir(), 'senka-chat-refused-'));
+  const { base, daemon, close } = await boot([scripted('alpha', [])]);
+  try {
+    const { id } = await post<{ id: string }>(base + '/api/session', { workDir: work, chatSession: true });
+    const path = base + '/api/session/' + id;
+    t.mock.method(daemon, 'send', async () => { throw new Error('dispatch refused'); });
+    const res = await fetch(path + '/send', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Hajde napravi', detach: true }),
+    });
+    const body = await res.json() as { error: string };
+    assert.equal(res.status, 409);
+    assert.match(body.error, /nije pokrenut/);
+    assert.equal((await get<SessionJson>(path)).records.some(r => r['chatChild']), false);
   } finally {
     await close();
   }

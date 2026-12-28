@@ -223,23 +223,119 @@ export async function answerCalls(hooks, grant, calls) {
  *                                when the ChatGPT subscription ran out, and `reason` is then the
  *                                sentence for the owner
  */
-export async function openLive({ token: authToken, sessionId, hooks, greet = false, idleMs = IDLE_MS }) {
-  const grant = await askLive(authToken, sessionId ? { sessionId } : {}, hooks.signal);
-  hooks.signal?.throwIfAborted();
-  // The daemon says which voice runs. The ChatGPT one (voice-rtc.js) opens nothing of Google's, and
-  // whatever stops it is final: the talk is never moved to another voice behind the owner's back.
-  if (grant.engine === 'chatgpt') {
-    return openTalk({ authToken, sessionId, hooks, greet, idleMs }).catch((e) => {
-      throw Object.assign(e instanceof LiveVoiceError ? e : new LiveVoiceError('audio', String(e?.message ?? e)), { final: true });
-    });
-  }
-  if (typeof grant.token !== 'string') throw new LiveVoiceError(grant.reason ?? 'rejected', grant.error ?? 'Senka answered without a session');
+export async function openLive({ token: authToken, sessionId, hooks, greet = false, idleMs = IDLE_MS, prepare }) {
+  const attempt = new AbortController();
+  const signal = hooks.signal ? AbortSignal.any([hooks.signal, attempt.signal]) : attempt.signal;
+  signal.throwIfAborted();
+  hooks = { ...hooks, signal };
+  let ctx, stream, node, output, timer, watchdog, stopReply;
+  let listening = false;
+  let enabled = true;
+  let rejectOpening;
+  const failed = new Promise((_, reject) => { rejectOpening = reject; });
+  const fail = () => rejectOpening(new LiveVoiceError('socket', 'Veza se nije otvorila na vreme. Snimak je odbačen. Pokušaj ponovo.'));
+  const mic = {
+    set(on) {
+      enabled = on;
+      for (const t of stream?.getAudioTracks() ?? []) t.enabled = on;
+      for (const t of output?.getAudioTracks() ?? []) t.enabled = on;
+      node?.port.postMessage(on ? 'unmute' : 'mute');
+    },
+    stop() {
+      if (node) node.onprocessorerror = null;
+      for (const t of stream?.getTracks() ?? []) t.stop();
+      for (const t of output?.getTracks() ?? []) t.stop();
+      if (node) node.port.onmessage = null;
+      void ctx?.close().catch(() => {});
+    },
+  };
+  hooks.startingMic?.(mic);
+  signal.addEventListener('abort', () => rejectOpening(signal.reason), { once: true });
 
-  let stream = null;
-  let inCtx = null;
+  async function capture() {
+    // Ask on the click. A first-time permission prompt does not use up the connection timeout.
+    const device = navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    }).then(s => {
+      if (signal.aborted) {
+        for (const track of s.getTracks()) track.stop();
+        signal.throwIfAborted();
+      }
+      stream = s;
+      timer = setTimeout(fail, 15_000);
+      for (const track of s.getAudioTracks()) {
+        track.enabled = enabled;
+        track.onended = () => rejectOpening(new LiveVoiceError('mic', 'Mikrofon je prestao da radi.'));
+      }
+    }, e => { throw new LiveVoiceError('mic', `Microphone access was refused (${e?.name ?? e}).`); });
+    ctx = new AudioContext();
+    await Promise.all([device, ctx.resume(), ctx.audioWorklet.addModule('/live-mic-worklet.js')]);
+    signal.throwIfAborted();
+    if (ctx.state !== 'running') throw new LiveVoiceError('audio', 'The browser is holding audio back. Tap the circle to start it.');
+    const destination = ctx.createMediaStreamDestination();
+    output = destination.stream;
+    node = new AudioWorkletNode(ctx, 'opening-mic', { outputChannelCount: [1], processorOptions: { seconds: 15, checkHello: !!hooks.greeting } });
+    node.onprocessorerror = () => rejectOpening(new LiveVoiceError('audio', 'Snimanje je prekinuto. Pokušaj ponovo.'));
+    if (!enabled) mic.set(false);
+    await new Promise(resolve => {
+      watchdog = setTimeout(() => rejectOpening(new LiveVoiceError('mic', 'Mikrofon ne šalje zvuk. Pokušaj ponovo.')), MIC_WATCHDOG_MS);
+      node.port.onmessage = ({ data }) => {
+        if (signal.aborted) return;
+        if (data === 'overflow') return fail();
+        if (data instanceof Float32Array) {
+          hooks.greeting?.(resample(data, ctx.sampleRate, IN_RATE), () => {
+            if (!signal.aborted && enabled) node.port.postMessage('hello');
+          });
+        }
+        // A reply that lost the race to the connection is not spoken: she already listens.
+        if (data === 'reply' && !listening) stopReply = hooks.reply(() => node.port.postMessage('finished'));
+        if (data === 'first') {
+          clearTimeout(watchdog);
+          hooks.state('listening', '');
+          resolve();
+        }
+      };
+      ctx.createMediaStreamSource(stream).connect(node);
+      node.connect(destination);
+    });
+    return { ...mic, ctx, stream, node, output };
+  }
+
+  try {
+    const [input, grant] = await Promise.race([failed, Promise.all([
+      capture(), askLive(authToken, sessionId ? { sessionId } : {}, signal), prepare?.(),
+    ])]);
+    signal.throwIfAborted();
+    const options = { authToken, sessionId, hooks, greet, idleMs, input, grant };
+    const session = await Promise.race([failed, grant.engine === 'chatgpt' ? openTalk(options) : openGoogle(options)]);
+    // She listens from here: the local reply bought its time. Left playing, the open
+    // microphone would hand her own words to the real voice as the owner's.
+    listening = true;
+    stopReply?.();
+    node.onprocessorerror = () => {
+      session.close();
+      hooks.closed('Snimanje je prekinuto.');
+    };
+    return session;
+  } catch (e) {
+    attempt.abort();
+    mic.stop();
+    const error = e instanceof LiveVoiceError ? e : new LiveVoiceError('audio', String(e?.message ?? e));
+    // A sentence already being recorded must never silently move to another service.
+    if (node || error.reason === 'transport') error.final = true;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(watchdog);
+    hooks.startingMic?.(null);
+  }
+}
+
+async function openGoogle({ grant, hooks, greet, idleMs, input }) {
+  if (typeof grant.token !== 'string') throw new LiveVoiceError(grant.reason ?? 'rejected', grant.error ?? 'Senka answered without a session');
+  const { ctx: inCtx, stream, node } = input;
   let outCtx = null;
   let ws = null;
-  let watchdog = null;
   let idleTimer = null;
   /** Set once: by close(), by a failure while opening, or by shutdown(). */
   let ended = false;
@@ -264,11 +360,9 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     if (ended) return;
     ended = true;
     heard = said = '';
-    clearTimeout(watchdog);
     clearTimeout(idleTimer);
     flushPlayback();
-    for (const t of stream?.getTracks() ?? []) t.stop();
-    void inCtx?.close().catch(() => {});
+    input.stop();
     void outCtx?.close().catch(() => {});
     if (ws && ws.readyState <= 1) ws.close();
     if (reason) hooks.closed(reason);
@@ -341,25 +435,12 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   hooks.signal?.throwIfAborted();
   hooks.signal?.addEventListener('abort', () => shutdown(null), { once: true });
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    });
-    if (ended) {
-      for (const track of stream.getTracks()) track.stop();
-      hooks.signal.throwIfAborted();
-    }
-  } catch (e) {
-    throw failOpening(new LiveVoiceError('mic', `Microphone access was refused (${e?.name ?? e}).`));
-  }
-
-  try {
     outCtx = new AudioContext();
     out = outCtx.createGain();
     out.connect(outCtx.destination);
     analyser = outCtx.createAnalyser();
     analyser.fftSize = 1024;
     meter = soundMeter(analyser, (rms) => hooks.sound?.(rms));
-    inCtx = new AudioContext();
     // Created after awaits (the token fetch, the permission prompt), when the
     // click that started voice mode may no longer count as a gesture: a
     // context left suspended plays nothing and captures nothing while the
@@ -369,8 +450,6 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     if (outCtx.state !== 'running' || inCtx.state !== 'running') {
       throw new LiveVoiceError('audio', 'The browser is holding audio back. Tap the circle to start it.');
     }
-    await inCtx.audioWorklet.addModule('/live-mic-worklet.js');
-    hooks.signal?.throwIfAborted();
   } catch (e) {
     throw failOpening(e instanceof LiveVoiceError ? e : new LiveVoiceError('audio', `Could not start audio (${e?.message ?? e}).`));
   }
@@ -498,21 +577,13 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
   // ---------------------------------------------------------------- microphone
 
   try {
-    const source = inCtx.createMediaStreamSource(stream);
-    const node = new AudioWorkletNode(inCtx, 'live-mic-capture');
-    source.connect(node);
-    // Connected to the output so the graph pulls it: a node reachable from
-    // nothing may never be processed. The worklet writes no output, so what
-    // reaches the speakers is silence -- the owner never hears themselves.
-    node.connect(inCtx.destination);
     let pending = [];
     let pendingLen = 0;
     const flushAt = Math.round((IN_RATE * SEND_MS) / 1000);
     const resampleMic = streamResampler(inCtx.sampleRate, IN_RATE);
     node.port.onmessage = (ev) => {
       if (ended) return;
-      clearTimeout(watchdog);
-      if (micOff) return; // the owner's microphone is off: nothing of the room leaves this computer
+      if (micOff || hushed) return; // nothing of the room leaves this computer
       const block = resampleMic(ev.data);
       let sum = 0;
       for (let i = 0; i < ev.data.length; i++) sum += ev.data[i] * ev.data[i];
@@ -530,9 +601,8 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       pendingLen = 0;
       send({ realtimeInput: { audio: { data: bytesToBase64(floatToPcm16(joined)), mimeType: `audio/pcm;rate=${IN_RATE}` } } });
     };
-    // A worklet that never delivers a block means nothing is being heard,
-    // whatever the strip would otherwise say.
-    watchdog = setTimeout(() => shutdown('the microphone delivered no sound'), MIC_WATCHDOG_MS);
+    node.port.postMessage('pcm');
+    // The first block was already checked before opening the socket.
     for (const t of stream.getAudioTracks()) t.onended = () => shutdown('the microphone stopped');
   } catch (e) {
     throw failOpening(new LiveVoiceError('audio', `Could not start audio capture (${e?.message ?? e}).`));
@@ -567,14 +637,14 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
     },
     mute(on) {
       hushed = on;
-      for (const t of stream.getTracks()) t.enabled = !on && !micOff; // a disabled track sends silence
+      input.set(!on && !micOff); // a disabled track sends silence
       out.gain.value = on ? 0 : 1;
       touch();
     },
     /** The owner's microphone on or off; her voice and the talk are untouched. */
     mic(on) {
       micOff = !on;
-      for (const t of stream.getTracks()) t.enabled = on && !hushed;
+      input.set(on && !hushed);
       touch();
     },
     close() {

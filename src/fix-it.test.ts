@@ -36,6 +36,17 @@ test('chat approval binds only explicit execution to the newest proposal, even a
   assert.equal(chatApproval([user('hi')], 'sprovedi plan'), null);
 });
 
+test('Chat recognizes spoken confirmations but a bare go-ahead needs an offer', () => {
+  const offer = [user('Treba mi tabela.'), outcome('done', 'gpt', 'Mogu da ti napravim tabelu.', { chat: true })];
+  for (const text of ['hajde da napravi', 'Hajde napravi', 'Hajde da to napraviš.', 'Ajde da uradimo', 'Hajde da krenemo', 'Otvori radnu sesiju', 'Prebaci ovo u sesiju', 'Može, odradi to', 'Hajde!'])
+    assert.equal(chatDirective(text, offer), 'work', text);
+  for (const text of ['Važi', 'Hajde?', 'Hajde da pričamo', 'Hajde da ne pokrećemo', 'Da li da napravim?', 'Hajde da napraviš ako može', 'Hajde napravi, ali nemoj još'])
+    assert.equal(chatDirective(text, offer), null, text);
+  assert.equal(chatDirective('Hajde'), null);
+  assert.equal(chatDirective('Hajde', [outcome('done', 'gpt', 'Koju boju želiš?', { chat: true })]), null);
+  assert.equal(chatDirective('Hajde da mi napraviš plan'), 'plan');
+});
+
 const UP = ['claude', 'gpt', 'gemini', 'kimi', 'deepseek'];
 
 test('a stall goes to a different vendor, with the reason and the task in the brief', () => {

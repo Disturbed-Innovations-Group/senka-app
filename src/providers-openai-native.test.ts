@@ -10,7 +10,37 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compact } from './compact.ts';
-import { toAnthropic, toOpenAI, type Message, type NativeTurn } from './providers.ts';
+import { liveText } from './cli-live.ts';
+import { KNOWN_PROVIDERS, createProvider, postStreamed, useKeyLookup, toAnthropic, toOpenAI, type Message, type NativeTurn } from './providers.ts';
+
+test('a model with streaming disabled requests and delivers one answer even inside Chat', async t => {
+  const base = KNOWN_PROVIDERS.find(c => c.id === 'deepseek')!;
+  const worker = createProvider({ ...base, chatStream: false });
+  useKeyLookup(() => 'test-only');
+  t.after(() => useKeyLookup(null));
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    assert.equal(JSON.parse(String(init.body)).stream, undefined);
+    return Response.json({ choices: [{ message: { content: 'Sve odjednom.' }, finish_reason: 'stop' }] });
+  });
+  const result = await liveText.run(() => assert.fail('unexpected piece'), () =>
+    worker.send([{ role: 'user', content: 'Zdravo' }], [], 'Test'));
+  assert.equal(result.text, 'Sve odjednom.');
+});
+
+test('Chat capabilities cover the picker and a cut stream never becomes a complete answer', async t => {
+  assert.deepEqual(KNOWN_PROVIDERS.filter(c => c.chatStream).map(c => c.id).sort(), ['claude', 'deepseek', 'gemini', 'gpt', 'kimi']);
+  const partial = 'data: {"choices":[{"delta":{"content":"deo"}}]}\n';
+  t.mock.method(globalThis, 'fetch', async () => new Response(partial));
+  const pieces: string[] = [];
+  await assert.rejects(postStreamed('https://example.invalid', {}, {}, s => pieces.push(s)), /Incomplete/);
+  assert.deepEqual(pieces, ['deo']);
+});
+
+test('a compatible endpoint returning one JSON answer keeps it whole', async t => {
+  const reply = { choices: [{ message: { content: 'Ceo odgovor.' } }] };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(reply));
+  assert.deepEqual(await postStreamed('https://example.invalid', {}, {}, () => assert.fail('unexpected delta')), reply);
+});
 
 const user = (content: string): Message => ({ role: 'user', content });
 const bot = (content: string): Message => ({ role: 'assistant', content });

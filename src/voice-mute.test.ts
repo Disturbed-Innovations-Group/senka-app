@@ -118,6 +118,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
     async close(): Promise<void> {}
     createAnalyser(): object { return { fftSize: 0, getFloatTimeDomainData: (b: Float32Array) => void b.fill(0) }; }
     createMediaStreamSource(): object { return { connect() {} }; }
+    createMediaStreamDestination(): object { return { stream: { getTracks: () => [], getAudioTracks: () => [{}] } }; }
     createGain(): object {
       const node = { gain: { value: 1 }, to: [] as unknown[], connect(x: unknown) { this.to.push(x); } };
       gains.push(node);
@@ -131,9 +132,8 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
     }
   });
   define('AudioWorkletNode', class {
-    port = { onmessage: null };
-    constructor() { mics.push(this); }
-    connect(): void {}
+    port = { onmessage: null as any, postMessage: (message: string) => { if (message === 'pcm') mics.push(this); } };
+    connect(): void { this.port.onmessage({ data: 'first' }); }
   });
   define('Audio', class {
     srcObject: unknown = null;
@@ -243,7 +243,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
 
   // ---- the ChatGPT voice (WebRTC)
   voiceBtn.click();
-  await until('the talk to open', () => corner.dataset.state === 'listening');
+  await until('the talk to open', () => corner.dataset.state === 'listening' && sockets.length === 1);
   // A late transcript from the first proposal must not approve its replacement.
   const proposal = (id: string, task: string, direct: boolean) =>
     gemini[0]!({ toolCall: { functionCalls: [{ id, name: 'propose_task', args: { task, direct } }] } });
@@ -373,7 +373,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   await pressed(true);
   release();
   // Pressed while the talk was still opening: it opens with her ear already closed.
-  await until('late microphone opened closed', () => tracks[2] !== undefined && sockets.length === 3 && corner.dataset.state === 'listening');
+  await until('late microphone opened closed', () => tracks[2] !== undefined && mics.length === 2 && corner.dataset.state === 'listening');
   await until('the late microphone muted', () => tracks[2]!.enabled === false);
   assert.equal(tracks[2]!.stopped, false);
   voiceBtn.click();
@@ -385,7 +385,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   await pressed(false);
   rail = { sessions: [], snapshot: { parts: { sessions: 'stale' } } };
   voiceBtn.click();
-  await until('voice in a session absent from the cached rail', () => ['listening', 'error'].includes(corner.dataset.state ?? ''));
+  await until('voice in a session absent from the cached rail', () => mics.length === 3 || corner.dataset.state === 'error');
   assert.equal(corner.dataset.state, 'listening');
   assert.equal(JSON.parse(bodies.findLast(b => b.includes('sessionId'))!).sessionId, 'elsewhere');
   voiceBtn.click();
@@ -394,7 +394,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   root.senkaSessionId = null;
   for (let i = 0; i < 3; i++) {
     voiceBtn.click();
-    await until('unassigned conversation', () => corner.dataset.state === 'listening');
+    await until('unassigned conversation', () => corner.dataset.state === 'listening' && mics.length === 4 + i);
     assert.equal(root.senkaSessionId, null);
     assert.equal(panelRequests.filter(url => url === '/api/session').length, 0);
     if (i === 2) {

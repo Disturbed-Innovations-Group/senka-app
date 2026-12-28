@@ -308,6 +308,7 @@ test('a talk prepared ahead waits for its offer and is the one taken; another se
 interface Stage {
   fetched: { url: string; body: any }[];
   track: { stopped: boolean; enabled: boolean };
+  events: string[];
   mic: { level: number };
   voice: { level: number };
   pc: { closed: boolean; remote: any; ontrack: ((ev: unknown) => void) | null };
@@ -319,7 +320,7 @@ interface Stage {
 /** A browser as far as voice-rtc.js needs one. `answer` is what the daemon says to the second call (the one with the offer). */
 function stage(answer: { status: number; body: object }): Stage {
   const g = globalThis as Record<string, any>;
-  const saved = Object.fromEntries(['navigator', 'AudioContext', 'RTCPeerConnection', 'Audio', 'WebSocket', 'fetch', 'location'].map((k) => [k, Object.getOwnPropertyDescriptor(g, k)]));
+  const saved = Object.fromEntries(['navigator', 'AudioContext', 'AudioWorkletNode', 'RTCPeerConnection', 'Audio', 'WebSocket', 'fetch', 'location'].map((k) => [k, Object.getOwnPropertyDescriptor(g, k)]));
   const s = { fetched: [], track: { stopped: false }, pc: { closed: false, remote: null, ontrack: null }, speaker: { muted: false }, ws: { sent: [], onmessage: null, onclose: null } } as unknown as Stage;
   const analyser = (): { level: number; fftSize: number; getFloatTimeDomainData(b: Float32Array): void } => ({ level: 0, fftSize: 0, getFloatTimeDomainData(b) { b.fill(this.level); } });
   const track = Object.assign(s.track, { enabled: true, stop: () => void (s.track.stopped = true), onended: null });
@@ -327,8 +328,17 @@ function stage(answer: { status: number; body: object }): Stage {
   const define = (k: string, value: unknown): void => void Object.defineProperty(g, k, { value, configurable: true, writable: true });
   define('navigator', { mediaDevices: { getUserMedia: async () => stream } });
   define('location', { origin: 'http://127.0.0.1:1' });
+  s.events = [];
+  define('AudioWorkletNode', class {
+    port = { onmessage: null as any, postMessage: (message: string) => s.events.push(message) };
+    connect(): void { this.port.onmessage({ data: 'first' }); }
+  });
   define('AudioContext', class {
     state = 'running';
+    audioWorklet = { addModule: async () => {} };
+    createMediaStreamDestination(): object {
+      return { stream: { getTracks: () => [], getAudioTracks: () => [{}] } };
+    }
     made = 0;
     async resume(): Promise<void> {}
     async close(): Promise<void> {}
@@ -414,6 +424,175 @@ function hooksFor(tool: (name: string, args: unknown, hands: string) => unknown)
     },
   };
 }
+
+test('the microphone listens before the session loads, releases the start once, and discards it on cancel or timeout', async () => {
+  const { openLive } = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
+  for (const outcome of ['connected', 'cancelled', 'timeout']) {
+    const s = stage({ status: 200, body: { engine: 'chatgpt', sdp: 'ANSWER', token: 'tk', url: '/talk' } });
+    const controller = new AbortController();
+    const { hooks, seen } = hooksFor(() => '');
+    const original = globalThis.setTimeout;
+    let expire!: () => void;
+    let resume!: () => void;
+    const prepare = () => new Promise<void>(r => { resume = r; });
+    try {
+      globalThis.setTimeout = ((fn: () => void, ms: number) => {
+        if (ms === 15_000) expire = fn;
+        return original(fn, ms);
+      }) as typeof setTimeout;
+      const pending = openLive({ token: '', hooks: { ...hooks, signal: controller.signal }, prepare });
+      await until('capture while loading', () => seen.states.includes('listening'));
+      assert.equal(s.fetched.length, 1);
+      assert.deepEqual(s.events, []);
+      if (outcome === 'connected') {
+        resume();
+        const session = await pending;
+        assert.deepEqual(s.events, ['connected']);
+        session.close();
+      } else {
+        if (outcome === 'timeout') expire();
+        else controller.abort();
+        await assert.rejects(pending, outcome === 'timeout' ? /Snimak je odbačen/ : /abort/i);
+        resume();
+        assert.deepEqual(s.events, []);
+        assert.equal(s.fetched.length, 1);
+      }
+      assert.ok(s.track.stopped);
+    } finally {
+      globalThis.setTimeout = original;
+      s.restore();
+    }
+  }
+});
+
+test('the actual microphone worklet keeps sample order across connect, goes live, clears on mute and fails closed at capacity', async () => {
+  const source = await readFile(join(WEB, 'live-mic-worklet.js'), 'utf8');
+  const messages: unknown[] = [];
+  const base = class { port = { postMessage: (m: unknown) => messages.push(m) }; };
+  let processor: any;
+  new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(base, (name: string, ctor: any) => {
+    if (name === 'opening-mic') processor = new ctor({ processorOptions: { seconds: 1 } });
+  }, 16);
+  const frame = (n: number) => {
+    const out = new Float32Array(4);
+    const ok = processor.process([[Float32Array.of(n, n + 1, n + 2, n + 3)]], [[out]]);
+    return ok ? [...out] : null;
+  };
+  const post = (data: string) => processor.port.onmessage({ data });
+  assert.deepEqual(frame(1), [0, 0, 0, 0]);
+  assert.deepEqual(frame(5), [0, 0, 0, 0]);
+  assert.deepEqual(messages.slice(), ['first']);
+  post('connected');
+  const heard = Array.from({ length: 10 }, (_, i) => frame(9 + 4 * i)!).flat();
+  assert.equal(heard[0], 1);
+  assert.deepEqual(heard.slice(-4), [45, 46, 47, 48]);
+  for (let i = 1; i < heard.length; i++) {
+    const step = heard[i]! - heard[i - 1]!;
+    assert.ok(step > 0 && step <= 1.25, 'no gap, duplicate or reversal even as the queue wraps');
+  }
+  processor = new processor.constructor({ processorOptions: { seconds: 1 } });
+  frame(1);
+  post('mute');
+  frame(5);
+  post('unmute');
+  frame(9);
+  post('pcm');
+  frame(13);
+  assert.deepEqual(messages.slice(-2), [Float32Array.of(9, 10, 11, 12), Float32Array.of(13, 14, 15, 16)]);
+  processor = new processor.constructor({ processorOptions: { seconds: 1 } });
+  for (let i = 0; i < 4; i++) frame(i);
+  assert.equal(frame(17), null);
+  assert.equal(messages.at(-1), 'overflow');
+
+  // The local recognizer is optional. Its result can race the connection and the next word.
+  for (const next of ['hello', 'continued', 'connected']) {
+    processor = new processor.constructor({ processorOptions: { seconds: 3, checkHello: true } });
+    messages.length = 0;
+    frame(1);
+    const quiet = () => processor.process([[new Float32Array(4)]], [[new Float32Array(4)]]);
+    quiet();
+    quiet();
+    assert.ok(messages.at(-1) instanceof Float32Array);
+    if (next === 'continued') frame(5);
+    if (next === 'connected') post('connected');
+    post('hello');
+    post('hello');
+    const replies: unknown[] = messages.filter(m => m === 'reply');
+    if (next === 'hello') {
+      assert.equal(replies.length, 1);
+      assert.deepEqual(frame(30), [0, 0, 0, 0], 'the local reply is not captured');
+      // The page stops the reply when the peer listens (next test), so the worklet waits for no 'finished'.
+      post('connected');
+      assert.deepEqual(frame(40), [40, 41, 42, 43], 'no greeting sent again to the peer, and the next word is live');
+    } else {
+      if (next !== 'connected') post('connected');
+      assert.equal(replies.length, 0);
+      assert.equal(frame(9)![0], 1, 'the original utterance goes through in full');
+    }
+  }
+});
+
+test('the local reply is stopped the moment the real voice listens, and one that comes later is not spoken', async () => {
+  const { openLive } = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
+  for (const when of ['before', 'after']) {
+    const s = stage({ status: 200, body: { engine: 'chatgpt', sdp: 'ANSWER', token: 'tk', url: '/talk' } });
+    try {
+      const g = globalThis as Record<string, any>;
+      let port: any;
+      g.AudioWorkletNode = class extends g.AudioWorkletNode {
+        connect(): void {
+          port = this.port;
+          super.connect();
+          if (when === 'before') port.onmessage({ data: 'reply' });
+        }
+      };
+      const seen: string[] = [];
+      const reply = (done: () => void): (() => void) => {
+        seen.push('reply');
+        // What the worklet had been told when the reply was cut: the peer is connected, the reply not finished.
+        return () => {
+          seen.push(`stopped after ${s.events.join()}`);
+          done();
+        };
+      };
+      const session = await openLive({ token: '', hooks: { ...hooksFor(() => '').hooks, reply } });
+      if (when === 'after') port.onmessage({ data: 'reply' });
+      assert.deepEqual(seen, when === 'before' ? ['reply', 'stopped after connected'] : []);
+      assert.deepEqual(s.events, when === 'before' ? ['connected', 'finished'] : ['connected']);
+      session.close();
+    } finally {
+      s.restore();
+    }
+  }
+});
+
+test('voice.js: the local reply hands back its own stop, which cuts that reply once and never another speech', async () => {
+  const voice = await readFile(join(WEB, 'voice.js'), 'utf8');
+  const start = voice.indexOf('          reply: done => {');
+  assert.notEqual(start, -1);
+  const source = voice.slice(start + '          reply: '.length, voice.indexOf('\n          },', start) + '\n          }'.length);
+  for (const ending of ['cut', 'ended by itself']) {
+    const said: { onend?: () => void }[] = [];
+    const count = { cancelled: 0, done: 0 };
+    const env = {
+      seq: 1, liveSeq: 1, hushed: false, cancelSpeech: null as (() => void) | null, states: [] as string[],
+      tr: (_en: string, sr: string) => sr,
+      setState: (st: string) => void env.states.push(st),
+      SpeechSynthesisUtterance: class {},
+      window: { speechSynthesis: { getVoices: () => [{ localService: true, lang: 'sr-RS' }], speak: (u: object) => void said.push(u), cancel: () => void count.cancelled++ } },
+    };
+    const reply = new Function('env', `with (env) {\nreturn (${source});\n}`)(env) as (done: () => void) => () => void;
+    const stop = reply(() => void count.done++);
+    assert.equal(said.length, 1);
+    assert.equal(env.cancelSpeech, stop, 'a tap on the circle cuts it the same way');
+    if (ending === 'ended by itself') said[0]!.onend!();
+    stop();
+    stop();
+    assert.deepEqual(count, { cancelled: ending === 'cut' ? 1 : 0, done: 1 }, ending);
+    assert.deepEqual(env.states, ['speaking', 'listening']);
+    assert.equal(env.cancelSpeech, null);
+  }
+});
 
 test('the panel: heard, said, tools, her states read from her sound, a tap that cuts her off, and the limit\'s own sentence', async () => {
   const s = stage({ status: 200, body: { engine: 'chatgpt', sdp: 'ANSWER', token: 'tk', url: '/api/voice/live/socket', hands: 'h', usedPercent: 37 } });

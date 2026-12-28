@@ -40,6 +40,10 @@ test('filmProblems names what is wrong with the shape', () => {
   assert.match(one((f) => (f['shots'][2].id = 1)), /shot 1: the id is used twice/);
   assert.match(one((f) => (f['objects'][1].id = 'hero')), /object hero: the id is used twice/);
   assert.match(one((f) => (f['objects'][0].color = 'red')), /object hero: color must be like/);
+  // What a shape stands for is for the video model: a few words or nothing, never an essay or a number.
+  assert.equal(one((f) => (f['objects'][0].stands_for = 'the hero, a tall woman in a long coat')), '');
+  assert.match(one((f) => (f['objects'][0].stands_for = 7)), /object hero: stands_for must be a few words, at most 120 characters/);
+  assert.match(one((f) => (f['objects'][0].stands_for = 'x'.repeat(121))), /object hero: stands_for must be a few words/);
   assert.match(one((f) => (f['shots'][0].camera.keys[1].t = 9)), /shot 1 camera: key 1 needs t from 0 to 3/);
   assert.match(one((f) => f['shots'][2].camera.keys.reverse()), /shot 3 camera: key 1 \(t 2\.5\) is not after the key before it/);
   assert.match(one((f) => f['shots'][0].camera.keys.forEach((k: Loose) => delete k['fov_v_deg'])), /shot 1 camera: no key gives fov_v_deg/);
@@ -113,6 +117,19 @@ test('checkReport: the player\'s own numbers pass, a shifted or missing object d
   const flipped = report(0);
   flipped.objects['hero'].in_frame = false;
   assert.match(String(checkReport(PROBE_FILM, shot, 10, flipped).problem), /says hero is out of the picture/);
+});
+
+test('checkReport: an object the description does not put in the shot fails the check and is named', () => {
+  const [first] = PROBE_FILM.shots;
+  assert.ok(first);
+  // The can is an object of the film that this shot leaves out; the film knows no 'unlisted'.
+  const shot = { ...first, objects: Object.fromEntries(Object.entries(first.objects).filter(([id]) => id !== 'can')) };
+  const objects = expected(PROBE_FILM, shot, 0);
+  assert.equal(checkReport(PROBE_FILM, shot, 0, { frame: 0, objects }).problem, null);
+  for (const id of ['unlisted', 'can']) {
+    const drawn = { ...objects, [id]: { x: 0.5, y: 0.5, in_frame: true } };
+    assert.equal(checkReport(PROBE_FILM, shot, 0, { frame: 0, objects: drawn }).problem, `shot 1 frame 0: the player draws ${id}, which the description does not put in this shot`);
+  }
 });
 
 test('splitParts: a part ends on a cut, and only a shot longer than a part is cut', () => {

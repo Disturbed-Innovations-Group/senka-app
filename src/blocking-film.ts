@@ -16,9 +16,14 @@
 
 export type Vec3 = readonly [number, number, number];
 
+/** What the shape is in the real film, for the video model (Stvorio's partPrompt); the blocking does not draw it. */
+interface StandsFor {
+  readonly stands_for?: string;
+}
+
 export type BlockingObject =
-  | { readonly id: string; readonly shape: 'box'; readonly size_xyz_m: Vec3; readonly color: string }
-  | { readonly id: string; readonly shape: 'cylinder'; readonly radius_m: number; readonly height_m: number; readonly color: string };
+  | ({ readonly id: string; readonly shape: 'box'; readonly size_xyz_m: Vec3; readonly color: string } & StandsFor)
+  | ({ readonly id: string; readonly shape: 'cylinder'; readonly radius_m: number; readonly height_m: number; readonly color: string } & StandsFor);
 
 export interface CameraKey {
   readonly t: number;
@@ -193,6 +198,8 @@ const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFin
 const isPos = (v: unknown): v is number => isNum(v) && v > 0;
 const isVec = (v: unknown): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every(isNum);
 const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+/** One entry of the prompt's colour map; the prompt of a part has 2000 characters for everything. */
+const STANDS_FOR_MAX = 120;
 
 interface Field {
   readonly name: string;
@@ -445,6 +452,8 @@ export function filmProblems(x: unknown, seen = true): string[] {
       if (ids.has(id)) say(`${where}: the id is used twice`);
       ids.add(id);
       if (!isHex(o['color'])) say(`${where}: color must be like "#d02828"`);
+      const is: unknown = o['stands_for'];
+      if (is !== undefined && (typeof is !== 'string' || is.trim() === '' || is.length > STANDS_FOR_MAX)) say(`${where}: stands_for must be a few words, at most ${STANDS_FOR_MAX} characters`);
       const size: unknown = o['size_xyz_m'];
       if (o['shape'] === 'box') {
         if (!isVec(size) || !size.every((n) => n > 0)) say(`${where}: a box needs size_xyz_m, three numbers above 0`);
@@ -497,8 +506,12 @@ export function checkReport(film: BlockingFilm, shot: BlockingShot, i: number, r
   const at = `shot ${shot.id} frame ${i}`;
   const objects: unknown = isObj(report) ? report['objects'] : undefined;
   if (!isObj(report) || report['frame'] !== i || !isObj(objects)) return { worst: 0, problem: `${at}: the player's report is not for this frame` };
+  const wanted = expected(film, shot, i);
+  // The player reports exactly what it draws, so one more name is a shape in the picture nobody described.
+  const extra = Object.keys(objects).filter((id) => !Object.hasOwn(wanted, id));
+  if (extra.length > 0) return { worst: 0, problem: `${at}: the player draws ${extra.join(', ')}, which the description does not put in this shot` };
   let worst = 0;
-  for (const [id, want] of Object.entries(expected(film, shot, i))) {
+  for (const [id, want] of Object.entries(wanted)) {
     const got = objects[id];
     const gx: unknown = isObj(got) ? got['x'] : undefined;
     const gy: unknown = isObj(got) ? got['y'] : undefined;

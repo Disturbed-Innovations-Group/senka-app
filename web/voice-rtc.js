@@ -34,9 +34,8 @@ const LIMIT_CODE = 4000;
 const joined = (done, part) => (done !== '' && part !== '' ? `${done} ${part}` : done + part);
 
 /** Same arguments and same returned session as openLive, plus `plan`: how much of the subscription was used when the talk opened. */
-export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
-  let stream = null;
-  let ctx = null;
+export async function openTalk({ authToken, sessionId, hooks, greet, idleMs, input }) {
+  const { stream, ctx, node, output } = input;
   let pc = null;
   let ws = null;
   let speaker = null;
@@ -86,14 +85,13 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     clearTimeout(answerTimer);
     clearInterval(meterTimer);
     if (speaking) hooks.sound?.(null);
-    for (const t of stream?.getTracks() ?? []) t.stop();
+    input.stop();
     pc?.close();
     if (speaker !== null) {
       speaker.muted = true;
       speaker.pause();
       speaker.srcObject = null;
     }
-    void ctx?.close().catch(() => {});
     if (ws && ws.readyState <= 1) ws.close();
     if (reason) hooks.closed(reason, kind);
   }
@@ -116,36 +114,18 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     if (speaker !== null) speaker.muted = hushed;
   }
 
-  // The microphone first: no talk is opened on the subscription for an owner who cannot be heard.
   hooks.signal?.throwIfAborted();
   hooks.signal?.addEventListener('abort', () => shutdown(null), { once: true });
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    });
-    if (ended) {
-      for (const track of stream.getTracks()) track.stop();
-      hooks.signal.throwIfAborted();
-    }
-  } catch (e) {
-    throw failOpening(new LiveVoiceError('mic', `Microphone access was refused (${e?.name ?? e}).`));
-  }
-
   let micMeter = null;
   let voiceMeter = null;
   try {
-    ctx = new AudioContext();
-    // Created after awaits, when the click may no longer count as a gesture (as voice-live.js): resumed, and checked.
-    await ctx.resume();
-    hooks.signal?.throwIfAborted();
-    if (ctx.state !== 'running') throw new LiveVoiceError('audio', 'The browser is holding audio back. Tap the circle to start it.');
     micMeter = ctx.createAnalyser();
     voiceMeter = ctx.createAnalyser();
     micMeter.fftSize = voiceMeter.fftSize = 1024;
     ctx.createMediaStreamSource(stream).connect(micMeter);
 
     pc = new RTCPeerConnection();
-    pc.addTrack(stream.getAudioTracks()[0], stream);
+    pc.addTrack(output.getAudioTracks()[0], output);
     speaker = new Audio();
     pc.ontrack = (ev) => {
       if (ended) return;
@@ -298,7 +278,7 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     }
   }, 50);
 
-  hooks.state('listening');
+  node.port.postMessage('connected');
   touch();
   // Woken by name (web/wake.js): the owner is waiting for a sign she heard.
   if (greet) send({ tell: '[WAKE]' });
@@ -333,14 +313,14 @@ export async function openTalk({ authToken, sessionId, hooks, greet, idleMs }) {
     },
     mute(on) {
       hushed = on;
-      for (const t of stream.getAudioTracks()) t.enabled = !on && !micOff; // a disabled track sends silence
+      input.set(!on && !micOff);
       if (speaker !== null) speaker.muted = on || muted;
       touch();
     },
     /** The owner's microphone on or off; her voice and the talk are untouched. */
     mic(on) {
       micOff = !on;
-      for (const t of stream.getAudioTracks()) t.enabled = on && !hushed;
+      input.set(on && !hushed);
       touch();
     },
     close() {

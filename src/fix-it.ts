@@ -210,12 +210,43 @@ export function openPlanOf(records: readonly SessionRecord[], at: number): Plan 
   return plan?.steps.some((s) => s.state !== 'done') ? plan : null;
 }
 
+// Dictation can split “hajde uvedi” into a greeting and the noun “vesti”.
+export function chatOrderText(text: string): string {
+  return text.replace(/^\s*hajdu vesti\s+/iu, 'Uvedi ');
+}
+
+/** A model's acknowledgment in Chat has no dispatch receipt. */
+export function chatReply(report: string, sr: boolean): string {
+  const start = report.replace(/^[\s*_]+/u, '');
+  if (!/^(?:važi|vazi|важи|dogovoreno|razume(?:o|la) sam nalog|razumem nalog|prihvatam zadatak|kre[ćc]em|pokrenu(?:o|la) sam|on it|will do|got it|i’ll start|i'll start)(?=$|[\s.,!…:*—-])/iu.test(start))
+    return report;
+  const notice = sr || /^(?:važi|vazi|важи|dogovoreno|razum|prihvatam|kre|pokren)/iu.test(start)
+    ? 'Zadatak nije pokrenut. Napiši „Hajde napravi“ da otvorim radnu sesiju.'
+    : 'No task started. Send “Hajde napravi” to open a work session.';
+  return report + '\n\n' + notice;
+}
+
 /** Only a direct order at the start of the message can leave Chat. */
-export function chatDirective(text: string): 'plan' | 'work' | null {
-  const order = text.trim().replace(/^(?:(?:ok|okej|u redu|molim te|hajde|ajde|hajmo|sad|sada|onda)[,\s]+)+/iu, '');
-  if (order.includes('?') || /(?:^|[\s,])(?:ako|ukoliko|ili|možda|mozda|da li)(?=$|[\s,])/iu.test(order)) return null;
+export function chatDirective(text: string, records: readonly SessionRecord[] = []): 'plan' | 'work' | null {
+  const message = chatOrderText(text).trim();
+  if (message.includes('?') || /(?:^|[\s,])(?:ako|ukoliko|ili|možda|mozda|da li|nemoj|ne još|ne jos)(?=$|[\s,.!])/iu.test(message)) return null;
+  // A bare go-ahead needs a concrete offer from the preceding Chat reply.
+  if (/^(?:hajde|ajde|(?:može|moze),? hajde)[.!]*$/iu.test(message)) {
+    const last = lastTurnOutcome(records);
+    if (!last?.chat || last.status !== 'done' || last.chatChild || last.plan) return null;
+    const offer = /(?:^|[.!]\s+)(?:mogu da|hoćeš da|hoces da|želiš da|zelis da|da li da) (?:ti |to |ti to )?(?:napravim|uradim|pokrenem|otvorim|primenim|implementiram|prebacim|krenem)(?=$|[\s,.!?])[^.!?]*[.!?]?$/iu;
+    return offer.test(last.report.trim()) ? 'work' : null;
+  }
+  let order = message.replace(/^(?:(?:ok|okej|u redu|važi|vazi|može|moze|molim te|hajde|ajde|hajmo|ajmo|sad|sada|onda)[,\s]+)+/iu, '');
+  // Normalize “hajde da napraviš” and “hajde da napravimo” before checking for a plan.
+  if (/^(?:hajde|ajde|hajmo|ajmo)[,\s]/iu.test(message)) {
+    order = order.replace(/^da (?:to |mi |ga |je )?(napravi|uradi|pokrene|otvori|prebaci|krene)(?:š|s|mo)?(?=$|[\s,.!:])/iu,
+      (_, stem: string) => stem.replace(/e$/iu, 'i'));
+  }
+  if (/^otvori (?:mi )?(?:novu )?(?:radnu )?sesiju(?=$|[\s,.!:])/iu.test(order)) return 'work';
+  if (/^(?:prebaci|prenesi|pošalji|posalji) (?:ovo |to |zadatak |ovaj zadatak )?u (?:novu )?(?:radnu )?sesiju(?=$|[\s,.!:])/iu.test(order)) return 'work';
   if (/^(?:napravi|sastavi|napiši|napisi|izradi|pripremi|daj|razradi|uradi|osmisli|kreiraj)\s+(?:mi\s+)?(?:[\p{L}-]+\s+){0,3}plan(?=$|[\s,.!:])/iu.test(order)) return 'plan';
-  if (/^(?:promeni|primeni|uradi|napravi|izmeni|ispravi|popravi|dodaj|ukloni|skloni|sredi|izmeni|izvršavaj|završi|zavrsi|ubaci|podesi|odradi|proveri|testiraj|analiziraj|dizajniraj|prebaci u (?:rad|sesiju)|izbaci|osmisli|kreiraj|izradi|napiši|napisi|prepravi|zameni|ažuriraj|azuriraj|sprovedi|pokreni|izvedi|izvrši|izvrsi|implementiraj|kreni|započni|zapocni|pređi na (?:rad|izvršenje)|predji na (?:rad|izvrsenje))(?=$|[\s,.!:])/iu.test(order)) return 'work';
+  if (/^(?:promeni|primeni|uradi|napravi|izmeni|ispravi|popravi|dodaj|ukloni|skloni|sredi|izmeni|izvršavaj|završi|zavrsi|ubaci|podesi|odradi|proveri|testiraj|analiziraj|dizajniraj|prebaci u (?:rad|sesiju)|izbaci|osmisli|kreiraj|izradi|napiši|napisi|prepravi|zameni|ažuriraj|azuriraj|sprovedi|pokreni|izvedi|izvrši|izvrsi|implementiraj|uvedi|kreni|započni|zapocni|pređi na (?:rad|izvršenje)|predji na (?:rad|izvrsenje))(?=$|[\s,.!:])/iu.test(order)) return 'work';
   return null;
 }
 

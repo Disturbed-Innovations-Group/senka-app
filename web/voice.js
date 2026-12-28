@@ -339,6 +339,7 @@ export function mount(root, host) {
   let engine = 'classic';
   /** The open live session (voice-live.js), or null. */
   let live = null;
+  let openingMic = null;
   /** Bumped by every start/end, so a live session that opens after End is closed, not used. */
   let liveSeq = 0;
   // A different session opening on screen must not redirect a pending voice order.
@@ -685,6 +686,7 @@ export function mount(root, host) {
       return;
     }
     hushed = on;
+    openingMic?.set(!on);
     // Owner, 2026-12-23: the button closes only her ear. The talk, her voice and the work go on; nothing ends.
     if (on) {
       microphone.abort();
@@ -1514,34 +1516,70 @@ export function mount(root, host) {
     stepping = 0;
     releaseTalk();
     engine = 'live';
-    setState('thinking', 'Connecting…');
-    try {
-      if (sourceSession !== null) {
-        const row = await root.senkaVoiceSession(sourceSession);
-        if (seq !== liveSeq || !active) return;
-        // A talk from an earlier run of Senka comes back from its session, so she can repeat it.
-        if (!talks.has(sourceSession)) {
-          const kept = await keptTalk(sourceSession);
+    setState('thinking', tr('Opening microphone…', 'Uključujem mikrofon…'));
+    async function prepare() {
+      try {
+        if (sourceSession !== null) {
+          const row = await root.senkaVoiceSession(sourceSession);
           if (seq !== liveSeq || !active) return;
-          talks.restore(sourceSession, row.lastClosed, kept);
+          // A talk from an earlier run of Senka comes back from its session, so she can repeat it.
+          if (!talks.has(sourceSession)) {
+            const kept = await keptTalk(sourceSession);
+            if (seq !== liveSeq || !active) return;
+            talks.restore(sourceSession, row.lastClosed, kept);
+          }
+          talk = talks.open(sourceSession, row.lastClosed);
         }
-        talk = talks.open(sourceSession, row.lastClosed);
+        callId = crypto.randomUUID();
+      } catch {
+        if (seq !== liveSeq || !active) return;
+        talks.forget(sourceSession, false);
+        throw new Error(tr('Could not load the selected session.', 'Nisam mogla da učitam izabranu sesiju.'));
       }
-      callId = crypto.randomUUID();
-    } catch {
-      if (seq !== liveSeq || !active) return;
-      talks.forget(sourceSession, false);
-      setState('error', tr('Could not load the selected session.', 'Nisam mogla da učitam izabranu sesiju.'));
-      return;
     }
     try {
       const session = await openLive({
         token: host.token,
+        prepare,
         sessionId: sourceSession,
         greet: fromWake,
         idleMs: fromWake ? WAKE_IDLE_MS : undefined,
         hooks: {
           signal: call.signal,
+          startingMic: mic => { if (seq === liveSeq) openingMic = mic; },
+          greeting: !fromWake && liveEngine === 'chatgpt' ? wake?.greeting : null,
+          reply: done => {
+            if (seq !== liveSeq || hushed) return done();
+            const words = tr('Hi! What do you need?', 'Ćao! Šta ti treba?');
+            const local = window.speechSynthesis?.getVoices().filter(v => v.localService) ?? [];
+            const voice = local.find(v => (tr('en', 'sr') === 'sr' ? /^(sr|bs|hr)/ : /^en/).test(v.lang));
+            const fallback = local.find(v => /^(it|en)/.test(v.lang));
+            if (!voice && !fallback) {
+              setState('listening', 'Senka: ' + words);
+              return done();
+            }
+            const utter = new SpeechSynthesisUtterance(voice ? words : 'Ciao!');
+            utter.voice = voice ?? fallback;
+            utter.lang = utter.voice.lang;
+            setState('speaking', 'Senka: ' + words);
+            const finish = () => {
+              if (cancelSpeech !== cancel) return;
+              clearTimeout(timer);
+              cancelSpeech = null;
+              done();
+              if (seq === liveSeq) setState('listening', 'Senka: ' + words);
+            };
+            const cancel = () => {
+              if (cancelSpeech !== cancel) return; // already over: nothing of someone else's to cut
+              finish();
+              window.speechSynthesis.cancel();
+            };
+            const timer = setTimeout(cancel, 2500);
+            cancelSpeech = cancel;
+            utter.onend = utter.onerror = finish;
+            window.speechSynthesis.speak(utter);
+            return cancel;
+          },
           state: (s, detail) => {
             if (seq !== liveSeq || playingJob) return;
             // She was told to sleep and has said goodnight: the talk ends here.
@@ -1549,8 +1587,7 @@ export function mount(root, host) {
               end();
               return;
             }
-            // "Connecting…" ends with the connection: kept, the icon said it beside a voice that already listens.
-            setState(s, detail ?? (detailEl.textContent === 'Connecting…' ? '' : detailEl.textContent));
+            setState(s, detail ?? detailEl.textContent);
           },
           cut: () => { if (seq === liveSeq) talk?.finish(true); },
           heard: (t, turn, complete) => {
@@ -1674,6 +1711,7 @@ export function mount(root, host) {
       if (seq !== liveSeq || !active) return;
       // This attempt is over: nothing it opened may report into the next one.
       liveSeq++;
+      cancelSpeech?.();
       console.warn('voice: live voice unavailable', e);
       if (e?.reason === 'mic' || e?.reason === 'audio' || e?.final === true) {
         releaseTalk();
@@ -1719,6 +1757,7 @@ export function mount(root, host) {
     active = false;
     liveSeq++;
     call?.abort();
+    openingMic = null;
     live?.close();
     live = null;
     engine = 'classic';
