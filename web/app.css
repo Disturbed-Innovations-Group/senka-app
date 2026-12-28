@@ -2845,6 +2845,14 @@ div.fo-copilot-group::before { content: none; }
 
 .fo-ref { color: var(--fo-accent); cursor: pointer; text-decoration: none; }
 .fo-ref:hover { text-decoration: underline; }
+/* A web address drawn as its host name: small, clearly a link, the full
+   address shown by the browser's own tooltip (the title attribute). */
+.fo-link {
+  /* The themes' accent is neutral, so a link would read as text: blue, leaned toward the text's own colour to stay readable on dark and light. */
+  color: color-mix(in srgb, #3b8cff 72%, currentColor); cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.fo-link:hover { opacity: .78; }
 /* A long tool result's tail, drawn on request -- see TRACE_SHOWN in app.js. */
 .fo-trace-more {
   font: inherit; color: var(--fo-accent); cursor: pointer;

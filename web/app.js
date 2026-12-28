@@ -5329,23 +5329,44 @@ export function mount(root, host) {
     renderText(node, text.slice(last));
   }
 
-  /** Make path:line mentions clickable when the host can open them. */
+  /** Web addresses become a short "click here" link (a named [link](url) keeps its name), full address on hover; path:line mentions open when the host can. */
   function renderText(node, text) {
-    const re = /([\w./\\-]+\.[a-zA-Z0-9]{1,6})(?::(\d+))?/g;
+    const re = /\[([^\]\n]+)\]\(\s*<?(https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)>?\s*\)|https?:\/\/[^\s<>"'`]+|([\w./\\-]+\.[a-zA-Z0-9]{1,6})(?::(\d+))?/g;
     let last = 0;
     let m;
     while ((m = re.exec(text)) !== null) {
       if (m.index > last) node.append(document.createTextNode(text.slice(last, m.index)));
-      if (host.openFile) {
+      const raw = m[0];
+      if (m[2] !== undefined || raw.startsWith('http://') || raw.startsWith('https://')) {
+        let url = m[2] ?? raw;
+        // Sentence punctuation is not part of the address; a ")" is only when its "(" is in it.
+        while (m[2] === undefined && (/[.,;:!?…\]}"'*]$/.test(url) || (url.endsWith(')') && url.split('(').length < url.split(')').length))) url = url.slice(0, -1);
+        const a = document.createElement('a');
+        a.className = 'fo-link';
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = m[1] !== undefined && !/^https?:\/\//.test(m[1]) ? m[1] : tr('click here', 'klikni ovde');
+        a.title = url;
+        a.setAttribute('aria-label', `${a.textContent}: ${url}`);
+        if (host.openExternal) a.onclick = (e) => { e.preventDefault(); void host.openExternal(url); };
+        node.append(a);
+        last = m.index + (m[2] === undefined ? url.length : raw.length);
+      } else if (host.openFile) {
+        // Copied before the loop moves on: the closure would otherwise read
+        // the last match's (null) groups when the click lands.
+        const path = m[3];
+        const line = m[4] ? Number(m[4]) : 0;
         const a = document.createElement('a');
         a.className = 'fo-ref';
-        a.textContent = m[0];
-        a.onclick = () => host.openFile(m[1], m[2] ? Number(m[2]) : 0);
+        a.textContent = raw;
+        a.onclick = () => host.openFile(path, line);
         node.append(a);
+        last = m.index + raw.length;
       } else {
-        node.append(document.createTextNode(m[0]));
+        node.append(document.createTextNode(raw));
+        last = m.index + raw.length;
       }
-      last = m.index + m[0].length;
     }
     node.append(document.createTextNode(text.slice(last)));
   }
@@ -14030,6 +14051,7 @@ export function mount(root, host) {
     a.href = m.url;
     a.target = '_blank';
     a.rel = 'noopener';
+    if (m.kind === 'link') a.title = m.url;
     if (m.kind === 'page') a.onclick = (ev) => { if (previewHost.open(m.url, m.title || tr('Page', 'Stranica'), 'page')) ev.preventDefault(); };
     const badge = document.createElement('span');
     badge.className = 'fo-card-kind';
@@ -14040,7 +14062,7 @@ export function mount(root, host) {
     const where = document.createElement('span');
     // A page's card reads as the button it is (owner, 2026-11-29).
     where.className = m.kind === 'page' ? 'fo-card-go' : 'fo-card-host';
-    where.textContent = m.kind === 'page' ? tr('Open page', 'Otvori stranicu') : m.kind === 'link' ? m.url.replace(/^https?:\/\//, '') : mediaAddress(m.url).own ? '' : host;
+    where.textContent = m.kind === 'page' ? tr('Open page', 'Otvori stranicu') : m.kind === 'link' ? tr('click here', 'klikni ovde') : mediaAddress(m.url).own ? '' : host;
     a.append(badge, name, where);
     card.append(a);
     if (m.kind === 'audio') {
