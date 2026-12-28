@@ -91,7 +91,8 @@ function lastUserText(messages: readonly unknown[]): string {
   return '';
 }
 
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 90_000): Promise<void> {
+// Four minutes: a split of ten took over 90 s while other checks ran (2026-12-28, on development too).
+async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 240_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await ok())) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
@@ -176,8 +177,9 @@ test('daemon: Subtasks on + a free sentence splits; off does not; on + an unclea
     // 3. Button ON, in the owner's own words: split, on different models, commits come home, one summary.
     assert.equal((await post(`/api/session/${parent}/fanout`, { mode: 'subtasks', text: 'ok, hajde ovo sve odradi' })).status, 202);
     await until('the summary', async () => (await outcomes(parent)).some((o) => o.report?.startsWith('ZBIRNI') === true));
-    const kids = await children(parent);
-    assert.equal(kids.length, 3);
+    // A busy machine may answer /api/status from an older snapshot (STATUS_COLD_WAIT_MS).
+    let kids: string[] = [];
+    await until('three subtasks in the list', async () => (kids = await children(parent)).length === 3);
     console.log(`button on + "ok, hajde ovo sve odradi" -> ${kids.length} subtasks; made by ${[...served].map(([f, p]) => `${f}:${p}`).join(', ')}`);
     assert.equal(new Set(served.values()).size, 3, 'three subtasks, three different models');
     const snap = (await (await fetch(`${base}/api/session/${parent}`)).json()) as { records: { t: string; provider?: string; text?: string; branch?: string; workDir?: string }[] };
@@ -387,7 +389,8 @@ test('daemon: two subtasks change the same line -- one comes home, the other is 
     await r.post(`/api/session/${parent}/mode`, { autoMerge: false });
     assert.equal((await r.post(`/api/session/${parent}/fanout`, { mode: 'subtasks', text: 'hajde ovo sve uradi' })).status, 202);
     await until('the summary', async () => (await r.records(parent)).some((x) => x.report === 'ZBIRNI sa sudarom'));
-    const kids = await r.children(parent);
+    let kids: string[] = [];
+    await until('two subtasks in the list', async () => (kids = await r.children(parent)).length === 2);
     const moved = (await r.records(parent)).filter((x) => x.t === 'moved').pop();
     assert.ok(moved?.workDir !== undefined && moved.branch !== undefined);
     const home = moved.workDir;
@@ -395,16 +398,18 @@ test('daemon: two subtasks change the same line -- one comes home, the other is 
     const readme = g(home, 'show', `${moved.branch}:README.md`).stdout;
     const status = g(home, 'status', '--porcelain').stdout.trim();
     const log = g(home, 'log', '--format=%s', `development..${moved.branch}`).stdout.trim();
-    const second = `wip/session-${kids[1]!.slice(0, 8)}`;
+    // Whichever finished first comes home; the test does not choose which.
+    const lost = log === 'README A' ? 'B' : 'A';
+    const second = `wip/session-${kids[lost === 'B' ? 1 : 0]!.slice(0, 8)}`;
     const kept = g(repo, 'log', '-1', '--format=%s', second).stdout.trim();
     console.log(`conflict: CHERRY_PICK_HEAD exit ${picking}; README in the main branch ${JSON.stringify(readme)}; status ${JSON.stringify(status)}; main branch commits ${JSON.stringify(log)}; ${second} still holds ${JSON.stringify(kept)}`);
     console.log(`summary turn was told: ${JSON.stringify(summaryText.split('\n').filter((l) => l.startsWith('- ')))}`);
     assert.notEqual(picking, 0, 'no cherry-pick in progress');
     assert.doesNotMatch(readme, /<<<<<<<|>>>>>>>/, 'no conflict markers');
     assert.equal(status, '', 'the main task\'s worktree is clean');
-    assert.equal(log, 'README A', 'the subtask without a conflict is in the main branch');
-    assert.match(summaryText, /2\/2 Promeni README u B: NOT brought in -- conflict in README\.md/, 'the summary turn names the subtask and the file');
-    assert.equal(kept, 'README B', 'the conflicting subtask keeps its commit on its own branch');
+    assert.match(log, /^README [AB]$/, 'only the subtask without a conflict is in the main branch');
+    assert.match(summaryText, new RegExp(`/2 Promeni README u ${lost}: NOT brought in -- conflict in README[.]md`), 'the summary turn names the subtask and the file');
+    assert.equal(kept, `README ${lost}`, 'the conflicting subtask keeps its commit on its own branch');
   } finally {
     await close();
   }
@@ -560,7 +565,8 @@ test('daemon: Subtasks on + "napravi subtaskove" splits at once with every plan;
     // 2. Asked for: split at once, though the intent check would have said [].
     assert.equal((await post(`/api/session/${parent}/fanout`, { mode: 'subtasks', text: 'ajde napravi subtaskove za oba plana' })).status, 202);
     await until('the summary', async () => (await outcomes(parent)).some((o) => o.report === 'ZBIRNI izvestaj'));
-    const kids = await children(parent);
+    let kids: string[] = [];
+    await until('two subtasks in the list', async () => (kids = await children(parent)).length === 2);
     console.log(`"ajde napravi subtaskove za oba plana" -> ${kids.length} subtasks; planner input had ${(plannerTasks[1] ?? '').match(/--- PLAN \d ---/g)?.length ?? 0} plans`);
     assert.equal(kids.length, 2);
     assert.match(plannerTasks[1] ?? '', /PLAN-A[\s\S]*PLAN-B/);

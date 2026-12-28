@@ -51,6 +51,8 @@ export interface RouteRequest {
   /** One budget for the whole turn, including retries and provider switches. */
   readonly maxSteps?: number;
   readonly deepSeekStandardSteps?: number;
+  /** maxSteps is a share, given again while the work moves (agent-loop.ts stepBudget.growBy). */
+  readonly growSteps?: boolean;
   readonly providerPlace?: (id: string) => string | undefined;
   readonly visual?: { readonly kind: 'image' | 'video'; readonly supports: (providerId: string) => boolean };
   readonly task: string;
@@ -530,7 +532,7 @@ export class Router {
      * task's, not as one model's (2026-10-11: GPT's "4 of 6" stood beside
      * Claude's finished answer).
      */
-    const stepBudget: LoopOptions['stepBudget'] = req.maxSteps === undefined ? undefined : { limit: req.maxSteps, used: 0 };
+    const stepBudget: LoopOptions['stepBudget'] = req.maxSteps === undefined ? undefined : { limit: req.maxSteps, used: 0, ...(req.growSteps === true ? { growBy: req.maxSteps } : {}) };
     let lastPlan: Plan | undefined = req.inheritedPlan;
     const takeInbox =
       req.takeInbox === undefined

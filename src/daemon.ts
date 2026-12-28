@@ -6674,7 +6674,8 @@ export class Daemon {
           // Where the step runs NOW: a refusal by this computer's Claude, doing the hub's work, is this computer's to recover.
           return cfg && this.runsAt(cfg);
         },
-        ...(stepCap !== undefined ? { maxSteps: stepCap } : {}),
+        // A light turn keeps its hard limit: one that grows into a whole job is what that limit is for.
+        ...(stepCap !== undefined ? { maxSteps: stepCap, growSteps: klassNow === 'standard' } : {}),
         ...(deepSeekStandardSteps !== undefined ? { deepSeekStandardSteps } : {}),
         ...(visualKind !== undefined ? { visual: { kind: visualKind, supports: supportsVisual } } : {}),
         // The step list the last turn left open, when this turn continues it

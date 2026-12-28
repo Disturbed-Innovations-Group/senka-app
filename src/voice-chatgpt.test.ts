@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LIVE_TOOLS } from './live-voice.ts';
 import { SCREEN_TOOLS } from './voice-screen.ts';
 import { REPLY_LANGS, replyLanguageName } from './reply-lang.ts';
-import { ChatgptVoiceUnavailable, chatgptUsage, dynamicTools, limitMessage, liveVoiceProvider, MIND_MODEL, openChatgptTalk, openingItems, planWindow, voicePrompt } from './voice-chatgpt.ts';
+import { ChatgptVoiceUnavailable, chatgptUsage, dynamicTools, limitMessage, liveVoiceProvider, MIND_MODEL, openChatgptTalk, openingItems, planWindow, takeChatgptTalk, voicePrompt, warmChatgptTalk } from './voice-chatgpt.ts';
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 
@@ -273,6 +273,34 @@ test('no talk without the ChatGPT sign-in: an API key sign-in and a missing Code
   });
   assert.equal((await keyed.got()).some((m) => m.method === 'thread/start'), false);
   await assert.rejects(openChatgptTalk({ offer: 'OFFER', context: '', current: null, language: '', command: () => null }), (e: unknown) => e instanceof ChatgptVoiceUnavailable && e.reason === 'no-codex');
+});
+
+test('a talk prepared ahead waits for its offer and is the one taken; another session, or an offer that never came, opens a new one', async () => {
+  const fake = await fakeCodex('ok');
+  const o = { context: '', current: null, language: '', ...fake.options };
+  const sent = async (method: string) => (await fake.got()).filter((m) => m.method === method).length;
+  warmChatgptTalk('s1', o);
+  await until('the thread to be ready', async () => (await sent('thread/start')) === 1);
+  assert.equal(await sent('thread/realtime/start'), 0, 'no talk is opened before the offer');
+  const talk = await takeChatgptTalk('s1', 'OFFER', o);
+  assert.equal(talk.sdp, 'ANSWER');
+  assert.equal(await sent('initialize'), 1, 'the prepared process took the offer');
+  assert.equal((await fake.got()).find((m) => m.method === 'thread/realtime/start').params.transport.sdp, 'OFFER');
+  talk.attach({ send: () => {}, end: () => {} }).stop();
+
+  // Prepared for one session, asked for by another: the prepared one is left alone.
+  warmChatgptTalk('s1', o);
+  const other = await takeChatgptTalk('s2', 'OFFER', o);
+  other.attach({ send: () => {}, end: () => {} }).stop();
+  await until('both processes to start', async () => (await sent('initialize')) === 3);
+  // Preparing again ends the one nobody took, and so does an offer that never comes.
+  warmChatgptTalk('s1', o, 50);
+  await new Promise((r) => setTimeout(r, 150));
+  const late = await takeChatgptTalk('s1', 'OFFER', o);
+  late.attach({ send: () => {}, end: () => {} }).stop();
+  assert.equal(await sent('initialize'), 5, 'an offer after the wait opens its own talk');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(await sent('thread/realtime/start'), 3, 'the two nobody took opened no talk');
 });
 
 // ---------------------------------------------------------------- the panel's side

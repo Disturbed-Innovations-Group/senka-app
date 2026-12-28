@@ -571,7 +571,11 @@ export function runsPlan(request: string): boolean {
   return RUNS_PLAN.some((re) => re.test(request));
 }
 
-/** Bounds for ordinary turns only; callers exclude Copilot and supervisor repairs. */
+/**
+ * Bounds for ordinary turns only; callers exclude Copilot and supervisor repairs.
+ * Standard's 60 is a share, given again while the work moves: of the 13 turns it
+ * ended by 2026-12-28, 11 had changed files.
+ */
 export function stepCapFor(klass: TaskClass): number | undefined {
   return klass === 'light' ? 20 : klass === 'standard' ? 60 : undefined;
 }

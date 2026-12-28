@@ -214,6 +214,35 @@ test('a step-capped turn is told its budget, and warned in time to answer instea
   assert.equal(systems.length, 4);
 });
 
+test('a growing step budget gets another share only for work that moved since the last one', async () => {
+  const run = async (writes: (n: number) => boolean): Promise<{ out: LoopOutcome; systems: string[] }> => {
+    const systems: string[] = [];
+    const provider: Provider = {
+      id: 'mover',
+      capabilities: ['shell', 'write'],
+      async send(_m, _t, system): Promise<Turn> {
+        systems.push(system);
+        const n = systems.length;
+        return writes(n) ? call('write', { path: 'a.txt', content: `step ${n}` }) : call('list', { path: `.${'/.'.repeat(n)}` });
+      },
+    };
+    const out = await runAgentLoop({ ...base, ctx: await workspace(), provider, stepBudget: { limit: 8, used: 0, growBy: 8 } });
+    return { out, systems };
+  };
+  const still = await run(() => false);
+  assert.equal(still.out.status, 'exhausted');
+  assert.equal(still.systems.length, 8, 'reading alone earns nothing');
+  assert.match(still.out.report, /8 steps limit; in its last steps no file changed and no plan step was finished/);
+
+  const once = await run((n) => n === 1);
+  assert.equal(once.systems.length, 16, 'one change earns one share, then it ends');
+
+  const last = await run((n) => n === 8);
+  assert.equal(last.systems.length, 16, 'a change on the very last step counts too');
+  assert.equal(last.systems[15], last.systems[0], 'the system prompt stays stable for the live process');
+  assert.match(last.systems[0] ?? '', /8 model steps in this turn, and 8 more/);
+});
+
 test('halfway through a step budget with no file changed, the worker is told to start the change (session 7f542762)', async () => {
   // 2026-11-23: a 60-step turn spent ~55 steps reading and changed nothing; nothing told it until the last two.
   assert.doesNotMatch(stepBudgetNote(60, 29, false), /HALFWAY/);

@@ -206,8 +206,8 @@ export interface ChatgptTalk {
 }
 
 export interface TalkOptions {
-  /** The browser's WebRTC offer. */
-  readonly offer: string;
+  /** The browser's WebRTC offer; a promise when the talk is prepared before the offer exists (warmChatgptTalk). */
+  readonly offer: string | Promise<string>;
   readonly context: string;
   readonly current: CurrentSession | null;
   readonly language: string;
@@ -428,15 +428,17 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     write({ method: 'initialized' });
 
     // The subscription or nothing: an API key here would be a bill the owner never agreed to.
+    // Both asked at once (measured 2026-12-28: one after the other 1.3 s, together 0.9 s).
+    const limits = call('account/rateLimits/read').catch((e: Error) => {
+      console.error(`voice-chatgpt: the subscription's limit could not be read -- ${redact(e.message)}`);
+      return null;
+    });
     const account = ((await call('account/read', { refreshToken: false })) as { account?: { type?: unknown; planType?: unknown } | null } | null)?.account ?? null;
     if (account?.type !== 'chatgpt') {
       throw new ChatgptVoiceUnavailable('not-chatgpt', `Codex na ovom računaru nije prijavljen ChatGPT nalogom (prijava: ${String(account?.type ?? 'nema je')}). Glas ne sme da troši plaćeni API ključ: prijavi Codex ChatGPT nalogom.`);
     }
     // A limit that cannot be read does not close the door: the talk itself says when it is spent.
-    const window = planWindow(await call('account/rateLimits/read').catch((e: Error) => {
-      console.error(`voice-chatgpt: the subscription's limit could not be read -- ${redact(e.message)}`);
-      return null;
-    }));
+    const window = planWindow(await limits);
     if (window !== null) lastUsage = { usedPercent: window.usedPercent, resetsAt: window.resetsAt, ...(lastUsage?.lastTalk !== undefined ? { lastTalk: lastUsage.lastTalk } : {}) };
     if (window?.reached === true) throw new ChatgptVoiceUnavailable('limit', limitMessage(window));
     usedBefore = window?.usedPercent ?? null;
@@ -454,6 +456,8 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     if (typeof thread?.thread?.id !== 'string') throw new Error('Codex started no thread');
     threadId = thread.thread.id;
 
+    const offer = await o.offer;
+    if (done) throw new Error('Codex se ugasio dok se čekala ponuda');
     const answered = new Promise<string>((resolve, reject) => {
       onSdp = resolve;
       onNoSdp = reject;
@@ -468,7 +472,7 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
       includeStartupContext: false,
       prompt: voicePrompt(o.language),
       ...(opening.length > 0 ? { initialItems: opening } : {}),
-      transport: { type: 'webrtc', sdp: o.offer },
+      transport: { type: 'webrtc', sdp: offer },
     });
     const sdp = await answered;
     onNoSdp = null;
@@ -526,4 +530,42 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     const tail = gone && stderr.trim() !== '' ? ` (${clip(redact(stderr.trim().split(/\r?\n/).at(-1) ?? ''), 200)})` : '';
     throw new ChatgptVoiceUnavailable(gone ? 'transport' : 'rejected', `ChatGPT glas se nije otvorio: ${clip(why, 300)}${tail}`);
   }
+}
+
+/** A talk prepared while the panel opens its microphone: everything up to the offer. One at a time. */
+let warm: { readonly key: string; offer(sdp: string): void; drop(): void; readonly talk: Promise<ChatgptTalk> } | null = null;
+
+/**
+ * Start preparing a talk before its offer exists. Measured 2026-12-28: Codex needs 1.4-1.9 s before
+ * it can take the offer; begun only once the panel had made one, that was a second of the 4.1 s under
+ * "Connecting…" (3.1 s with this). Nothing is spent until the offer comes; without one in `waitMs` the
+ * process is ended.
+ */
+export function warmChatgptTalk(key: string, o: Omit<TalkOptions, 'offer'>, waitMs = 20_000): void {
+  warm?.drop();
+  let offer!: (sdp: string) => void;
+  let drop!: () => void;
+  const offered = new Promise<string>((resolve, reject) => {
+    offer = resolve;
+    drop = () => reject(new Error('the panel sent no offer'));
+  });
+  offered.catch(() => {}); // a talk that failed before the offer never reads it
+  const talk = openChatgptTalk({ ...o, offer: offered });
+  talk.catch(() => {}); // told to whoever takes it; untaken, there is nobody to tell
+  const mine = { key, offer, drop, talk };
+  warm = mine;
+  setTimeout(() => {
+    if (warm !== mine) return;
+    warm = null;
+    drop();
+  }, waitMs).unref();
+}
+
+/** The talk prepared under this key, given its offer; a new one when none waits. */
+export function takeChatgptTalk(key: string, sdp: string, o: Omit<TalkOptions, 'offer'>): Promise<ChatgptTalk> {
+  const w = warm;
+  if (w === null || w.key !== key) return openChatgptTalk({ ...o, offer: sdp });
+  warm = null;
+  w.offer(sdp);
+  return w.talk;
 }

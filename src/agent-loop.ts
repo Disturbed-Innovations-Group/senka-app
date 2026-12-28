@@ -674,7 +674,15 @@ export interface LoopOptions {
    */
   readonly maxSteps?: number;
   /** Shared across attempts; counts model requests, not individual tool calls. */
-  readonly stepBudget?: { limit: number; used: number; exhausted?: LoopOutcome };
+  readonly stepBudget?: {
+    limit: number;
+    used: number;
+    exhausted?: LoopOutcome;
+    /** Steps added each time the budget runs low and the work has moved since the last share. Absent: a fixed limit. */
+    readonly growBy?: number;
+    /** A file changed or a plan step finished since the last share, by any worker of this turn. */
+    moved?: boolean;
+  };
   /** Standard limit for a DeepSeek light turn that grows past its estimate. */
   readonly extendStepBudgetTo?: number;
   /**
@@ -1003,6 +1011,9 @@ export function inheritedPlanNote(plan: Plan): string {
   ].join('\n');
 }
 
+/** Steps left when a changed turn is told to wrap up, or a growing budget gets its next share. */
+const WRAP_UP_STEPS = 6;
+
 /**
  * Told to a worker on a step-capped turn (classify.ts stepCapFor). Until
  * 2026-11-20 the cap was never said: a light turn (the owner asked WHY
@@ -1010,10 +1021,11 @@ export function inheritedPlanNote(plan: Plan): string {
  * unfinished fix, and ended "exhausted" with no answer at all. The first part
  * stays the same every step (prompt cache); warnings join as the budget runs down.
  */
-export function stepBudgetNote(limit: number, used: number, wrote: boolean, approvedExecution = false, unshown = false): string {
+export function stepBudgetNote(limit: number, used: number, wrote: boolean, approvedExecution = false, unshown = false, growBy?: number): string {
   const left = Math.max(0, limit - used);
   const lines = [
-    `STEP BUDGET: Senka allows ${limit} model steps in this turn. ${approvedExecution
+    // The first share, not the current limit: this line stays the same after the budget grows.
+    `STEP BUDGET: Senka allows ${growBy === undefined ? `${limit} model steps in this turn` : `${growBy} model steps in this turn, and ${growBy} more whenever they run low and a file changed or a plan step was finished since the last share`}. ${approvedExecution
       ? 'Use the latest message to continue the approved plan. Answer any question it contains and complete the remaining approved work.'
       : "Do what the owner's LATEST message asks (a question gets an answer, not a fix); do not take up earlier unfinished work it does not ask for."} ` +
       // Session 944a6769 (2026-11-29) followed a render with `tail` of its log until the budget ran out mid-render.
@@ -1023,7 +1035,7 @@ export function stepBudgetNote(limit: number, used: number, wrote: boolean, appr
   if (!wrote && used >= Math.ceil(limit / 2) && left > 2) {
     lines.push(`HALFWAY: ${used} of ${limit} steps used and no file changed yet. If the owner asked for a change, use what you have read to work on the next open item.`);
   }
-  if (wrote && left > 2 && left <= 6) {
+  if (wrote && left > 2 && left <= WRAP_UP_STEPS) {
     lines.push('WRAP-UP: At most 6 steps left. Prioritize any remaining verification and delivery. If commit and merge submission are part of this task, complete them before calling `done`. Do not start a new part of the work now (a new dependency, module or tool): it cannot be finished and proved in these steps, so name it as still open in `done`. Update your plan as each step finishes.');
     // Session 465f101a (2026-12-03): changed web/app.js, heard of the visual proof only as done's refusal on its last step.
     if (unshown) lines.push('This turn changed a screen, a scene or a picture and has not shown it yet, and `done` is refused until it is: keep 3 of these steps for it -- browser_screenshot with `save` (or a render into your downloads folder), view_media on it, publish_page with `gallery` -- then `done` with `visual`.');
@@ -1848,7 +1860,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       status: 'exhausted',
       report:
         opts.stepBudget !== undefined
-          ? `This turn reached its ${cap} limit; the work is larger than estimated and is not finished. Continue (Nastavi) resumes at the next class with the conversation, files and plan preserved.${proved?.kind === 'fail' ? ' The last proof FAILED.' : ''}`
+          ? `This turn reached its ${cap} limit; ${opts.stepBudget.growBy === undefined ? 'the work is larger than estimated and' : 'in its last steps no file changed and no plan step was finished, and the work'} is not finished. Continue (Nastavi) resumes at the next class with the conversation, files and plan preserved.${proved?.kind === 'fail' ? ' The last proof FAILED.' : ''}`
           : proved?.kind === 'fail'
             ? `Stopped at the ${cap} this run was given. The last proof run FAILED, so the work is not finished.`
             : `Stopped at the ${cap} this run was given, without calling done.`,
@@ -2160,12 +2172,34 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     emit({ type: 'tool', provider: opts.provider.id, detail: `DeepSeek turn expanded to the standard ${limit}-step budget` });
   };
 
+  /**
+   * Whether the shared budget has a step left. A growing one (growBy) gets its
+   * next share here, before the wrap-up warning, when the work moved since the
+   * last: session 277cb777 (2026-12-28) was ended at 60 after its change was
+   * proved, committed and queued. Work that stands still ends as before.
+   */
+  let seenTicks = 0;
+  const budgetLeft = (): boolean => {
+    const budget = opts.stepBudget;
+    if (budget === undefined) return true;
+    if (workTicks > seenTicks) {
+      seenTicks = workTicks;
+      budget.moved = true;
+    }
+    if (budget.growBy !== undefined && budget.moved === true && budget.limit - budget.used <= WRAP_UP_STEPS) {
+      budget.limit += budget.growBy;
+      budget.moved = false;
+      emit({ type: 'tool', provider: opts.provider.id, detail: `the work is moving: step budget grown to ${budget.limit}` });
+    }
+    return budget.used < budget.limit;
+  };
+
   /** Loop rounds that were not a model step of their own (Turn.sameStep): charged to no budget. */
   let sameStepRounds = 0;
   const firstTaskMessage = messages.length;
   let resumedAfterLength = false;
   const resumedCheckWorkTicks = new Map<string, number>();
-  for (let step = 0; step - sameStepRounds < maxSteps && (opts.stepBudget === undefined || opts.stepBudget.used < opts.stepBudget.limit); step++) {
+  for (let step = 0; step - sameStepRounds < maxSteps && budgetLeft(); step++) {
     if (opts.shouldStop?.() === true) {
       return {
         status: 'stopped',
@@ -2297,7 +2331,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     const limit = opts.stepBudget?.limit ?? maxSteps;
     const used = opts.stepBudget?.used ?? step - sameStepRounds;
     const [budgetIntro, ...budgetWarnings] = Number.isFinite(limit)
-      ? stepBudgetNote(limit, used, wroteFiles, approvedExecution, unshown()).split('\n')
+      ? stepBudgetNote(limit, used, wroteFiles, approvedExecution, unshown(), opts.stepBudget?.growBy).split('\n')
       : [];
     const last = messages.at(-1);
     const warning = budgetWarnings.join('\n');

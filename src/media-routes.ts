@@ -16,7 +16,7 @@ import { buildLiveSetup, liveKey, LIVE_MODEL, LIVE_WS_URL, LiveUnavailable, mint
 import { BudgetError, googleBudget, spentMessage } from './google-budget.ts';
 import { issueTicket, LIVE_SOCKET_PATH, liveHandsOpen } from './live-relay.ts';
 import { randomBytes } from 'node:crypto';
-import { ChatgptVoiceUnavailable, chatgptUsage, liveVoiceProvider, openChatgptTalk } from './voice-chatgpt.ts';
+import { ChatgptVoiceUnavailable, chatgptUsage, liveVoiceProvider, takeChatgptTalk, warmChatgptTalk } from './voice-chatgpt.ts';
 import { voiceScreen } from './voice-screen.ts';
 import { vaultRead, vaultSearch } from './voice-vault.ts';
 import type { SearchIndex } from './search-index.ts';
@@ -353,12 +353,11 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
       return true;
     }
     const chatgpt = liveVoiceProvider() === 'chatgpt';
-    // Asking which engine runs opens nothing, so it is not counted as a talk.
-    if (chatgpt && typeof body['sdp'] !== 'string') {
-      d.json(res, 200, { engine: 'chatgpt' });
-      return true;
-    }
-    const allowed = d.liveLimiter.allow(actor);
+    // Asking which engine runs opens no talk, so it is not counted as one. Answered at once: the
+    // panel opens its microphone while the talk is prepared below (warmChatgptTalk).
+    const asking = chatgpt && typeof body['sdp'] !== 'string';
+    if (asking) d.json(res, 200, { engine: 'chatgpt' });
+    const allowed = asking ? ({ ok: true } as const) : d.liveLimiter.allow(actor);
     if (!allowed.ok) {
       res.setHeader('retry-after', String(Math.ceil(allowed.retryAfterMs / 1000)));
       d.json(res, 429, { error: `too many live sessions -- try again in ${Math.ceil(allowed.retryAfterMs / 1000)}s`, reason: 'rate' });
@@ -391,9 +390,18 @@ export async function mediaRoute(path: string, req: IncomingMessage, res: Server
         context = 'unavailable';
       }
     }
+    if (asking) {
+      try {
+        warmChatgptTalk(sid, { context: history, current, language: await d.replyLanguage() });
+      } catch (e) {
+        // The answer is already sent: the offer that follows opens the talk without a prepared one.
+        console.error(`live voice: the talk could not be prepared ahead: ${redact((e as Error).message)}`);
+      }
+      return true;
+    }
     if (chatgpt) {
       try {
-        const talk = await openChatgptTalk({ offer: body['sdp'] as string, context: history, current, language: await d.replyLanguage() });
+        const talk = await takeChatgptTalk(sid, body['sdp'] as string, { context: history, current, language: await d.replyLanguage() });
         const hands = randomBytes(24).toString('hex');
         d.json(res, 200, { engine: 'chatgpt', hands, token: issueTicket({ talk, hands }), url: LIVE_SOCKET_PATH, sdp: talk.sdp, context, usedPercent: talk.usedPercent });
       } catch (e) {

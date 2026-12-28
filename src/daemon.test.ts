@@ -393,6 +393,31 @@ for (const withJudge of [false, true]) {
 
 }
 
+test('a standard turn that is still changing files is not ended at 60 steps (session 277cb777)', async () => {
+  // 2026-12-28: change written, proof green, committed, merge queued at step 54 -- ended "larger than estimated" while showing the result.
+  let calls = 0;
+  const work = await mkdtemp(join(tmpdir(), 'senka-standard-cap-'));
+  const worker: Provider = {
+    id: 'alpha', capabilities: ['write'],
+    async send() {
+      calls++;
+      if (calls <= 53) return call('write', { path: 'progress.txt', content: `step ${calls}` });
+      return calls <= 63 ? call('list', { path: `.${'/.'.repeat(calls)}` }) : call('done', { report: 'finished' });
+    },
+  };
+  const { base, close, stateRoot } = await boot([worker], { judgeWaitMs: 0 });
+  try {
+    const { id } = await post<{ id: string }>(`${base}/api/session`, { title: 'standard cap', workDir: work, scope: [] });
+    await new Store(stateRoot).append(id, { t: 'outcome', at: new Date().toISOString(), provider: 'alpha', status: 'exhausted', report: 'light cap', klass: 'light' } as never);
+    await post(`${base}/api/session/${id}/send`, { text: 'nastavi' });
+    const snap = await get<SessionJson>(`${base}/api/session/${id}`);
+    assert.equal(snap.records.findLast((r) => r['t'] === 'route')?.['klass'], 'standard');
+    const end = snap.records.findLast((r) => r['t'] === 'outcome');
+    assert.equal(end?.['status'], 'done', String(end?.['report']));
+    assert.equal(calls, 64);
+  } finally { await close(); }
+});
+
 test('HTTP light limit is recorded in the scorecard and Nastavi starts standard in the same session', async () => {
   let calls = 0;
   const work = await mkdtemp(join(tmpdir(), 'senka-light-cap-'));

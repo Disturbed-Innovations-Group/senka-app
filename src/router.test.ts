@@ -879,6 +879,23 @@ for (const reason of ['plan', 'near the cap'] as const) {
   });
 }
 
+test('work done before a handover still earns the next worker its share of a growing step budget', async () => {
+  const ctx = await workspace();
+  let calls = 0;
+  const worker = (id: string): Provider => ({
+    id, capabilities: ['shell', 'write'],
+    async send(): Promise<Turn> {
+      calls++;
+      if (calls === 6) throw new ProviderFailure({ kind: 'rate_limit', retryAfterMs: 60_000 }, 'rate limited');
+      if (calls === 24) return call('done', { report: 'Finished' });
+      return calls < 6 ? call('write', { path: 'a.txt', content: `step ${calls}` }) : call('list', { path: `.${'/.'.repeat(calls)}` });
+    },
+  });
+  const r = await new Router([worker('claude'), worker('gpt')]).run({ ...base, ctx, prefer: 'claude', maxSteps: 20, growSteps: true });
+  assert.equal(r.kind === 'completed' && r.outcome.status, 'done');
+  assert.equal(r.kind === 'completed' && r.stepCap, 40);
+});
+
 test('visual input filters the picked model and all fallbacks before they can run', async () => {
   const ctx = await workspace();
   const done = call('done', { report: 'Finished' });
