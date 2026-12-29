@@ -119,7 +119,7 @@ import type { Effort } from './providers.ts';
 import { chatDecisions, chatLevel, chatOrder, chatSource, chatMismatch, chatRoutes, type ChatLevel, type ChatRoutes, LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, isLightMode, lightSystem, reviewerOf, verifyTail, type LightMode } from './light-modes.ts';
 import { runResearch, type ResearchClock } from './research-mode.ts';
 import { TeamMcpClient, TeamMcpOffer, TeamMcpSettings, withTeamTools } from './hub-mcp.ts';
-import { Cloud, CloudError, type AppSession, type SignInApp } from './cloud.ts';
+import { Cloud, CloudError, signInDecidesAppKey, type AppSession, type SignInApp } from './cloud.ts';
 import { loadSignInApps } from './sign-in-apps.ts';
 import { loadChatConfig, type ChatConfig } from './chat-config.ts';
 import { TeamSkills } from './team-skills.ts';
@@ -182,7 +182,7 @@ import { projectKnowledgeRoute } from './project-knowledge-routes.ts';
 import { knowledgePrompt, knowledgeStorageExists, knowledgeStore } from './project-knowledge.ts';
 import { mergeRoute } from './merge-routes.ts';
 import { credentialRoute as credentialRoutes } from './credential-routes.ts';
-import { ConnectApp } from './connect-app.ts';
+import { ConnectApp, dropLauncherKey, keyPrint } from './connect-app.ts';
 import { transferRoute } from './transfer-routes.ts';
 import { unhandledRejectionHandler, appendUnhandled, recentUnhandled, unhandledProblem, dailyPushDue, markDailyPush, UNHANDLED_FILE } from './unhandled.ts';
 import { StartupClock } from './startup-clock.ts';
@@ -1255,7 +1255,7 @@ export class Daemon {
   private readonly keys: KeyStore;
   private readonly appConnection = new ConnectApp();
   /** The app's session the chat column is to take as its own (connectAppWith), until the window collects it. */
-  private chatSignIn: { readonly name: string; readonly value: string; readonly timer: ReturnType<typeof setTimeout> } | null = null;
+  private chatSignIn: { readonly name: string; readonly value: string; readonly timer: ReturnType<typeof setTimeout>; readonly close: AppSession['close'] } | null = null;
   /** Team sign-in and usage reporting. See src/cloud.ts. */
   private readonly cloud: Cloud;
   /** The team's published skills, mirrored to disk. See src/team-skills.ts. */
@@ -13125,12 +13125,58 @@ export class Daemon {
    * (startSavedBridge); a key pasted by hand is read at the next start, so
    * `bridge: false` with a key means "restart".
    */
-  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; signInApp?: { id: string; label: string }; keySource: 'store' | 'env' | null; bridge: boolean } {
+  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; signInApp?: { id: string; label: string }; mine?: boolean; keySource: 'store' | 'env' | null; bridge: boolean } {
     const sealed = s.keyName === '' ? undefined : this.opts.mcpEnv?.[s.keyName];
     const keySource = s.keyName === '' ? null : (keySourceFor(s.keyName) ?? (sealed !== undefined && sealed.trim() !== '' ? 'env' : null));
     // The sign-in app whose one sign-in also leaves this key (connectAppWith): what the panel's Connect button signs in with.
     const app = s.connect === undefined ? undefined : this.opts.signInApps?.find((a) => a.registerKey !== undefined);
-    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), canConnect: s.connect !== undefined, ...(app !== undefined ? { signInApp: { id: app.id, label: app.label } } : {}), keySource, bridge: this.opts.copilotBridge !== undefined };
+    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), canConnect: s.connect !== undefined, ...(app !== undefined ? { signInApp: { id: app.id, label: app.label }, mine: this.appKeyIsMine(s.keyName) } : {}), keySource, bridge: this.opts.copilotBridge !== undefined };
+  }
+
+  /** The Senka Cloud user whose sign-in left the key in use now; null when no sign-in here did (an older install, a key pasted by hand). */
+  private appKeyHolder(keyName: string): string | null {
+    const key = lookupKey(keyName) ?? this.opts.mcpEnv?.[keyName];
+    const owner = this.cloud.appKey;
+    return key !== undefined && owner !== null && owner.key === keyPrint(key) ? owner.userId : null;
+  }
+
+  /**
+   * The person signed in now is the one whose sign-in left the key: half of the
+   * green tick, the link itself is the other. A key from before is nobody's, so
+   * the panel offers the one sign-in -- which also signs the chat column in.
+   */
+  private appKeyIsMine(keyName: string): boolean {
+    const me = this.cloud.userId;
+    return me !== null && this.appKeyHolder(keyName) === me;
+  }
+
+  /**
+   * The app's key leaves this computer, with everything running on it: the one
+   * way out, for a sign-out and for another person's sign-in (owner, 2026-12-29).
+   * A Copilot answer already being written still finishes where it was asked.
+   */
+  private async dropAppKey(setup: CopilotSetup): Promise<void> {
+    this.copilot?.stop();
+    this.blocking?.stopClaiming();
+    this.copilot = null;
+    this.blocking = null;
+    this.copilotList = null;
+    this.reportPost = null;
+    const { copilotBridge: _gone, ...rest } = this.opts;
+    this.opts = rest;
+    dropLauncherKey(setup.keyName, this.opts.mcpEnv);
+    // Written first: were the store to fail below, the launcher's key still stays out at the next start.
+    await this.cloud.setAppKey({ userId: null, key: null });
+    await this.keys.delete(setup.keyName);
+    if (setup.mcpServer !== '') await this.opts.mcpRoster?.drop(setup.mcpServer);
+  }
+
+  private appSignInWork: Promise<unknown> = Promise.resolve();
+  /** Sign-ins and sign-outs one at a time: a key saved for one person must not land after another's sign-out. */
+  private oneAppSignIn<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.appSignInWork.then(work);
+    this.appSignInWork = next.catch(() => undefined);
+    return next;
   }
 
   /**
@@ -13138,15 +13184,18 @@ export class Daemon {
    * (owner, 2026-12-28: "jedno povezivanje za sve"): the app's key for this
    * computer, registered with that sign-in instead of approved on a page, and
    * the chat column, which takes the session as its own. `out.key`: 'saved',
-   * 'kept' (this computer already had one -- never replaced), 'none' (nothing
-   * to key) or 'failed: why'. Never throws: the sign-in itself already landed.
+   * 'kept' (the same person's is already here), 'none' (nothing to key) or
+   * 'failed: why'. Any other key is replaced: the key follows the email. Never throws: the sign-in itself already landed.
    * True when the session was handed on and must not be closed by the caller.
    */
   private async connectAppWith(app: SignInApp, s: AppSession, out: { key: string; chat: boolean }): Promise<boolean> {
+    this.cancelChatSignIn();
     const setup = this.opts.copilotSetup;
     const reg = app.registerKey;
     if (setup?.connect !== undefined && setup.keyName !== '' && reg !== undefined) {
-      if (this.copilotSetupStatus(setup).keySource !== null) out.key = 'kept';
+      const me = this.cloud.userId;
+      const holder = this.appKeyHolder(setup.keyName);
+      if (holder !== null && holder === me) out.key = 'kept';
       else {
         try {
           await this.appConnection.withSession(
@@ -13157,7 +13206,9 @@ export class Daemon {
             setup.connect.mcpUrl,
             async (key) => {
               useKnownSecrets([key]);
+              await this.dropAppKey(setup);
               await this.keys.set(setup.keyName, key);
+              await this.cloud.setAppKey({ userId: me, key: keyPrint(key) });
             },
           );
           out.key = 'saved';
@@ -13165,6 +13216,8 @@ export class Daemon {
           if (setup.mcpServer !== '') await this.opts.mcpRoster?.setRunning(setup.mcpServer, true).catch((e: unknown) => console.error(`connect-app: ${setup.mcpServer} did not start -- ${String(e)}`));
         } catch (e) {
           out.key = `failed: ${e instanceof Error ? e.message : String(e)}`;
+          // Known to be another person's: it does not serve this one either. One nobody signed in for stays, as it worked before.
+          if (holder !== null) await this.dropAppKey(setup).catch((err: unknown) => console.error(`connect-app: the last person's key was not removed -- ${String(err)}`));
         }
       }
       if (out.key === 'saved' || out.key === 'kept') await this.startSavedBridge(setup.keyName);
@@ -13172,21 +13225,26 @@ export class Daemon {
     const chat = this.opts.chat;
     if (chat?.signInApp !== app.id || typeof s.session['access_token'] !== 'string' || typeof s.session['refresh_token'] !== 'string') return false;
     const expiresIn = typeof s.session['expires_in'] === 'number' ? s.session['expires_in'] : 3600;
-    this.dropChatSignIn();
-    const timer = setTimeout(() => {
-      // No Senka window asked within a minute (a browser, a phone): the session is closed, as before.
-      this.chatSignIn = null;
-      void s.close();
-    }, 60_000);
+    // A browser or phone may have no desktop window to collect the session.
+    const timer = setTimeout(() => this.cancelChatSignIn(), 60_000);
     timer.unref();
     this.chatSignIn = {
       // The name the app's own pages keep their sign-in under in the site's storage.
       name: `sb-${new URL(app.url).hostname.split('.')[0]}-auth-token`,
       value: JSON.stringify({ ...s.session, expires_at: typeof s.session['expires_at'] === 'number' ? s.session['expires_at'] : Math.floor(Date.now() / 1000) + expiresIn }),
       timer,
+      close: s.close,
     };
     out.chat = true;
     return true;
+  }
+
+  /** A late window must never collect a previous person's pending sign-in. */
+  private cancelChatSignIn(): void {
+    const held = this.chatSignIn;
+    if (held === null) return;
+    this.dropChatSignIn();
+    void held.close();
   }
 
   private dropChatSignIn(): { name: string; value: string } | null {
@@ -16068,11 +16126,16 @@ This request comes from the person's Senka session, where they asked for the res
         const app = c.signInApp(str(b, 'app'));
         // One sign-in connects everything that account carries (owner, 2026-12-28).
         const connected: { key: string; chat: boolean } = { key: 'none', chat: false };
-        await c.signInWithApp(app, str(b, 'email'), str(b, 'code'), (s) => this.connectAppWith(app, s, connected));
+        await this.oneAppSignIn(() => c.signInWithApp(app, str(b, 'email'), str(b, 'code'), (s) => this.connectAppWith(app, s, connected)));
         return done({ connected });
       }
       if (path === '/api/cloud/sign-out' && post) {
-        await c.signOut();
+        await this.oneAppSignIn(async () => {
+          this.cancelChatSignIn();
+          await c.signOut();
+          const setup = this.opts.copilotSetup;
+          if (setup !== undefined && this.copilotSetupStatus(setup).signInApp !== undefined) await this.dropAppKey(setup);
+        });
         return done();
       }
       // One click for the owner: the worker's own account, its enrolment, and
@@ -16776,8 +16839,9 @@ This request comes from the person's Senka session, where they asked for the res
       const sent = this.push.sentSince(0);
       const notices = since === null || !/^\d{1,16}$/.test(since) ? [] : sent.filter((m) => m.at > Number(since));
       const voice = isLoopback(remote) ? await this.voiceJobs.notices().catch(() => []) : [];
-      // Handed over once, and only to the window on this machine.
-      const chatSignIn = isLoopback(remote) ? this.dropChatSignIn() : null;
+      // Handed over once, only to the window on this machine, and only when it says its chat page is up to take it:
+      // a window older than the hand-over would take it and throw it away (2026-12-29).
+      const chatSignIn = isLoopback(remote) && url.searchParams.get('chat') === '1' ? this.dropChatSignIn() : null;
       return this.json(res, 200, {
         ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null, ...(chatSignIn !== null ? { chatSignIn } : {}),
         restarting: this.restartSince !== null,
@@ -20157,6 +20221,12 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   // read once here, by its name, and it wins like everywhere else (providers.ts lookupKey),
   // so the bridge and the app's MCP server never run on two different keys.
   const bridgeKeyName = 'setup' in bridge ? (bridge.setup?.keyName ?? '') : '';
+  // A sign-in or sign-out here decided the key: the launcher's copy, back at every start, no longer counts.
+  if (bridgeKeyName !== '' && (await signInDecidesAppKey(stateRoot))) {
+    dropLauncherKey(bridgeKeyName, mcpEnv);
+    dropLauncherKey(bridgeKeyName, bridgeEnv);
+    bridge = await readBridge({});
+  }
   if (bridgeKeyName !== '') {
     const store = new KeyStore(stateRoot);
     await store.load();

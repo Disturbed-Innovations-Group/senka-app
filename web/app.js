@@ -5985,10 +5985,10 @@ export function mount(root, host) {
     const link = s?.copilotLink;
     const setup = s?.copilotSetup;
     const form = $('[data-link-form]');
-    // Green only for a link the app itself answers on now (the bridge's own state), never for a saved key alone.
+    // Green only for a link the app itself answers on now AND left by the person signed in (owner, 2026-12-29), never for a saved key alone.
     const view = s === null ? 'unknown'
-      : link?.state === 'up' ? 'on'
-      : setup && !setup.keySource && setup.signInApp && settings?.connectForm ? 'connect'
+      : link?.state === 'up' && setup?.mine !== false ? 'on'
+      : setup?.signInApp && setup.mine === false && settings?.connectForm ? 'connect'
       : setup?.keySource && !setup.bridge ? 'restart'
       : link?.state === 'down' ? 'down'
       : link === undefined ? 'unset' : 'checking';

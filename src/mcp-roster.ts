@@ -889,8 +889,17 @@ export class McpRoster {
   async rediscover(): Promise<void> {
     this.found.clear();
     this.finding.clear();
+    await this.dropConns((c) => c.connector === true);
+  }
+
+  /** The server's key changed or went: its connection closes, and the next one reads the key anew. */
+  async drop(name: string): Promise<void> {
+    await this.dropConns((c) => c.name === name);
+  }
+
+  private async dropConns(which: (c: Conn) => boolean): Promise<void> {
     for (const [key, c] of this.conns) {
-      if (c.connector !== true) continue;
+      if (!which(c)) continue;
       this.conns.delete(key);
       try {
         await Promise.all([c.client?.close(), c.starting?.close()]);

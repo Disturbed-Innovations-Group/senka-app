@@ -2357,7 +2357,8 @@ function teamSection(host, openSession, part = 'team', recovery) {
   const signOutButton = () =>
     button('Sign out', async () => {
       await adopt(host.api('/api/cloud/sign-out', postInit()));
-      say('Signed out on this computer; your other computers stay signed in. This Senka no longer reports usage.');
+      keysChanged(); // the app's key went with the sign-in: the rail's tick goes now
+      say('Signed out on this computer; your other computers stay signed in. This Senka is disconnected and no longer reports usage.');
       await refresh();
     });
 
@@ -2421,8 +2422,8 @@ function teamSection(host, openSession, part = 'team', recovery) {
             }
             say('Signed in.');
             await refresh();
+            keysChanged(); // the rail's tick follows now (app.js), not at its next poll
             if (data.connected?.key === 'saved') {
-              keysChanged(); // the rail's tick follows now (app.js), not at its next poll
               say(`Signed in, and ${a.label} is connected to this computer.`);
             }
           },
@@ -2435,8 +2436,8 @@ function teamSection(host, openSession, part = 'team', recovery) {
   function drawAppLink() {
     const setup = link?.copilotSetup;
     const product = link?.copilotProduct ?? setup?.signInApp?.label;
-    if (link?.copilotLink?.state === 'up') body.append(appConnectedMark(product));
-    else if (setup?.signInApp && !setup.keySource) body.append(appConnectForm(host, { app: setup.signInApp, onDone: async () => { keysChanged(); await refresh(); } }));
+    if (link?.copilotLink?.state === 'up' && setup?.mine !== false) body.append(appConnectedMark(product));
+    else if (setup?.signInApp && setup.mine === false) body.append(appConnectForm(host, { app: setup.signInApp, onDone: async () => { keysChanged(); await refresh(); } }));
     else if (link?.copilotLink) body.append(el('p', 'fo-set-help', `${product} is not connected: ${link.copilotLink.why || 'waiting for its first answer'}`));
   }
 

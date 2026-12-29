@@ -217,6 +217,28 @@ test('only Copilot sessions: the main list says it has none, the section still s
   assert.equal(names(get('[data-copilot-sessions]')).length, 2);
 });
 
+test("the link card's green tick needs the link AND the person whose sign-in left it; else the one Connect button (owner, 2026-12-29)", async () => {
+  const src = await readFile(APP, 'utf8');
+  const draw = (status: Record<string, unknown>) => {
+    const list = new FakeEl('div');
+    const env = {
+      document: { createElement: (t: string) => new FakeEl(t) },
+      $: (sel: string) => (sel === '[data-link-list]' ? list : new FakeEl('div')),
+      settings: { connectForm: () => new FakeEl('form'), connectedMark: () => Object.assign(new FakeEl('div'), { textContent: 'TICK' }) },
+      host: {}, refreshStatus: () => {}, restartBtn: null, openSettingsPanel: () => {},
+    };
+    new Function(...Object.keys(env), 's', `${lift(src, 'sysRow')}\n${lift(src, 'renderLink')}\nrenderLink(s);`)(...Object.values(env), status);
+    return list.children.map((c) => c.textContent);
+  };
+  const app = { id: 'app', label: 'Stvorio' };
+  const at = (keySource: string | null, mine: boolean, link?: string) =>
+    draw({ copilotProduct: 'Stvorio', copilotSetup: { keySource, mine, bridge: link !== undefined, signInApp: app }, ...(link === undefined ? {} : { copilotLink: { state: link, why: '' } }) });
+  assert.deepEqual(at('store', true, 'up'), ['TICK']);
+  assert.deepEqual(at('store', false, 'up'), ['Connect Stvorio'], 'a working key nobody signed in for');
+  assert.deepEqual(at(null, false), ['Connect Stvorio'], 'signed out');
+  assert.notDeepEqual(at('store', true, 'down'), ['TICK'], 'signed in, the app does not answer');
+});
+
 async function group(rows: Row[]) {
   const src = await readFile(APP, 'utf8');
   return new Function(`${lift(src, 'groupCopilotSessions')}; return groupCopilotSessions;`)()(rows);

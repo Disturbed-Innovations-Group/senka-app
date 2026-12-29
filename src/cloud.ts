@@ -348,6 +348,33 @@ const JOIN_DOORS = /^\/rest\/v1\/rpc\/(my_teams|my_email_invited_teams|accept_in
 /** The cloud's own word that the caller is not on that team (my_team_role answered NULL). */
 const NOT_A_MEMBER = /not a member of that team/i;
 
+/**
+ * Whose sign-in the app's key on this computer belongs to: the Senka Cloud user
+ * and the key's fingerprint (connect-app.ts keyPrint), never the key. Both null:
+ * signed out. Once written, only a key in the store counts -- the launcher's
+ * own copy belongs to nobody who signed in here.
+ */
+export interface AppKeyOwner {
+  readonly userId: string | null;
+  readonly key: string | null;
+}
+
+function appKeyOwnerIn(file: Record<string, unknown> | null): AppKeyOwner | null {
+  const o = file?.['appKey'];
+  if (typeof o !== 'object' || o === null) return null;
+  const { userId, key } = o as Record<string, unknown>;
+  return { userId: typeof userId === 'string' ? userId : null, key: typeof key === 'string' ? key : null };
+}
+
+/** At start, before any Cloud exists: does a sign-in here decide the app's key? No file, or an unreadable one (load() says so), is no. */
+export async function signInDecidesAppKey(stateRoot: string): Promise<boolean> {
+  try {
+    return appKeyOwnerIn(JSON.parse(await readFile(join(stateRoot, 'cloud.json'), 'utf8')) as Record<string, unknown> | null) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export class Cloud {
   private readonly stateRoot: string;
   private readonly secrets: SecretBox;
@@ -361,6 +388,7 @@ export class Cloud {
   /** Where the config came from, so the panel can say why a field is locked. */
   private configSource: 'env' | 'file' | 'default' | 'none' = 'none';
   private teamId: string | null = null;
+  private appKeyOwner: AppKeyOwner | null = null;
   private session: Session | null = null;
   /** A saved sign-in for a DIFFERENT project than the one configured now. */
   private parked: Session | null = null;
@@ -431,6 +459,7 @@ export class Cloud {
       this.setConfigInMemory(DEFAULT_CLOUD, 'default');
     }
     this.teamId = typeof file?.['teamId'] === 'string' ? file['teamId'] : null;
+    this.appKeyOwner = appKeyOwnerIn(file);
 
     try {
       await this.secrets.load();
@@ -575,7 +604,18 @@ export class Cloud {
       out['key'] = this.config.key;
     }
     if (this.teamId !== null) out['teamId'] = this.teamId;
+    if (this.appKeyOwner !== null) out['appKey'] = this.appKeyOwner;
     await writeJsonAtomic(this.configFile, out);
+  }
+
+  /** Null: no sign-in or sign-out has touched the app's key on this computer yet. */
+  get appKey(): AppKeyOwner | null {
+    return this.appKeyOwner;
+  }
+
+  async setAppKey(owner: AppKeyOwner): Promise<void> {
+    this.appKeyOwner = owner;
+    await this.saveConfigFile();
   }
 
   /** Point this Senka at a cloud project. Signs out of the previous one. */

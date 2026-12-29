@@ -138,9 +138,9 @@ describe('Team tab layout (owner, 2026-10-19; two folds, 2026-10-27; no passkeys
     assert.match(await read('web', 'app.js'), /settings\.connectForm\(host, \{ app: setup\.signInApp/);
     // Signed in, on a team or on none: the rail's own green tick above it, on the rail's own condition.
     assert.match(await read('web', 'app.js'), /settings\.connectedMark\(product\)/);
-    assert.match(await team(), /link\?\.copilotLink\?\.state === 'up'\) body\.append\(appConnectedMark\(product\)\)/);
+    assert.match(await team(), /link\?\.copilotLink\?\.state === 'up' && setup\?\.mine !== false\) body\.append\(appConnectedMark\(product\)\)/);
     // Connected from here, the rail shows it now: the tab says a key was saved, the rail asks the daemon again.
-    assert.match(signIn, /if \(data\.connected\?\.key === 'saved'\) \{\s*keysChanged\(\);/);
+    assert.match(signIn, /await refresh\(\);\s*keysChanged\(\);/);
     assert.match(await read('web', 'app.js'), /addEventListener\('senka:keys-changed', \(\) => void refreshStatus\(\)\)/);
     inOrder(await team(), ['drawAppLink();', 'if (team === null) return drawNoTeam();', 'drawHeader(team);'], 'draw()');
     // Nothing in the whole panel offers, or calls, a closed door.

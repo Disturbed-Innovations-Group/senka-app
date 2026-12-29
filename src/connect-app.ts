@@ -12,6 +12,17 @@ interface PendingConnection {
   nextPoll: number;
 }
 
+/** Which key a record speaks of, without holding it: a key pasted later never passes for the one a sign-in left. */
+export function keyPrint(key: string): string {
+  return createHash('sha256').update(key).digest('hex');
+}
+
+/** The launcher's copy of a key leaves this process; the roster and the bridge read these two places. */
+export function dropLauncherKey(name: string, sealed: Readonly<Record<string, string>> | undefined): void {
+  if (sealed !== undefined) delete (sealed as Record<string, string>)[name];
+  delete process.env[name];
+}
+
 export class ConnectApp {
   private pending: PendingConnection | null = null;
   private checking: Promise<'pending' | 'connected' | 'expired'> | null = null;

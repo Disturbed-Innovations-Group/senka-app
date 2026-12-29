@@ -1372,9 +1372,6 @@ function loopback() {
  * in at the chat's site through Senka, and the daemon hands that session over
  * once. The column takes it as its own, in the site's own storage, exactly
  * where the site's pages keep it -- so the chat is not signed in to again.
- *
- * shortcut: a column whose page is not on the chat's site (it never loaded)
- * does not take it; the person signs in there in the column, as before.
  */
 function signChatIn(s) {
   if (chat === null || typeof s.name !== 'string' || typeof s.value !== 'string') return;
@@ -1386,6 +1383,13 @@ function signChatIn(s) {
   };
   if (wc.isLoading()) wc.once('did-finish-load', put);
   else put();
+}
+
+/** The column's page is up on the chat's site, so it can take a sign-in; until then the daemon keeps it. */
+function chatCanSignIn() {
+  if (chat === null) return false;
+  const wc = chat.view.webContents;
+  return !wc.isLoading() && wc.getURL().startsWith(`${new URL(chat.config.url).origin}/`);
 }
 
 /** The stamp of the newest daemon message seen; null until the daemon has answered once. */
@@ -1402,7 +1406,7 @@ let noticeMark = null;
  * learns it has one.
  */
 async function askDaemon() {
-  const r = await getJson(`${loopback()}/api/desktop${noticeMark === null ? '' : `?since=${noticeMark}`}`);
+  const r = await getJson(`${loopback()}/api/desktop?chat=${chatCanSignIn() ? 1 : 0}${noticeMark === null ? '' : `&since=${noticeMark}`}`);
   if (r?.ok !== true) return;
   daemonAnswered(r.restarting === true);
   if (win === null) return;

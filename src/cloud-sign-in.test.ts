@@ -15,12 +15,12 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import { Cloud, CloudError, parseEmailProof, type SecretBox, type SignInApp } from './cloud.ts';
+import { Cloud, CloudError, parseEmailProof, signInDecidesAppKey, type SecretBox, type SignInApp } from './cloud.ts';
 import { loadSignInApps } from './sign-in-apps.ts';
 import { Daemon } from './daemon.ts';
 import { OWNER_TEST_TOKEN, ownerFetch } from './test-fixtures/owner-http.ts';
@@ -71,7 +71,7 @@ function world() {
   const appKeys = new Map<string, string>(); // key hash -> app user id (the app's table of MCP keys)
   const log: string[] = [];
 
-  const res = (status: number, body: unknown) => new Response(body === null ? '' : JSON.stringify(body), { status });
+  const res = (status: number, body: unknown) => new Response(body === null ? null : JSON.stringify(body), { status });
   const userOf = (email: string) => {
     const e = email.toLowerCase();
     let id = cloudUsers.get(e);
@@ -583,7 +583,7 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
     c.stop();
   });
 
-  it('LIVE daemon: not connected -> email -> code -> account, team, key and chat at once; a second email carries its own team; a connected computer keeps its key', async () => {
+  it('LIVE daemon: not connected -> email -> code -> account, team, key and chat at once; the key follows the email, and a sign-out takes it away', async () => {
     const w = world();
     // The owner's Senka team; the app itself answers whose team a member is on (its my_team_owner_emails).
     w.teams.set(w.userOf('owner@example.com'), [{ team_id: 'team-1', name: 'Owner team', role: 'owner', members: 1 }]);
@@ -625,11 +625,16 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
     roots.push(stateRoot, keyDir);
     // Linux has a key store only when a key file is named (keys.ts); Windows and macOS have their own.
     if (process.platform === 'linux') process.env['SENKA_KEY_FILE'] ??= join(keyDir, 'wrap.key');
+    const KEY = 'CONNECT_ALL_FIXTURE_MCP_KEY';
+    /** What the launcher put in: empty, until the test plays a computer connected the old way. */
+    const launcher: Record<string, string> = {};
+    /** Whose key each started bridge runs on, as the app itself has it registered. */
+    const bridgeOf: (string | undefined)[] = [];
     const daemon = new Daemon({
-      port: 0, stateRoot, providers: [], system: 't', token: OWNER_TEST_TOKEN,
+      port: 0, stateRoot, providers: [], system: 't', token: OWNER_TEST_TOKEN, mcpEnv: launcher,
       signInApps: [{ id: 'stvorio', label: 'Stvorio', url: app.base, key: 'sb_publishable_app', sendCode: APP.sendCode!, registerKey: { path: '/rest/v1/mcp_api_keys', body: { name: 'Senka desktop', team_id: null } } }],
       copilotSetup: { product: 'Stvorio', mcpServer: '', keyName: 'CONNECT_ALL_FIXTURE_MCP_KEY', connect: { page: 'https://example.test/senka/connect', mcpUrl: `${app.base}/functions/v1/mcp-server` } },
-      copilotBridgeWith: async (key) => ({ url: `${app.base}/functions/v1/copilot-agent-bridge`, headers: { Authorization: `Bearer ${key}` }, label: 'test', names: { product: 'Stvorio', mcpServer: '' } }),
+      copilotBridgeWith: async (key) => (bridgeOf.push(w.appKeys.get(createHash('sha256').update(key).digest('hex'))), { url: `${app.base}/functions/v1/copilot-agent-bridge`, headers: { Authorization: `Bearer ${key}` }, label: 'test', names: { product: 'Stvorio', mcpServer: '' } }),
       chat: { label: 'Stvorio', url: 'https://chat.example.test/chat', readRequests: [], signInApp: 'stvorio' },
     });
     const { port, close } = await daemon.start();
@@ -692,25 +697,57 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
       assert.deepEqual(now['copilotLink'], { state: 'up', why: '' });
       assert.equal(now['copilotSetup'].bridge, true, 'nothing left that asks for a restart');
       assert.equal(now['copilotProduct'], 'Stvorio');
+      assert.equal(now['copilotSetup'].mine, true, 'the other half of the green tick: the key is this person\'s');
       const team = (await api('/api/cloud')).body['cloud'];
       assert.equal(team.email, 'colleague@example.com');
       assert.equal(team.teamId, 'team-1');
       // The chat column takes the app's session once; nobody is handed it twice, and it was not closed.
-      const handed = (await api('/api/desktop')).body['chatSignIn'];
+      assert.equal((await api('/api/desktop')).body['chatSignIn'], undefined, 'a window that does not say it can take it leaves it for one that can');
+      const handed = (await api('/api/desktop?chat=1')).body['chatSignIn'];
       assert.equal(handed.name, 'sb-127-auth-token');
       const session = JSON.parse(handed.value) as Record<string, unknown>;
       assert.equal(w.appTokens.get(String(session['access_token'])), 'colleague@example.com');
       assert.equal(typeof session['expires_at'], 'number');
-      assert.equal((await api('/api/desktop')).body['chatSignIn'], undefined);
+      assert.equal((await api('/api/desktop?chat=1')).body['chatSignIn'], undefined);
 
-      // 2. Another email, on no team: its own account, no team -- and the computer's key is kept, not replaced.
+      // The same person again: the key stays, and the chat is signed in anew.
+      assert.deepEqual((await connect('colleague@example.com'))['connected'], { key: 'kept', chat: true });
+      assert.equal(w.appKeys.size, 1);
+
+      // 2. Another email, on no team: its own account, no team, and its own key (owner, 2026-12-29).
       const second = await connect('solo@example.com');
       assert.equal(second['cloud'].email, 'solo@example.com');
       assert.equal(second['cloud'].teamId, null, "the last person's team does not stay");
       assert.equal(second['cloud'].member, false);
-      assert.deepEqual(second['connected'], { key: 'kept', chat: true });
-      assert.equal(w.appKeys.size, 1);
-      assert.equal((await api('/api/status')).body['copilotLink'].state, 'up', 'still connected, on no team');
+      assert.deepEqual(second['connected'], { key: 'saved', chat: true });
+      assert.deepEqual(bridgeOf, ['st-colleague', 'st-solo'], 'what runs now runs as the second person');
+      const link = async () => {
+        const s = (await api('/api/status')).body;
+        return { key: s['copilotSetup'].keySource as string | null, mine: s['copilotSetup'].mine as boolean, link: s['copilotLink']?.state as string | undefined };
+      };
+      assert.deepEqual(await link(), { key: 'store', mine: true, link: 'up' }, 'connected, on no team');
+
+      // 3. Signed out: no key, nothing running on it, no tick.
+      const out = await api('/api/cloud/sign-out', {});
+      assert.equal(out.body['cloud'].signedIn, false);
+      assert.deepEqual(await link(), { key: null, mine: false, link: undefined });
+      assert.equal((await api('/api/desktop?chat=1')).body['chatSignIn'], undefined, 'a late window cannot take a signed-out session');
+
+      // 4. A key from the launcher that no sign-in here left: it is nobody's, so no tick; the sign-in replaces it.
+      launcher[KEY] = 'stv_mcp_launcher';
+      assert.deepEqual(await link(), { key: 'env', mine: false, link: undefined });
+      assert.deepEqual((await connect('colleague@example.com'))['connected'], { key: 'saved', chat: true });
+      assert.deepEqual(launcher, {});
+      assert.equal(bridgeOf.at(-1), 'st-colleague');
+      assert.deepEqual(await link(), { key: 'store', mine: true, link: 'up' });
+      assert.equal(await signInDecidesAppKey(stateRoot), true, 'the next start leaves the launcher\'s copy out');
+      assert.doesNotMatch(await readFile(join(stateRoot, 'cloud.json'), 'utf8'), /stv_mcp_/, 'whose key it is, never the key');
+
+      // 5. A sign-in and a sign-out at the same moment: whichever ends last, the key and the person agree.
+      await api('/api/cloud/app/code', { app: 'stvorio', email: 'solo@example.com' });
+      await Promise.all([api('/api/cloud/app/verify', { app: 'stvorio', email: 'solo@example.com', code: '654321' }), api('/api/cloud/sign-out', {})]);
+      const signedIn = (await api('/api/cloud')).body['cloud'].signedIn as boolean;
+      assert.deepEqual(await link(), signedIn ? { key: 'store', mine: true, link: 'up' } : { key: null, mine: false, link: undefined });
 
       // Nothing secret in the answers: no key, no token of the app.
       assert.doesNotMatch(JSON.stringify([first, second]), /stv_mcp_|app-at-|app-rt-/);
