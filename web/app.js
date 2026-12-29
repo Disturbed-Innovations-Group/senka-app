@@ -277,7 +277,7 @@ function fillCompassValue(v, text) {
  */
 const FIXABLE = new Set(['failed', 'exhausted', 'interrupted', 'all_unavailable']);
 /** How every fix brief begins (src/fix-it.ts FIX_MARK). */
-const FIX_MARK_TEXT = '[popravi ga';
+const FIX_MARK_TEXT = '[fix it';
 
 /**
  * One compass row: the key with its mark, then the words.
@@ -3263,7 +3263,7 @@ export function mount(root, host) {
     const id = state.sessionId;
     if (id === null || state.busy) return;
     if (state.chatSession) {
-      if (state.chatPlanAt) await send(false, 'sprovedi plan', state.chatPlanAt);
+      if (state.chatPlanAt) await send(false, 'Plan approved. Carry it out to the end.', state.chatPlanAt);
       return;
     }
     planAcceptBtn.disabled = true;
@@ -4918,11 +4918,11 @@ export function mount(root, host) {
             // Second line of defence: a risky offer needs a second tap.
             if (risky && ab.dataset['sure'] !== '1') {
               ab.dataset['sure'] = '1';
-              ab.textContent = 'Sigurno?';
+              ab.textContent = 'Sure?';
               return;
             }
             for (const o of row.querySelectorAll('button')) o.disabled = true;
-            ab.textContent = 'Poslato';
+            ab.textContent = 'Sent';
             input.value = a.send;
             void send();
           };
@@ -14134,12 +14134,12 @@ export function mount(root, host) {
         if (chatPlan) {
           if (!state.chatSession || !o.at) return;
           rb.disabled = true;
-          void send(false, 'sprovedi plan', o.at).then(ok => { rb.disabled = !!ok; });
+          void send(false, 'Plan approved. Carry it out to the end.', o.at).then(ok => { rb.disabled = !!ok; });
           return;
         }
         rb.disabled = true;
         rb.textContent = tr('Sent', 'Poslato');
-        input.value = 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.';
+        input.value = 'Plan approved. Carry it out to the end.';
         void send();
       };
       run.append(rb);

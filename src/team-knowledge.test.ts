@@ -22,6 +22,6 @@ test('a given record reaches a member as a team skill the index reads', () => {
   assert.equal(row.name, 'tim-decision-naplata-ide-pre-posla');
   const fm = parseFrontmatter(row.body);
   assert.equal(fm.name, row.name);
-  assert.equal(fm.description, 'Odluka: Naplata ide PRE posla');
+  assert.equal(fm.description, 'Decision: Naplata ide PRE posla');
   assert.match(fm.body, /Telo odluke\./);
 });

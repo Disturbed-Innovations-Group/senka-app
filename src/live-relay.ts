@@ -226,8 +226,8 @@ export function meter(
     }
     if (charge(due, real !== null)) client.send(text);
   };
-  up.onclose = (e) => finish(1000, String(e.reason ?? '').slice(0, 100) || 'Google je zatvorio razgovor.');
-  up.onerror = () => finish(1011, 'veza sa Google-om je pukla');
+  up.onclose = (e) => finish(1000, String(e.reason ?? '').slice(0, 100) || 'Google closed the talk.');
+  up.onerror = () => finish(1011, 'the connection to Google broke');
 
   return {
     fromClient(text) {

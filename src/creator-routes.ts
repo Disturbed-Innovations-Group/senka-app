@@ -204,17 +204,20 @@ export async function watchCreator(deps: CreatorDeps, reg: Registry = loadRegist
 /** The morning brief's section, or null when nothing waits and nothing moved. */
 export function watchSection(w: Watch): string | null {
   if (w.waiting.length === 0 && w.newRecords.length === 0 && w.movesThisWeek === 0 && w.why.length === 0) return null;
-  const lines = [`Čeka dodelu: ${w.waiting.length + w.newRecords.length}. Premeštanja u poslednjih 7 dana: ${w.movesThisWeek}.`];
-  for (const x of w.why) lines.push(`- nije pročitano: ${x}`);
-  for (const x of [...w.waiting, ...w.newRecords.map((n) => `novo: ${n.kind} ${n.title ?? n.name}`)].slice(0, 10)) lines.push(`- ${x}`);
+  const lines = [`Waiting for a place: ${w.waiting.length + w.newRecords.length}. Moves in the last 7 days: ${w.movesThisWeek}.`];
+  for (const x of w.why) lines.push(`- not read: ${x}`);
+  for (const x of [...w.waiting, ...w.newRecords.map((n) => `new: ${n.kind} ${n.title ?? n.name}`)].slice(0, 10)) lines.push(`- ${x}`);
   return lines.join('\n');
 }
+
+/** The registry's sides, as the page and the session list name them. */
+export const SIDE: Readonly<Record<Namena, string>> = { TIM: 'TEAM', KREATOR: 'CREATOR' };
 
 /** What moving a whole system would change, said before it is done. */
 export function systemPreview(reg: Registry, files: string[], inPublicCopy: (p: string) => boolean, id: string, to: Namena): { ok: true; from: Namena; files: number; entersPublic: string[]; staysPublicMarked: string[]; says: string[] } | { ok: false; error: string } {
   const s = reg.systems.find((x) => x.id === id);
   if (s === undefined) return { ok: false, error: `no system "${id}"` };
-  if (s.namena === to) return { ok: false, error: `"${s.ime}" is already ${to}` };
+  if (s.namena === to) return { ok: false, error: `"${s.ime}" is already ${SIDE[to]}` };
   if (s.zakljucan !== undefined) return { ok: false, error: `"${s.ime}" is locked: ${s.zakljucan}` };
   const mine = audit(reg, files, { tabele: [], rute: [], tabovi: [] }, inPublicCopy).perSystem.get(id) ?? [];
   const out = mine.filter((p) => !inPublicCopy(p));
@@ -222,7 +225,7 @@ export function systemPreview(reg: Registry, files: string[], inPublicCopy: (p: 
   const says: string[] = [];
   if (to === 'TIM') {
     says.push(out.length > 0 ? `${out.length} file(s) leave the exclusion list and go into the public copy; the public copy is checked for secrets and personal details when it is published.` : 'every file of it is already in the public copy.');
-    says.push('Its marks (izuzeci) are removed: it is the team\'s now.');
+    says.push('Its marks are removed: it is the team\'s now.');
   } else {
     says.push(inn.length > 0 ? `${inn.length} file(s) stay in the public copy, marked (owner's decision, 2026-12-22); the team keeps running them until you switch them off for the team.` : 'none of its files are in the public copy.');
   }
@@ -233,7 +236,7 @@ export function systemPreview(reg: Registry, files: string[], inPublicCopy: (p: 
 export function systemBrief(reg: Registry, id: string, to: Namena, preview: Extract<ReturnType<typeof systemPreview>, { ok: true }>): string {
   const s = reg.systems.find((x) => x.id === id)!;
   return [
-    `The owner moved the system "${s.ime}" (id ${id}) from ${preview.from} to ${to} on the Tim / Kreator page. Do exactly this, nothing else:`,
+    `The owner moved the system "${s.ime}" (id ${id}) from ${preview.from} to ${to} on the Team / Creator page. Do exactly this, nothing else:`,
     `1. In config/systems.json set "namena" of "${id}" to "${to}".`,
     to === 'TIM'
       ? `2. Remove its entries from "izuzeci", and remove from PUBLIC_EXCLUDE in src/public-copy.ts the entries that only this system's files match (${preview.entersPublic.length} file(s)). Keep every other exclusion.`
@@ -243,10 +246,10 @@ export function systemBrief(reg: Registry, id: string, to: Namena, preview: Extr
 }
 
 export async function creatorRoute(deps: CreatorDeps, req: Request): Promise<{ status: number; body: unknown }> {
-  if (!isCreatorSenka(deps.root)) return answer(404, { ok: false, error: 'the Tim / Kreator page exists only on the creator\'s Senka' });
+  if (!isCreatorSenka(deps.root)) return answer(404, { ok: false, error: 'the Team / Creator page exists only on the creator\'s Senka' });
   const owner = explicitOwner(req.auth, req.headers);
   if (!owner.ok) return answer(owner.status, { ok: false, error: owner.reason });
-  if (!(await req.isLocal())) return answer(403, { ok: false, error: 'Open the Tim / Kreator page on the computer running Senka.' });
+  if (!(await req.isLocal())) return answer(403, { ok: false, error: 'Open the Team / Creator page on the computer running Senka.' });
   const now = deps.now ?? (() => new Date().toISOString());
   const log = (m: Move) => appendFile(join(deps.stateRoot, MOVES_FILE), JSON.stringify(m) + '\n', 'utf8');
   const reg = loadRegistry(deps.root);

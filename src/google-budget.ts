@@ -163,7 +163,7 @@ export class GoogleBudget {
   }
 
   setLimit(usd: number): BudgetState {
-    if (!Number.isFinite(usd) || usd < 0 || usd > 100) throw new BudgetError('limit mora biti broj od 0 do 100 dolara');
+    if (!Number.isFinite(usd) || usd < 0 || usd > 100) throw new BudgetError('the limit must be a number from 0 to 100 dollars');
     this.save({ ...this.load(), limitUsd: usd });
     return this.state();
   }

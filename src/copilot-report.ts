@@ -20,7 +20,6 @@
  */
 
 import { pointsSummary } from './turn-summary.ts';
-import type { ReplyLang } from './reply-lang.ts';
 
 export const REPORT_TITLE_MAX = 200;
 export const REPORT_TEXT_MAX = 60_000;
@@ -71,33 +70,18 @@ export function sessionReportBody(i: {
   };
 }
 
-const WEEKLY_TITLES: Record<ReplyLang, string> = {
-  en: 'Weekly summary',
-  sr: 'Nedeljni izveštaj',
-  de: 'Wochenbericht',
-  fr: 'Rapport hebdomadaire',
-  es: 'Informe semanal',
-  it: 'Rapporto settimanale',
-  pt: 'Relatório semanal',
-  nl: 'Weekoverzicht',
-  pl: 'Raport tygodniowy',
-  tr: 'Haftalık rapor',
-  ru: 'Еженедельный отчёт',
-  uk: 'Щотижневий звіт',
-  ar: 'التقرير الأسبوعي',
-};
-
-export function weeklyReportTitle(week: string, lang: ReplyLang): string {
-  return `${WEEKLY_TITLES[lang]} ${week}`;
+/** A label, so English for everyone (owner, 2026-12-28); the report under it is in the owner's language. */
+export function weeklyReportTitle(week: string): string {
+  return `Weekly summary ${week}`;
 }
 
 /** The app currently accepts the legacy wire kind "daily"; the visible report is weekly. */
-export function weeklyReportBody(week: string, summary: string, lang: ReplyLang): ReportBody {
+export function weeklyReportBody(week: string, summary: string): ReportBody {
   return {
     action: 'report',
     sessionKey: `week:${week}`,
     kind: 'daily',
-    title: weeklyReportTitle(week, lang),
+    title: weeklyReportTitle(week),
     report: summary.slice(0, REPORT_TEXT_MAX),
     summary: reportSummary(summary),
   };

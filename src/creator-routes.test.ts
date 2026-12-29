@@ -105,8 +105,8 @@ test('a record that appears later waits for a place until it is moved or left wi
   const w = await watchCreator(deps);
   assert.deepEqual(w.newRecords.map((r) => r.name), ['rucno-dodata']);
   const section = watchSection(w)!;
-  assert.match(section, /^Čeka dodelu: 3. /, 'two without a place and one new record');
-  assert.ok(section.includes('- novo: skill rucno-dodata'), 'the morning brief says it');
+  assert.match(section, /^Waiting for a place: 3. /, 'two without a place and one new record');
+  assert.ok(section.includes('- new: skill rucno-dodata'), 'the morning brief says it');
   assert.equal((await call(deps, 'POST', '/api/creator/seen', bearer(COLLEAGUE), { kind: 'skill', name: 'rucno-dodata' })).status, 403, 'only the owner gives it a place');
   assert.equal((await call(deps, 'POST', '/api/creator/seen', bearer(OWNER), { kind: 'skill', name: 'rucno-dodata' })).status, 200);
   assert.deepEqual((await watchCreator(deps)).newRecords, []);
@@ -118,7 +118,7 @@ test('an unread source is said, and nothing moves or counts as new on a partial 
   rows.push({ kind: 'skill', name: 'na-timu-ali-nepoznato', namena: 'KREATOR' });
   const w = await watchCreator(deps);
   assert.deepEqual(w.newRecords, []);
-  assert.match(watchSection(w)!, /nije pročitano: team skills: offline/);
+  assert.match(watchSection(w)!, /not read: team skills: offline/);
   const r = await call(deps, 'POST', '/api/creator/move', bearer(OWNER), { kind: 'skill', name: 'tone', to: 'TIM' });
   assert.equal(r.status, 503);
   assert.deepEqual(calls, []);

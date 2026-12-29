@@ -32,7 +32,7 @@ test('chat approval binds only explicit execution to the newest proposal, even a
   const history = [user('plan'), outcome('done', 'gpt', '', { plan: 'old' }), user('ispravka'),
     outcome('done', 'gpt', '', { plan: 'phone only' }), user('zašto?'), outcome('done', 'gpt', 'zato', { chat: true })];
   for (const s of ['kreni', 'prebaci na Multiplan i kreni', 'My answers to your questions:', 'ne sprovedi plan', 'napravi plan']) assert.equal(chatApproval(history, s), null);
-  for (const s of ['sprovedi plan', 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.']) assert.equal(chatApproval(history, s)?.brief, 'phone only');
+  for (const s of ['sprovedi plan', 'Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.', 'Plan approved. Carry it out to the end.']) assert.equal(chatApproval(history, s)?.brief, 'phone only');
   assert.equal(chatApproval([user('hi')], 'sprovedi plan'), null);
 });
 
@@ -180,6 +180,8 @@ test('two fixes in a row is the limit; the owner writing resets it', () => {
 
   const third = [user('task'), outcome('failed', 'gemini', STALL), user(first.text), outcome('failed', 'claude', 'x'), user(second.text), outcome('failed', 'gpt', 'y')];
   assert.equal(fixAttemptsInARow(third), 2);
+  // A session on disk may still hold a brief with the mark used before 2026-12-28.
+  assert.equal(fixAttemptsInARow(third.map((r) => (r.t === 'user' ? { ...r, text: r.text.replace(FIX_MARK, '[popravi ga') } : r))), 2);
   const p = planFix(third, UP);
   assert.equal(p.ok, false);
   if (!p.ok) assert.match(p.why, /needs your decision/);

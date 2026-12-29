@@ -213,7 +213,7 @@ const proposal = (over: Partial<TeamSkillProposalRow> = {}): TeamSkillProposalRo
   proposed_by: 'u', digest: null, status: 'open', decided_at: null, applied_version: null, created_at: '2026-10-14T12:00:00Z', ...over,
 });
 
-test('digestBrief: the day, members\' and earlier proposals apart, each skill\'s version and body, in the owner\'s language', () => {
+test('digestBrief: the day, members\' and earlier proposals apart, each skill\'s version and body, in English, with the report asked for in the owner\'s language', () => {
   const b = digestBrief({
     product: 'Acme',
     day: '2026-10-12',
@@ -226,23 +226,23 @@ test('digestBrief: the day, members\' and earlier proposals apart, each skill\'s
     ],
     versions: { 'acme-video': 3 },
   });
-  assert.match(b, /Acme soba — nedeljni izveštaj tima, sedmica od 2026-10-12/);
-  assert.match(b, new RegExp(`najviše ${MAX_WEEKLY_PROPOSALS} najvažnijih predloga`));
-  assert.match(b, /Šta se desilo” u 2-3 kratke rečenice/);
-  assert.match(b, /Šta predlažemo” u 2-3 kratke rečenice/);
-  assert.match(b, /jeziku koji je vlasnik izabrao u Settings-u/);
+  assert.match(b, /Acme room — weekly team report, week of 2026-10-12/);
+  assert.match(b, new RegExp(`at most ${MAX_WEEKLY_PROPOSALS} of the most important proposals`));
+  assert.match(b, /"What happened" in 2-3 short sentences/);
+  assert.match(b, /"What we propose" in 2-3 short sentences/);
+  assert.match(b, /in the language the owner chose in Settings/);
   assert.match(b, /room_review/);
   assert.match(b, /ask 1/);
   assert.match(b, /member user-123/);
   assert.match(b, /the turn failed: refused/);
-  assert.match(b, /ima ih još koji nisu učitani/, 'a cut is said');
-  assert.match(b, /Otvoreni predlozi članova \(1\)[\s\S]*id p-1/);
-  assert.match(b, /Ranije Senkine predloge koji još čekaju odluku \(1\)[\s\S]*id p-2/);
-  assert.match(b, /### acme-video — verzija 3/);
-  assert.match(b, /### acme-core — verzija 0 \(osnovni iz paketa\)/);
+  assert.match(b, /more were not loaded/, 'a cut is said');
+  assert.match(b, /Open proposals from members \(1\)[\s\S]*id p-1/);
+  assert.match(b, /Senka's earlier proposals still waiting for a decision \(1\)[\s\S]*id p-2/);
+  assert.match(b, /### acme-video — version 3/);
+  assert.match(b, /### acme-core — version 0 \(the base from the kit\)/);
   assert.match(b, /base_version/);
   assert.match(b, /VIDEO-BODY/);
-  assert.match(b, /Ništa ne objavljuj bez njegove odluke/);
+  assert.match(b, /Publish nothing without the owner's decision/);
 });
 
 function digestFixture(stateRoot: string) {
@@ -279,14 +279,14 @@ test('RoomDigest: owner only, reports a quiet week and remembers it across resta
   assert.equal((await d.tick()).kind, 'opened', 'an older daily marker cannot block the weekly report');
   assert.equal(state.since, new Date(2026, 9, 5, 20, 30).toISOString());
   assert.equal(state.opened[0]?.day, '2026-10-12');
-  assert.match(state.opened[0]?.brief ?? '', /Potezi ove nedelje \(0\)/);
+  assert.match(state.opened[0]?.brief ?? '', /This week's turns \(0\)/);
 
   const restarted = digestFixture(stateRoot);
   restarted.state.role = 'owner';
   assert.equal((await restarted.d.tick()).kind, 'not-due');
   state.rows = [row(1), row(2)];
   assert.equal((await d.tick(true)).kind, 'opened', 'an explicit request refreshes the report');
-  assert.match(state.opened[1]?.brief ?? '', /Potezi ove nedelje \(2\)/);
+  assert.match(state.opened[1]?.brief ?? '', /This week's turns \(2\)/);
 });
 
 test('RoomDigest: a late report continues from the previous boundary and carries over unread observations', async () => {
@@ -302,7 +302,7 @@ test('RoomDigest: a late report continues from the previous boundary and carries
   state.more = true;
   assert.equal((await d.tick()).kind, 'opened');
   assert.equal(state.since, first, 'the days before the missed Monday still count');
-  assert.match(state.opened[1]?.brief ?? '', /ima ih još koji nisu učitani/);
+  assert.match(state.opened[1]?.brief ?? '', /more were not loaded/);
 
   now.setDate(now.getDate() + 4);
   assert.equal((await d.tick()).kind, 'opened');
@@ -323,12 +323,12 @@ test('RoomDigest: a week with nothing but refusals still opens a digest that nam
     });
     return { kind: (await d.tick()).kind, brief: briefs[0] ?? '', lines };
   };
-  const refused = await run(async () => '## Ruke: tri odbijanja');
+  const refused = await run(async () => '## Hands: three refusals');
   assert.equal(refused.kind, 'opened');
-  assert.match(refused.brief, /## Ruke: tri odbijanja\n\n## Skillovi sobe danas/);
+  assert.match(refused.brief, /## Hands: three refusals\n\n## The room's skills today/);
   const broken = await run(async () => { throw new Error('disk'); });
   assert.equal(broken.kind, 'opened');
-  assert.match(broken.brief, /Brojač odbijanja nije mogao da se pročita: disk/);
+  assert.match(broken.brief, /The refusal counter could not be read: disk/);
   assert.ok(broken.lines.some((l) => /refusal counter could not be read \(disk\)/.test(l)), 'and it is said in the log');
 });
 

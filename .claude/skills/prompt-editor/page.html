@@ -113,7 +113,7 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   }
   function when(iso) {
     var date=new Date(iso); if(isNaN(date.getTime()))return '';
-    try{return date.toLocaleString('sr-Latn-RS',{dateStyle:'short',timeStyle:'short'});}catch(e){return String(iso).slice(0,16).replace('T',' ');}
+    try{return date.toLocaleString([],{dateStyle:'short',timeStyle:'short'});}catch(e){return String(iso).slice(0,16).replace('T',' ');}
   }
   function sendTarget(d) { return d.generator==='image'||d.generator==='video'?d.generator:'video'; }
   function sendState() { return data&&data.sendRequest&&typeof data.sendRequest==='object'?data.sendRequest:null; }

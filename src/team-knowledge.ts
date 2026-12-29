@@ -91,7 +91,7 @@ export const mirrorName = (kind: KnowledgeKind, name: string): string => `tim-${
 
 /** A record as a team skill row, so the existing mirror and skill index carry it. */
 export function asSkillRow(r: TeamKnowledgeRow): { name: string; body: string; published_by: string | null; updated_at: string } {
-  const what = { rule: 'Pravilo tima', finding: 'Izmeren nalaz', decision: 'Odluka', incident: 'Incident' }[r.kind];
+  const what = { rule: 'Team rule', finding: 'Measured finding', decision: 'Decision', incident: 'Incident' }[r.kind];
   const description = `${what}: ${r.title}`.replace(/\s+/g, ' ').slice(0, 300);
   return {
     name: mirrorName(r.kind, r.name),

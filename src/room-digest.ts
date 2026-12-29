@@ -67,9 +67,9 @@ function line(o: RoomObservationRow, i: number): string {
 }
 
 const proposalLine = (p: TeamSkillProposalRow): string =>
-  `- id ${p.id} · ${p.skill} · ${p.title}\n  izmena: ${p.change.slice(0, 600)}\n  zašto: ${p.why.slice(0, 300)}`;
+  `- id ${p.id} · ${p.skill} · ${p.title}\n  change: ${p.change.slice(0, 600)}\n  why: ${p.why.slice(0, 300)}`;
 
-/** The message that opens the digest session. In the owner's language: they read and decide here. */
+/** The message that opens the digest session: English, like every text of the panel. The REPORT is written in the owner's language (daemon.ts openRoomDigest). */
 export function digestBrief(input: {
   readonly product: string;
   readonly day: string;
@@ -90,29 +90,29 @@ export function digestBrief(input: {
   const earlier = input.proposals.filter((p) => p.source === 'senka');
   const p = input.product;
   return [
-    `[${p} soba — nedeljni izveštaj tima, sedmica od ${input.day}]`,
+    `[${p} room — weekly team report, week of ${input.day}]`,
     '',
-    `Ti si Senka u ${p} sobi. Ovo je nedeljni pregled kako je CEO tim koristio ${p} Copilot, za vlasnika tima.${input.since === undefined ? '' : ` Period koji pregled pokriva počinje ${input.since}.`} Piši ceo izveštaj na jeziku koji je vlasnik izabrao u Settings-u. Tvoj posao:`,
-    '1. Kratko sažmi nedelju (3-8 rečenica): šta se radilo, koji generatori i modeli, gde je išlo glatko, gde je zapinjalo. Ako odeljak „Ruke" ispod ne pokazuje nule, reci koliko je poziva sistem odbio i koliko puta je Senka rekla da nešto ne može, i šta se ponavlja.',
-    `2. Gledaj ŠUMU, ne pojedinačna stabla: isto pitanje ili ista ispravka kod više ljudi ili više puta, potez koji je propao ili bio prespor, odgovor koji je osoba odmah ispravila (vidi niti: uzastopni potezi iste niti), model koji je pogrešno opisan u skillu. Izaberi najviše ${MAX_WEEKLY_PROPOSALS} najvažnijih predloga za poboljšanje; manje je bolje ako nema dovoljno stvarnih obrazaca. Svaki predlog mora biti razumljiv laiku: naslov, „Šta se desilo” u 2-3 kratke rečenice i „Šta predlažemo” u 2-3 kratke rečenice. U izveštaj uključi i kvarove ili probleme u radu koji traže popravku proizvoda. U room_review proposals upiši samo izmene uputstava za Copilot, sa imenom skilla, tačnim tekstom izmene i potezima na koje se oslanjaš. Bez predloga koji se ne oslanja na nešto što se ove nedelje stvarno desilo.`,
-    '3. Predloge članova koji govore o događajima iz ovog perioda uključi u isti izbor, do ukupnog ograničenja. Spoji duplikate i poređaj predloge po tome koliko bi pomogli ljudima. Ako nema razloga za poboljšanje, reci to i ostavi listu praznu.',
-    `4. U polje summary upiši ceo izveštaj koji vlasnik treba da pročita: kratak uvod i numerisanu Markdown listu (1., 2., 3.) od najviše ${MAX_WEEKLY_PROPOSALS} predloga sa oba laička odeljka. Ako svi potezi nisu učitani, reci to kratko u uvodu. Ostani ispod 7.500 znakova. Zapiši ga i SVOJE nove predloge alatom \`room_review\` (action "digest", day "${input.day}", summary, observations ${input.observations.length}, proposals). Predlozi članova su već zapisani.`,
-    `5. Završi odgovor istim nedeljnim izveštajem, sa najviše ${MAX_WEEKLY_PROPOSALS} predloga ukupno. Uz predloge koje prikazuješ zadrži vezu sa njihovim zapisom radi odobravanja. Pitaj šta vlasnik odobrava samo ako ima predloga.`,
-    'Kad vlasnik odgovori: za svaki skill koji menja napravi NOVO telo skilla od tela ispod (odobrene izmene upisane pod "## Learned in use", ili ispravka na mestu gde je stari tekst pogrešan), pa `room_review` action "publish" sa skill, body, base_version (verzija tog skilla navedena ispod) i id-jevima odobrenih predloga tog skilla. Odbijene: action "reject". Ništa ne objavljuj bez njegove odluke. Ako publish kaže da se skill u međuvremenu promenio, pročitaj ga ponovo (action "versions") i uradi izmenu na novom telu.',
-    `Ne generiši ništa u ${p}-u i ne troši kredite.`,
+    `You are Senka in the ${p} room. This is the weekly look at how the WHOLE team used the ${p} Copilot, for the team's owner.${input.since === undefined ? '' : ` The period it covers starts ${input.since}.`} Write the whole report in the language the owner chose in Settings. Your job:`,
+    '1. Sum the week up shortly (3-8 sentences): what was worked on, which generators and models, where it went smoothly, where it got stuck. If the "Hands" section below shows anything but zeros, say how many calls the system refused and how many times Senka said she could not do something, and what repeats.',
+    `2. Look at the FOREST, not at single trees: the same question or the same correction from several people or several times, a turn that failed or was too slow, an answer the person corrected at once (see the threads: consecutive turns of one thread), a model described wrongly in a skill. Choose at most ${MAX_WEEKLY_PROPOSALS} of the most important proposals for improvement; fewer is better when there are not enough real patterns. Every proposal must be clear to a layperson: a title, "What happened" in 2-3 short sentences and "What we propose" in 2-3 short sentences. Include in the report also faults and problems that need a fix in the product. Into room_review proposals write only changes to the Copilot's instructions, with the skill's name, the exact text of the change and the turns you rely on. No proposal that does not rest on something that really happened this week.`,
+    '3. Include the members\' proposals about events of this period in the same selection, within the total limit. Merge duplicates and order the proposals by how much they would help people. If there is no reason for an improvement, say so and leave the list empty.',
+    `4. In the summary field write the whole report the owner is to read: a short introduction and a numbered Markdown list (1., 2., 3.) of at most ${MAX_WEEKLY_PROPOSALS} proposals with both plain-language sections. If not all turns were loaded, say so briefly in the introduction. Stay under 7,500 characters. Record it and YOUR OWN new proposals with the tool \`room_review\` (action "digest", day "${input.day}", summary, observations ${input.observations.length}, proposals). The members' proposals are already recorded.`,
+    `5. End your answer with the same weekly report, with at most ${MAX_WEEKLY_PROPOSALS} proposals in total. Keep every proposal you show tied to its record, for the approval. Ask what the owner approves only when there are proposals.`,
+    'When the owner answers: for every skill that changes, make a NEW skill body from the body below (approved changes written under "## Learned in use", or a correction in place where the old text is wrong), then `room_review` action "publish" with skill, body, base_version (the version of that skill given below) and the ids of the approved proposals of that skill. Rejected ones: action "reject". Publish nothing without the owner\'s decision. If publish says the skill changed in the meantime, read it again (action "versions") and make the change on the new body.',
+    `Generate nothing in ${p} and spend no credits.`,
     '',
-    `## Potezi ove nedelje (${input.observations.length}${input.more ? '+, ima ih još koji nisu učitani' : ''}${cut > 0 ? `, prikazano poslednjih ${shown.length}` : ''})`,
-    shown.length === 0 ? '(nijedan)' : shown.map(line).join('\n'),
+    `## This week's turns (${input.observations.length}${input.more ? '+, more were not loaded' : ''}${cut > 0 ? `, the last ${shown.length} shown` : ''})`,
+    shown.length === 0 ? '(none)' : shown.map(line).join('\n'),
     '',
-    `## Otvoreni predlozi članova (${members.length})`,
-    members.length === 0 ? '(nijedan)' : members.map(proposalLine).join('\n'),
+    `## Open proposals from members (${members.length})`,
+    members.length === 0 ? '(none)' : members.map(proposalLine).join('\n'),
     '',
-    `## Ranije Senkine predloge koji još čekaju odluku (${earlier.length})`,
-    earlier.length === 0 ? '(nijedan)' : earlier.map(proposalLine).join('\n'),
+    `## Senka's earlier proposals still waiting for a decision (${earlier.length})`,
+    earlier.length === 0 ? '(none)' : earlier.map(proposalLine).join('\n'),
     '',
     ...(input.hands !== undefined && input.hands !== '' ? [input.hands, ''] : []),
-    `## Skillovi sobe danas (${input.skills.length})`,
-    ...input.skills.map((s) => `### ${s.name} — verzija ${input.versions[s.name] ?? 0}${(input.versions[s.name] ?? 0) === 0 ? ' (osnovni iz paketa)' : ''}\n${s.description}\n\n<telo skilla>\n${s.body}\n</telo skilla>`),
+    `## The room's skills today (${input.skills.length})`,
+    ...input.skills.map((s) => `### ${s.name} — version ${input.versions[s.name] ?? 0}${(input.versions[s.name] ?? 0) === 0 ? ' (the base from the kit)' : ''}\n${s.description}\n\n<skill body>\n${s.body}\n</skill body>`),
   ].join('\n');
 }
 
@@ -295,7 +295,7 @@ export class RoomDigest {
       // A counter that cannot be read is said -- in the log and in the brief -- never shown as zero.
       (this.opts.hands?.(since) ?? Promise.resolve('')).catch((e: unknown) => {
         this.once(`hands:${(e as Error).message}`, `room digest: the refusal counter could not be read (${(e as Error).message})`);
-        return `## Ruke\nBrojač odbijanja nije mogao da se pročita: ${(e as Error).message}`;
+        return `## Hands\nThe refusal counter could not be read: ${(e as Error).message}`;
       }),
     ]);
     const brief = digestBrief({ product: this.opts.product, day: week, since: observationSince, observations: got.rows, more: got.more, proposals, skills, versions, hands });

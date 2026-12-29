@@ -116,7 +116,7 @@ test('a plan the model wrote no button for still ends with "Pokreni plan", and o
   assert.deepEqual(offers.map((b) => b.textContent), ['Pokreni plan']);
   offers[0]!.click();
   offers[0]!.click();
-  assert.deepEqual(sent, ['Pokreni plan. Izvedi ga ceo, fazu po fazu, do kraja.'], 'a second tap sends nothing');
+  assert.deepEqual(sent, ['Plan approved. Carry it out to the end.'], 'a second tap sends nothing');
   assert.equal(offers[0]!.disabled, true);
   // Drawn by the one function both the live answer and a reopened session call.
   assert.match(src, /appendSessionPages\(el, e\);/, 'the live answer');

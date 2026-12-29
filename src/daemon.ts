@@ -230,7 +230,7 @@ import { cachedSkillIndex, writeSkill, validateSkillName, skillSha, type SkillIn
 import { memorySnapshot, indexNewMemories, changedSince, memoryType, memoryTaskFor, MEMORY_TYPES } from './memory-index.ts';
 import { MemoryError, MemoryStore } from './memory-store.ts';
 import { MemoryRoutes, isMemoryRoute } from './memory-routes.ts';
-import { creatorRoute, isCreatorRoute, isCreatorSenka, watchCreator, watchSection, type CreatorDeps, type RecordRow } from './creator-routes.ts';
+import { creatorRoute, isCreatorRoute, isCreatorSenka, SIDE, watchCreator, watchSection, type CreatorDeps, type RecordRow } from './creator-routes.ts';
 import { ChildQueue, MAX_DEPTH, MAX_RUNNING_CHILDREN, MAX_RUNNING_IN_TREE, MAX_SPLIT_ITEMS, assignProviders, deleteSet, depthOf, descendants, rootOf, treeTotals } from './subsessions.ts';
 import { connectAll, readServerConfigs, sealReferencedVars, withFolder, withParent, withServerOf, withSession, type McpRegistry, type McpResult } from './mcp.ts';
 import { appMap, throughCopilot } from './copilot-dispatch.ts';
@@ -298,7 +298,7 @@ import { ponytailMark } from './ponytail.ts';
 import { deriveTurnSummary } from './turn-summary.ts';
 import { toLatin } from './latin.ts';
 import { VENDOR_ORDER, classify, pickProvider, pickForClass, MAIN_SHARE, heavyWorkSkip, tuningFor, layaDecide, riskFloor, escalate, stepCapFor, runsPlan, routeAfterFailures, rungFor, abArm, abBucket, abEnabled, effortStage, BASELINE_DAYS, BASELINE_PLAN, CLASS_ORDER, PLAN_RUNG, type Rung, type TaskClass } from './classify.ts';
-import { FIX_LIMIT, FIX_MARK, HOUSE_FIXER, planFix, openPlanOfLastTurn, chatApproval, chatDirective, chatOrderText, chatReply, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
+import { FIX_LIMIT, isFixBrief, HOUSE_FIXER, planFix, openPlanOfLastTurn, chatApproval, chatDirective, chatOrderText, chatReply, approvedPlanFor, lastTurnOutcome, needsPermanentFix, type FixPlan } from './fix-it.ts';
 import { openPermanentFix as openPermanentFixWith, type PermanentFixDeps, type PermanentFixResult } from './permanent-fix.ts';
 import type { Plan } from './plan.ts';
 import { scanWorkspaceRot, fixWorkspaceRot, type RotScan, type Rehome } from './workspace-rot.ts';
@@ -2840,13 +2840,10 @@ export class Daemon {
   }
 
   private async sayLoginHandoff(sessionId: string, failed: string, next: string, reason: string): Promise<void> {
-    const sr = (await this.replyLangOf('owner').catch(() => 'en' as const)) === 'sr';
     const hub = /on the hub/.test(reason);
     await this.recordInterruption(
       sessionId,
-      sr
-        ? `${failed} nije odgovorio jer je prijava ${hub ? 'na timskom serveru' : 'na ovom računaru'} istekla. Ovaj posao je preuzeo ${next}. Kad se prijaviš ponovo, ${failed} se vraća sam.`
-        : `${failed} did not answer: its sign-in ${hub ? 'on the team server' : 'on this computer'} has expired. ${next} took over this task. Sign in again and ${failed} comes back by itself.`,
+      `${failed} did not answer: its sign-in ${hub ? 'on the team server' : 'on this computer'} has expired. ${next} took over this task. Sign in again and ${failed} comes back by itself.`,
     );
   }
 
@@ -2941,12 +2938,9 @@ export class Daemon {
   private async sayLoginFallback(sessionId: string, cfg: ProviderConfig): Promise<void> {
     if (!this.fallsBack(cfg) || this.fallbackSaid.has(sessionId)) return;
     this.fallbackSaid.add(sessionId);
-    const sr = (await this.replyLangOf('owner').catch(() => 'en' as const)) === 'sr';
     await this.recordInterruption(
       sessionId,
-      sr
-        ? `${cfg.label} sada odgovara sa ovog računara, jer timski server čeka novu prijavu. Posao ide dalje; prijavi se ponovo kad stigneš (crvena oznaka u zaglavlju).`
-        : `${cfg.label} now answers from this computer, because the team server waits for a new sign-in. Work goes on; sign in again when you can (the red notice in the header).`,
+      `${cfg.label} now answers from this computer, because the team server waits for a new sign-in. Work goes on; sign in again when you can (the red notice in the header).`,
     );
   }
 
@@ -3718,9 +3712,9 @@ export class Daemon {
     if (!isAbsolute(original)) throw new Error('path must be the absolute path of the original picture');
     const dir = await downloadsDir(downloadsRoot(this.opts.stateRoot), { id: sessionId, title });
     await mkdir(dir, { recursive: true });
-    const slug = t.name.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 40) || 'slika';
+    const slug = t.name.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, 40) || 'picture';
     let n = 1;
-    const name = (): string => join(dir, `${slug}-pokusaj-${a.n}-preneto${n === 1 ? '' : `-${n}`}.png`);
+    const name = (): string => join(dir, `${slug}-attempt-${a.n}-on-original${n === 1 ? '' : `-${n}`}.png`);
     while (existsSync(name())) n++;
     const out = name();
     const answer = await fetch(a.url, { signal: AbortSignal.timeout(60_000) });
@@ -3975,7 +3969,7 @@ export class Daemon {
         const integration = await integrationBranch(main);
         if (integration === null) throw new Error('no integration branch to move the system on');
         const wt = await makeWorktree({ repoDir: main, parentDir: `${main}-wt`, base: integration, runId: 'tim-kreator', branchPrefix: 'feat' }, `${id}-${to.toLowerCase()}-${Date.now().toString(36)}`);
-        const title = `Tim / Kreator: ${id} -> ${to}`;
+        const title = `Team / Creator: ${id} -> ${SIDE[to]}`;
         const sessionId = await this.store.create(title, wt.dir, [], false, true, true);
         void this.send(sessionId, brief, undefined, who).catch((e: unknown) => {
           console.error(`${title}: first turn failed -- ${String(e)}`);
@@ -5526,7 +5520,7 @@ export class Daemon {
      */
     const resume = kind === undefined && fixRound === undefined ? resumeRoute(text, snap.records) : { text };
     const routeFloor = resume.floor === undefined ? klassFloor : highest(resume.floor, klassFloor);
-    const continues = fixRound !== undefined || resume.continuing === true || text.startsWith(FIX_MARK);
+    const continues = fixRound !== undefined || resume.continuing === true || isFixBrief(text);
     const execution = kind === undefined && snap.planOnly !== true
       ? chatPlan ?? approvedPlanFor(snap.records, text, continues || text.startsWith(APPROVAL_NUDGE))
       : null;
@@ -6052,7 +6046,7 @@ export class Daemon {
                       klass,
                       raised: d.raised && klass === d.klass,
                       lowered: d.lowered && CLASS_ORDER.indexOf(klass) < CLASS_ORDER.indexOf(pick.klass),
-                      why: resume.reason ?? `Popravi ga: at least ${routeFloor}, the class of the turn it continues`,
+                      why: resume.reason ?? `Fix it: at least ${routeFloor}, the class of the turn it continues`,
                     };
                   })()
                 : layaDecide(pick.klass, answered !== undefined && !('error' in answered.answer) ? answered.answer : null);
@@ -12685,7 +12679,7 @@ export class Daemon {
    */
   private async openRoomDigest(week: string, brief: string): Promise<string> {
     const lang = await this.replyLangOf('owner');
-    const title = weeklyReportTitle(week, lang);
+    const title = weeklyReportTitle(week);
     const workDir = roomDigestDir(this.opts.stateRoot, week);
     await mkdir(workDir, { recursive: true });
     const sessionId = await this.store.create(`${this.room.product} — ${title}`, workDir, [], false, false, false);
@@ -12732,7 +12726,6 @@ export class Daemon {
         const reportItems = summary.match(/^\s*\d+\.\s+\S/gm)?.length ?? 0;
         if (Math.max(items.length, reportItems) > MAX_WEEKLY_PROPOSALS) return { ok: false, error: `choose at most ${MAX_WEEKLY_PROPOSALS} proposals for the weekly report` };
         if (summary.length > 8000) return { ok: false, error: 'shorten the weekly report to 8000 characters or less without cutting off a proposal' };
-        const lang = await this.replyLangOf('owner');
         let digest: string;
         try {
           digest = await this.cloud.saveDigest(day, summary, Math.max(0, Math.floor(Number(input['observations'] ?? 0)) || 0));
@@ -12741,7 +12734,7 @@ export class Daemon {
         }
         // Two-way talk: the week's summary, once the team cloud has ACCEPTED
         // it, goes to the app through its backward-compatible "daily" wire kind.
-        this.reportWeeklyToApp(day, summary, lang);
+        this.reportWeeklyToApp(day, summary);
         const made: string[] = [];
         const notes: string[] = [];
         for (const [i, p] of items.entries()) {
@@ -12965,10 +12958,10 @@ export class Daemon {
   }
 
   /** The Copilot room's approved weekly summary, keyed by the Monday it begins. */
-  private reportWeeklyToApp(week: string, summary: string, lang: ReplyLang): void {
+  private reportWeeklyToApp(week: string, summary: string): void {
     const post = this.reportPost;
     if (post === null || this.copilot === null) return;
-    void this.track(() => sendReport(weeklyReportBody(week, summary, lang), this.reporterDeps(post)));
+    void this.track(() => sendReport(weeklyReportBody(week, summary), this.reporterDeps(post)));
   }
 
   /** Where each Stvorio chat thread's Senka session is recorded. */
@@ -18216,7 +18209,7 @@ This request comes from the person's Senka session, where they asked for the res
       const dirty = await dirtyPaths(here).catch(() => null);
       const parent = depthOf(this.parentOf, id) + 1 >= MAX_DEPTH ? undefined : id;
       const copyId = await this.store.create(
-        `${snap.title} — druga ideja`,
+        `${snap.title} — another idea`,
         snap.workDir, snap.scope, snap.reviewWrites === true, snap.autoApprove === true, snap.proveBeforeDone === true,
         undefined, undefined, undefined, parent, true, snap.localOwner,
       );

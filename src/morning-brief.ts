@@ -158,7 +158,7 @@ export interface SummarizeResult {
 }
 
 function summaryPrompt(input: SummarizeInput, lang: ReplyLang): string {
-  const news = input.news.length === 0 ? '(nema vesti)' : input.news.map((n) => `- ${n.month}: ${n.title}`).join('\n');
+  const news = input.news.length === 0 ? '(no news)' : input.news.map((n) => `- ${n.month}: ${n.title}`).join('\n');
   return [
     'You write the opening paragraph of a daily morning brief. Use only the facts below. Do not add anything that is not listed.',
     '',
@@ -187,7 +187,7 @@ function fallbackSummary(input: SummarizeInput, lang: ReplyLang): string {
     const parts: string[] = [
       `Jutarnji pregled za ${input.day}.`,
       waiting > 0 ? `${waiting} sesija čeka tvoju odluku.` : 'Nijedna sesija ne čeka odluku.',
-      input.audit.includes('nema potvrđenih zastoja') ? 'Nema potvrđenih zastoja ni neproverenih završetaka.' : 'Ima stvari koje traže pažnju u self-auditu.',
+      input.audit.includes('no confirmed') ? 'Nema potvrđenih zastoja ni neproverenih završetaka.' : 'Ima stvari koje traže pažnju u self-auditu.',
       news > 0 ? `Ima ${news} svežih vesti o proizvodu.` : 'Nema svežih vesti o proizvodu.',
     ];
     return parts.join(' ');
@@ -195,7 +195,7 @@ function fallbackSummary(input: SummarizeInput, lang: ReplyLang): string {
   const parts: string[] = [
     `Morning brief for ${input.day}.`,
     waiting > 0 ? `${waiting} session(s) are waiting for your decision.` : 'No sessions are waiting for a decision.',
-    input.audit.includes('no confirmed') || input.audit.includes('nema potvrđenih')
+    input.audit.includes('no confirmed')
       ? 'No confirmed blockers or unverified completions.'
       : 'The self-audit has items that need attention.',
     news > 0 ? `There are ${news} fresh product-news items.` : 'No fresh product-news items.',
@@ -266,7 +266,7 @@ export function composeBrief(input: {
 }): string {
   const waitingList =
     input.waiting.length === 0
-      ? 'Nijedna sesija ne čeka odluku.'
+      ? 'No session is waiting for a decision.'
       : input.waiting
           .slice(0, MAX_WAITING_SESSIONS)
           .map((w, i) => `${i + 1}. **${w.title}** — ${w.why}`)
@@ -274,36 +274,36 @@ export function composeBrief(input: {
 
   const roomSection =
     input.room.count === 0
-      ? 'Soba je mirna.'
+      ? 'The room is quiet.'
       : [
-          `${input.room.count} poteza u poslednjih 24 sata${input.room.rows.length < input.room.count ? ` (prikazano ${input.room.rows.length})` : ''}.`,
+          `${input.room.count} requests in the last 24 hours${input.room.rows.length < input.room.count ? ` (${input.room.rows.length} shown)` : ''}.`,
           ...input.room.rows.map(observationLine),
         ].join('\n');
 
   const newsSection =
     input.news.ok === false
-      ? `Izvor vesti nije pročitan (${input.news.reason}).`
+      ? `The news source could not be read (${input.news.reason}).`
       : input.news.items.length === 0
-        ? 'Nema svežih vesti o proizvodu.'
+        ? 'No fresh product news.'
         : input.news.items.map((n, i) => `${i + 1}. **${n.title}** — ${n.text.slice(0, 200)}${n.text.length > 200 ? '…' : ''}`).join('\n');
 
   return [
     `## ${input.summary}`,
     '',
-    '### Šta traži mene',
+    '### What needs me',
     input.audit,
     '',
-    '### Sesije koje čekaju',
+    '### Waiting sessions',
     waitingList,
     '',
-    '### Soba ukratko',
+    '### The room in short',
     roomSection,
     '',
-    '### Vesti o proizvodu',
+    '### Product news',
     newsSection,
     '',
-    ...(input.creator == null ? [] : ['### Tim / Kreator', input.creator, '']),
-    `_Objavljeno ${input.day}._`,
+    ...(input.creator == null ? [] : ['### Team / Creator', input.creator, '']),
+    `_Published ${input.day}._`,
   ].join('\n');
 }
 
@@ -451,14 +451,14 @@ export class MorningBrief {
         const last = s.records.filter((r) => r.t === 'outcome').at(-1)!;
         const why =
           last.status === 'failed'
-            ? 'neuspeh'
+            ? 'failed'
             : last.status === 'blocked'
-              ? 'čeka odobrenje'
+              ? 'waiting for approval'
               : last.status === 'question'
-                ? 'pitanje'
+                ? 'question'
                 : last.status === 'review'
                   ? 'review'
-                  : 'otvoreni koraci';
+                  : 'open steps';
         return { title: s.title, why };
       })
       .slice(0, MAX_WAITING_SESSIONS);
@@ -469,8 +469,8 @@ export class MorningBrief {
       waiting,
       room:
         roomGot.rows.length === 0
-          ? 'Soba je mirna u poslednjih 24 sata.'
-          : `${roomGot.rows.length} poteza u poslednjih 24 sata.`,
+          ? 'The room was quiet in the last 24 hours.'
+          : `${roomGot.rows.length} requests in the last 24 hours.`,
       news: news.ok ? news.items : [],
     };
 
@@ -480,7 +480,7 @@ export class MorningBrief {
       this.once(`summary:${summary.tried}`, `morning brief: model summary fell back (${summary.tried})`);
     }
 
-    const creator = this.opts.creator === undefined ? null : await this.opts.creator().catch((e: unknown) => `Nije pročitano (${String((e as Error)?.message ?? e)}).`);
+    const creator = this.opts.creator === undefined ? null : await this.opts.creator().catch((e: unknown) => `Could not be read (${String((e as Error)?.message ?? e)}).`);
     const body = composeBrief({
       day,
       audit: auditText,
@@ -491,15 +491,15 @@ export class MorningBrief {
       creator,
     });
 
-    const title = `Jutarnji pregled — ${day}`;
+    const title = `Morning brief — ${day}`;
     const page = await this.opts.pages.publish({ id: BRIEF_PAGE_ID, title, markdown: body }, { actor: 'senka' });
 
     const waitingCount = waiting.length;
     const pushBody =
       waitingCount > 0
-        ? `${waitingCount} sesija čeka, ${news.ok ? `${news.items.length} vesti` : 'izvor vesti nedostupan'}.`
-        : `Nema čekanja; ${news.ok ? `${news.items.length} vesti` : 'izvor vesti nedostupan'}.`;
-    const pushResult = await this.opts.push.send({ title: 'Jutarnji pregled', body: pushBody, url: `/page/${BRIEF_PAGE_ID}`, tag: `morning-${day}` });
+        ? `Waiting sessions: ${waitingCount}. ${news.ok ? `Product news: ${news.items.length}` : 'The news source could not be read'}.`
+        : `Nothing is waiting. ${news.ok ? `Product news: ${news.items.length}` : 'The news source could not be read'}.`;
+    const pushResult = await this.opts.push.send({ title: 'Morning brief', body: pushBody, url: `/page/${BRIEF_PAGE_ID}`, tag: `morning-${day}` });
     if (pushResult.failed.length > 0) {
       this.once(`push:${day}`, `morning brief: push reached ${pushResult.sent} device(s), failed on ${pushResult.failed.length}`);
     }

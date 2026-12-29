@@ -43,6 +43,10 @@ export function creatorSection(host) {
     msg.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
   };
 
+  /** System ids are the registry's own; the page says the name. */
+  let names = new Map();
+  const nameOf = (id) => names.get(id) ?? id;
+
   const card = (s) => {
     const c = el('div', 'fo-dict-row');
     c.style.flexWrap = 'wrap';
@@ -59,7 +63,7 @@ export function creatorSection(host) {
       d.append(el('summary', 'fo-set-help', `Marked files (${s.markedFiles.length})`));
       const ul = el('ul');
       for (const f of s.markedFiles) {
-        const use = f.usedByTeam === undefined ? '' : f.usedByTeam.length > 0 ? ` · used by the team in: ${f.usedByTeam.join(', ')} -- turning it off would stop that` : ' · no part of the team uses it';
+        const use = f.usedByTeam === undefined ? '' : f.usedByTeam.length > 0 ? ` · used by the team in: ${f.usedByTeam.map(nameOf).join(', ')} -- turning it off would stop that` : ' · no part of the team uses it';
         ul.append(el('li', 'fo-set-help', `${f.file}${use}`));
       }
       d.append(ul);
@@ -121,6 +125,7 @@ export function creatorSection(host) {
   };
 
   const paint = (data) => {
+    names = new Map(data.systems.map((s) => [s.id, s.ime]));
     const by = { TIM: [], KREATOR: [] };
     for (const s of data.systems) by[s.namena].push(s);
     counts.textContent = `TEAM: ${by.TIM.length} systems · CREATOR: ${by.KREATOR.length} systems · waiting for a place: ${data.waiting.length + (data.newRecords ?? []).length}`;
@@ -155,7 +160,7 @@ export function creatorSection(host) {
       row.append(keep, give);
       waiting.append(row);
     }
-    log.replaceChildren(...data.moves.map((m) => el('li', 'fo-set-help', `${String(m.at).slice(0, 16).replace('T', ' ')} · ${m.who} · ${m.kind} ${m.name}: ${SIDE[m.from] ?? m.from} -> ${SIDE[m.to] ?? m.to}`)));
+    log.replaceChildren(...data.moves.map((m) => el('li', 'fo-set-help', `${String(m.at).slice(0, 16).replace('T', ' ')} · ${m.who} · ${m.kind} ${m.kind === 'system' ? nameOf(m.name) : m.name}: ${SIDE[m.from] ?? m.from} -> ${SIDE[m.to] ?? m.to}`)));
     if (data.moves.length === 0) log.append(el('li', 'fo-set-help', 'Nothing was moved yet.'));
   };
 

@@ -40,6 +40,6 @@ test('the day\'s logs are read from disk: an old log is skipped, a torn last lin
   const c = await handsSince(dir, SINCE, 'mcp__stvorio__');
   assert.deepEqual({ sessions: c.sessions, refused: c.refused, cannot: c.cannot, unreadable: c.unreadable }, { sessions: 1, refused: 2, cannot: 1, unreadable: 0 });
   const block = handsBlock('Stvorio', c);
-  assert.match(block, /Sesija koje su radile sa Stvorio-om: 1\. Poziva koje je sistem odbio: 2\. Odgovora u kojima je Senka rekla da nešto ne može: 1\./);
-  assert.match(block, /- odbijeno: ERROR: Refused by policy/);
+  assert.match(block, /Sessions that worked with Stvorio: 1\. Calls the system refused: 2\. Answers in which Senka said she could not do something: 1\./);
+  assert.match(block, /- refused: ERROR: Refused by policy/);
 });

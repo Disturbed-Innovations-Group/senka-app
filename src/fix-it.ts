@@ -32,7 +32,10 @@ import { parse as parsePlan, PlanError, type Plan } from './plan.ts';
 import { awaitsOwner } from './session-state.ts';
 
 /** Every fix brief starts with this, so attempts can be counted from the log. */
-export const FIX_MARK = '[popravi ga';
+export const FIX_MARK = '[fix it';
+
+/** Also the mark of briefs logged before 2026-12-28: sessions on disk still hold it. */
+export const isFixBrief = (text: string): boolean => text.startsWith(FIX_MARK) || text.startsWith('[popravi ga');
 
 /** Two fixes in a row that both failed is where a person decides. */
 export const FIX_LIMIT = 2;
@@ -115,7 +118,7 @@ export function fixAttemptsInARow(records: readonly SessionRecord[], opts: FixOp
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i]!;
     if (r.t !== 'user' || isSystemTurn(r, opts)) continue;
-    if (!r.text.startsWith(FIX_MARK)) break;
+    if (!isFixBrief(r.text)) break;
     n++;
   }
   return n;
@@ -128,7 +131,7 @@ export function originalTask(records: readonly SessionRecord[], opts: FixOptions
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i]!;
     if (r.t === 'user' && r.midTurn === true && dropped.has(r.at)) continue;
-    if (r.t === 'user' && !isSystemTurn(r, opts) && !r.text.startsWith(FIX_MARK) && r.text.trim() !== '') return r.text;
+    if (r.t === 'user' && !isSystemTurn(r, opts) && !isFixBrief(r.text) && r.text.trim() !== '') return r.text;
   }
   return null;
 }
@@ -190,7 +193,7 @@ function planOf(records: readonly SessionRecord[], at: number, approvedPlanAt?: 
     const r = records[i]!;
     if (r.t === 'outcome' && r.at === approvedPlanAt) return null;
     if ((r.t === 'user' || r.t === 'flush') && approvedPlanAt !== undefined && r.approvedPlanAt === approvedPlanAt) continue;
-    if (r.t === 'user' && (r.midTurn === true || r.text.startsWith(FIX_MARK))) continue;
+    if (r.t === 'user' && (r.midTurn === true || isFixBrief(r.text))) continue;
     if (r.t === 'user' || r.t === 'flush') return null;
     if (r.t !== 'plan') continue;
     let plan: Plan;

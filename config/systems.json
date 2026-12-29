@@ -3,9 +3,9 @@
   "systems": [
     {
       "id": "jezgro",
-      "ime": "Sesije i razgovor (jezgro)",
+      "ime": "Sessions and conversation (core)",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "agent-loop",
         "state",
@@ -114,9 +114,9 @@
     },
     {
       "id": "modeli",
-      "ime": "Modeli, provajderi i potrosnja",
+      "ime": "Models, providers and usage",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "providers",
         "registry",
@@ -163,10 +163,10 @@
     },
     {
       "id": "kljucevi",
-      "ime": "Kljucevi i prijave na ovom racunaru",
+      "ime": "Keys and sign-ins on this computer",
       "namena": "TIM",
-      "kanal": "javna kopija",
-      "zakljucan": "vrednosti kljuceva nikad ne napustaju racunar",
+      "kanal": "public copy",
+      "zakljucan": "key values never leave the computer",
       "src": [
         "keys",
         "credential-routes",
@@ -191,9 +191,9 @@
     },
     {
       "id": "ograda",
-      "ime": "Ograda: dozvole, ko je vlasnik, tajne",
+      "ime": "Guard: permissions, who the owner is, secrets",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "policy",
         "auth",
@@ -221,9 +221,9 @@
     },
     {
       "id": "pravila",
-      "ime": "Pravila i kontekst koji radnik cita",
+      "ime": "Rules and context the worker reads",
       "namena": "TIM",
-      "kanal": "javna kopija (mehanizam); sadrzaj po stavci",
+      "kanal": "public copy (mechanism); content item by item",
       "src": [
         "knowledge",
         "markdown-source",
@@ -247,9 +247,9 @@
     },
     {
       "id": "vestine",
-      "ime": "Vestine (skills)",
+      "ime": "Skills",
       "namena": "TIM",
-      "kanal": "javna kopija (mehanizam); svaka vestina po stavci",
+      "kanal": "public copy (mechanism); each skill item by item",
       "src": [
         "skills"
       ],
@@ -265,7 +265,7 @@
     },
     {
       "id": "timske-vestine",
-      "ime": "Timske vestine (objava i sinhronizacija)",
+      "ime": "Team skills (publishing and sync)",
       "namena": "TIM",
       "kanal": "Senka Cloud",
       "src": [
@@ -286,9 +286,9 @@
     },
     {
       "id": "memorija",
-      "ime": "Memorija (izmereni nalazi)",
+      "ime": "Memory (measured findings)",
       "namena": "TIM",
-      "kanal": "javna kopija (mehanizam); svaki nalaz po stavci",
+      "kanal": "public copy (mechanism); each finding item by item",
       "src": [
         "memory-index",
         "memory-store",
@@ -303,9 +303,9 @@
     },
     {
       "id": "dnevnik-todo",
-      "ime": "Dnevnik u Obsidianu i TODO lista",
+      "ime": "Obsidian journal and TODO list",
       "namena": "TIM",
-      "kanal": "javna kopija (mehanizam); sadrzaj ostaje kod coveka",
+      "kanal": "public copy (mechanism); content stays with the person",
       "src": [
         "journal",
         "todo-file",
@@ -315,9 +315,9 @@
     },
     {
       "id": "isporuka",
-      "ime": "Isporuka: worktree, dokaz, red za spajanje, ship it",
+      "ime": "Delivery: worktree, proof, merge queue, ship it",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "worktree",
         "write-delegate",
@@ -385,9 +385,9 @@
     },
     {
       "id": "multi",
-      "ime": "Vise modela zajedno (Consensus, Research, delegati)",
+      "ime": "Several models together (Consensus, Research, delegates)",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "fanout",
         "delegate",
@@ -403,9 +403,9 @@
     },
     {
       "id": "kutija",
-      "ime": "Kutija (izolovani kontejner za delegate)",
+      "ime": "The box (isolated container for delegates)",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "box-door",
         "box-runner"
@@ -420,9 +420,9 @@
     },
     {
       "id": "mcp",
-      "ime": "MCP serveri i Senkin MCP",
+      "ime": "MCP servers and Senka's own MCP",
       "namena": "TIM",
-      "kanal": "javna kopija (mehanizam); svaki server po stavci, podrazumevano kreatorov",
+      "kanal": "public copy (mechanism); each server item by item, the creator's by default",
       "src": [
         "mcp",
         "mcp-roster",
@@ -441,9 +441,9 @@
     },
     {
       "id": "mcp-za-tim",
-      "ime": "Vlasnikovi MCP serveri ponudjeni timu",
+      "ime": "The owner's MCP servers offered to the team",
       "namena": "TIM",
-      "kanal": "hub (relej)",
+      "kanal": "hub (relay)",
       "src": [
         "hub-mcp"
       ],
@@ -456,10 +456,10 @@
     },
     {
       "id": "konektori",
-      "ime": "Povezane aplikacije (Gmail, Drive, Calendar, Notion)",
+      "ime": "Connected apps (Gmail, Drive, Calendar, Notion)",
       "namena": "TIM",
-      "kanal": "javna kopija",
-      "zakljucan": "nalog i tokeni ostaju kod onoga ko je povezao",
+      "kanal": "public copy",
+      "zakljucan": "the account and tokens stay with whoever connected them",
       "src": [
         "connectors"
       ],
@@ -479,7 +479,7 @@
     },
     {
       "id": "cloud-klijent",
-      "ime": "Tim i Senka Cloud (nalog, uloge, potrosnja tima)",
+      "ime": "Team and Senka Cloud (account, roles, team usage)",
       "namena": "TIM",
       "kanal": "Senka Cloud",
       "src": [
@@ -514,7 +514,7 @@
     },
     {
       "id": "hub",
-      "ime": "Modeli tima na serveru (hub)",
+      "ime": "The team's models on the server (hub)",
       "namena": "TIM",
       "kanal": "hub",
       "src": [
@@ -533,9 +533,9 @@
     },
     {
       "id": "hub-uprava",
-      "ime": "Uprava huba: postavljanje, prijave pretplata",
+      "ime": "Hub administration: setup, subscription sign-ins",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "hub-logins",
         "hub-signin"
@@ -551,9 +551,9 @@
     },
     {
       "id": "cloud-server",
-      "ime": "Serverska strana Cloud-a (baza, funkcije, kontejner)",
+      "ime": "Server side of the Cloud (database, functions, container)",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "paths": [
         "cloud/",
         "Dockerfile",
@@ -567,7 +567,7 @@
     },
     {
       "id": "cloud-radnik",
-      "ime": "Cloud radnik, red poslova i rasporedi u oblaku",
+      "ime": "Cloud worker, job queue and cloud schedules",
       "namena": "TIM",
       "kanal": "Senka Cloud",
       "src": [
@@ -604,9 +604,9 @@
     },
     {
       "id": "raspored",
-      "ime": "Rasporedi i rutine",
+      "ime": "Schedules and routines",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "schedule",
         "schedule-routes",
@@ -624,9 +624,9 @@
     },
     {
       "id": "plejbuci",
-      "ime": "Playbooks i katalog sablona",
+      "ime": "Playbooks and template catalogue",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "playbooks",
         "playbook-store",
@@ -644,9 +644,9 @@
     },
     {
       "id": "strane",
-      "ime": "Strane, javni link i deljenje sesije",
+      "ime": "Pages, public link and session sharing",
       "namena": "TIM",
-      "kanal": "Senka Cloud (deljenje, online strane)",
+      "kanal": "Senka Cloud (sharing, online pages)",
       "src": [
         "pages",
         "pages-online",
@@ -682,9 +682,9 @@
     },
     {
       "id": "stvorio-povezivanje",
-      "ime": "Povezivanje Stvorio naloga",
+      "ime": "Connecting a Stvorio account",
       "namena": "KREATOR",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "connect-app"
       ],
@@ -694,9 +694,9 @@
     },
     {
       "id": "copilot-soba",
-      "ime": "Stvorio Copilot soba i kreativni rad",
+      "ime": "Stvorio Copilot room and creative work",
       "namena": "TIM",
-      "kanal": "Copilot soba + Senka Cloud",
+      "kanal": "Copilot room + Senka Cloud",
       "src": [
         "copilot-bridge",
         "copilot-dispatch",
@@ -747,9 +747,9 @@
     },
     {
       "id": "soba-pregled",
-      "ime": "Nedeljni pregled sobe i odobravanje izmena vestina",
+      "ime": "Weekly room review and approval of skill changes",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "room-digest",
         "hands-count"
@@ -763,9 +763,9 @@
     },
     {
       "id": "glas",
-      "ime": "Glas, diktiranje, lik u uglu, snimanje sastanka",
+      "ime": "Voice, dictation, the corner character, meeting recording",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "voice",
         "voice-chatgpt",
@@ -807,9 +807,9 @@
     },
     {
       "id": "ruke",
-      "ime": "Ruke na racunaru (desktop, browser)",
+      "ime": "Hands on the computer (desktop, browser)",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "desktop",
         "desktop-jobs",
@@ -825,9 +825,9 @@
     },
     {
       "id": "prozor",
-      "ime": "Prozor, panel i VS Code dodatak",
+      "ime": "Window, panel and VS Code extension",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "discovery"
       ],
@@ -842,9 +842,9 @@
     },
     {
       "id": "obavestenja",
-      "ime": "Obavestenja na telefon",
+      "ime": "Phone notifications",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "push",
         "push-routes",
@@ -862,9 +862,9 @@
     },
     {
       "id": "profili",
-      "ime": "Profil, licne oznake i Main Senka",
+      "ime": "Profile, personal tags and Main Senka",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "profiles",
         "profile-routes",
@@ -887,9 +887,9 @@
     },
     {
       "id": "sacuvano",
-      "ime": "Sacuvani fajlovi i mediji",
+      "ime": "Saved files and media",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "downloads",
         "media",
@@ -902,9 +902,9 @@
     },
     {
       "id": "racunari",
-      "ime": "Provere i racunari na kojima se vrte",
+      "ime": "Checks and the computers they run on",
       "namena": "TIM",
-      "kanal": "javna kopija",
+      "kanal": "public copy",
       "src": [
         "computers"
       ],
@@ -929,9 +929,9 @@
     },
     {
       "id": "instalacija",
-      "ime": "Instalacija, pokretanje, azuriranje i pocetni komplet",
+      "ime": "Installation, startup, updates and the starter kit",
       "namena": "TIM",
-      "kanal": "javna kopija + seme pri instalaciji",
+      "kanal": "public copy + seed at install",
       "src": [
         "self-update"
       ],
@@ -979,9 +979,9 @@
     },
     {
       "id": "objava-senke",
-      "ime": "Objava same Senke: javna kopija, instaleri, ziva Senka",
+      "ime": "Publishing Senka itself: public copy, installers, live Senka",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "public-copy",
         "installer-proof",
@@ -994,9 +994,9 @@
     },
     {
       "id": "preview",
-      "ime": "Preview dugme (development kao druga Senka, vlasnikovi projekti)",
+      "ime": "Preview button (development as a second Senka, the owner's projects)",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "preview-serve",
         "server-list"
@@ -1015,9 +1015,9 @@
     },
     {
       "id": "merenje-popravka",
-      "ime": "Senka meri i popravlja samu sebe",
+      "ime": "Senka measures and repairs herself",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "permanent-fix",
         "self-audit",
@@ -1046,9 +1046,9 @@
     },
     {
       "id": "jutarnji",
-      "ime": "Jutarnji pregled",
+      "ime": "Morning brief",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "morning-brief"
       ],
@@ -1061,18 +1061,18 @@
     },
     {
       "id": "safe-mode",
-      "ime": "Safe mode (vrata kad Senka ne radi)",
+      "ime": "Safe mode (the door when Senka is down)",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "paths": [
         "scripts/safe-mode.ps1"
       ]
     },
     {
       "id": "razvoj-senke",
-      "ime": "Razvoj Senke: pravila repoa, testovi, planovi, interne beleske",
+      "ime": "Developing Senka: repo rules, tests, plans, internal notes",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "worker-rpc-fixture",
         "worker-rpc-fixture-hang"
@@ -1112,9 +1112,9 @@
     },
     {
       "id": "radni-materijal",
-      "ime": "Radni materijal u repou (skice, kadrovi, vlasnikova vestina)",
+      "ime": "Working material in the repo (sketches, frames, the owner's skill)",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "paths": [
         "cheese-blocking/",
         "storyboard/",
@@ -1130,9 +1130,9 @@
     },
     {
       "id": "tim-kreator",
-      "ime": "Strana Tim / Kreator i registar sistema",
+      "ime": "The Team / Creator page and the system registry",
       "namena": "KREATOR",
-      "kanal": "nema",
+      "kanal": "none",
       "src": [
         "systems",
         "creator-routes"

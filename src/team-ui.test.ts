@@ -177,12 +177,19 @@ describe('the share… flow in the session bar', () => {
 });
 
 describe('the interface is English for everyone (owner, 2026-12-28)', () => {
+  const REPLY_SR = /^(?:sr|srReply|(?:lang|replyLang) === 'sr')$/;
   /** Every text in the file, without the old Serbian second argument of tr() and what a Serbian voice reads aloud (say). */
   const texts = (file: string, src: string): string[] => {
     const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, file.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS);
     const out: string[] = [];
     const visit = (n: ts.Node): void => {
       if (ts.isCallExpression(n) && ['tr', 'say'].includes(n.expression.getText(sf)) && n.arguments[0] !== undefined) return visit(n.arguments[0]);
+      // `sr ? ... : ...` and `if (sr)` choose her ANSWER by the reply language; only the other side is everyone's.
+      if (ts.isConditionalExpression(n) && REPLY_SR.test(n.condition.getText(sf))) return visit(n.whenFalse);
+      if (ts.isIfStatement(n) && REPLY_SR.test(n.expression.getText(sf))) return n.elseStatement && visit(n.elseStatement);
+      // Neither the log nor the owner's vault (kept in Serbian) is the screen.
+      if (ts.isCallExpression(n) && n.expression.getText(sf).startsWith('console.')) return;
+      if (ts.isMethodDeclaration(n) && n.name.getText(sf) === 'writeTurnJournal') return;
       // Patterns of what a person may SAY to her are not her words.
       if (ts.isTaggedTemplateExpression(n) || (ts.isNewExpression(n) && n.expression.getText(sf) === 'RegExp')) return;
       if (ts.isStringLiteralLike(n) || ts.isTemplateHead(n) || ts.isTemplateMiddleOrTemplateTail(n)) {
@@ -194,14 +201,16 @@ describe('the interface is English for everyone (owner, 2026-12-28)', () => {
     return out;
   };
   // Common words too: plenty of Serbian has none of its letters ("Prompt na pregled", "Sesije").
-  const SERBIAN = /[čćžšđ]|(?<![\p{L}\p{N}_-])(?:nije|nisam|nema|sesij\p{L}*|poruk\p{L}*|otvori|zatvori|nastavi|prekini|ponovo|gotovo|ukloni|dodaj|izaberi|slik[aeu]|snim\p{L}*|mikrofon|posao|prijav\p{L}*|samo|jer|koj[iae]|ova[j]?|radi|spava|stranic\p{L}*|pauza|izmereno|sakrij|vrati|dodeli|zapis\p{L}*|nov[oi]|pregled|fajl\p{L}*)(?![\p{L}\p{N}_-])/iu;
-  // A character's name, and what the voice itself says in Serbian.
-  const KEPT = /Oblačko|Da je zaustavim\?|Ćao! Šta ti treba\?/;
+  const SERBIAN = /[čćžšđ]|(?<![\p{L}\p{N}_-])(?:nije|nisam|nema|sesij\p{L}*|poruk\p{L}*|otvori|zatvori|nastavi|prekini|ponovo|gotovo|ukloni|dodaj|izaberi|slik[aeu]|snim\p{L}*|mikrofon|posao|prijav\p{L}*|samo|jer|koj[iae]|ova[j]?|radi|spava|stranic\p{L}*|pauza|izmereno|sakrij|vrati|dodeli|zapis\p{L}*|nov[oi]|pregled|fajl\p{L}*|je|su|od|sa|kad|kada|ili|bez|usred|mora|biti|veza|razgov[ao]r\p{L}*|sigurno|poslato|druga|idej[aeu]|pravil[oa]|odluk[aeu]|nalaz|pokreni|izvedi|sprovedi|popravi|zaustavi|ceo|fazu|kraja|dokaz\p{L}*|tim ?\/ ?kreator)(?![\p{L}\p{N}_-])/iu;
+  // The registry is written without the letters above, so its own small words count too.
+  const REGISTRY = /(?<!\p{L})(?:i|u|na|za|nema|javna|kopija|vestine|memorija|relej|soba|vise|zajedno|timu|povezane|povezivanje|serverska|dugme|razvoj)(?!\p{L})/iu;
+  // A character's name, what the voice itself says in Serbian, and a record key already stored.
+  const KEPT = /Oblačko|Da je zaustavim\?|Ćao! Šta ti treba\?|Zdravo! Tu sam|Cześć! Jestem|Je suis là|team-knowledge\.ts:\d+: zapis$/;
 
   it('no Serbian text in the panel, the window, or what the daemon puts on the screen', async () => {
     const read = (path: string) => readFile(join(process.cwd(), ...path.split('/')), 'utf8');
     const panel = (await readdir(join(process.cwd(), 'web'))).filter((f) => f.endsWith('.js')).map((f) => `web/${f}`);
-    const daemon = ['push-words', 'stop-card', 'branch-state', 'plan-doc', 'page-gallery', 'page-lightbox', 'chat-share-page', 'google-budget', 'live-relay', 'handoff', 'playbooks', 'prompt-page', 'meeting', 'accounts'];
+    const daemon = ['push-words', 'stop-card', 'branch-state', 'plan-doc', 'page-gallery', 'page-lightbox', 'chat-share-page', 'google-budget', 'live-relay', 'handoff', 'playbooks', 'prompt-page', 'meeting', 'accounts', 'daemon', 'creator-routes', 'morning-brief', 'self-audit', 'voice-chatgpt', 'room-digest', 'hands-count', 'copilot-report', 'team-knowledge'];
     const left: string[] = [];
     for (const f of [...panel, 'app/main.js', ...daemon.map((d) => `src/${d}.ts`)]) {
       left.push(...texts(f, await read(f)).filter((t) => SERBIAN.test(t.slice(t.indexOf(': ') + 2)) && !KEPT.test(t)));
@@ -209,6 +218,11 @@ describe('the interface is English for everyone (owner, 2026-12-28)', () => {
     for (const f of ['web/index.html', 'web/figure.html', '.claude/skills/prompt-editor/page.html']) {
       const shown = (await read(f)).replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ''));
       left.push(...shown.split('\n').flatMap((l, i) => (SERBIAN.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])));
+    }
+    // The Team / Creator page (web/creator-ui.js) shows these three fields as they are.
+    const registry = JSON.parse(await read('config/systems.json')) as { systems: { id: string; ime: string; kanal: string; zakljucan?: string }[] };
+    for (const s of registry.systems) {
+      left.push(...[s.ime, s.kanal, s.zakljucan ?? ''].filter((t) => SERBIAN.test(t) || REGISTRY.test(t)).map((t) => `config/systems.json ${s.id}: ${t}`));
     }
     assert.deepEqual(left, []);
   });

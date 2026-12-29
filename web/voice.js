@@ -1188,7 +1188,7 @@ export function mount(root, host) {
     if (pendingTask === null) {
       pendingTextEl.textContent = '';
     } else if (pendingTask.kind === 'stop') {
-      pendingTextEl.textContent = `Waiting for "zaustavi": stop "${titleOf(pendingTask.session)}"`;
+      pendingTextEl.textContent = `Waiting for your word: stop "${titleOf(pendingTask.session)}"`;
     } else {
       const where =
         pendingTask.session === 'current' ? '' : pendingTask.session === 'new' ? ' → a new session' : ` → "${titleOf(pendingTask.session)}"`;

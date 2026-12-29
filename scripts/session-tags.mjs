@@ -2,7 +2,7 @@
 import { Store } from '../src/state.ts';
 import { readFile } from 'node:fs/promises';
 
-const [root, query = '#mikrofon', limit = '5'] = process.argv.slice(2);
+const [root, query = '#microphone', limit = '5'] = process.argv.slice(2);
 if (!root || !/^#[\p{L}0-9-]+$/u.test(query) || !/^\d+$/.test(limit)) {
   throw new Error('Usage: node scripts/session-tags.mjs <state directory> [#tag] [sample size]');
 }

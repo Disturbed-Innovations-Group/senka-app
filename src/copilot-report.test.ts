@@ -45,7 +45,7 @@ test('the report body: title/report/summary capped, summary = points 2 and 5, el
   const m = sessionReportBody({ sessionId: 's2', title: 't', report: 'r', actorUserId: 'u1', threadId: 'th1' });
   assert.equal(m.actorUserId, 'u1');
   assert.equal(m.threadId, 'th1');
-  const d = weeklyReportBody('2026-10-12', 'The team did a lot.', 'en');
+  const d = weeklyReportBody('2026-10-12', 'The team did a lot.');
   assert.deepEqual([d.kind, d.sessionKey, d.title], ['daily', 'week:2026-10-12', 'Weekly summary 2026-10-12']);
 });
 
@@ -81,7 +81,7 @@ test('sendReport: a 500 is logged with the key and the reason, retried ONCE afte
 
   // An { ok: true } the first time: one post, nothing logged.
   let n = 0;
-  assert.equal(await sendReport(weeklyReportBody('2026-10-12', 's', 'en'), { post: async () => (n++, { ok: true, id: 'r1' }), error: (l) => errors.push(l) }), true);
+  assert.equal(await sendReport(weeklyReportBody('2026-10-12', 's'), { post: async () => (n++, { ok: true, id: 'r1' }), error: (l) => errors.push(l) }), true);
   assert.equal(n, 1);
   assert.equal(errors.length, 2);
 });
@@ -187,7 +187,7 @@ test('the daemon sends the done report of ANY session to the app -- once per tur
     await until(() => posted.some((p) => p['kind'] === 'daily'));
     const weekly = posted.find((p) => p['kind'] === 'daily') ?? {};
     assert.equal(weekly['sessionKey'], 'week:2026-10-12');
-    assert.equal(weekly['title'], 'Rapport hebdomadaire 2026-10-12');
+    assert.equal(weekly['title'], 'Weekly summary 2026-10-12', 'a label stays English whatever language she answers in');
     assert.equal(weekly['report'], report.summary);
 
     assert.equal(posted.filter((p) => p['kind'] === 'daily').length, 1);

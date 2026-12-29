@@ -113,7 +113,7 @@ const vendor = (id: string, reply: string) => ({
 
 const summarizeInput = (overrides?: Partial<SummarizeInput>): SummarizeInput => ({
   day: '2026-12-05',
-  audit: 'Pregled je završen: nema potvrđenih zastoja.',
+  audit: 'The review is done: no confirmed blockers or unverified completions.',
   waiting: [],
   room: 'Soba je mirna.',
   news: [{ month: 'November', title: 'Grok 4.7', text: 'Grok 4.7 is available.' }],
@@ -149,11 +149,11 @@ test('composeBrief builds markdown sections', () => {
     summary: 'Uvodni sažetak.',
   });
   assert.match(md, /Uvodni sažetak/);
-  assert.match(md, /Šta traži mene/);
+  assert.match(md, /What needs me/);
   assert.match(md, /Popravka/);
-  assert.match(md, /Soba ukratko/);
+  assert.match(md, /The room in short/);
   assert.match(md, /Grok 4\.7/);
-  assert.match(md, /Objavljeno 2026-12-05/);
+  assert.match(md, /Published 2026-12-05/);
 });
 
 test('composeBrief shows a news-source failure plainly', () => {
@@ -165,7 +165,7 @@ test('composeBrief shows a news-source failure plainly', () => {
     news: { ok: false, reason: 'HTTP 503', source: NEWS_URL },
     summary: 'Mirno.',
   });
-  assert.match(md, /nije pročitan/);
+  assert.match(md, /could not be read/);
   assert.match(md, /503/);
 });
 
@@ -194,7 +194,7 @@ test('composeBrief does not leak room request text into the summary', () => {
     news: { ok: true, items: [], source: NEWS_URL },
     summary: 'Mirno.',
   });
-  assert.ok(!md.includes('secret prompt text') || md.includes('### Soba ukratko'), 'request text only appears inside the room section');
+  assert.ok(!md.includes('secret prompt text') || md.includes('### The room in short'), 'request text only appears inside the room section');
 });
 
 test('MorningBrief sends once and suppresses duplicates', async () => {
@@ -243,6 +243,7 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
   assert.equal(first.kind, 'sent');
   assert.equal(sent.pages, 1);
   assert.equal(sent.pushes.length, 1);
+  assert.deepEqual([sent.pushes[0]!.title, /[čćžšđ]|sesija|vesti/i.test(sent.pushes[0]!.body)], ['Morning brief', false], 'the phone reads English, whatever the reply language');
   assert.equal(sent.reports.length, 1);
   assert.match(sent.reports[0]!.report, /Zahtev pre preseka.*Pao korak iz prethodnog dana/);
   assert.doesNotMatch(sent.reports[0]!.report, /Nepovezana nova poruka/);

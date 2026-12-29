@@ -10,8 +10,8 @@ test('nightly audit reports failure, missing proof and waiting decision, but not
     { id: 'checked', title: 'Završeno', records: [{ t: 'outcome', at: '2026-11-24T03:02:00Z', status: 'done', report: 'gotovo', proof: 'pass' }] },
   ]);
   assert.deepEqual(findings.map((f) => f.kind), ['failed', 'unconfirmed', 'waiting']);
-  assert.deepEqual(approveFindings(findings, [findings[0]!.key, findings[0]!.key, 'stale']), [{ key: findings[0]!.key, task: `${findings[0]!.proposal}\n\nDokaz uspeha: ${findings[0]!.success}` }]);
-  assert.match(morningReport([{ id: 'failed', title: 'Čuvanje', records: [{ t: 'outcome', at: '2026-11-24T03:02:00Z', status: 'failed', report: 'disk nije dostupan' }] }]), /Pokušano je/);
+  assert.deepEqual(approveFindings(findings, [findings[0]!.key, findings[0]!.key, 'stale']), [{ key: findings[0]!.key, task: `${findings[0]!.proposal}\n\nProof of success: ${findings[0]!.success}` }]);
+  assert.match(morningReport([{ id: 'failed', title: 'Čuvanje', records: [{ t: 'outcome', at: '2026-11-24T03:02:00Z', status: 'failed', report: 'disk nije dostupan' }] }]), /Tried: /);
 });
 
 test('audit ties a result to its delivered request in record order', () => {
@@ -68,7 +68,7 @@ test('the five highest-priority findings are stable and reflect the completed da
   ];
   const report = nightlyReport(sessions, now);
   assert.equal(report, nightlyReport([...sessions].reverse(), now));
-  assert.deepEqual(report.split('\n').map(line => line.match(/Pokušano je: (.*?)\. Desilo se:/)?.[1]), [
+  assert.deepEqual(report.split('\n').map(line => line.match(/Tried: (.*?)\. What happened:/)?.[1]), [
     'Zastoj A', 'Zastoj B', 'Zahtev pre početka prozora', 'Čeka odgovor', 'Otvoreni koraci',
   ]);
 });

@@ -39,14 +39,14 @@ export function countSession(records: readonly Rec[], since: string, appPrefix: 
     if (r.t === 'tool' && typeof r.name === 'string' && r.name.startsWith(appPrefix)) touched = true;
     if (r.t === 'result' && r.ok === false && typeof r.detail === 'string' && REFUSED.test(r.detail)) {
       refused++;
-      if (examples.length < 3) examples.push(`odbijeno: ${r.detail.replace(/\s+/g, ' ').slice(0, 180)}`);
+      if (examples.length < 3) examples.push(`refused: ${r.detail.replace(/\s+/g, ' ').slice(0, 180)}`);
     }
     // The turn's final answer only: one per turn, not every line said on the way.
     if (r.t === 'outcome' && typeof r.report === 'string') {
       const m = CANNOT.exec(r.report);
       if (m !== null) {
         cannot++;
-        if (examples.length < 6) examples.push(`„ne mogu": ${r.report.slice(Math.max(0, m.index - 60), m.index + 120).replace(/\s+/g, ' ')}`);
+        if (examples.length < 6) examples.push(`"I cannot": ${r.report.slice(Math.max(0, m.index - 60), m.index + 120).replace(/\s+/g, ' ')}`);
       }
     }
   }
@@ -87,11 +87,11 @@ export async function handsSince(sessionsDir: string, since: string, appPrefix: 
   return { sessions, refused, cannot, examples, unreadable };
 }
 
-/** The digest's block, in the owner's language like the rest of the brief. */
+/** The digest's block, in English like the rest of the brief. */
 export function handsBlock(product: string, c: HandsCount): string {
   return [
-    `## Ruke: šta je sistem odbio i gde je Senka rekla „ne mogu" (od prošlog pregleda)`,
-    `Sesija koje su radile sa ${product}-om: ${c.sessions}. Poziva koje je sistem odbio: ${c.refused}. Odgovora u kojima je Senka rekla da nešto ne može: ${c.cannot}.${c.unreadable > 0 ? ` Zapisa sesija koji nisu mogli da se pročitaju: ${c.unreadable} (nisu uračunati).` : ''}`,
-    ...(c.examples.length > 0 ? ['Primeri:', ...c.examples.map((e) => `- ${e}`)] : []),
+    `## Hands: what the system refused and where Senka said "I cannot" (since the last report)`,
+    `Sessions that worked with ${product}: ${c.sessions}. Calls the system refused: ${c.refused}. Answers in which Senka said she could not do something: ${c.cannot}.${c.unreadable > 0 ? ` Session logs that could not be read: ${c.unreadable} (not counted).` : ''}`,
+    ...(c.examples.length > 0 ? ['Examples:', ...c.examples.map((e) => `- ${e}`)] : []),
   ].join('\n');
 }

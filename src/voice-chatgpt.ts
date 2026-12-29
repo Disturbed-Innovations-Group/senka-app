@@ -420,8 +420,8 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     }
   });
   child.stderr.on('data', (d: Buffer) => { if (!opened && !done) stderr = (stderr + d.toString()).slice(-2000); });
-  child.on('error', (e) => finish(1011, clip(`Codex nije mogao da se pokrene: ${String(e)}`, 110)));
-  child.on('exit', (code) => finish(1011, `Codex se ugasio (${String(code)}) usred razgovora.`));
+  child.on('error', (e) => finish(1011, clip(`Codex could not start: ${String(e)}`, 110)));
+  child.on('exit', (code) => finish(1011, `Codex exited (${String(code)}) during the talk.`));
 
   try {
     await call('initialize', { clientInfo: { name: 'senka', version: '0.1.0' }, capabilities: { experimentalApi: true, requestAttestation: false } });
@@ -525,10 +525,10 @@ export async function openChatgptTalk(o: TalkOptions): Promise<ChatgptTalk> {
     finish(1011, 'the talk did not open');
     if (known) throw e;
     if (isLimit({ message: why })) throw new ChatgptVoiceUnavailable('limit', limitMessage(null));
-    const gone = /did not answer|ugasio|pokrene/i.test(why);
+    const gone = /did not answer|Codex exited|could not start/i.test(why);
     // A process that died says why on stderr; a refusal says it in its own answer.
     const tail = gone && stderr.trim() !== '' ? ` (${clip(redact(stderr.trim().split(/\r?\n/).at(-1) ?? ''), 200)})` : '';
-    throw new ChatgptVoiceUnavailable(gone ? 'transport' : 'rejected', `ChatGPT glas se nije otvorio: ${clip(why, 300)}${tail}`);
+    throw new ChatgptVoiceUnavailable(gone ? 'transport' : 'rejected', `ChatGPT voice did not open: ${clip(why, 300)}${tail}`);
   }
 }
 

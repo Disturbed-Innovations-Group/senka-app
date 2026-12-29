@@ -4101,7 +4101,7 @@ const TABS = [
   { id: 'computers', label: 'Computers', groups: [], extras: ['computers'] },
   { id: 'daemon', label: 'Daemon', groups: [], extras: ['reach', 'schedules', 'facts', 'boundaries'] },
   // The creator's own page (owner, 2026-12-22): what is the team's and what is his.
-  { id: 'creator', label: 'Tim/Kreator', groups: [], extras: ['creator'] },
+  { id: 'creator', label: 'Team/Creator', groups: [], extras: ['creator'] },
 ];
 
 /**

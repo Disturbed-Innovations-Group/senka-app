@@ -100,7 +100,7 @@ export function approveFindings(findings: readonly AuditFinding[], keys: readonl
     if (seen.has(key)) return [];
     seen.add(key);
     const finding = byKey.get(key);
-    return finding === undefined ? [] : [{ key, task: `${finding.proposal}\n\nDokaz uspeha: ${finding.success}` }];
+    return finding === undefined ? [] : [{ key, task: `${finding.proposal}\n\nProof of success: ${finding.success}` }];
   });
 }
 
@@ -149,11 +149,11 @@ export function auditSessions(sessions: readonly AuditSession[], window?: AuditW
     const details = { key: `${session.id}:${outcome.at}`, sessionId: session.id, title: session.title, at: outcome.at, attempted: request || short(session.title) };
 
     if (outcome.status === 'failed' || outcome.status === 'blocked') {
-      findings.push({ ...details, kind: 'failed', happened: short(outcome.report), proposal: 'Razdvojiti uzrok neuspeha i ponoviti samo bezbedan korak sa jasnom proverom.', success: 'Ponovljena provera prolazi ili jasno javlja prepreku.' });
+      findings.push({ ...details, kind: 'failed', happened: short(outcome.report), proposal: 'Find what caused the failure and repeat only the safe step, with a clear check.', success: 'The repeated check passes or clearly names the obstacle.' });
     } else if (outcome.status === 'question' || outcome.status === 'review' || (outcome.openSteps?.length ?? 0) > 0) {
-      findings.push({ ...details, kind: 'waiting', happened: short(outcome.report), proposal: 'Jasno označiti odluku ili sledeći korak koji nedostaje, bez pokretanja rada unapred.', success: 'Sesija ima zabeleženu odluku ili provereno zatvoren sledeći korak.' });
+      findings.push({ ...details, kind: 'waiting', happened: short(outcome.report), proposal: 'Name the missing decision or next step, without starting work ahead of it.', success: 'The session has a recorded decision, or its next step is closed and checked.' });
     } else if (outcome.status === 'done' && outcome.proof === undefined) {
-      findings.push({ ...details, kind: 'unconfirmed', happened: 'Rad je prijavljen kao završen, ali dokaz provere nije zabeležen.', proposal: 'Dodati proveru rezultata pre prijave završetka.', success: 'Ishod sadrži jasan dokaz da je rezultat provereno dostupan.' });
+      findings.push({ ...details, kind: 'unconfirmed', happened: 'The work was reported as finished, but no proof was recorded.', proposal: 'Check the result before reporting it finished.', success: 'The outcome carries clear proof that the result is there.' });
     }
   }
   return findings;
@@ -164,6 +164,6 @@ export function morningReport(sessions: readonly AuditSession[], window?: AuditW
   const findings = auditSessions(sessions, window);
   const priority: Record<AuditFindingKind, number> = { failed: 0, waiting: 1, unconfirmed: 2 };
   findings.sort((a, b) => priority[a.kind] - priority[b.kind] || Date.parse(b.at) - Date.parse(a.at) || a.key.localeCompare(b.key));
-  if (findings.length === 0) return 'Pregled je završen: nema potvrđenih zastoja niti neproverenih završetaka.';
-  return findings.slice(0, 5).map((f, i) => `${i + 1}. Pokušano je: ${f.attempted}. Desilo se: ${f.happened}. Predlažem: ${f.proposal} Uspeh: ${f.success}`).join('\n');
+  if (findings.length === 0) return 'The review is done: no confirmed blockers or unverified completions.';
+  return findings.slice(0, 5).map((f, i) => `${i + 1}. Tried: ${f.attempted}. What happened: ${f.happened}. Suggestion: ${f.proposal} Success: ${f.success}`).join('\n');
 }
