@@ -283,6 +283,10 @@ test('the icon sleeps while idle and is awake otherwise, and its line says whose
   // Asleep is told by the night layer, never by greying the character out.
   assert.match(html, /#corner\[data-state="idle"\] #fig \.asleep \{ visibility: visible; \}/);
   assert.doesNotMatch(html, /\[data-state="idle"\] #fig \{ filter/);
+  // The frame behind her: white awake, grey asleep; and an open window takes a new version by itself.
+  assert.match(html, /#fig \.rim \{ --rim: #fff;/);
+  assert.match(html, /#corner\[data-state="idle"\] #fig \.rim \{ --rim: #8b8d92; \}/);
+  assert.match(js, /now !== loaded\) return location\.reload\(\)/);
   assert.match(html, /#corner:not\(\[data-state="idle"\]\) #fig \{ animation: pulse/);
   assert.match(js, /fig\.dataset\.eyes = state === 'idle' \? 'closed' : 'open';/);
   assert.match(js, /if \(awake\(\)\) fig\.dataset\.eyes = 'closed';/, 'a blink never opens the eyes of a sleeping icon');

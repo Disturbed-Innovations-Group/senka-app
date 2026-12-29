@@ -64,6 +64,7 @@ function line(text, who) {
 /** The window (app/main.js) calls these: the chosen character, and a passing line of its own. */
 window.senkaLook = (look) => {
   if (!LOOKS.includes(look)) return;
+  history.replaceState(null, '', `?look=${look}`); // a reload (below) keeps the picked character
   for (const img of fig.querySelectorAll('img')) img.src = `/figure-${look}-${img.dataset.part}.png`;
 };
 window.senkaNote = (text, tone = '') => {
@@ -164,3 +165,23 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
     fig.style.transform = `scale(${(1 + 0.008 * p).toFixed(4)}, ${(1 + 0.016 * p).toFixed(4)})`;
   }, 125);
 }
+
+// This window stays open for days and nothing else reloads it: after an update it kept
+// showing the old Senka (measured 2026-12-29). A changed page or script reloads it.
+const source = () => Promise.all(['/figure.html', '/figure.js'].map(async (url) => {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  return res.text();
+})).then((parts) => parts.join(''));
+let loaded = null;
+async function reloadWhenChanged() {
+  try {
+    const now = await source();
+    if (loaded !== null && now !== loaded) return location.reload();
+    loaded = now;
+  } catch {
+    // The daemon is restarting: the next round asks again.
+  }
+  setTimeout(reloadWhenChanged, 60_000);
+}
+reloadWhenChanged();
