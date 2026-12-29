@@ -9128,26 +9128,20 @@ export function mount(root, host) {
       end.append(meta);
       line1.append(end);
       open.append(line1);
-      // Hovered: the branch it works on, then the date (owner, 2026-12-27; it stood in the composer's bar before).
+      // Hovered only: what it waits on, else the branch it works on, then the date. Never a line at rest.
       const where = document.createElement('div');
       where.className = 'fo-row-where';
-      if (s.branch) {
-        const name = document.createElement('span');
-        name.className = 'fo-row-branch';
-        name.textContent = s.branch;
-        where.append(name);
-      }
+      const prompt = busy ? null : s.pendingPrompt;
+      const question = s.chatSession && prompt?.kind === 'plan' && state.sessionId === s.id
+        ? tr('Plan waiting for approval', 'Plan čeka odobrenje') : prompt?.summary?.trim();
+      const name = document.createElement('span');
+      name.className = question ? 'fo-row-question-preview' : s.branch ? 'fo-row-branch' : 'fo-row-session';
+      name.textContent = question || s.branch || label.textContent;
+      where.append(name);
       const day = document.createElement('span');
       day.textContent = meta.textContent;
       where.append(day);
       open.append(where);
-      // What it waits on, in one line, so the row says it without opening the session.
-      if (s.pendingPrompt && !busy) {
-        const pq = document.createElement('div');
-        pq.className = 'fo-row-question-preview';
-        pq.textContent = s.chatSession && s.pendingPrompt.kind === 'plan' && state.sessionId === s.id ? tr('Plan waiting for approval', 'Plan čeka odobrenje') : s.pendingPrompt.summary;
-        open.append(pq);
-      }
       // Found by what was said: the words around the newest hit, the hit marked. DOM nodes only, never HTML.
       const result = typeof textHitOf === 'function' ? textHitOf(s.id) : null;
       const said = result?.top?.[0];

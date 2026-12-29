@@ -2056,25 +2056,27 @@ div.fo-copilot-group::before { content: none; }
 /* A landing in the integration branch: amber, next to the green 'in prod',
    so 'in dev' and 'in prod' never share a colour (owner, 2026-10-26). */
 .fo-row-merge.fo-job-dev { color: var(--fo-warn); }
-/* Hovered: the name and the buttons lift, and the branch with the date stands under
-   them in the room the row already has -- no other row moves. */
+/* Hovered: one line right under the title -- the question, else the branch, then the
+   date. A one-line row lifts its title to make the room, a running row lends the
+   worker's line; no row grows. */
 .fo-row-where {
-  position: absolute; left: 0; right: 4px; bottom: 2px;
+  position: absolute; left: 20px; right: 4px; top: 20px;
   display: flex; align-items: center; gap: 6px; min-width: 0;
   font: 11px/14px var(--fo-sans); color: var(--fo-dim); white-space: nowrap;
   opacity: 0; transform: translateY(4px); pointer-events: none;
   transition: opacity .16s var(--fo-ease-out), transform .16s var(--fo-ease-out);
 }
-.fo-row-branch { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.fo-row-branch + span::before { content: '· '; }
+.fo-row-where > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fo-row-where > span + span::before { content: '· '; }
 .fo-row-where > span:last-child { flex: none; }
 .fo-row-line1 { transition: transform .16s var(--fo-ease-out); }
+/* Keep the existing space for a search hit or worker and borrow its first line on hover. */
+.fo-row-open:has(> .fo-row-said, > .fo-row-worker) > .fo-row-where { top: 28px; }
 @media (hover: hover) {
-  .fo-row:not(.fo-row-arming):is(:hover, :focus-within) .fo-row-where { opacity: 1; transform: none; }
-  .fo-row:not(.fo-row-arming):is(:hover, :focus-within) > .fo-row-open > .fo-row-line1 { transform: translateY(-8px); }
-  .fo-row:not(.fo-row-arming):is(:hover, :focus-within) > :is(.fo-row-del, .fo-row-ren, .fo-row-park, .fo-row-tagbtn) { transform: translateY(-50%) translateY(-8px); }
-  /* A row with a second line (who works, what it asks) gives that line's place to the branch while hovered. */
-  .fo-row:not(.fo-row-arming):is(:hover, :focus-within) .fo-row-worker { opacity: 0; }
+  .fo-row:not(.fo-row-arming):is(:hover, :has(:focus-visible)) .fo-row-where { opacity: 1; transform: none; }
+  .fo-row:not(.fo-row-arming):is(:hover, :has(:focus-visible)):not(:has(.fo-row-worker, .fo-row-said)) > .fo-row-open > .fo-row-line1 { transform: translateY(-8px); }
+  .fo-row:not(.fo-row-arming):is(:hover, :has(:focus-visible)):not(:has(.fo-row-worker, .fo-row-said)) > :is(.fo-row-del, .fo-row-ren, .fo-row-park, .fo-row-tagbtn) { transform: translateY(-50%) translateY(-8px); }
+  .fo-row:not(.fo-row-arming):is(:hover, :has(:focus-visible)) .fo-row-where ~ :is(.fo-row-worker, .fo-row-said) { visibility: hidden; }
 }
 
 /* Not checked for too long: grey, never shown as the present (daemon deliveryChecked). */

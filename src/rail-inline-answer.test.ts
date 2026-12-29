@@ -47,6 +47,21 @@ async function harness(sessions: any[], refreshStatus: () => Promise<void> = asy
   return { state, box, opened, calls, warnings, render };
 }
 
+test('one hover line shows the pending question, otherwise the branch or session title', async () => {
+  const session = { id: 'row', title: 'Layout', at: '2026-11-28T09:00:00Z', done: false };
+  for (const [extra, expected] of [
+    [{ branch: 'wip/layout', pendingPrompt: { kind: 'question', summary: 'Which layout?' } }, 'Which layout?'],
+    [{ branch: 'wip/layout' }, 'wip/layout'],
+    [{}, 'Layout'],
+  ] as const) {
+    const { box, render } = await harness([{ ...session, ...extra }]);
+    render();
+    const open = all(box).find(e => e.className === 'fo-row-open')!;
+    assert.deepEqual(open.children.map(e => e.className), ['fo-row-line1', 'fo-row-where']);
+    assert.equal(open.children[1]!.children[0]!.textContent, expected);
+  }
+});
+
 test('a question is answered under its row: the right session, once, and the open one is untouched', async () => {
   const waiting: any = { id: 's-waiting', title: 'Layout', at: '2026-11-28T09:00:00Z', state: 'question', stop: 'question', done: false,
     pendingPrompt: { stopId: 't1', kind: 'question', summary: 'Koji layout?',
