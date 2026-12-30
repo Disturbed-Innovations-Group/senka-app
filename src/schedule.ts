@@ -148,8 +148,11 @@ export function isDurationWord(word: string): boolean {
  * answers what the spec says, never guesses intent.
  */
 export function nextRun(spec: Spec, from: Date = new Date()): Date {
-  if (spec.kind === 'every') return new Date(from.getTime() + spec.ms);
-  if (spec.kind === 'in') return new Date(from.getTime() + spec.ms);
+  if (spec.kind === 'every' || spec.kind === 'in') {
+    const next = new Date(from.getTime() + spec.ms);
+    if (!Number.isFinite(next.getTime())) throw new SpecError('the interval is too large for a valid run time');
+    return next;
+  }
   if (spec.kind === 'at') return new Date(spec.at);
 
   // Calendar dates and weekdays repeat over a Gregorian cycle. Skip whole
@@ -346,6 +349,7 @@ export function validateNew(
   let parsed: Spec;
   try {
     parsed = parseSpec(spec, now);
+    nextRun(parsed, now); // Reject impossible dates before the route attempts to save.
   } catch (e) {
     return { ok: false, error: e instanceof SpecError ? e.message : String(e) };
   }
@@ -372,7 +376,8 @@ export function validateNew(
     if (target.length > MAX_WATCH_TARGET) return { ok: false, error: `watch.target is too long (${MAX_WATCH_TARGET} max)` };
     // A one-shot would only ever write its baseline and never compare anything.
     if (parsed.kind === 'at' || parsed.kind === 'in') return { ok: false, error: 'a watch needs a repeating spec (cron or "every"), not a one-shot' };
-    if (parsed.kind === 'every' && parsed.ms < 2 * 60_000) return { ok: false, error: 'a watch checks at most every 2 minutes ("every 2m" or more)' };
+    const tooOften = intervalError(parsed, now, true);
+    if (tooOften !== null) return { ok: false, error: tooOften };
     const bad = watchTargetError({ kind, target });
     if (bad !== null) return { ok: false, error: bad };
     watch = { kind, target };
@@ -390,19 +395,24 @@ export function validateNew(
 }
 
 /**
- * Why this spec runs too often for the owner's 15-minute floor, or null.
+ * Watches check for changes without waking a model, so their floor is two minutes.
  * Check a year starting at the first matching minute, so a burst on a
  * distant day such as February 29 still has to respect the floor.
  */
-export function intervalError(spec: Spec, from: Date = new Date()): string | null {
-  const msg = `"${spec.raw}" runs more often than every ${MIN_INTERVAL_MS / 60_000} minutes; widen it`;
-  if (spec.kind === 'at' || spec.kind === 'in') return null;
-  if (spec.kind === 'every') return spec.ms < MIN_INTERVAL_MS ? msg : null;
+export function intervalError(spec: Spec, from: Date = new Date(), watch = false): string | null {
+  const minimum = watch ? 2 * 60_000 : MIN_INTERVAL_MS;
+  const msg = watch ? 'a watch checks at most every 2 minutes ("every 2m" or more)'
+    : `"${spec.raw}" runs more often than every ${minimum / 60_000} minutes; widen it`;
   let t: Date;
   try {
+    if (spec.kind !== 'cron') {
+      nextRun(spec, from);
+      if (spec.kind === 'every') return spec.ms < minimum ? msg : null;
+      return watch ? 'a watch needs a repeating spec' : null;
+    }
     t = nextRun(spec, new Date(from.getTime() - 60_000));
   } catch (e) {
-    if (e instanceof SpecError) return null;
+    if (e instanceof SpecError) return e.message;
     throw e;
   }
   const until = t.getTime() + 366 * 24 * 60 * 60_000;
@@ -415,7 +425,7 @@ export function intervalError(spec: Spec, from: Date = new Date()): string | nul
       fieldMatches(spec.mon, t.getMonth() + 1) &&
       fieldMatches(spec.dow, t.getDay())
     ) {
-      if (t.getTime() - prev < MIN_INTERVAL_MS) return msg;
+      if (t.getTime() - prev < minimum) return msg;
       prev = t.getTime();
     }
     t.setTime(t.getTime() + 60_000);
@@ -432,7 +442,7 @@ function resumed(s: Schedule, now: Date): Schedule {
   // otherwise a schedule paused for a week wakes up believing it missed a
   // week of runs.
   const spec = parseSpec(s.spec, now);
-  const tooOften = s.watch === undefined ? intervalError(spec, now) : null;
+  const tooOften = intervalError(spec, now, s.watch !== undefined);
   if (tooOften !== null) throw new ScheduleLimitError(tooOften);
   const { pausedReason: _why, ...rest } = s;
   return { ...rest, enabled: true, failStreak: 0, nextRunAt: nextRun(spec, now).toISOString() };
@@ -550,8 +560,7 @@ export class Schedules {
 
   async add(input: NewSchedule, now: Date = new Date()): Promise<Schedule> {
     const spec = parseSpec(input.spec, now);
-    // A watch's check wakes no model unless the source changed; its own 2-minute floor is in validateNew.
-    const tooOften = input.watch === undefined ? intervalError(spec, now) : null;
+    const tooOften = intervalError(spec, now, input.watch !== undefined);
     if (tooOften !== null) throw new ScheduleLimitError(tooOften);
     const sched: Schedule = {
       id: randomUUID(),

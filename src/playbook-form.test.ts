@@ -13,6 +13,19 @@ const projekat: PlaybookParameter = { key: 'projekat', label: 'Projekat', inputT
 const period: PlaybookParameter = { key: 'period', label: 'Period', inputType: 'string', requirement: 'optional', description: 'Opseg', default: 'poslednjih 7 dana' };
 const brief = 'Izveštaj za {{ projekat }} za period {{period}}.';
 
+test('number and boolean defaults obey the same rules at save and run time', () => {
+  for (const [inputType, bad, good] of [['number', 'five', '0'], ['boolean', 'maybe', 'false']] as const) {
+    const field = { ...period, inputType, default: bad };
+    assert.equal(validatePlaybookParameters([field], '{{period}}').ok, false);
+    assert.equal(fillParameters([field], {}).ok, false);
+    assert.equal(fillParameters([field], { period: good }).ok, true);
+    const valid = { ...field, default: good };
+    assert.equal(validatePlaybookParameters([valid], '{{period}}').ok, true);
+    assert.deepEqual(fillParameters([valid], {}), { ok: true, values: { period: good } });
+  }
+  assert.equal(validatePlaybookParameters([{ ...period, inputType: 'number', default: '   ' }], null).ok, false);
+});
+
 test('the form is checked at save time, field by field', () => {
   assert.equal(validatePlaybookParameters([projekat, period], brief).ok, true);
   const field = (params: unknown, b = brief) => (validatePlaybookParameters(params, b) as { field?: string }).field;

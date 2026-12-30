@@ -640,26 +640,43 @@ export class KeyStore {
    * an auth error, which reads as a revoked key rather than as a blank field.
    */
   async set(name: string, value: string): Promise<void> {
-    await this.load();
-    if (this.unavailable !== null) {
-      throw new KeyStoreUnavailable('the credential store is unavailable', this.unavailable);
-    }
-    if (name.trim() === '') throw new Error('a key needs a name');
-    if (value === '') throw new Error('a key needs a value; to remove one, delete it');
+    await this.setMany(new Map([[name, value]]));
+  }
 
-    this.entries.set(name.trim(), { value, setAt: new Date().toISOString() });
-    await this.save();
+  /** Publish the whole selection only after its single atomic save succeeds. */
+  async setMany(values: ReadonlyMap<string, string>): Promise<void> {
+    await this.update((entries) => {
+      for (const [name, value] of values) {
+        if (name.trim() === '') throw new Error('a key needs a name');
+        if (value === '') throw new Error('a key needs a value; to remove one, delete it');
+        entries.set(name.trim(), { value, setAt: new Date().toISOString() });
+      }
+      return values.size > 0;
+    });
   }
 
   /** Remove one name. Absent is not an error -- the caller wanted it gone, and it is. */
   async delete(name: string): Promise<boolean> {
-    await this.load();
-    if (this.unavailable !== null) {
-      throw new KeyStoreUnavailable('the credential store is unavailable', this.unavailable);
-    }
-    const had = this.entries.delete(name);
-    if (had) await this.save();
-    return had;
+    return this.update((entries) => entries.delete(name));
+  }
+
+  // Serialize snapshot writes so a concurrent edit cannot publish a stale copy.
+  private pending = Promise.resolve();
+
+  private update(change: (entries: Map<string, Entry>) => boolean): Promise<boolean> {
+    const result = this.pending.then(async () => {
+      await this.load();
+      if (this.unavailable !== null) {
+        throw new KeyStoreUnavailable('the credential store is unavailable', this.unavailable);
+      }
+      const entries = new Map(this.entries);
+      if (!change(entries)) return false;
+      await this.save(entries);
+      this.entries = entries;
+      return true;
+    });
+    this.pending = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   /**
@@ -671,7 +688,7 @@ export class KeyStore {
    * saved key with it. The JSONL store next door takes append-only for the same
    * reason; a small file that is rewritten whole needs this instead.
    */
-  private async save(): Promise<void> {
+  private async save(entries: ReadonlyMap<string, Entry>): Promise<void> {
     await mkdir(dirname(this.file), { recursive: true });
 
     // Created on first save, then reused: a new data key every write would mean
@@ -680,7 +697,7 @@ export class KeyStore {
     const wrappedKey = await this.wrapper.protect(this.dataKey);
 
     const map: Record<string, Entry> = {};
-    for (const [k, v] of this.entries) map[k] = v;
+    for (const [k, v] of entries) map[k] = v;
 
     // A fresh nonce per write. Reusing one with the same key breaks GCM
     // completely -- not "weakens", breaks.

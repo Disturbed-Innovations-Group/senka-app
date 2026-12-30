@@ -160,6 +160,9 @@ describe('what a watch may be', () => {
     const base = { name: 'w', prompt: 'p', repo: tmpdir(), watch: { kind: 'file', target: 'a.txt' } };
     assert.equal(validateNew({ ...base, spec: 'every 5m' }).ok, true);
     assert.equal(validateNew({ ...base, spec: 'every 1m' }).ok, false);
+    assert.equal(validateNew({ ...base, spec: '* * * * *' }).ok, false);
+    assert.equal(validateNew({ ...base, spec: '59,0 * * * *' }).ok, false);
+    assert.equal(validateNew({ ...base, spec: '*/2 * * * *' }).ok, true);
     assert.equal(validateNew({ ...base, spec: 'in 10m' }).ok, false);
     assert.equal(validateNew({ ...base, spec: 'every 5m', watch: { kind: 'ftp', target: 'x' } }).ok, false);
   });

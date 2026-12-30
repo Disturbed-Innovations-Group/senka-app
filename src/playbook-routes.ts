@@ -77,9 +77,20 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
     return true;
   }
 
+  function decodeId(segment: string): string | null {
+    try {
+      return decodeURIComponent(segment);
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error;
+      d.json(res, 400, { ok: false, error: 'invalid Playbook id encoding' });
+      return null;
+    }
+  }
+
   const install = /^\/api\/playbooks\/store\/([^/]+)\/install$/.exec(path);
   if (install && req.method === 'POST') {
-    const id = decodeURIComponent(install[1] as string);
+    const id = decodeId(install[1]!);
+    if (id === null) return true;
     if (storeEntry(id) === undefined) {
       d.json(res, 404, { ok: false, error: 'no such store entry' });
       return true;
@@ -167,8 +178,10 @@ export async function playbookRoute(path: string, req: IncomingMessage, res: Ser
   // What a run's form shows: the nearest form and format in the chain, 'repos' choices already filled.
   const form = /^\/api\/playbooks\/([^/]+)\/form$/.exec(path);
   if (form && req.method === 'GET') {
+    const id = decodeId(form[1]!);
+    if (id === null) return true;
     await d.playbooks.load();
-    const resolved = d.playbooks.resolve(decodeURIComponent(form[1] as string));
+    const resolved = d.playbooks.resolve(id);
     const problem = d.playbooks.all().length === 0 ? d.playbooks.reason() : resolved?.settingsProblem;
     if (problem != null) {
       d.json(res, 409, { ok: false, error: problem });

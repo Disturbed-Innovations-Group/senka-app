@@ -70,6 +70,12 @@ const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
 type FieldError = { readonly ok: false; readonly field: string; readonly why: string };
 const labelOf = (p: PlaybookParameter): string => p.label ?? p.key;
 
+function typeError(inputType: PlaybookParameter['inputType'], value: string, name: string): string | null {
+  if (inputType === 'number' && (!value.trim() || !Number.isFinite(Number(value)))) return `“${name}” must be a number.`;
+  if (inputType === 'boolean' && value !== 'true' && value !== 'false') return `“${name}” must be yes or no.`;
+  return null;
+}
+
 /** The form, at save time. `briefChain` is every brief of the Playbook and its ancestors; null skips the usage rule. */
 export function validatePlaybookParameters(params: unknown, briefChain: string | null): { readonly ok: true; readonly parameters: readonly PlaybookParameter[] } | FieldError {
   if (params === undefined || params === null) return { ok: true, parameters: [] };
@@ -89,7 +95,11 @@ export function validatePlaybookParameters(params: unknown, briefChain: string |
     if (description === '') return { ok: false, field: key, why: `field "${key}" needs a description` };
     const lbl = typeof r['label'] === 'string' && r['label'].trim() !== '' ? r['label'].trim().slice(0, NAME_MAX) : undefined;
     const name = lbl ?? key;
-    const def = typeof r['default'] === 'string' ? r['default'].slice(0, PARAM_VALUE_MAX) : undefined;
+    const def = typeof r['default'] === 'string' ? r['default'].trim().slice(0, PARAM_VALUE_MAX) : undefined;
+    if (def !== undefined) {
+      const why = typeError(inputType, def, name);
+      if (why !== null) return { ok: false, field: key, why };
+    }
     const optionsFrom = r['optionsFrom'] === 'repos' ? ('repos' as const) : undefined;
     const options = Array.isArray(r['options']) ? cleanList(r['options'], 20, PARAM_VALUE_MAX) : undefined;
     const hasOptions = options !== undefined && options.length > 0;
@@ -129,16 +139,17 @@ export function fillParameters(
   const values: Record<string, string> = {};
   for (const p of params) {
     const raw = g[p.key];
-    const v = (typeof raw === 'string' ? raw : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : '').trim().slice(0, PARAM_VALUE_MAX);
-    if (v === '') {
-      if (p.requirement === 'required') return { ok: false, field: p.key, why: `The field “${labelOf(p)}” is required.` };
-      values[p.key] = p.default ?? '';
+    const givenValue = (typeof raw === 'string' ? raw : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : '').trim().slice(0, PARAM_VALUE_MAX);
+    if (givenValue === '' && p.requirement === 'required') return { ok: false, field: p.key, why: `The field “${labelOf(p)}” is required.` };
+    const v = givenValue || (p.default ?? '').trim().slice(0, PARAM_VALUE_MAX);
+    if (v === '' && p.optionsFrom === 'repos') {
+      values[p.key] = '';
       continue;
     }
     const choices = p.optionsFrom === 'repos' ? repos : (p.options ?? []);
     if (p.inputType === 'select' && !choices.includes(v)) return { ok: false, field: p.key, why: `“${v}” is not one of the choices for “${labelOf(p)}”.` };
-    if (p.inputType === 'number' && !Number.isFinite(Number(v))) return { ok: false, field: p.key, why: `“${labelOf(p)}” must be a number.` };
-    if (p.inputType === 'boolean' && v !== 'true' && v !== 'false') return { ok: false, field: p.key, why: `“${labelOf(p)}” must be yes or no.` };
+    const why = typeError(p.inputType, v, labelOf(p));
+    if (why !== null) return { ok: false, field: p.key, why };
     values[p.key] = v;
   }
   return { ok: true, values };

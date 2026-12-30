@@ -89,8 +89,16 @@ function Assert-Token {
     exit 1
 }
 
+function Install-Checked([string]$Address) {
+    & (Join-Path $PSScriptRoot 'install-service.ps1') -Port $Port -Bind $Address
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Service setup failed (exit $LASTEXITCODE). Check the message above." -Foreground Red
+        exit $LASTEXITCODE
+    }
+}
+
 if ($Off) {
-    & (Join-Path $PSScriptRoot 'install-service.ps1') -Port $Port -Bind '127.0.0.1'
+    Install-Checked '127.0.0.1'
     Write-Host 'Back to loopback only. Nothing outside this machine can reach it.' -Foreground Green
     exit 0
 }
@@ -140,12 +148,7 @@ if (-not $Lan) {
     }
 
     Assert-Token
-    & (Join-Path $PSScriptRoot 'install-service.ps1') -Port $Port -Bind '0.0.0.0'
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host ''
-        Write-Host 'The daemon did not come up. Not printing an address for something that is not there.' -Foreground Red
-        exit 1
-    }
+    Install-Checked '0.0.0.0'
 
     # The firewall rule was missing from this branch: only the LAN one created
     # it, so a Tailscale setup bound correctly and was still refused by Windows
@@ -200,7 +203,7 @@ if ([string]::IsNullOrWhiteSpace($ip)) {
 }
 
 Assert-Token
-& (Join-Path $PSScriptRoot 'install-service.ps1') -Port $Port -Bind '0.0.0.0'
+Install-Checked '0.0.0.0'
 
 # The firewall rule is scoped to the private profile: a public network (a cafe,
 # a hotel) must not suddenly expose a shell.

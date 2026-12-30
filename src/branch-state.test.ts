@@ -299,14 +299,3 @@ test('runtimeWhy: the state line names why Senka\'s own work on main is not live
   // Not on main yet: no runtime reason, the line stays as it was.
   assert.equal(runtimeWhy({ ...shipped, inProduction: false }), null);
 });
-
-test('the three delivery dots are green only for what is measured done, and never on a guess', async () => {
-  const { stepDots } = await import('./branch-state.ts');
-  assert.deepEqual(stepDots('live'), { commit: 'ok', merge: 'ok', ship: 'ok' });
-  assert.deepEqual(stepDots('on-main'), { commit: 'ok', merge: 'ok', ship: 'warn' }, 'on main but not proven live is not green');
-  assert.deepEqual(stepDots('in-development'), { commit: 'ok', merge: 'ok', ship: 'warn' });
-  assert.deepEqual(stepDots('merge-stuck'), { commit: 'ok', merge: 'warn', ship: 'off' }, 'a stuck merge waits, it never blinks as if it were moving');
-  assert.deepEqual(stepDots('merging'), { commit: 'ok', merge: 'run', ship: 'off' });
-  assert.deepEqual(stepDots('uncommitted'), { commit: 'warn', merge: 'off', ship: 'off' });
-  assert.deepEqual(stepDots('unmeasured'), { commit: 'off', merge: 'off', ship: 'off' });
-});

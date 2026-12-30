@@ -20,7 +20,7 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const MAGIC = 'SENKA-EXPORT';
@@ -113,7 +113,7 @@ export async function open(text: string, passphrase: string): Promise<Payload> {
 export interface KeyLike {
   list(): readonly { name: string; setAt: string }[];
   get(name: string): string | null;
-  set(name: string, value: string): Promise<void>;
+  setMany(values: ReadonlyMap<string, string>): Promise<void>;
 }
 
 export interface Selection {
@@ -170,40 +170,81 @@ export interface Apply {
  */
 export async function apply(p: Payload, stateRoot: string, store: KeyLike, a: Apply): Promise<{ keys: number; files: number; backup: string | null }> {
   const have = new Set(store.list().map((k) => k.name));
-  let nk = 0;
+  const keys = new Map<string, string>();
   for (const name of a.keys) {
-    const e = p.keys[name];
-    if (e === undefined || (have.has(name) && !a.replace)) continue;
-    await store.set(name, e.value);
-    nk++;
+    if (!Object.hasOwn(p.keys, name) || (have.has(name) && !a.replace)) continue;
+    const value = p.keys[name]?.value;
+    if (!name.trim() || name !== name.trim() || typeof value !== 'string' || !value) {
+      throw new TransferError('invalid key in the selection');
+    }
+    keys.set(name, value);
   }
+
+  // Finish validation and read every original before changing anything.
   const allowed = new Set<string>([...CONFIG_FILES, ...OPTIONAL_FILES]);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backup = join(stateRoot, `import-backup-${stamp}`);
-  let nf = 0;
-  let backedUp = false;
-  for (const name of a.files) {
+  const files: { name: string; target: string; text: string; old: string | null }[] = [];
+  for (const name of new Set(a.files)) {
+    if (!allowed.has(name) || !Object.hasOwn(p.files, name)) continue;
     const text = p.files[name];
-    if (text === undefined || !allowed.has(name)) continue;
-    JSON.parse(text); // refuse a payload that would leave a broken settings file
+    if (typeof text !== 'string') throw new TransferError(`invalid settings file: ${name}`);
+    try {
+      JSON.parse(text);
+    } catch {
+      throw new TransferError(`invalid JSON in ${name}`);
+    }
     const target = join(stateRoot, name);
     let old: string | null = null;
     try {
       old = await readFile(target, 'utf8');
     } catch (e) {
-      if ((e as { code?: string }).code !== 'ENOENT') throw e;
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     }
-    if (old !== null && !a.replace) continue;
-    if (old !== null) {
-      await mkdir(backup, { recursive: true });
-      await writeFile(join(backup, name), old, 'utf8');
-      backedUp = true;
+    if (old === null || a.replace) files.push({ name, target, text, old });
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  let backup: string | null = null;
+  if (files.length) await mkdir(stateRoot, { recursive: true });
+  for (const { name, old } of files) {
+    if (old === null) continue;
+    if (backup === null) {
+      backup = join(stateRoot, `import-backup-${stamp}-${randomBytes(4).toString('hex')}`);
+      await mkdir(backup);
     }
-    await mkdir(stateRoot, { recursive: true });
-    const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+    await writeFile(join(backup, name), old, 'utf8');
+  }
+
+  const written: typeof files = [];
+  try {
+    for (const file of files) {
+      await replaceFile(file.target, file.text);
+      written.push(file);
+    }
+    if (keys.size) await store.setMany(keys);
+  } catch (cause) {
+    const errors: unknown[] = [];
+    for (const { target, old } of written.reverse()) {
+      try {
+        if (old === null) await unlink(target);
+        else await replaceFile(target, old);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError([cause, ...errors], 'import rollback failed');
+    throw cause;
+  }
+  return { keys: keys.size, files: files.length, backup };
+}
+
+async function replaceFile(target: string, text: string): Promise<void> {
+  const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
     await writeFile(tmp, text, 'utf8');
     await rename(tmp, target);
-    nf++;
+  } finally {
+    await unlink(tmp).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'ENOENT') throw e;
+    });
   }
-  return { keys: nk, files: nf, backup: backedUp ? backup : null };
 }

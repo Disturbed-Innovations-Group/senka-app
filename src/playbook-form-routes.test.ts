@@ -20,6 +20,8 @@ test('a form is saved, served, and a run without its required field opens no ses
   const { port, close } = await daemon.start();
   const base = `http://127.0.0.1:${port}`;
   try {
+    assert.equal((await fetch(`${base}/api/playbooks/%/form`)).status, 400);
+    assert.equal((await post(`${base}/api/playbooks/store/%E0%A4/install`, {})).status, 400);
     const kind = { key: 'vrsta', label: 'Vrsta', inputType: 'select', requirement: 'required', description: 'Koja vrsta', options: ['kratki', 'dugi'] };
     const refused = await post(`${base}/api/playbooks`, { name: 'Izveštaj', workDir: work, brief: 'Napiši {{ vrsta }} izveštaj.', parameters: [{ ...kind, default: 'kratki' }] });
     assert.equal(refused.status, 400);

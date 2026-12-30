@@ -235,3 +235,5 @@ if ($null -ne $layaFailure) {
     # 3, not 1: exit 1 above means the DAEMON did not come up.
     exit 3
 }
+# Give the caller a definite result even when a previous command set LASTEXITCODE.
+exit 0

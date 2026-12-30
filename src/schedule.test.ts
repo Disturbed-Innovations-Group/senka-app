@@ -239,6 +239,24 @@ test('validateNew refuses a bad spec inside an otherwise-good request', () => {
   assert.equal(r.ok, false);
 });
 
+test('contradictory dates and overflowing intervals are rejected before saving', async () => {
+  const schedules = new Schedules(await tmp());
+  const base = { name: 'x', prompt: 'do it', repo: '/tmp/x', createdBy: 'owner' };
+  for (const spec of ['0 8 30 2 *', 'in 9999999999h', 'every 9999999999h']) {
+    assert.equal(validateNew({ ...base, spec }).ok, false, spec);
+    await assert.rejects(schedules.add({ ...base, spec }), ScheduleLimitError);
+  }
+  assert.deepEqual(await schedules.list(), []);
+});
+
+test('a watch cannot bypass its two-minute limit through direct add', async () => {
+  const schedules = new Schedules(await tmp());
+  const base = { name: 'w', prompt: 'p', repo: tmpdir(), createdBy: 'owner', watch: { kind: 'file' as const, target: 'a.txt' } };
+  await assert.rejects(schedules.add({ ...base, spec: '* * * * *' }), ScheduleLimitError);
+  await schedules.add({ ...base, spec: '*/2 * * * *' });
+  assert.equal((await schedules.list()).length, 1);
+});
+
 test('validateNew accepts a well-formed request', () => {
   const r = validateNew({ name: 'Morning TODO', spec: '0 8 * * *', prompt: 'review the TODO list', repo: '/tmp/x', createdBy: 'owner' });
   assert.equal(r.ok, true);

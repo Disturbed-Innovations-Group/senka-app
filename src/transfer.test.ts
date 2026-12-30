@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { KeyStore } from './keys.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,9 @@ function fakeStore(init: Record<string, string> = {}): KeyLike & { m: Map<string
     m,
     list: () => [...m.keys()].map((name) => ({ name, setAt: '2026-01-01T00:00:00Z' })),
     get: (n) => m.get(n) ?? null,
-    set: async (n, v) => void m.set(n, v),
+    setMany: async (entries) => {
+      for (const [name, value] of entries) m.set(name, value);
+    },
   };
 }
 
@@ -45,6 +48,49 @@ test('short passphrase is refused', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'tr-'));
   const p = await gather(dir, fakeStore(), { keys: true, config: false, typedRepos: false });
   await assert.rejects(seal(p, 'short'), TransferError);
+});
+
+test('a rejected batch publishes no partial keys and leaves later writes usable', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tr-'));
+  let fail = false;
+  let testKey: Buffer;
+  const store = new KeyStore(dir, 'keys-test.json', {
+    async protect(raw) {
+      if (fail) throw new Error('save failed');
+      testKey = raw;
+      return 'test';
+    },
+    async unprotect() { return testKey; },
+  });
+  await store.set('A', 'old');
+  fail = true;
+  await assert.rejects(store.setMany(new Map([['A', 'new'], ['B', 'new']])), /save failed/);
+  assert.equal(store.get('A'), 'old');
+  assert.equal(store.get('B'), null);
+  fail = false;
+  await Promise.all([store.setMany(new Map([['A', 'new'], ['B', 'new']])), store.set('C', 'keep')]);
+  assert.equal(store.get('A'), 'new');
+  assert.equal(store.get('B'), 'new');
+  assert.equal(store.get('C'), 'keep');
+});
+
+test('a broken selection changes nothing, even when the last write fails', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tr-'));
+  const dst = fakeStore({ A: 'old' });
+  await writeFile(join(dir, 'providers.json'), '{"old":true}');
+  const p = await gather(dir, fakeStore({ A: 'new', B: 'new' }), { keys: true, config: false, typedRepos: false });
+  const selection = { keys: ['A', 'B'], files: ['providers.json', 'playbooks.json'], replace: true };
+  p.files['providers.json'] = '{}';
+  p.files['playbooks.json'] = '{';
+  await assert.rejects(apply(p, dir, dst, selection), TransferError);
+  assert.deepEqual([...dst.m], [['A', 'old']]);
+  assert.deepEqual(await readdir(dir), ['providers.json']);
+
+  p.files['playbooks.json'] = '[]';
+  dst.setMany = async () => { throw new Error('store unavailable'); };
+  await assert.rejects(apply(p, dir, dst, selection), /store unavailable/);
+  assert.equal(await readFile(join(dir, 'providers.json'), 'utf8'), '{"old":true}');
+  assert.ok(!(await readdir(dir)).includes('playbooks.json'));
 });
 
 test('apply adds, keeps local on conflict unless replace, backs up and never deletes', async () => {
