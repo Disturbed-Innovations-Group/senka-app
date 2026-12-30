@@ -41,4 +41,6 @@ test('the bubble keeps room for the button, so it never covers the words', async
   const s = await css();
   assert.match(s, /\.fo-bubble:has\(> \.fo-copy\) \{ position: relative; padding-right: 38px; \}/);
   assert.match(s, /\.fo-lane-body \.fo-assistant \.fo-bubble:has\(> \.fo-copy\) \{ padding-right: 32px; \}/);
+  // An answer's frame sets padding: 0 later in the sheet; the phone's room must come after it (TODO -982).
+  assert.match(s, /padding: 0; max-width: max\(75%[\s\S]*@media \(hover: none\), \(max-width: 719px\) \{\s*\.fo-log > :is\(\.fo-outcome, \.fo-assistant\) > \.fo-bubble:has\(> \.fo-copy\) \{ padding-right: 38px; \}/);
 });

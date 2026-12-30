@@ -172,6 +172,23 @@ test('an expired job id can still be reconciled on the canvas', async () => {
   assert.match(attemptsText(book.targets, true), /oko 9 od 50/);
 });
 
+test('a render the app says failed is settled, and the next request for the same target renders again', async () => {
+  const { go, books } = await session();
+  await go(app(() => 9, () => 'job_id: 2ac68932').reg, ask());
+  const status = async () => (await books.read('s')).targets[0]?.attempts[0]?.status;
+  assert.equal(await status(), 'running');
+  await assert.rejects(reconcile(books, 's', FOLDER, async () => { throw new Error('fetch failed'); }), /fetch failed/, 'any other error still stops before something new is paid');
+  assert.equal(await status(), 'running');
+  await reconcile(books, 's', FOLDER, async (bare) => {
+    if (bare === 'check_job') throw new Error('Job 2ac68932 failed. Error (provider_failed): Image generation failed. Try again.');
+    return { text: JSON.stringify({ items: [] }), images: [] };
+  });
+  assert.equal(await status(), 'failed');
+  const { reg, renders } = app(() => 9);
+  await go(reg, ask({ change: 'ponovo' }));
+  assert.equal(renders.length, 1);
+});
+
 test('things taken out of a photograph are accepted only as a copy of the original', async () => {
   const { go, judge, books } = await session();
   await go(app(() => 9).reg, ask({ removes: true }));

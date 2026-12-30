@@ -5,7 +5,23 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pendingPromptOf, questionSummary } from './session-state.ts';
-import { Store, stopStillOpen, type Record_ } from './state.ts';
+import { Store, stopStillOpen, waitingApproval, type Record_ } from './state.ts';
+
+test('the approval that still waits: the newest one of a blocked turn, until it is granted or a new message begins another turn', () => {
+  const turn = [
+    { t: 'user', at: 'u1', text: 'go' },
+    { t: 'outcome', at: 'o1', provider: 'x', status: 'blocked', report: '' },
+    { t: 'approval', at: 'p1', fingerprint: 'fp', reason: 'r', granted: false },
+  ] as unknown as Record_[];
+  const plus = (...more: object[]) => [...turn, ...more] as unknown as Record_[];
+  assert.deepEqual(waitingApproval(turn), { fingerprint: 'fp', reason: 'r' });
+  assert.equal(waitingApproval(plus({ t: 'approval', at: 'p2', fingerprint: 'fp', reason: 'r', granted: true })), undefined, 'granted once, it waits no more');
+  assert.deepEqual(waitingApproval(plus({ t: 'approval', at: 'p2', fingerprint: 'fp2', reason: 'other', granted: false })), { fingerprint: 'fp2', reason: 'other' }, 'replaced: the old one is not the waiting one');
+  assert.equal(waitingApproval(plus({ t: 'user', at: 'u2', text: 'nešto drugo' })), undefined, 'answered by a new message');
+  assert.equal(waitingApproval(turn.slice(0, 2)), undefined, 'blocked with nothing to approve');
+  assert.equal(waitingApproval([turn[0]!, { t: 'outcome', at: 'o1', provider: 'x', status: 'done', report: '' }, turn[2]!] as unknown as Record_[]), undefined, 'a turn that was not blocked');
+  assert.equal(waitingApproval([]), undefined);
+});
 
 test('the question is read from every form a report asks in', () => {
   assert.equal(questionSummary('Uvod.\n\n<!-- senka:form {"questions":[{"text":"Koji layout?","options":["A","B"]}]} -->'), 'Koji layout?');

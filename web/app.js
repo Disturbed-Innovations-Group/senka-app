@@ -1603,6 +1603,32 @@ export function mount(root, host) {
   Object.defineProperty(root, 'senkaSessionId', { get: () => state.sessionId, configurable: true });
   root.senkaTr = tr;
   root.senkaReplyLang = () => state.status?.lang;
+  // A session the voice opened in the background (voice.js): its row is drawn as soon as the daemon
+  // lists it. Only the rail is read again -- the open session, the focus and a started message stay.
+  root.senkaShowInRail = async (id) => {
+    for (let i = 0; i < 6 && !state.sessions.some((s) => s.id === id); i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 400));
+      await refreshStatus();
+    }
+  };
+  // The owner's spoken "odobri" (voice.js): the ONE request the rail showed waiting while he spoke, and
+  // only when a fresh reading still shows that same one. The daemon checks it once more (approve with `voice`).
+  root.senkaApproveShown = async () => {
+    const waiting = () => state.sessions.filter((s) => s.pendingPrompt?.kind === 'approval' && s.pendingPrompt.approval);
+    const shown = waiting();
+    await refreshStatus();
+    const now = waiting();
+    if (shown.length > 1 || now.length > 1) return { ok: false, en: 'more than one request is waiting, so the owner approves the one meant in the panel' };
+    if (shown.length === 0 && now.length === 0) return { ok: false, en: 'no request is waiting for approval' };
+    const [was] = shown;
+    const [s] = now;
+    if (!was || !s || s.id !== was.id || s.pendingPrompt.approval.fingerprint !== was.pendingPrompt.approval.fingerprint) {
+      return { ok: false, en: 'the waiting request changed while the owner spoke' };
+    }
+    const approval = s.pendingPrompt.approval;
+    await approveInline(s.id, approval, true, true);
+    return { ok: true, title: s.title || s.id.slice(0, 8), reason: approval.reason };
+  };
   root.senkaVoiceSession = async (id) => {
     if (id === null) return null;
     const status = await host.api('/api/status');
@@ -8970,6 +8996,14 @@ export function mount(root, host) {
       label.textContent = s.title || s.id.slice(0, 8);
       label.dir = 'auto'; // an Arabic name reads from the right
       line1.append(label);
+      // Opened by a spoken order (owner, 2026-12-30): a session like any other, with a small mark beside its name.
+      if (s.voice) {
+        const mark = document.createElement('small');
+        mark.className = 'fo-row-voice';
+        mark.textContent = 'Voice';
+        mark.title = tr('Opened by voice', 'Otvorena glasom');
+        line1.append(mark);
+      }
       // Linked sessions (session-links.ts): a main one says how many hang under it and what waits
       // for the owner; a linked one says when the main's card moved on since it last read it.
       if (s.linked || (s.linkedTo && s.cardStale)) {
@@ -16535,14 +16569,15 @@ export function mount(root, host) {
   }
 
   /** Approve (or refuse) a blocked session's call from its rail row: approve first, then the nudge, to THAT session. */
-  async function approveInline(sessionId, approval, allow) {
+  async function approveInline(sessionId, approval, allow, voice = false) {
     if (!allow) {
       return sendInlineAnswer(sessionId, approval.fingerprint, tr(`Not approved: ${approval.reason}. Do the task without it, or say why it cannot be done.`, `Nije odobreno: ${approval.reason}. Uradi zadatak bez toga ili reci zašto ne može.`));
     }
-    if (host.confirm && !(await host.confirm(approval.reason))) return false;
+    // Spoken, the word itself is the deliberate act; `voice` makes the daemon check the request still waits.
+    if (!voice && host.confirm && !(await host.confirm(approval.reason))) return false;
     await host.api(`/api/session/${sessionId}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ fingerprint: approval.fingerprint, reason: approval.reason }),
+      body: JSON.stringify({ fingerprint: approval.fingerprint, reason: approval.reason, ...(voice ? { voice: true } : {}) }),
     });
     return sendInlineAnswer(sessionId, approval.fingerprint, approvedNudge(approval.reason));
   }

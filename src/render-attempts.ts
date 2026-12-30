@@ -232,6 +232,15 @@ export async function reconcile(books: RenderBooks, session: string, project: st
       const r = await look('check_job', { job_id: jobId });
       await books.edit(session, (b) => noteJob(b, jobId, r.text));
     } catch (e) {
+      // The app answers for a failed job with an error: that is the old render's outcome, not a failed look. Thrown on,
+      // it came back as the answer to every new request for the same target (TODO -908).
+      if (String(e).includes(`Job ${jobId} failed`)) {
+        await books.edit(session, (b) => {
+          const a = unsettled(b).find((x) => x.jobId === jobId);
+          if (a !== undefined) a.status = 'failed';
+        });
+        continue;
+      }
       // An expired job id can still have a published result on the folder's canvas.
       if (!/job_not_found/i.test(String(e))) throw e;
     }

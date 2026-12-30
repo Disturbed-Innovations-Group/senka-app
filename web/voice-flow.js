@@ -145,38 +145,49 @@ export function afterListen(result, failures) {
 
 // Match the whole reply: a new request like "pošalji mi link" cannot approve an older task.
 const LEAD = String.raw`(?:(?:da|ok|okej|okay|yes|može|moze|hajde|ajde|dobro|super|tako\s+je|važi|vazi)[\s,.!]*)*`;
-const VERB = String.raw`(?:pošalji|posalji|šalji|salji|kreni|uradi|izvrši|izvrsi|send(?:\s+it)?|go(?:\s+ahead)?|do\s+it)`;
+// A proposed TASK is confirmed by these six verbs and no other word (owner, 2026-12-30): "da", "može",
+// "važi" and "kreni" agree with what was said, they do not order it.
+const VERB = String.raw`(?:otvori|napravi|unesi|pokreni|dodaj|pošalji|posalji)`;
 const TAIL = String.raw`(?:[\s,]+(?:to|ga|je|sad|sada|odmah|now|please|molim))*`;
 const GO_RE = new RegExp(`^\\s*${LEAD}${VERB}${TAIL}[\\s.!]*$`, 'iu');
-const TASK_RE = new RegExp(`^\\s*${LEAD}(?:to[ ,]+)?(?:odradi|izvedi|završi|zavrsi|sredi|obavi|pokreni|napravi|reši|resi|uradi|izvrši|izvrsi|učini|ucini)${TAIL}[\\s.!]*$`, 'iu');
-// A STOP proposal is also confirmed by the verbs that mean stopping ("da,
-// zaustavi je") -- and only a stop proposal: "zaustavi" said over a pending
-// TASK is not an order to send it. "stop" itself stays a stop word below.
-const STOP_VERB = String.raw`(?:zaustavi|ugasi|prekini)`;
-const GO_STOP_RE = new RegExp(`^\\s*${LEAD}(?:${VERB}|${STOP_VERB})${TAIL}[\\s.!]*$`, 'iu');
+// A STOP proposal keeps its own words: the verbs that mean stopping ("da,
+// zaustavi je") and the older go words -- and only a stop proposal: "zaustavi"
+// said over a pending TASK is not an order to send it. "stop" alone stays a stop word below; "stop it" confirms a stop.
+const STOP_VERB = String.raw`(?:zaustavi|ugasi|prekini|(?:stop|end)\s+it|pošalji|posalji|šalji|salji|kreni|uradi|izvrši|izvrsi|send(?:\s+it)?|go(?:\s+ahead)?|do\s+it)`;
+const GO_STOP_RE = new RegExp(`^\\s*${LEAD}${STOP_VERB}${TAIL}[\\s.!]*$`, 'iu');
 /** Words that take an order back: said after "pošalji", the approval is gone. */
 const STOP_RE = /(^|[^\p{L}])(stani|stoj|čekaj|cekaj|nemoj|nemojte|ne|otkaži|otkazi|stop|wait|cancel|don'?t)(?![\p{L}])/iu;
 
 /** `kind` is the pending proposal's: 'task' (the default) or 'stop'. */
 export function isGoWord(text, kind = 'task') {
-  if (kind === 'stop') return GO_STOP_RE.test(text);
-  return GO_RE.test(text) || TASK_RE.test(text);
+  return (kind === 'stop' ? GO_STOP_RE : GO_RE).test(text);
 }
 
 function fold(value) {
   return String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ');
 }
 
+/**
+ * "Otvori sesiju sa tim": the owner orders a new session about what was just discussed, so the task is
+ * the voice's own summary and cannot be made of the owner's words (owner, 2026-12-30: it opens at once).
+ * The whole utterance must be that order: a question, a refusal, a quote or another topic is not one.
+ */
+const OPEN_IT_RE = new RegExp(`^${LEAD}(?:otvori|napravi|pokreni) (?:mi )?(?:novu )?sesiju (?:sa|s|za|o|od) (?:tim|time|to|tome|toga|ovim|ovime|ovo|ovome|ovoga)(?: sad| sada| odmah| molim te)?$`, 'u');
+export function isOpenWithIt(text) {
+  const said = fold(text).replace(/[.!]+$/, '');
+  return !isStopWord(said) && OPEN_IT_RE.test(said);
+}
+
+/** The one word that approves the single request waiting in the panel -- alone, whole, nothing around it (owner, 2026-12-30). */
+export function isApproveWord(text) {
+  return /^\s*odobri[\s.!]*$/iu.test(String(text ?? ''));
+}
+
 // A choice authorizes only the task already paired with that label.
 export function selectedTask(text, proposal) {
   const reply = fold(text).replace(/[.!]+$/, '').trim();
   if (!reply || isStopWord(reply) || reply.includes('?')) return null;
-  if (!proposal.choices) {
-    if (isGoWord(text)) return proposal.task;
-    // "Ajde proveri to" can refer to "Proveri raspored", never to a different action.
-    const command = reply.match(/^(?:(?:h?ajde|aj|molim te)[ ,]+)?(\p{L}+) to(?: sad| odmah)?$/u);
-    return command && fold(proposal.task).split(/\s+/)[0] === command[1] ? proposal.task : null;
-  }
+  if (!proposal.choices) return isGoWord(text) || (proposal.session === 'new' && isOpenWithIt(text)) ? proposal.task : null;
   if (proposal.choices.length === 1 && isGoWord(text)) return proposal.choices[0].task;
   const choice = reply.replace(/^(?:moze|biram|uzmi|salji|posalji|h?ajde)[ ,]+/, '');
   if (/^(?:ok|okej|da|moze|vazi|mozda|ili)$/.test(choice)) return null;
@@ -186,8 +197,9 @@ export function selectedTask(text, proposal) {
   return matches.length === 1 ? matches[0].task : null;
 }
 
-export function isStopWord(text) {
-  return STOP_RE.test(String(text ?? ''));
+/** `kind` as in isGoWord: "stop it" said over a stop proposal carries it out, it does not take it back. */
+export function isStopWord(text, kind = 'task') {
+  return STOP_RE.test(String(text ?? '')) && !(kind === 'stop' && isGoWord(text, 'stop'));
 }
 
 /**
@@ -203,8 +215,8 @@ export function gateSend({ pending, approved }) {
   if (pending.choices && !pending.selected) return { ok: false, why: 'Ask only which option the owner wants. A clear choice is authorization.' };
   if (!approved) {
     return pending.kind === 'stop'
-      ? { ok: false, why: 'refused: the owner has not said to stop it since you proposed it. Ask whether to stop it ("Da je zaustavim?") and wait for "zaustavi", "ugasi", "prekini" or "uradi".' }
-      : { ok: false, why: 'refused: the owner has not said to send it since you proposed it. Clarify only the unresolved action, content or destination. Accept a clear instruction without requiring a specific word.' };
+      ? { ok: false, why: 'refused: the owner has not said to stop it since you proposed it. Ask whether to stop it ("Da je zaustavim?") and wait for "zaustavi", "ugasi", "prekini", "uradi" or "stop it".' }
+      : { ok: false, why: 'refused: the owner has not said to send it since you proposed it. Only "otvori", "napravi", "unesi", "pokreni", "dodaj" or "pošalji", said as the owner\'s first reply to the proposal, sends it. Say that nothing was sent yet and ask once ("Da otvorim?"); if the task changed, propose it again.' };
   }
   return { ok: true, why: '' };
 }

@@ -982,3 +982,24 @@ test('a hard turn remains uncapped and can finish beyond 60 steps', async () => 
   assert.equal(r.kind === 'completed' ? r.outcome.status : r.kind, 'done');
   assert.equal(calls, 62);
 });
+
+// Until 2026-12-30 the router dropped `scratch`: the commit message asked for a tool no worker was ever given (TODO -902).
+test('a commit turn\'s scratch tool reaches the worker through the router', async () => {
+  const offered: string[][] = [];
+  const confirmed: string[] = [];
+  const worker: Provider = {
+    id: 'claude',
+    capabilities: ['shell', 'write'],
+    async send(_messages, tools) {
+      offered.push(tools.map((t) => t.name));
+      return offered.length === 1 ? call('scratch', { path: 'probe.log', reason: 'throwaway' }) : call('done', { report: 'committed' });
+    },
+  };
+  const run = async (extra: object) => new Router([worker]).run({ ...base, ctx: await workspace(), needs: [], ...extra } as Parameters<Router['run']>[0]);
+  await run({ scratch: async (path: string) => { confirmed.push(path); return { ok: true as const }; } });
+  assert.ok(offered[0]?.includes('scratch'));
+  assert.deepEqual(confirmed, ['probe.log']);
+  offered.length = 1;
+  await run({});
+  assert.ok(!offered[1]?.includes('scratch'), 'an ordinary turn is not offered it');
+});

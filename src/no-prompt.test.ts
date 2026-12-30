@@ -162,7 +162,7 @@ for (const id of ['kimi', 'deepseek']) {
     assert.equal(results.find((m) => m.toolCallId === 'c1')?.content, `ERROR: ${STOPPED_FOR_MESSAGE}`);
     assert.equal(results.find((m) => m.toolCallId === 'c2')?.content, `ERROR: ${NOT_RUN_FOR_MESSAGE}`);
     console.log(`${id}: message -> command killed and answered in ${ms} ms`);
-    // ~250 ms poll + Windows tree-kill confirmation (~1.2 s, proc.ts killTree); slack for a loaded machine.
-    assert.ok(ms < 5_000, `killed ${ms} ms after the message, not after the 30 s sleep`);
+    // ~250 ms poll + Windows tree-kill confirmation (~1.2 s, proc.ts killTree); 8 s was measured on a loaded machine (TODO -990).
+    assert.ok(ms < 15_000, `killed ${ms} ms after the message, not after the 30 s sleep`);
   });
 }

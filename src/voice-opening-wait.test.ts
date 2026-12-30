@@ -55,7 +55,7 @@ const loudSamples = (block: Float32Array): number => {
 async function openingMic() {
   const source = await readFile(join(WEB, 'live-mic-worklet.js'), 'utf8');
   const messages: unknown[] = [];
-  const base = class { port = { postMessage: (m: unknown) => messages.push(m) }; };
+  const base = class { port = { postMessage: (m: any) => m?.level === undefined && messages.push(m) }; };
   let processor: any;
   new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(base, (name: string, ctor: any) => {
     if (name === 'opening-mic') processor = new ctor({ processorOptions: { seconds: 15 } });

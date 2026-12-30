@@ -82,7 +82,16 @@ test('the voice does what it is told: it sleeps by a tool, reads the vault befor
   assert.match(voice, /if \(name\.startsWith\('screen_'\) && name !== 'screen_receipt'\) \{\s*toldSinceOwner = true;/);
   assert.match(voice, /name === 'vault_read'\) \{\s*toldSinceOwner = true;/);
   assert.match(voice, /ownerTurn = turn;\s*voiceSpokeSinceOwner = false;\s*toldSinceOwner = false;/);
-  assert.equal([...voice.matchAll(/toldSinceOwner = true;/g)].length, 7, 'the screen, vault, check, two sessions, local recall and job results cannot authorize work');
+  assert.equal([...voice.matchAll(/toldSinceOwner = true;/g)].length, 8, 'the screen, vault, check, two sessions, local recall, job results and an approved request cannot authorize work');
+  // Owner, 2026-12-30: "otvori mi sesiju sa time" was answered "otvaram" four times and nothing opened.
+  assert.match(t, /An order to open a session with what you have just discussed \("otvori sesiju sa tim", "otvori mi sesiju sa time", "napravi sesiju za to"\) is a plain order too/);
+  assert.match(t, /call propose_task at once with session "new" and direct true/);
+  assert.match(t, /Say "otvorila sam" only after the answer says ACCEPTED; when the answer says it was NOT started, say the reason it gives/);
+  assert.match(t, /confirmed by one of six verbs in the owner's first reply -- "otvori", "napravi", "unesi", "pokreni", "dodaj", "pošalji"/);
+  assert.match(t, /"Kreni", "važi" and "može" alone are not that order/);
+  assert.match(t, /the owner may say the single word "odobri" and the panel itself approves that one request, once/);
+  assert.match(t, /never say the word "odobri" on its own yourself/);
+  assert.match(voice, /session === 'new' && isOpenWithIt\(said\(\)\)/, 'a task the voice wrote itself goes only to a new session, on that order');
 });
 
 test('the voice\'s eyes and hands are Senka\'s own MCP tools, and the instruction names the open session (owner, 2026-10-22)', () => {
@@ -270,10 +279,17 @@ test('voice waits for a confirmed receipt and checks the same job on a lost resp
   const submit = voice.slice(voice.indexOf('  async function sendFromVoice('), voice.indexOf('  function releaseJobs('));
   let reject!: () => void;
   const calls: any[] = [];
+  const listed: string[] = [];
+  const warned: any[] = [];
+  let refuse: object | null = null;
   const context = {
-    sourceSession: 'first', callId: 'call', ownerTurn: 1, crypto, sessionsSeen: new Map(), knownJobs: [], sentOrders: new Map(),
+    sourceSession: 'first', callId: 'call', ownerTurn: 1, crypto, sessionsSeen: new Map(), knownJobs: [] as any[], sentOrders: new Map(),
+    // The panel draws the new row in the background; a refusal is shown beside the icon.
+    root: { senkaShowInRail: (id: string) => void listed.push(id) },
+    workWarning: (e: unknown) => void warned.push(e),
     jobRequest: async (body: any) => {
       calls.push(body);
+      if (refuse !== null) throw Object.assign(new Error('voice receipt unavailable'), refuse);
       if (body.op === 'poll') return { jobs: [{ key: calls[0].key, session: 'first' }] };
       return new Promise((_resolve, fail) => { reject = () => fail(new Error('connection gone')); });
     },
@@ -289,6 +305,20 @@ test('voice waits for a confirmed receipt and checks the same job on a lost resp
   assert.match(await answer, /^ACCEPTED/);
   assert.equal(await duplicate, await answer);
   assert.deepEqual(calls.map(c => c.op), ['submit', 'poll']);
+  assert.deepEqual(listed, ['first'], 'the accepted session is shown in the list, once');
+
+  // A refused order says its reason, starts nothing, and may be given again.
+  refuse = { reason: 'Senka is waiting to restart, so new work cannot start right now.', reasonSr: 'Senka čeka restart.' };
+  const other = { task: 'Otvori pregled', session: 'new' };
+  assert.match(await send(other), /^failed: NOT started, nothing was opened or sent\. The reason: Senka is waiting to restart/);
+  assert.equal(warned.length, 1);
+  assert.equal(warned[0].reasonSr, 'Senka čeka restart.');
+  assert.deepEqual(calls.map(c => c.op), ['submit', 'poll', 'submit'], 'a refusal is not polled for: nothing started');
+  assert.deepEqual(listed, ['first']);
+  assert.equal(context.knownJobs.length, 1, 'no job is recorded for it');
+  assert.match(await send(other), /^failed: NOT started/, 'the same order is tried again, not answered from the refused one');
+  assert.equal(calls.filter(c => c.op === 'submit').length, 3);
+  assert.notEqual(calls[2].key, calls[3].key, 'a new order, with its own key');
 });
 
 test('cancelled speech does not start the browser fallback on an HTTP error', async () => {

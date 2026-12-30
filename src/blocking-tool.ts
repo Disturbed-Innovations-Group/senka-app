@@ -71,6 +71,9 @@ export interface DirectorDeps {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const cost = (a: readonly WriteAttempt[]): string => `${a.length} attempt(s), ${Math.round(a.reduce((n, x) => n + x.ms, 0) / 1000)} s`;
+/** Why each refused attempt was refused, for the session that waited for it. */
+const refused = (a: readonly WriteAttempt[]): { attempt: number; seconds: number; why: readonly string[] }[] =>
+  a.flatMap((x, k) => (x.problems.length > 0 ? [{ attempt: k + 1, seconds: Math.round(x.ms / 1000), why: x.problems }] : []));
 const folder = (name: string): string => name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'film';
 
 // One render at a time on this computer: each drives a browser of its own.
@@ -137,7 +140,8 @@ export async function directorBlocking(input: Readonly<Record<string, unknown>>,
   try {
     written = await writeFilm(writer, timeline, signal);
   } catch (e) {
-    if (e instanceof WriteFailed) return { ok: false, text: `the film description was refused (${cost(e.attempts)}): ${e.message}` };
+    if (e instanceof WriteFailed) return { ok: false, text: `the film description was refused (${cost(e.attempts)}): ${e.message}
+every refusal: ${JSON.stringify(refused(e.attempts))}` };
     throw e;
   }
   const dir = join(await deps.outDir(), `blocking-${folder(name)}`);
@@ -159,6 +163,7 @@ export async function directorBlocking(input: Readonly<Record<string, unknown>>,
       parts: r.parts.map((p) => p.file),
       worst_offset: r.worst_offset,
       writing: cost([...planning, ...written.attempts]),
+      refused: { shots: refused(planning), film: refused(written.attempts) },
       render_seconds: Math.round(r.ms / 1000),
       next: 'Open the video with view_media and compare it with the shots. To change a shot, call again with the corrected `shots` and the same `name`.',
     }, null, 1),

@@ -141,3 +141,109 @@ test('a draft typed in the row survives the re-render', async () => {
   render();
   assert.ok(input().every(e => e.value === '300'), 'the draft is back after a redraw');
 });
+
+test('a session opened by voice carries a small Voice mark beside its name, and no other row does (owner, 2026-12-30)', async () => {
+  const at = '2026-12-30T09:00:00Z';
+  const { box, render } = await harness([
+    { id: 's-voice', title: 'Osvežavanje pregleda', at, done: false, voice: true },
+    { id: 's-typed', title: 'Otkucana sesija', at, done: false },
+  ]);
+  render();
+  const lines = all(box).filter(e => e.className === 'fo-row-line1');
+  const marks = lines.map(l => l.children.filter(e => e.className === 'fo-row-voice').map(e => e.textContent));
+  const names = lines.map(l => l.children.find(e => e.className.includes('fo-row-label') || e.textContent === 'Osvežavanje pregleda' || e.textContent === 'Otkucana sesija')?.textContent);
+  assert.deepEqual(names.slice().sort(), ['Osvežavanje pregleda', 'Otkucana sesija'], 'each keeps its own name');
+  assert.deepEqual(marks[names.indexOf('Osvežavanje pregleda')], ['Voice']);
+  assert.deepEqual(marks[names.indexOf('Otkucana sesija')], []);
+});
+
+/** The two doors app.js gives the voice (senkaShowInRail, senkaApproveShown), with the panel's own approveInline. */
+async function voiceDoors(sessions: any[], next: () => any[], approveFails = false) {
+  const src = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
+  const from = src.indexOf('  root.senkaShowInRail =');
+  const to = src.indexOf('  root.senkaVoiceSession =');
+  assert.ok(from >= 0 && to > from);
+  const state: any = { sessions, sessionId: 's-active', running: new Set<string>() };
+  const calls: { path: string; body: any }[] = [];
+  const seen = { confirms: 0, refreshes: 0 };
+  const host = {
+    api: async (path: string, init: any) => {
+      calls.push({ path, body: JSON.parse(init.body) });
+      if (approveFails && path.endsWith('/approve')) throw new Error('that request no longer waits for approval');
+      return { ok: true };
+    },
+    // The click path asks; a "no" here must not stand in the way of the spoken word.
+    confirm: async () => { seen.confirms++; return false; },
+  };
+  const root: any = {};
+  const env = { root, state, host, tr: (en: string) => en, working: () => {}, console: { warn: () => {} },
+    refreshStatus: async () => { seen.refreshes++; state.sessions = next(); },
+    setTimeout: (f: () => void) => setTimeout(f, 0) };
+  const approveInline = new Function(...Object.keys(env),
+    ['approvedNudge', 'sendInlineAnswer', 'approveInline'].map(n => lift(src, n)).join('\n') + '\n' + src.slice(from, to) + '\nreturn approveInline;')(...Object.values(env));
+  return { root, state, calls, seen, approveInline };
+}
+const asks = (id: string, fingerprint: string, reason = 'git push') =>
+  ({ id, title: 'Deploy ' + id, done: false, pendingPrompt: { stopId: fingerprint, kind: 'approval', summary: reason, approval: { fingerprint, reason } } });
+
+test('the spoken "odobri" approves the one request shown waiting -- once, in its own session -- and nothing when that is not exactly so (owner, 2026-12-30)', async () => {
+  const idle = { id: 's-idle', title: 'Mirna', done: false };
+  const question = { id: 's-q', title: 'Pitanje', done: false, pendingPrompt: { stopId: 't1', kind: 'question', summary: 'Koji?' } };
+
+  // Exactly one, still the same on a fresh reading: approved with the daemon's own check asked for, then that session is told.
+  const one = [idle, question, asks('s-1', 'fp1')];
+  let d = await voiceDoors(one, () => one);
+  assert.deepEqual(await d.root.senkaApproveShown(), { ok: true, title: 'Deploy s-1', reason: 'git push' });
+  assert.deepEqual(d.calls.map(c => c.path), ['/api/session/s-1/approve', '/api/session/s-1/send'], 'only that session is touched');
+  assert.deepEqual(d.calls[0]!.body, { fingerprint: 'fp1', reason: 'git push', voice: true });
+  assert.equal(d.calls[1]!.body.replyToStopId, 'fp1');
+  assert.equal(d.seen.confirms, 0, 'the word itself is the deliberate act');
+  assert.equal(d.state.sessionId, 's-active', 'the open session stays open');
+
+  const refusals: [string, any[], any[], RegExp][] = [
+    ['nothing waits', [idle, question], [idle, question], /no request is waiting/],
+    ['two wait', [asks('s-1', 'fp1'), asks('s-2', 'fp2')], [asks('s-1', 'fp1'), asks('s-2', 'fp2')], /more than one/],
+    ['a second one appeared while he spoke', [asks('s-1', 'fp1')], [asks('s-1', 'fp1'), asks('s-2', 'fp2')], /more than one/],
+    ['it is gone', [asks('s-1', 'fp1')], [idle], /changed while the owner spoke/],
+    ['it was replaced in the same session', [asks('s-1', 'fp1')], [asks('s-1', 'fp9', 'rm -r state')], /changed while the owner spoke/],
+    ['another session waits instead', [asks('s-1', 'fp1')], [asks('s-2', 'fp1')], /changed while the owner spoke/],
+    ['it appeared only after he spoke', [idle], [asks('s-1', 'fp1')], /changed while the owner spoke/],
+  ];
+  for (const [name, shown, fresh, why] of refusals) {
+    d = await voiceDoors(shown, () => fresh);
+    const r = await d.root.senkaApproveShown();
+    assert.equal(r.ok, false, name);
+    assert.match(r.en, why, name);
+    assert.deepEqual(d.calls, [], name + ': nothing is approved and nothing is sent');
+  }
+
+  // The daemon's own last check refuses: nothing is sent to the session.
+  d = await voiceDoors(one, () => one, true);
+  await assert.rejects(d.root.senkaApproveShown(), /no longer waits/);
+  assert.deepEqual(d.calls.map(c => c.path), ['/api/session/s-1/approve']);
+
+  // The button in the row still asks first, and carries no voice flag.
+  d = await voiceDoors(one, () => one);
+  assert.equal(await d.approveInline('s-1', asks('s-1', 'fp1').pendingPrompt.approval, true), false);
+  assert.equal(d.seen.confirms, 1);
+  assert.deepEqual(d.calls, []);
+});
+
+test('a session the voice opened is drawn in the list in the background: the open session and the typing place are not touched', async () => {
+  const before = [{ id: 's-active', title: 'Otvorena', done: false }];
+  const after = [...before, { id: 's-new', title: 'Nova', done: false, voice: true }];
+  let reads = 0;
+  let d = await voiceDoors(before, () => (++reads >= 2 ? after : before));
+  await d.root.senkaShowInRail('s-new');
+  assert.equal(d.seen.refreshes, 2, 'read again until the daemon lists it');
+  assert.ok(d.state.sessions.some((s: any) => s.id === 's-new'));
+  assert.equal(d.state.sessionId, 's-active');
+  assert.deepEqual(d.calls, [], 'nothing is sent or opened');
+  // Already listed: nothing to do. Never listed: it gives up.
+  d = await voiceDoors(after, () => after);
+  await d.root.senkaShowInRail('s-new');
+  assert.equal(d.seen.refreshes, 0);
+  d = await voiceDoors(before, () => before);
+  await d.root.senkaShowInRail('s-gone');
+  assert.equal(d.seen.refreshes, 6);
+});

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import type { Record_ } from './state.ts';
-import { approvedPlanFor, chatApproval, chatDirective, FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
+import { approvedPlanFor, chatApproval, chatDirective, chatReply, FIX_LIMIT, FIX_MARK, failureSignature, fixAttemptsInARow, fixClass, fixKind, lastTurnOutcome, needsPermanentFix, permanentFixBrief, pickFixer, planFix } from './fix-it.ts';
 
 const at = '2026-10-02T12:00:00.000Z';
 const STALL =
@@ -26,6 +26,14 @@ test('Chat routes direct orders and keeps questions, quotations and negatives in
   for (const text of ['promeni', 'Primeni!', 'Hajde uradi', 'Ajde, promeni naslov', 'ukloni tu rečenicu', 'dodaj dugme']) assert.equal(chatDirective(text), 'work', text);
   for (const text of ['Hajde napravi mi plan', 'Napiši mi detaljan plan za sutra']) assert.equal(chatDirective(text), 'plan', text);
   for (const text of ['Kako bi ovo primenio?', 'Uradi to?', 'Ne primeni ovo', 'On kaže „uradi“', 'Samo pričamo', 'Ako kažem primeni', 'Možda da krenemo', 'Uradi to ako se složimo', 'Primeni ili odustani', 'Hajde, nemoj još']) assert.equal(chatDirective(text), null, text);
+});
+
+test('Chat routes direct orders in English too, and keeps English questions and talk', () => {
+  for (const text of ['Build it', 'Open a work session', 'Open a new session.', 'Do it now', 'Fix the header', 'Yes, build it', 'Please add a button', "Let's build it"]) assert.equal(chatDirective(text), 'work', text);
+  for (const text of ['Make a plan', 'Write me a detailed plan']) assert.equal(chatDirective(text), 'plan', text);
+  for (const text of ['How would you build it?', 'How would you build it', 'Build it?', "Don't build it", 'Do not fix the header', 'Fix the header if we agree', 'Maybe build it', 'Change of topic', 'Do you like it', 'I would build it differently']) assert.equal(chatDirective(text), null, text);
+  const phrase = /“([^”]+)”/.exec(chatReply('Got it.', false))?.[1] ?? '';
+  assert.equal(chatDirective(phrase), 'work', 'the phrase Chat tells an English reader to send is one it recognizes');
 });
 
 test('chat approval binds only explicit execution to the newest proposal, even after a chat reply', () => {

@@ -230,12 +230,38 @@ test('the microphone segments by samples and keeps the latest call while busy', 
   assert.equal(stops, 3);
 });
 
-test('only a bare order sends; agreeing, or a request that contains a go verb, does not', () => {
-  for (const t of ['Da, pošalji.', 'Pošalji', 'ok, kreni', 'uradi to', 'Uradi to sad!', 'Izvrši.', 'send it', 'OK go ahead', 'šalji', 'Dobro, pošalji odmah.']) {
+test('only one of the six verbs sends a proposed task; agreeing, or a request that contains one, does not (owner, 2026-12-30)', () => {
+  // Each verb on its own, and with the words that may stand around a bare order.
+  for (const t of ['otvori', 'napravi', 'unesi', 'pokreni', 'dodaj', 'pošalji', 'posalji',
+    'Otvori.', 'Da, pošalji.', 'da, otvori', 'Hajde otvori to', 'Dobro, pošalji odmah.', 'Može, napravi', 'Unesi to sad!', 'ok, pokreni', 'Važi, dodaj.']) {
     assert.equal(flow.isGoWord(t), true, t);
   }
   for (const t of [
     'da',
+    'može',
+    'važi',
+    'kreni',
+    'Da, može.',
+    'ok, kreni',
+    'nemoj',
+    // The older go words confirm a task no more.
+    'uradi to',
+    'Izvrši.',
+    'send it',
+    'OK go ahead',
+    'šalji',
+    'Ajde uradi to',
+    'Hajde, završi to',
+    // A question, a refusal and a sentence that was cut off or went on.
+    'Otvori?',
+    'Da li da otvorim?',
+    'ne otvaraj',
+    'nemoj da otvoriš',
+    'otvori i',
+    'otvori sesiju za Marka',
+    'napravi backup',
+    'dodaj još jednu stvar',
+    'unesi to u polje za poruku',
     'Tako je.',
     'Da, dobro si razumela',
     'ne šalji',
@@ -267,8 +293,45 @@ test('only a unique offered choice can authorize one of several tasks', () => {
   }
   assert.equal(flow.selectedTask('može Mark', { choices: [...choices, { label: 'MARK', task: 'C' }] }), null);
   assert.equal(flow.selectedTask('može Mark', { task: 'Drugi posao' }), null);
-  assert.equal(flow.selectedTask('Ajde proveri to', { task: 'Proveri raspored' }), 'Proveri raspored');
+  assert.equal(flow.selectedTask('Ajde proveri to', { task: 'Proveri raspored' }), null, 'the verb of the task itself is not one of the six');
   assert.equal(flow.selectedTask('Ajde proveri to', { task: 'Pošalji poziv' }), null);
+  const SIX = ['otvori', 'napravi', 'unesi', 'pokreni', 'dodaj', 'pošalji'];
+  // One proposed task: any of the six verbs is the order for it.
+  for (const verb of SIX) assert.equal(flow.selectedTask(verb, { task: 'Jedini posao' }), 'Jedini posao', verb);
+  // Several offered: a verb alone does not say which one.
+  for (const verb of SIX) assert.equal(flow.selectedTask(verb, { choices }), null, verb);
+});
+
+test('"otvori sesiju sa tim" is an order for a NEW session about what was just discussed, and nothing else is (owner, 2026-12-30)', () => {
+  for (const t of ['Otvori sesiju sa tim', 'otvori mi sesiju sa time', 'Otvori mi sesiju sa time.', 'Hajde, otvori novu sesiju za to', 'napravi sesiju za to', 'Pokreni sesiju sa tim odmah', 'Da, otvori sesiju s tim!']) {
+    assert.equal(flow.isOpenWithIt(t), true, t);
+  }
+  for (const t of [
+    'Da li da otvorim sesiju sa tim?',
+    'otvori sesiju sa tim?',
+    'nemoj da otvoriš sesiju sa tim',
+    'ne, otvori sesiju sa tim',
+    'čekaj, otvori sesiju sa tim',
+    'rekao je otvori sesiju sa tim',
+    'otvori sesiju sa tim i obriši bazu',
+    'otvori sesiju za Marka',
+    'otvori sesiju',
+    'koliko je sati',
+    '',
+  ]) {
+    assert.equal(flow.isOpenWithIt(t), false, t);
+  }
+  // It confirms a pending proposal only for a new session, never for an existing one.
+  assert.equal(flow.selectedTask('otvori mi sesiju sa time', { task: 'Popravi keš pregleda', session: 'new' }), 'Popravi keš pregleda');
+  assert.equal(flow.selectedTask('otvori mi sesiju sa time', { task: 'Popravi keš pregleda', session: 'current' }), null);
+  assert.equal(flow.selectedTask('otvori mi sesiju sa time', { task: 'Popravi keš pregleda', session: 'abc-1' }), null);
+});
+
+test('"odobri" approves only as the single whole word (owner, 2026-12-30)', () => {
+  for (const t of ['odobri', 'Odobri.', '  ODOBRI!  ']) assert.equal(flow.isApproveWord(t), true, t);
+  for (const t of ['ne odobri', 'nemoj da odobriš', 'odobri to', 'odobri sve', 'da, odobri', 'Odobri?', 'odobrio sam', 'odobr', 'može', 'da', '', null]) {
+    assert.equal(flow.isApproveWord(t), false, String(t));
+  }
 });
 
 test('stop words take an order back', () => {
@@ -303,7 +366,7 @@ test('the voice is told to discuss first and given a propose tool and an argumen
   assert.deepEqual(Object.keys(send.parameters.properties), [], 'send carries no task: it can only send what was proposed');
   assert.ok(decl.find((d) => d.name === 'propose_task'));
   assert.ok(decl.find((d) => d.name === 'propose_stop'), 'a stop is proposed, never done directly');
-  assert.match(t, /only "zaustavi", "ugasi", "prekini" or "uradi" lets send_to_senka stop it/);
+  assert.match(t, /only "zaustavi", "ugasi", "prekini", "uradi" or "stop it" lets send_to_senka stop it/);
 });
 
 test('the panel wires the gate and the wake word as described', async () => {
@@ -315,7 +378,7 @@ test('the panel wires the gate and the wake word as described', async () => {
   assert.match(voice, /const gate = gateSend\(\{ pending: pendingTask, approved \}\);\s*\n\s*if \(!gate\.ok\) return gate\.why;/);
   // An order counts only in an utterance that began after Senka spoke about
   // the proposal, it must BE the order, and a stop word takes it back.
-  assert.match(voice, /if \(complete === false \|\| isStopWord\(t\) \|\| voiceSpokeTurn === null \|\| ownerTurn <= voiceSpokeTurn\) return;/);
+  assert.match(voice, /if \(complete === false \|\| isStopWord\(t, pendingTask\.kind\) \|\| voiceSpokeTurn === null \|\| ownerTurn <= voiceSpokeTurn\) return;/);
   assert.match(voice, /if \(pendingTask !== null && voiceSpokeTurn === null\) voiceSpokeTurn = ownerTurn;/);
   assert.match(live, /if \(heard === ''\) ownerTurn\+\+;/);
   assert.match(live, /fc\.name === 'propose_task'/);

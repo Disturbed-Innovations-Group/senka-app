@@ -282,6 +282,7 @@ export async function openLive({ token: authToken, sessionId, hooks, greet = fal
       node.port.onmessage = ({ data }) => {
         if (signal.aborted) return;
         if (data === 'overflow') return fail();
+        if (data?.level !== undefined) return hooks.level(data.level);
         if (data instanceof Float32Array) {
           hooks.greeting?.(resample(data, ctx.sampleRate, IN_RATE), () => {
             if (!signal.aborted && enabled) node.port.postMessage('hello');
@@ -584,6 +585,7 @@ async function openGoogle({ grant, hooks, greet, idleMs, input }) {
     node.port.onmessage = (ev) => {
       if (ended) return;
       if (micOff || hushed) return; // nothing of the room leaves this computer
+      if (!(ev.data instanceof Float32Array)) return; // a level sent before the worklet heard 'pcm'
       const block = resampleMic(ev.data);
       let sum = 0;
       for (let i = 0; i < ev.data.length; i++) sum += ev.data[i] * ev.data[i];

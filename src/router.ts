@@ -130,6 +130,8 @@ export interface RouteRequest {
     title: string,
     task?: string,
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Commit turns only; passed straight through, see LoopOptions.scratch. */
+  readonly scratch?: LoopOptions['scratch'];
   /** Passed straight through to the loop; see LoopOptions. */
   readonly recall?: LoopOptions['recall'];
   /** Passed straight through to the loop; see LoopOptions.sessionLog. */
@@ -689,6 +691,7 @@ export class Router {
           ...(req.delegateParallel !== undefined ? { delegateParallel: req.delegateParallel } : {}),
           ...(req.agents !== undefined ? { agents: req.agents } : {}),
           ...(req.renameSession !== undefined ? { renameSession: req.renameSession } : {}),
+          ...(req.scratch !== undefined ? { scratch: req.scratch } : {}),
           ...(req.recall !== undefined ? { recall: req.recall } : {}),
           ...(req.sessionLog !== undefined ? { sessionLog: req.sessionLog } : {}),
           ...(req.copilotLog !== undefined ? { copilotLog: req.copilotLog } : {}),

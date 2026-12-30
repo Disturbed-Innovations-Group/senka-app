@@ -86,6 +86,8 @@ export function gatePrompt(g: GateInput): string {
 
 /** One earlier review of the same task, handed to the next round's reviewer. */
 export interface PriorReview {
+  /** How many files that round changed; absent (an older record, a verification) counts as changed. */
+  readonly files?: number;
   readonly round: number;
   readonly provider: string;
   readonly verdict: string;

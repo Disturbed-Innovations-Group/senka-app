@@ -191,6 +191,10 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
     bodies.push(init?.body ?? '');
     if (url === '/api/voice/jobs') {
       const r = JSON.parse(init!.body!);
+      // What the daemon answers while it waits to restart (voice-jobs.ts Refused).
+      if (r.op === 'submit' && r.task.includes('RESTART')) {
+        return { ok: false, status: 409, json: async () => ({ error: 'x', reason: 'Senka is waiting to restart, so new work cannot start right now.', reasonSr: 'Senka čeka restart.' }) };
+      }
       if (r.op === 'submit') orders.push({ name: 'voice', arguments: { session: r.target, text: r.task } });
       return json({ ok: true, session: 'source', jobs: [] });
     }
@@ -280,15 +284,26 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   await answered('chosen');
   await answered('duplicate');
   assert.deepEqual(orders.slice(1), [{ name: 'voice', arguments: { session: 'source', text: choices[0]!.task } }]);
-  for (const reply of ['Pošalji', 'Ajde uradi to', 'Hajde, završi to']) {
+  // Owner, 2026-12-30: six verbs confirm a proposed task, each on its own, in the first reply.
+  for (const reply of ['Otvori', 'Napravi.', 'Unesi', 'Pokreni to', 'Da, dodaj', 'Pošalji']) {
     proposal(reply, 'Proveri raspored', false);
     say('assistant', 'Da proverim raspored?');
     say('user', reply);
     const count: number = orders.length;
     send(reply);
     await answered(reply);
-    assert.equal(orders.length, count + 1);
+    assert.equal(orders.length, count + 1, reply);
     assert.equal(orders.at(-1)!.arguments.text, 'Proveri raspored');
+  }
+  // Agreeing, the older go words, a refusal, a question and a sentence that went on send nothing.
+  for (const reply of ['Da', 'Može', 'Važi', 'Kreni', 'Ajde uradi to', 'Hajde, završi to', 'Nemoj', 'Otvori?', 'Otvori i još nešto']) {
+    proposal('no ' + reply, 'Proveri raspored', false);
+    say('assistant', 'Da proverim raspored?');
+    say('user', reply);
+    const count: number = orders.length;
+    send('no-send ' + reply);
+    await answered('no-send ' + reply);
+    assert.equal(orders.length, count, reply);
   }
   proposal('old', 'Proveri stari zadatak', false);
   say('assistant', 'Da proverim?');
@@ -297,7 +312,76 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   say('user', 'Pošalji.');
   send('stale');
   await answered('stale');
-  assert.equal(orders.length, 5, 'a different topic cannot authorize an old task');
+  assert.equal(orders.length, 8, 'a different topic cannot authorize an old task');
+  orders.splice(1);
+
+  // "Otvori mi sesiju sa time" (owner, 2026-12-30): the task is the voice's own summary of the talk,
+  // and it goes to a NEW session at once -- one order, with what was agreed.
+  const answerOf = (id: string) => JSON.stringify(sockets[0]!.sent.find(m => m.toolResponse?.functionResponses[0]?.id === id));
+  const direct = (id: string, task: string, session: string) =>
+    gemini[0]!({ toolCall: { functionCalls: [{ id, name: 'propose_task', args: { task, session, direct: true } }] } });
+  const summary = 'Pregled se ne osvežava posle spajanja jer keš čuva stari odgovor; isprazni keš pri spajanju';
+  say('assistant', 'Kvar je u kešu pregleda.');
+  say('user', 'Otvori mi sesiju sa time.');
+  direct('open-it', summary, 'new');
+  direct('open-it-again', summary, 'new');
+  await answered('open-it');
+  await answered('open-it-again');
+  assert.deepEqual(orders.slice(1), [{ name: 'voice', arguments: { session: 'new', text: summary } }]);
+  assert.match(answerOf('open-it'), /ACCEPTED by session/);
+  // A question, a refusal, a quote and another topic start nothing.
+  for (const [i, words] of ['Da li da otvorim sesiju sa tim?', 'Nemoj da otvaraš sesiju sa tim.', 'Rekao je otvori sesiju sa tim.', 'Koliko je sati?'].entries()) {
+    say('assistant', 'Dobro.');
+    say('user', words);
+    direct('not-' + i, 'Isprazni keš pregleda ' + i, 'new');
+    await answered('not-' + i);
+    assert.match(answerOf('not-' + i), /NOTHING was sent/, words);
+  }
+  // The same words never send the voice's own text to a session that already exists.
+  say('assistant', 'Dobro.');
+  say('user', 'Otvori sesiju sa tim!');
+  direct('existing', 'Isprazni keš pregleda', 'current');
+  await answered('existing');
+  assert.match(answerOf('existing'), /NOTHING was sent/);
+  assert.equal(orders.length, 2);
+  // An order that did not start is answered with its reason, and the reason is shown beside the icon.
+  say('assistant', 'Dobro.');
+  say('user', 'Otvori novu sesiju i proveri RESTART poruku');
+  direct('refused', 'Proveri RESTART poruku', 'new');
+  await answered('refused');
+  assert.match(answerOf('refused'), /failed: NOT started, nothing was opened or sent\. The reason: Senka is waiting to restart/);
+  assert.match(part('[data-voice-detail]').textContent, /Not started: Senka is waiting to restart/);
+  assert.equal(orders.length, 2);
+
+  // The spoken "odobri" (owner, 2026-12-30): the panel is asked only for the bare, whole word, once per utterance.
+  let verdict: object = { ok: true, title: 'Deploy', reason: 'git push' };
+  let approvals = 0;
+  (root as any).senkaApproveShown = async () => { approvals++; return verdict; };
+  const told = () => JSON.stringify(sockets.map(s => s.sent));
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 60));
+  for (const words of ['Ne odobri.', 'Odobri to sve.', 'Da, odobri.', 'Odobri?', 'Šta čeka odobrenje?']) say('user', words);
+  // A sentence still being heard, which then goes on.
+  gemini[0]!({ transcript: { role: 'user', delta: 'Odobri' } });
+  await quiet();
+  gemini[0]!({ transcript: { role: 'user', delta: ' ovo kasnije.' } });
+  gemini[0]!({ transcript: { role: 'user', text: 'Odobri ovo kasnije.' } });
+  await quiet();
+  assert.equal(approvals, 0);
+  say('user', 'Odobri.');
+  await until('the one waiting request approved', () => approvals === 1 && /The panel approved the one waiting request, once, in the session/.test(told()));
+  assert.match(part('[data-voice-detail]').textContent, /Approved: git push/);
+  // Said again, the panel is asked again and finds nothing: nothing is approved twice.
+  verdict = { ok: false, en: 'no request is waiting for approval' };
+  say('user', 'Odobri');
+  await until('the second word answered', () => approvals === 2 && /NOTHING was approved: no request is waiting for approval/.test(told()));
+  assert.match(part('[data-voice-detail]').textContent, /Not approved: no request is waiting/);
+  // Her own voice saying the word is not the owner: the panel is not even asked.
+  say('assistant', 'Čeka jedan zahtev. Reci odobri.');
+  say('user', 'Odobri!');
+  await until('her own voice refused', () => /may have been her own voice/.test(told()));
+  assert.equal(approvals, 2);
+  say('user', 'Odobri.');
+  await until('the owner saying it again', () => approvals === 3);
   orders.splice(1);
   // Owner, 2026-12-23: the button closes only her ear -- she stays in the talk and still speaks, press after press.
   for (let round = 0; round < 3; round++) {
@@ -335,6 +419,16 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   assert.doesNotMatch(JSON.stringify([ws.sent, bodies, [...storage]]), /Privatna rečenica|Privatan odgovor/);
   await until('the talk kept in its session', () => /Privatna rečenica.+Privatan odgovor/.test(JSON.stringify(kept.get('elsewhere'))));
   assert.equal(storage.get('senka.voice.home'), undefined, 'a talk on an open session does not move the voice home');
+  // Google's transcript grows word by word with no sign of its end: "odobri" counts only when nothing follows it.
+  const asked = approvals;
+  gemini[1]!({ serverContent: { inputTranscription: { text: 'Odobri' } } });
+  gemini[1]!({ serverContent: { inputTranscription: { text: ' ovo kasnije' } } });
+  await new Promise((resolve) => setTimeout(resolve, 1400));
+  assert.equal(approvals, asked, 'a sentence that went on approves nothing');
+  gemini[1]!({ serverContent: { outputTranscription: { text: 'Dobro.' }, turnComplete: true } });
+  gemini[1]!({ serverContent: { inputTranscription: { text: 'Odobri' } } });
+  assert.equal(approvals, asked, 'not before the rest of the sentence could have come');
+  await until('the bare word on the Google voice', () => approvals === asked + 1);
   const speak = () => mics[0]!.port.onmessage?.({ data: new Float32Array(3200).fill(0.5) });
   speak();
   assert.ok(ws.sent.some((m) => m.realtimeInput?.audio?.data));

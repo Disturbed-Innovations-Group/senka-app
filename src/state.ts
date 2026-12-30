@@ -1556,12 +1556,10 @@ export class Store {
       // has not ended -- that is either running (the daemon knows) or was
       // closed by closeInterrupted on startup, so it is not reported here.
       let lastOutcome: SessionListing['lastOutcome'];
-      // The newest approval record of this turn (written after its blocked outcome); granted clears it.
-      let newestApproval: { fingerprint: string; reason: string; granted: boolean } | undefined;
+      const pendingApproval = waitingApproval(snap.records);
       for (let i = snap.records.length - 1; i >= 0; i--) {
         const r = snap.records[i];
         if (r?.t === 'user' || r?.t === 'flush') break;
-        if (r?.t === 'approval' && newestApproval === undefined) newestApproval = { fingerprint: r.fingerprint, reason: r.reason, granted: r.granted };
         if (r?.t === 'outcome' && !isTurnNote(r.status)) {
           lastOutcome = {
             status: r.status,
@@ -1607,10 +1605,9 @@ export class Store {
         ),
         ...(snap.repos.length > 0 ? { repoWorktrees: snap.repos.map((repo) => repo.dir) } : {}),
         ...(first?.t === 'user' ? { firstMessage: first.text } : {}),
+        ...(first?.t === 'user' && first.voiceOrder !== undefined ? { voice: true as const } : {}),
         ...(lastOutcome !== undefined ? { lastOutcome } : {}),
-        ...(lastOutcome?.status === 'blocked' && newestApproval !== undefined && !newestApproval.granted
-          ? { pendingApproval: { fingerprint: newestApproval.fingerprint, reason: newestApproval.reason } }
-          : {}),
+        ...(pendingApproval !== undefined ? { pendingApproval } : {}),
         ...(snap.playbookId !== undefined ? { playbookId: snap.playbookId } : {}),
         ...(snap.playbookPath !== undefined ? { playbookPath: snap.playbookPath } : {}),
         ...(snap.playbookParams !== undefined ? { playbookParams: snap.playbookParams } : {}),
@@ -1687,7 +1684,27 @@ export function stopStillOpen(records: readonly Record_[], stopId: string): bool
 }
 
 /** One row of `Store.list()`. */
+/**
+ * The approval a blocked turn still waits for: the newest approval record written after the turn's
+ * blocked outcome, unless it was granted or a newer message began another turn. One rule for the
+ * rail row and for the spoken "odobri", which is granted only while this still names its request.
+ */
+export function waitingApproval(records: readonly Record_[]): { readonly fingerprint: string; readonly reason: string } | undefined {
+  let newest: { fingerprint: string; reason: string; granted: boolean } | undefined;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (r?.t === 'user' || r?.t === 'flush') return undefined;
+    if (r?.t === 'approval') newest ??= r;
+    if (r?.t === 'outcome' && !isTurnNote(r.status)) {
+      return r.status === 'blocked' && newest !== undefined && !newest.granted ? { fingerprint: newest.fingerprint, reason: newest.reason } : undefined;
+    }
+  }
+  return undefined;
+}
+
 export interface SessionListing {
+  /** Opened by a spoken order: its first message came through the voice (voice-jobs.ts). */
+  readonly voice?: true;
   readonly chatSession?: boolean;
   readonly copiedFrom?: string;
   readonly localOwner?: boolean;

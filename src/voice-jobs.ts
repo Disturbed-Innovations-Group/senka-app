@@ -17,6 +17,15 @@ interface Receipt {
 }
 
 type Post = (path: string, body: unknown) => Promise<RouteAnswer>;
+
+/** An order that did NOT start, with the reason the owner is told -- unlike a lost answer, whose outcome nobody knows. */
+export class Refused extends Error {
+  readonly sr: string;
+  constructor(en: string, sr: string) {
+    super(en);
+    this.sr = sr;
+  }
+}
 const validId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(v);
 const validKey = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v);
 
@@ -83,7 +92,9 @@ export class VoiceJobs {
     });
   }
 
-  submit(b: Record<string, unknown>, store: Store, post: Post) {
+  /** `discard` removes a session this order opened and then could not start, so no empty one is left behind. */
+  submit(b: Record<string, unknown>, store: Store, post: Post, discard?: (id: string) => Promise<unknown>) {
+    let empty: string | undefined;
     return this.change(async rows => {
       const { key, source, target, task, repo } = b;
       if (!validKey(key) || (source !== null && !validId(source)) || !validId(target) || typeof task !== 'string' ||
@@ -91,32 +102,50 @@ export class VoiceJobs {
           (repo !== undefined && typeof repo !== 'string') || (source === null && b.child === true)) throw new Error('invalid order');
       if (source !== null) {
         const origin = await store.load(source);
-        if (!origin || origin.done) throw new Error('source closed');
+        if (!origin || origin.done) throw new Refused('The conversation this talk belongs to is closed.', 'Razgovor iz kog govoriš je zatvoren.');
       }
       let row = rows.find(r => r.key === key);
       if (!row) {
         let session = target;
         if (target === 'new') {
+          // No title: it is named from the task like any other session (session-title.ts); the rail marks it Voice.
           const opened = await post('/api/session', {
-            title: 'Voice', ...(repo ? { workDir: repo } : {}), ...(b.child === true && source !== null ? { parent: source } : {}),
+            ...(repo ? { workDir: repo } : {}), ...(b.child === true && source !== null ? { parent: source } : {}),
             seedMessage: task, goal: task, doneWhen: 'The requested result was opened and verified.',
           });
           const id = (opened.body as { id?: unknown })?.id;
-          if (opened.status !== 200 || !validId(id)) throw new Error('session not opened');
+          if (opened.status !== 200 || !validId(id)) {
+            const why = (opened.body as { error?: unknown })?.error;
+            throw new Refused('A new session could not be opened' + (typeof why === 'string' ? ': ' + why : '.'), 'Nova sesija nije mogla da se otvori.');
+          }
           session = id;
         }
         const snap = await store.load(session);
-        if (!snap || snap.done) throw new Error('target closed');
+        if (!snap || snap.done) throw new Refused('That session is closed or gone.', 'Ta sesija je zatvorena ili više ne postoji.');
         row = { key, source, session, at: new Date().toISOString() };
         rows.push(row);
         await this.save(rows);
-        await post('/api/session/' + session + '/send', { text: task, detach: true, voiceOrder: key });
+        const sent = await post('/api/session/' + session + '/send', { text: task, detach: true, voiceOrder: key });
+        // A refusal is an answer: nothing started, so the receipt goes and a later order may try again.
+        // A LOST answer (post throws) keeps the receipt above and is never re-sent.
+        if (sent.status >= 300 && !(await store.load(session))?.records.some(r => r.t === 'user' && r.voiceOrder === key)) {
+          rows.splice(rows.indexOf(row), 1);
+          await this.save(rows);
+          if (target === 'new') empty = session;
+          throw (sent.body as { restarting?: unknown })?.restarting === true
+            ? new Refused('Senka is waiting to restart, so new work cannot start right now.', 'Senka čeka restart, pa novi posao sada ne može da krene.')
+            : new Refused('The session did not take the task.', 'Sesija nije primila zadatak.');
+        }
       }
       if (row.source !== source || (target !== 'new' && target !== row.session)) throw new Error('wrong order');
       const snap = await store.load(row.session);
       const saved = snap && !snap.done && result(snap.records, key);
       if (!saved || saved.user.text !== task) throw new Error('no matching receipt');
       return { ok: true, session: row.session, at: saved.user.at };
+    }).catch(async (e: unknown) => {
+      // Outside the queue above: removing a session calls forget(), which waits for that queue.
+      if (empty !== undefined) await discard?.(empty).catch((x: unknown) => console.error(`voice: the session ${empty} opened for an order that did not start was not removed -- ${String(x)}`));
+      throw e;
     });
   }
 

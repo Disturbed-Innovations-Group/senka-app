@@ -83,6 +83,17 @@ test('confirmed shots are written as a film and rendered into the session folder
   assert.deepEqual((JSON.parse(await readFile(join(out.folder, 'description.json'), 'utf8')) as BlockingFilm).objects, PROBE_FILM.objects);
 });
 
+test('every refused attempt is told with its reason, also when a later one passed', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'senka-director-tool-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const r = await directorBlocking({ shots: SHOTS }, setup(dir, ['not json', FILM]).deps);
+  assert.equal(r.ok, true, r.text);
+  const out = JSON.parse(r.text) as { refused: { shots: unknown[]; film: { attempt: number; why: string[] }[] } };
+  assert.deepEqual(out.refused.shots, []);
+  assert.deepEqual(out.refused.film.map((x) => x.attempt), [1]);
+  assert.ok((out.refused.film[0]?.why[0] ?? '') !== '');
+});
+
 test('a shot given only as words is planned first, and a length the person gave stays', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'senka-director-tool-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -104,6 +115,7 @@ test('nothing is drawn without a writer, without a story, or from a refused desc
   const r = await directorBlocking({ shots: SHOTS }, bad.deps);
   assert.equal(r.ok, false);
   assert.match(r.text, /refused/);
+  for (const k of [1, 2, 3]) assert.match(r.text, new RegExp(`"attempt":${k}`));
   assert.equal(bad.rendered.length, 0);
 });
 

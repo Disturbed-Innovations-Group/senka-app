@@ -294,8 +294,10 @@ test('a talk prepared ahead waits for its offer and is the one taken; another se
   other.attach({ send: () => {}, end: () => {} }).stop();
   await until('both processes to start', async () => (await sent('initialize')) === 3);
   // Preparing again ends the one nobody took, and so does an offer that never comes.
-  warmChatgptTalk('s1', o, 50);
-  await new Promise((r) => setTimeout(r, 150));
+  warmChatgptTalk('s1', o, 3000);
+  // Under load the process needs time to start: see it first, then let its wait run out.
+  await until('the prepared process to start', async () => (await sent('initialize')) === 4);
+  await new Promise((r) => setTimeout(r, 3100));
   const late = await takeChatgptTalk('s1', 'OFFER', o);
   late.attach({ send: () => {}, end: () => {} }).stop();
   assert.equal(await sent('initialize'), 5, 'an offer after the wait opens its own talk');
@@ -468,7 +470,7 @@ test('the microphone listens before the session loads, releases the start once, 
 test('the actual microphone worklet keeps sample order across connect, goes live, clears on mute and fails closed at capacity', async () => {
   const source = await readFile(join(WEB, 'live-mic-worklet.js'), 'utf8');
   const messages: unknown[] = [];
-  const base = class { port = { postMessage: (m: unknown) => messages.push(m) }; };
+  const base = class { port = { postMessage: (m: any) => m?.level === undefined && messages.push(m) }; };
   let processor: any;
   new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(base, (name: string, ctor: any) => {
     if (name === 'opening-mic') processor = new ctor({ processorOptions: { seconds: 1 } });
@@ -529,6 +531,51 @@ test('the actual microphone worklet keeps sample order across connect, goes live
       assert.equal(replies.length, 0);
       assert.equal(frame(9)![0], 1, 'the original utterance goes through in full');
     }
+  }
+});
+
+test('while the voice connects the worklet reports the level about 20 times a second, and the page hands it to the circle', async () => {
+  const source = await readFile(join(WEB, 'live-mic-worklet.js'), 'utf8');
+  const RATE = 48_000;
+  for (const ready of ['connected', 'pcm']) {
+    const levels: number[] = [];
+    const base = class { port = { postMessage: (m: any) => { if (m?.level !== undefined) levels.push(m.level); } }; };
+    let processor: any;
+    new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(base, (name: string, ctor: any) => {
+      if (name === 'opening-mic') processor = new ctor({ processorOptions: { seconds: 15 } });
+    }, RATE);
+    const second = (value: number) => {
+      for (let n = 0; n < RATE; n += 128) processor.process([[new Float32Array(128).fill(value)]], [[new Float32Array(128)]]);
+    };
+    second(0.25);
+    assert.ok(levels.length >= 15 && levels.length <= 20, `${levels.length} in one second`);
+    assert.ok(levels.every((l) => Math.abs(l - 0.25) < 1e-6));
+    processor.port.onmessage({ data: 'mute' });
+    const before = levels.length;
+    second(0.25);
+    assert.equal(levels.length, before, 'muted: nothing moves');
+    processor.port.onmessage({ data: 'unmute' });
+    processor.port.onmessage({ data: ready });
+    second(0.25);
+    assert.equal(levels.length, before, `${ready}: the connection measures from here`);
+  }
+
+  const { openLive } = await import(pathToFileURL(join(WEB, 'voice-live.js')).href);
+  const s = stage({ status: 200, body: { engine: 'chatgpt', sdp: 'ANSWER', token: 'tk', url: '/talk' } });
+  try {
+    const g = globalThis as Record<string, any>;
+    g.AudioWorkletNode = class extends g.AudioWorkletNode {
+      connect(): void {
+        super.connect();
+        this.port.onmessage({ data: { level: 0.2 } });
+      }
+    };
+    const seen: number[] = [];
+    const session = await openLive({ token: '', hooks: { ...hooksFor(() => '').hooks, level: (v: number) => void seen.push(v) } });
+    assert.equal(seen[0], 0.2);
+    session.close();
+  } finally {
+    s.restore();
   }
 });
 

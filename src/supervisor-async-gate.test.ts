@@ -237,3 +237,32 @@ test('needsDirection: looking is free, every change, done and anything that runs
     assert.equal(needsDirection('bash', { command }), true, command);
   }
 });
+
+test('a reviewed turn that changed no file gets no independent test; one that did still does', async () => {
+  const pass: Provider = { id: 'gpt', capabilities: ['judgement'], send: async () => ({ text: 'VERDICT: PASS', toolCalls: [], stop: 'end' }) };
+  const daemon = new Daemon({ port: 0, stateRoot: await mkdtemp(join(tmpdir(), 'senka-agate-state-')), providers: [pass], supervisors: [pass], system: 't', verify: true });
+  const { port, close } = await daemon.start();
+  try {
+    const made = await fetch(`http://127.0.0.1:${port}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 't', workDir: await repo(), scope: [] }) });
+    const { id } = (await made.json()) as { id: string };
+    const verified: string[][] = [];
+    const inside = daemon as unknown as {
+      review(id: string, input: object, worker: object): Promise<unknown>;
+      verifyAfterPass(id: string, input: { files: string[] }): Promise<null>;
+    };
+    inside.verifyAfterPass = async (_id, input) => { verified.push(input.files); return null; };
+    const input = { task: 'propose icons', klass: 'frontier', direction: null, report: 'the plan', added: 0, removed: 0, foreign: [], round: 0, earlier: [] };
+    await inside.review(id, { ...input, files: [] }, { provider: 'claude', workDir: '.' });
+    assert.deepEqual(verified, []);
+    await inside.review(id, { ...input, files: ['a.ts'] }, { provider: 'claude', workDir: '.' });
+    assert.deepEqual(verified, [['a.ts']]);
+    // A fix round that changed nothing: what counts is whether an earlier round did.
+    const round1 = (files: number) => ({ ...input, files: [], round: 1, earlier: [{ round: 0, provider: 'gpt', verdict: 'FIX', body: 'x', files }] });
+    await inside.review(id, round1(0), { provider: 'claude', workDir: '.' });
+    assert.equal(verified.length, 1);
+    await inside.review(id, round1(2), { provider: 'claude', workDir: '.' });
+    assert.equal(verified.length, 2);
+  } finally {
+    await close();
+  }
+});

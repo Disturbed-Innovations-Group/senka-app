@@ -35,9 +35,9 @@ import { foldedOf, parseQuery, searchRecords, stemHit, type SessionHits } from '
 import { SearchIndex, sessionsMatched, syncSessions } from './search-index.ts';
 import { termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
-import { VoiceJobs } from './voice-jobs.ts';
+import { VoiceJobs, Refused } from './voice-jobs.ts';
 import { readTalk, talkFrom, validTalkId, writeTalk } from './voice-talks.ts';
-import { Store, isProductionLine, withTeamHub, teamHubSaid, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
+import { Store, waitingApproval, isProductionLine, withTeamHub, teamHubSaid, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
 import { askJudges, councilClass, highest, judgeContext, judgesSawRisk, judgeWaitFrom, JUDGE_IDS, JUDGE_QUORUM, JUDGE_WAIT_MS, NAMER_IDS, type JudgeVote } from './judges.ts';
@@ -3267,7 +3267,7 @@ export class Daemon {
 
   private async statusSessionRows(rows: Awaited<ReturnType<Store['list']>>) {
     this.whose = new Map(rows.map((row) => [row.id, row]));
-    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, branch, chatSession, firstMessage, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
+    return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, branch, chatSession, firstMessage, voice, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
       // One row's repository lookup failing -- or hanging -- costs that row
       // its `repo` for this build, never the whole rail: the rows are what the
       // panel must not lose, the repository filter can catch up next refresh.
@@ -3282,7 +3282,7 @@ export class Daemon {
       const where = { ...(repo === undefined ? {} : { repo }), ...(copiedFrom === undefined ? {} : { copiedFrom }), ...(linkedTo === undefined ? {} : { linkedTo }) };
       try {
         const t = resolveTitleFrom(title, firstMessage);
-        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...(branch !== undefined ? { branch } : {}), ...where, chatSession, autoTags, title: t.title, titleDerived: t.derived, contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
+        return { id, at, workDir, ...(workingIn !== undefined ? { workingIn } : {}), ...(branch !== undefined ? { branch } : {}), ...where, chatSession, autoTags, title: t.title, titleDerived: t.derived, ...(voice ? { voice } : {}), contractDefined, ...(delivery !== undefined ? { delivery } : {}), ...(done === true ? { done: true } : {}), ...(color !== undefined ? { color } : {}), ...(parent !== undefined ? { parent } : {}), lastOutcome, pendingApproval, ...(github !== undefined ? { github } : {}) };
       } catch (e) {
         // Named by id and flagged, never dropped. A session missing from
         // the rail looks deleted; one named after its own id says what
@@ -8884,7 +8884,9 @@ export class Daemon {
     // A PASS that an independent test still has to confirm says so: the panel
     // keeps the answer amber until VERIFIED / NOT VERIFIED / VERIFY FAILED.
     // Only hard and frontier work: level A reviews light work too, and a written test per light task is spending without a reason.
-    const verifying = v === 'PASS' && worker !== undefined && input.klass === 'frontier' && this.verifyEnabled();
+    // No round changed a file (a plan, a proposal, a page): a test would judge code this work never touched (TODO -907).
+    const changedCode = input.files.length > 0 || (input.earlier ?? []).some((e) => e.files !== 0);
+    const verifying = v === 'PASS' && worker !== undefined && input.klass === 'frontier' && changedCode && this.verifyEnabled();
     await this.supervisorSays(sessionId, {
       stage: 'review',
       verdict: v,
@@ -8935,7 +8937,7 @@ export class Daemon {
           direction: input.direction,
           task: input.task,
           reviewer: r.asked.provider,
-          earlier: [...(input.earlier ?? []), { round: input.round, provider: r.asked.provider, verdict: v, body: items }],
+          earlier: [...(input.earlier ?? []), { round: input.round, provider: r.asked.provider, verdict: v, body: items, files: input.files.length }],
         },
       };
     }
@@ -17852,10 +17854,15 @@ This request comes from the person's Senka session, where they asked for the res
       const b = await this.body(req);
       try {
         const answer = b['op'] === 'submit'
-          ? await this.voiceJobs.submit(b, this.store, (p, body) => routeInProcess((q, s) => this.handle(q, s), req, 'POST', p, body))
+          ? await this.voiceJobs.submit(b, this.store, (p, body) => routeInProcess((q, s) => this.handle(q, s), req, 'POST', p, body),
+              // The one delete route, and only while nothing runs in it.
+              (id) => routeInProcess((q, s) => this.handle(q, s), req, 'DELETE', '/api/session/' + id + '?ifIdle'))
           : await this.voiceJobs.update(b, this.store, id => this.busy.has(id) || this.turnCompletions.has(id));
         return this.json(res, 200, answer);
-      } catch {
+      } catch (e) {
+        // An order that did not start says why (owner, 2026-12-30: the voice said "otvaram" and nothing opened).
+        if (e instanceof Refused) return this.json(res, 409, { error: e.message, reason: e.message, reasonSr: e.sr });
+        console.error(`voice work not verified: ${String(e)}`);
         return this.json(res, 409, { error: 'Could not verify voice work. Check the session before sending again.' });
       }
     }
@@ -19409,7 +19416,7 @@ This request comes from the person's Senka session, where they asked for the res
         // waiting models it would lose the mode, and the worker could write.
         const voiceOrder = typeof b['voiceOrder'] === 'string' && /^[a-f0-9-]{36}$/.test(b['voiceOrder']) ? b['voiceOrder'] : undefined;
         if (voiceOrder && (!target || target.done || this.restartSince !== null || this.consensusWaiting.has(id))) {
-          return this.json(res, 409, { error: 'voice task cannot start now' });
+          return this.json(res, 409, { error: 'voice task cannot start now', restarting: this.restartSince !== null });
         }
         const chat = target?.chatSession === true;
         const approval = chat && b['plan'] !== true ? chatApproval(target.records, String(b['text'] ?? '')) : null;
@@ -20076,6 +20083,14 @@ This request comes from the person's Senka session, where they asked for the res
           });
         }
         const b = await this.body(req);
+        // The spoken "odobri" (web/voice.js) is granted only while that very request still waits:
+        // never one that was answered, replaced or already granted.
+        if (b['voice'] === true) {
+          const snap = await this.store.load(id).catch(() => null);
+          if (snap === null || snap.done || waitingApproval(snap.records)?.fingerprint !== String(b['fingerprint'] ?? '')) {
+            return this.json(res, 409, { ok: false, error: 'that request no longer waits for approval' });
+          }
+        }
         await this.approve(id, String(b['fingerprint'] ?? ''), String(b['reason'] ?? ''));
         return this.json(res, 200, { ok: true });
       }

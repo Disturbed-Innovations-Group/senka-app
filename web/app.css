@@ -5333,6 +5333,10 @@ button.fo-resume.fo-state:focus-visible {
   padding: 0; max-width: max(75%, min(88ch, 96%));
   line-height: 1.6;
 }
+/* The frame's padding: 0 took the copy icon's room; on touch and narrow screens the icon is always drawn over the first line. */
+@media (hover: none), (max-width: 719px) {
+  .fo-log > :is(.fo-outcome, .fo-assistant) > .fo-bubble:has(> .fo-copy) { padding-right: 38px; }
+}
 .fo-points .fo-point + .fo-point { margin-top: 1.4em; }
 .fo-points .fo-point-b { border-inline-start-color: var(--fo-line-strong); padding-inline-start: 14px; }
 .fo-name { font: 600 calc(13px * var(--fo-text-scale, 1))/1 var(--fo-sans); }
@@ -5885,13 +5889,13 @@ button.fo-resume.fo-state:focus-visible {
 .fo-drag-card[data-over="link"] { background: var(--fo-accent); color: var(--fo-on-accent); rotate: 0deg; }
 .fo-drag-card[data-over="unlink"] { border-style: dashed; rotate: 0deg; }
 /* What a main and a linked session say about themselves, beside the name. */
-.fo-row-link {
+.fo-row-link, .fo-row-voice {
   flex: none; margin-right: 6px; padding: 1px 5px; border: 1px solid var(--fo-line-strong); border-radius: 99px;
   color: var(--fo-dim); font: 600 10px/1.3 var(--fo-mono); white-space: nowrap;
 }
 :is(.fo-row-link, .fo-context-linkbtn)[data-kind="stale"], :is(.fo-row-link, .fo-context-linkbtn)[data-kind="waits"] { color: var(--fo-warn); border-color: color-mix(in srgb, var(--fo-warn) 45%, transparent); }
 /* The mark takes the date's room, never the name's: the rail is narrow. */
-.fo-row-line1:has(> .fo-row-link) .fo-row-meta { display: none; }
+.fo-row-line1:has(> :is(.fo-row-link, .fo-row-voice)) .fo-row-meta { display: none; }
 /* The row's link button takes the next place to the left of the folder button. */
 .fo-row:has(> .fo-row-linkbtn) { --fo-acts: 136px; }
 .fo-row .fo-row-linkbtn { right: 108px; }

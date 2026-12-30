@@ -29,6 +29,7 @@ class OpeningMic extends AudioWorkletProcessor {
     super();
     this.queue = new Float32Array(sampleRate * seconds);
     this.checkHello = checkHello;
+    this.levelPower = this.levelSize = 0;
     this.clear();
     this.port.onmessage = ({ data }) => {
       if (data === 'mute' || data === 'unmute') {
@@ -97,6 +98,13 @@ class OpeningMic extends AudioWorkletProcessor {
       this.lastVoice = this.tail;
     }
     if (!this.connected) {
+      // The meters of the live voice start with its connection: until then the circle moves on this, about 20 times a second.
+      this.levelPower += power;
+      this.levelSize += input.length;
+      if (this.levelSize >= sampleRate / 20) {
+        this.port.postMessage({ level: Math.sqrt(this.levelPower / this.levelSize) });
+        this.levelPower = this.levelSize = 0;
+      }
       if (this.checkHello || this.checking) {
         if (power > input.length * 0.012 ** 2) {
           this.lastWord = this.tail;

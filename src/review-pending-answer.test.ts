@@ -501,7 +501,7 @@ test('head: a word with no review running moves nothing', async () => {
 test('the daemon marks a PASS that a test still has to confirm, and never loses the review to a log write', async () => {
   const src = await readFile(join(ROOT, 'src', 'daemon.ts'), 'utf8');
   // Hard and frontier only: level A also reviews light work, which gets no written test.
-  assert.match(src, /const verifying = v === 'PASS' && worker !== undefined && input\.klass === 'frontier' && this\.verifyEnabled\(\);/);
+  assert.match(src, /const verifying = v === 'PASS' && worker !== undefined && input\.klass === 'frontier' && changedCode && this\.verifyEnabled\(\);/);
   assert.match(src, /\.\.\.\(verifying \? \{ verifying: true \} : \{\}\),/, 'said on the PASS record');
   assert.match(src, /if \(verifying && worker !== undefined\) \{\s*return this\.verifyAfterPass\(/, 'and the same flag runs the test');
   assert.match(src, /event: 'failed', detail: `\$\{a\.result\}: \$\{a\.detail\}` \}\)\s*\.catch\(/, 'a failed attempt line cannot skip the review');

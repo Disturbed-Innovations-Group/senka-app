@@ -204,8 +204,9 @@ describe('the interface is English for everyone (owner, 2026-12-28)', () => {
   const SERBIAN = /[čćžšđ]|(?<![\p{L}\p{N}_-])(?:nije|nisam|nema|sesij\p{L}*|poruk\p{L}*|otvori|zatvori|nastavi|prekini|ponovo|gotovo|ukloni|dodaj|izaberi|slik[aeu]|snim\p{L}*|mikrofon|posao|prijav\p{L}*|samo|jer|koj[iae]|ova[j]?|radi|spava|stranic\p{L}*|pauza|izmereno|sakrij|vrati|dodeli|zapis\p{L}*|nov[oi]|pregled|fajl\p{L}*|je|su|od|sa|kad|kada|ili|bez|usred|mora|biti|veza|razgov[ao]r\p{L}*|sigurno|poslato|druga|idej[aeu]|pravil[oa]|odluk[aeu]|nalaz|pokreni|izvedi|sprovedi|popravi|zaustavi|ceo|fazu|kraja|dokaz\p{L}*|tim ?\/ ?kreator)(?![\p{L}\p{N}_-])/iu;
   // The registry is written without the letters above, so its own small words count too.
   const REGISTRY = /(?<!\p{L})(?:i|u|na|za|nema|javna|kopija|vestine|memorija|relej|soba|vise|zajedno|timu|povezane|povezivanje|serverska|dugme|razvoj)(?!\p{L})/iu;
-  // A character's name, what the voice itself says in Serbian, and a record key already stored.
-  const KEPT = /Oblačko|Da je zaustavim\?|Ćao! Šta ti treba\?|Zdravo! Tu sam|Cześć! Jestem|Je suis là|team-knowledge\.ts:\d+: zapis$/;
+  // A character's name, what the voice itself says in Serbian, the six words the owner says to confirm
+  // a task (quoted to the voice model, never drawn), and a record key already stored.
+  const KEPT = /Oblačko|Da je zaustavim\?|"otvori", "napravi", "unesi", "pokreni", "dodaj" or "pošalji"|Ćao! Šta ti treba\?|Zdravo! Tu sam|Cześć! Jestem|Je suis là|team-knowledge\.ts:\d+: zapis$/;
 
   it('no Serbian text in the panel, the window, or what the daemon puts on the screen', async () => {
     const read = (path: string) => readFile(join(process.cwd(), ...path.split('/')), 'utf8');

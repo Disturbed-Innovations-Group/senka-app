@@ -109,7 +109,8 @@ test('a film longer than one part comes out as parts and their join, with the se
 });
 
 // A cold dev server (vite) answered the player's first visit after 24 s on a busy machine; the browser's own 25 s limit failed the render (to-do 735).
-test('a player page that answers slowly, like a cold dev server, still renders', { skip, timeout: 120_000 }, async () => {
+// The answer alone takes 30 s; the 240 frames after it did not fit in the other 90 s on a loaded machine (TODO -942).
+test('a player page that answers slowly, like a cold dev server, still renders', { skip, timeout: 300_000 }, async () => {
   const dir = await outDir();
   const r = await renderFilm(FILM, { playerUrl: await serve(page(), 30_000), outDir: dir });
   assert.equal(r.frames, 240);

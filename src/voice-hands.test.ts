@@ -85,6 +85,17 @@ test('a stop is confirmed by stopping verbs -- and only a stop; the gate refuses
   // A request, or a stop word, is never the order -- stop words are checked first in voice.js.
   for (const t of ['zaustavi sesiju Topaz', 'ne zaustavljaj', 'čekaj, zaustavi']) assert.equal(isGoWord(t, 'stop'), false, t);
   assert.equal(isStopWord('čekaj, zaustavi'), true);
+  // English says "stop" to confirm a stop (TODO -941); alone, or refused, it still takes the order back.
+  for (const t of ['stop it', 'Yes, stop it.', 'end it', 'ok, stop it now']) {
+    assert.equal(isGoWord(t, 'stop'), true, t);
+    assert.equal(isStopWord(t, 'stop'), false, t);
+    assert.equal(isGoWord(t, 'task'), false, t);
+  }
+  for (const t of ['stop it', 'Yes, stop it.']) assert.equal(isStopWord(t), true, `${t}: over a task it still cancels`);
+  for (const t of ['stop', "don't stop it", 'wait, stop it']) {
+    assert.equal(isGoWord(t, 'stop'), false, t);
+    assert.equal(isStopWord(t, 'stop'), true, t);
+  }
   const early = gateSend({ pending: { kind: 'stop', session: 'xyz' }, approved: false });
   assert.equal(early.ok, false);
   assert.match(early.why, /has not said to stop it/);

@@ -19,7 +19,7 @@ test('speech over the temporary greeting is heard as soon as either live voice i
 
   for (const ready of ['connected', 'pcm']) {
     const messages: unknown[] = [];
-    const base = class { port = { postMessage: (m: unknown) => messages.push(m) }; };
+    const base = class { port = { postMessage: (m: any) => m?.level === undefined && messages.push(m) }; };
     let processor: any;
     new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(base, (name: string, ctor: any) => {
       if (name === 'opening-mic') processor = new ctor({ processorOptions: { seconds: 3, checkHello: true } });
