@@ -4098,6 +4098,8 @@ const TABS = [
   // Beside Team, its own tab (owner, 2026-10-06): the cloud worker, the job
   // board, results coming back and cloud schedules, in one place.
   { id: 'cloud', label: 'Cloud', groups: [], extras: ['cloud'] },
+  // This Senka on its person's phone, through the team server (owner, 2026-12-29).
+  { id: 'phone', label: 'Phone', groups: [], extras: ['phone'] },
   // The computers checks run on, and how much of each (owner, 2026-11-20).
   { id: 'computers', label: 'Computers', groups: [], extras: ['computers'] },
   { id: 'daemon', label: 'Daemon', groups: [], extras: ['reach', 'schedules', 'facts', 'boundaries'] },
@@ -4210,6 +4212,142 @@ function appsSection(host) {
   return box;
 }
 
+
+/**
+ * This Senka on its person's phone (src/phone-door.ts), through the team server. On the computer:
+ * on or off, a QR code that approves one phone, and the approved phones. On the phone itself only
+ * what belongs to that phone -- approving and removing stay with the person at the computer.
+ */
+function phoneSection(host) {
+  const box = el('div', 'fo-set-group');
+  box.append(el('h3', 'fo-set-title', 'Phone'));
+  const note = el('p', 'fo-set-note', 'Open this Senka on your phone from anywhere. You sign in there with the same account as here, and each phone is approved once, here. Only you can open it.');
+  const body = el('div', 'fo-set-sub');
+  const msg = el('p', 'fo-set-help');
+  msg.setAttribute('role', 'status');
+  box.append(note, body, msg);
+
+  const say = (text, bad = false) => {
+    msg.textContent = text;
+    msg.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
+  };
+  const button = (words, act, look = 'fo-btn') => {
+    const b = el('button', look, words);
+    b.type = 'button';
+    b.onclick = act;
+    return b;
+  };
+  const failed = (e) => say(e instanceof Error ? e.message : String(e), true);
+  const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+  // The code on screen: { url, code, expiresAt, qr }, and how many phones there were when it was made.
+  let code = null;
+  let known = 0;
+
+  const paint = (d) => {
+    body.replaceChildren();
+    if (d.here === false) {
+      note.textContent = `This phone is connected to ${d.computer}.`;
+      const row = el('div', 'fo-dict-row');
+      row.append(
+        button('Choose computer', () => location.assign('/phone#choose')),
+        button('Sign out on this phone', () => {
+          host.api('/phone/sign-out', { method: 'POST', body: '{}' }).then(() => location.assign('/phone')).catch(failed);
+        }),
+      );
+      body.append(row, el('p', 'fo-set-help', 'Other phones are approved and removed in Senka on your computer.'));
+      return;
+    }
+    const line = el('label', 'fo-set-check');
+    const on = document.createElement('input');
+    on.type = 'checkbox';
+    on.checked = d.on;
+    on.dataset['setting'] = 'phone-on';
+    on.onchange = () => {
+      on.disabled = true;
+      code = null;
+      say('');
+      host.api('/api/phone', { method: 'POST', body: JSON.stringify({ on: on.checked }) }).then(paint).catch((e) => {
+        on.checked = !on.checked;
+        on.disabled = false;
+        failed(e);
+      });
+    };
+    line.append(on, document.createTextNode(' Let my phones open this Senka'));
+    body.append(line);
+    if (d.on) {
+      body.append(el('p', d.connected || !d.why ? 'fo-set-help' : 'fo-set-help fo-set-warn', d.connected ? `On. The address for your phone is ${d.origin.replace(/^https:\/\//, '')}` : (d.why ?? 'Connecting…')));
+    }
+
+    if (d.connected && code !== null && Date.parse(code.expiresAt) > Date.now() && d.phones.length === known) {
+      const card = el('div', 'fo-phone-code');
+      const img = el('img', 'fo-phone-qr');
+      img.src = `data:image/svg+xml,${encodeURIComponent(code.qr)}`;
+      img.alt = 'QR code that approves one phone';
+      const how = el('div', 'fo-phone-how');
+      how.append(
+        el('p', 'fo-set-label', 'Scan this with the phone’s camera'),
+        el('p', 'fo-set-help', 'Senka opens there and asks for your email once. Using Senka from the home screen? Type this code instead:'),
+        el('p', 'fo-phone-digits', code.code),
+        el('p', 'fo-set-help', `Works for one phone, until ${new Date(code.expiresAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}.`),
+      );
+      card.append(img, how);
+      body.append(card);
+    } else if (d.connected) {
+      if (code !== null && d.phones.length > known) say(`${d.phones.at(-1).name} approved.`);
+      code = null;
+      const row = el('div', 'fo-dict-row');
+      row.append(button('Add a phone', () => {
+        say('');
+        known = d.phones.length;
+        host.api('/api/phone/code', { method: 'POST', body: '{}' }).then((c) => {
+          code = c;
+          paint(d);
+        }).catch(failed);
+      }));
+      body.append(row);
+    }
+
+    for (const p of d.phones) {
+      const row = el('div', 'fo-dict-row fo-phone-row');
+      row.append(
+        el('span', 'fo-set-label', p.name),
+        el('span', 'fo-set-help', `Approved ${day(p.at)}${p.lastSeen === null ? '' : `, last used ${day(p.lastSeen)}`}`),
+      );
+      const off = button('Remove', () => {
+        off.disabled = true;
+        code = null;
+        host.api(`/api/phone?id=${encodeURIComponent(p.id)}`, { method: 'DELETE' }).then((r) => {
+          say(`${p.name} can no longer open this Senka.`);
+          paint(r);
+        }).catch((e) => {
+          off.disabled = false;
+          failed(e);
+        });
+      }, 'fo-btn fo-btn-danger');
+      off.setAttribute('aria-label', `Remove ${p.name}`);
+      row.append(off);
+      body.append(row);
+    }
+    if (d.on && d.phones.length === 0 && code === null) body.append(el('p', 'fo-set-help', 'No phone is approved yet.'));
+  };
+
+  let drawn = '';
+  const refresh = () => host.api('/api/phone').then((d) => {
+    // Drawn again only when something changed: a repaint takes the focus from the button under a finger.
+    const now = JSON.stringify([d, code !== null && Date.parse(code.expiresAt) > Date.now()]);
+    if (now === drawn) return;
+    drawn = now;
+    paint(d);
+  }).catch(failed);
+  void refresh();
+  // Connecting, and a phone approving itself, happen without a click here.
+  const timer = setInterval(() => {
+    if (!box.isConnected) return clearInterval(timer);
+    if (box.offsetParent !== null) void refresh();
+  }, 2_000);
+  return box;
+}
 
 /**
  * The computers checks run on (src/computers.ts): this one, and the ones
@@ -4548,6 +4686,7 @@ export function openSettings(root, { host, status, onApply, onClose, openSession
     if (name === 'memory') return memorySection(host, root.senkaSessionId);
     if (name === 'balance') return balanceSection(host, status);
     if (name === 'cloud') return cloudSection(host);
+    if (name === 'phone') return phoneSection(host);
     if (name === 'computers') return computersSection(host);
     if (name === 'apps') return appsSection(host);
     // Only the creator's Senka, only the strict owner (src/creator-routes.ts); absent, the tab is dropped.

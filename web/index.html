@@ -22,7 +22,8 @@
 <link rel="apple-touch-icon" href="/senka.png">
 <!-- A home-screen APP rather than a bookmark on every iOS setting: iOS
      delivers Web Push only to that (see web/push.js). -->
-<link rel="manifest" href="/manifest.webmanifest">
+<!-- With the phone's sign-in: on the phones' address nothing is served without it (src/phone-relay.ts). -->
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Senka">
 <!-- Bricolage Grotesque for the brand and headings (Atelier, 2026-10-05). The
@@ -164,7 +165,9 @@ if (probe === null) {
     '<div class="fo-gate"><div class="fo-gate-card"><h1>Senka</h1>' +
     '<p class="fo-gate-why">Cannot reach the daemon at all. Is it running?</p></div></div>';
 } else if (probe.status === 401) {
-  askForToken('This machine needs an access token.');
+  // On the phones' address a token opens nothing: its own page does (sign in, or approve this phone).
+  if (typeof (await probe.json().catch(() => ({}))).phone === 'string') location.replace('/phone');
+  else askForToken('This machine needs an access token.');
 } else if (probe.status === 403) {
   // The stored value is wrong. Clearing it prevents a loop where the same bad
   // token is retried on every load.
@@ -194,6 +197,9 @@ if (probe === null) {
     const res = await fetch(path, opts);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      // This phone was removed, or its sign-in ended. A computer that is only out of reach for a moment
+      // ('offline') keeps the page, and what is typed in it.
+      if (typeof body.phone === 'string' && body.phone !== 'offline') location.replace('/phone');
       // The status says the daemon ANSWERED: a refused send was not stored (app.js send).
       // `field` names the form field a refusal is about (a Playbook's form), `alreadyAnswered` a rail reply that lost the race.
       throw Object.assign(new Error(body.error ?? `${path} -> ${res.status}`), {

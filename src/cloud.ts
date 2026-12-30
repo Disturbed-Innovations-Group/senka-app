@@ -1057,22 +1057,47 @@ export class Cloud {
     };
     let taken = false;
     try {
-      const x = await this.call('/functions/v1/app-sign-in', { method: 'POST', body: { app: app.id, access_token: appToken } });
-      const xb = (x.body ?? {}) as Record<string, unknown>;
-      if (x.status !== 200 || typeof xb['token_hash'] !== 'string') {
-        throw new CloudError(`signing in with ${app.label}: ${errorText(x.body, x.status)}`, x.status === 200 ? 502 : x.status);
-      }
-      const v = await this.call('/auth/v1/verify', { method: 'POST', body: { type: 'magiclink', token_hash: xb['token_hash'] } });
-      if (v.status !== 200) throw new CloudError(`signing in with ${app.label}: ${errorText(v.body, v.status)}`, v.status);
-      await this.adoptSession(this.sessionFrom(v.body));
+      const { session, teamError } = await this.cloudSessionFor(app, appToken);
+      await this.adoptSession(session);
       // Signed in either way; a team that could not be linked is said, not swallowed.
-      if (typeof xb['team_error'] === 'string') this.lastError = `signed in, but your ${app.label} team could not be linked: ${xb['team_error']}`;
+      if (teamError !== undefined) this.lastError = `signed in, but your ${app.label} team could not be linked: ${teamError}`;
       const appUser = (appSession['user'] ?? {}) as Record<string, unknown>;
       if (also !== undefined && typeof appUser['id'] === 'string') {
         taken = await also({ userId: appUser['id'], session: appSession, post: (path, body) => this.callAt(target, path, { method: 'POST', bearer: appToken, body }), close });
       }
     } finally {
       if (!taken) await close();
+    }
+  }
+
+  /** This cloud's own session for a person the app just vouched for. */
+  private async cloudSessionFor(app: SignInApp, appToken: string): Promise<{ readonly session: Session; readonly teamError?: string }> {
+    const x = await this.call('/functions/v1/app-sign-in', { method: 'POST', body: { app: app.id, access_token: appToken } });
+    const xb = (x.body ?? {}) as Record<string, unknown>;
+    if (x.status !== 200 || typeof xb['token_hash'] !== 'string') {
+      throw new CloudError(`signing in with ${app.label}: ${errorText(x.body, x.status)}`, x.status === 200 ? 502 : x.status);
+    }
+    const v = await this.call('/auth/v1/verify', { method: 'POST', body: { type: 'magiclink', token_hash: xb['token_hash'] } });
+    if (v.status !== 200) throw new CloudError(`signing in with ${app.label}: ${errorText(v.body, v.status)}`, v.status);
+    return { session: this.sessionFrom(v.body), ...(typeof xb['team_error'] === 'string' ? { teamError: xb['team_error'] } : {}) };
+  }
+
+  /**
+   * Who is this, by their app account? For the team server's phone page (phone-relay.ts): the
+   * checks of signInWithApp, but nobody is signed in HERE. The app's session is closed before
+   * this returns, the cloud's by the caller, once it has asked what it needs.
+   */
+  async identifyWithApp(app: SignInApp, email: string, codeOrLink: string): Promise<{ readonly userId: string; readonly token: string; readonly close: () => Promise<void> }> {
+    const target: CloudConfig = { url: app.url, key: app.key };
+    const appSession = await this.verifyAt(target, email, codeOrLink, app.label);
+    const appToken = typeof appSession['access_token'] === 'string' ? appSession['access_token'] : '';
+    if (appToken === '') throw new CloudError(`${app.label} answered without a session`, 502);
+    try {
+      const { session } = await this.cloudSessionFor(app, appToken);
+      const close = async (): Promise<void> => void (await this.call('/auth/v1/logout?scope=local', { method: 'POST', bearer: session.accessToken }));
+      return { userId: session.userId, token: session.accessToken, close };
+    } finally {
+      await this.callAt(target, '/auth/v1/logout?scope=local', { method: 'POST', bearer: appToken }).catch(() => undefined);
     }
   }
 
@@ -1815,7 +1840,7 @@ function isOutboxEvent(v: unknown): v is OutboxEvent {
 }
 
 /** Write-then-rename, so a crash mid-write leaves the old file rather than half a new one. */
-async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
+export async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
   await mkdir(join(file, '..'), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile(tmp, JSON.stringify(value), 'utf8');

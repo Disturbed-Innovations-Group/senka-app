@@ -49,10 +49,12 @@ import { askName, hasRename, requestFor, AUTO_NAME_TRIES } from './auto-name.ts'
 import { askBrief, fallbackBrief, type RejectBrief, type RejectInput } from './reject-brief.ts';
 import { ShortMemo } from './short-memo.ts';
 import { sessionState, reviewPlan, stopKind, isTurnNote, QUIET_MS, pendingPromptOf } from './session-state.ts';
-import { answerMainSenka, isOwnersSession, mainSenkaOverview, type OwnershipFacts } from './main-senka.ts';
+import { answerMainSenka, isOwnersSession, isSessionOf, mainSenkaOverview, type OwnershipFacts } from './main-senka.ts';
 import { PageModelVisits } from './page-model.ts';
 import { pageModelRoute } from './page-model-route.ts';
-import { authorise, isOwner, isLoopback, isThisMachine, refuseUnsafeBind, reachableAddresses, type Person } from './auth.ts';
+import { PhoneDoor, phoneOf } from './phone-door.ts';
+import { qrSvg } from './qr.ts';
+import { authorise, isOwner, isLoopback, isThisMachine, newToken, refuseUnsafeBind, reachableAddresses, type Person } from './auth.ts';
 import { explicitOwner, freshSetupOwner, ownerAction, OWNER_GRANTS_PATH, OwnerGrants } from './local-authority.ts';
 import { effectiveRemote, remoteNote } from './peer-process.ts';
 import { boxCredentialFor, boxCredentials, boxDelegateRun, boxEnabled, readCodexLogin, renewCodexLoginIfDue, type BoxDoor, type runBox } from './box-runner.ts';
@@ -148,7 +150,7 @@ import { checkInstallers, setupReleaseBase, SETUP_WAITING, SETUP_WINDOW_MS, type
 import { replyLangFor, replyLangKey, replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { Push } from './push.ts';
 import { PUSH_WORDS, pushSummary, sessionTag, sessionUrl, type PushKind } from './push-words.ts';
-import { PageStore, currentSession, pageDesignBrief, pageRoute, pagesApiRoute, pageTools, sharePath } from './pages.ts';
+import { PageStore, currentSession, pageDesignBrief, pageRoute, pagesApiRoute, pageTools, sharePath, type PageMeta } from './pages.ts';
 import { OnlinePages } from './pages-online.ts';
 import { PUBLIC_LINK_PATH, publicLinkRoute, sweepExpired, turnOffSessions } from './public-link.ts';
 import {
@@ -206,6 +208,13 @@ class BadRequestBody extends Error {
     this.name = 'BadRequestBody';
   }
 }
+
+const SESSION_IDS = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
+/** Every value in a JSON body that is a session id and nothing else; an id quoted inside a message is only text. */
+const sessionIdsIn = (v: unknown): string[] =>
+  typeof v === 'string' ? (v.trim().length === 36 ? (v.match(SESSION_IDS) ?? []) : [])
+    : v !== null && typeof v === 'object' ? Object.values(v).flatMap(sessionIdsIn) : [];
+
 /** Pictures, video and sound have their own routes and limits; a JSON body past this is a mistake or an attack. */
 const JSON_BODY_MAX = 32 * 1024 * 1024;
 import {
@@ -246,7 +255,7 @@ import { BlockingWorker, fetchPicture, putVideo } from './blocking-jobs.ts';
 import { BridgeHttpError, COPILOT_GENERATOR_NAMES, CopilotBridge, bridgePoster, referenceMedia, collectImages, confirmAttached, copilotKnowledgeModels, copilotPlace, copilotSessionCandidates, copilotSessionKey, copilotSessionPlace, copilotSessionTitle, copilotSkills, copilotWorkDirParts, planCopilotSession, MAX_IMAGE_BYTES as COPILOT_IMAGE_MAX, pickAnswerText, readBridgeConfig, readInflight, readLimitedBody, type CopilotBridgeConfig, type CopilotRunOptions, type CopilotSessionPlace, type CopilotSessionPlan, type CopilotTurn, type CopilotSetup } from './copilot-bridge.ts';
 import { PROMPT_PAGE_PREFIX, promptPageId, promptSend, refsFromTurn, versionsFromTurn } from './prompt-page.ts';
 import { COPILOT_WORK_ROOT, copilotMemorySlug, isCopilotWorkDir } from './copilot-work.ts';
-import { byteRange, DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, sessionDirs, sessionMediaKey, sessionMediaKeyOk } from './downloads.ts';
+import { byteRange, DL_PREFIX, DL_TYPES, dlPath, dlResolve, downloadsDir, downloadsRoot, filesSince, loadFileKey, sessionDirs, sessionMediaKey, sessionMediaKeyOk } from './downloads.ts';
 import { CopilotSessionList, appCopilotSessions, type AppCopilotSession } from './copilot-sessions.ts';
 import { ROOM_MEDIA_PREFIX, planAppMirror, turnMedia, type TurnMedia } from './app-mirror.ts';
 import { answerMedia, mediaKind, moveLinks, openedMedia, railMedia, shownElsewhere, shownIn, urlKey, type AnswerMedia } from './media-links.ts';
@@ -1749,7 +1758,10 @@ export class Daemon {
       onNewMembers: (emails) => void this.track(() => this.notifyNewMembers(emails)),
       onNewShares: (from) => void this.track(() => this.notifyNewShares(from)),
       // The hub address arrives after the first provider list was built: rebuild it.
-      onHubChange: () => void this.refreshQuietly(),
+      onHubChange: () => {
+        void this.refreshQuietly();
+        this.phoneDoor?.poke();
+      },
       // An account on no team works locally: this Senka then asks the team's server nothing (Cloud.isMember).
       localWithoutTeam: true,
     });
@@ -2563,7 +2575,7 @@ export class Daemon {
     if (!isAbsolute(file) || !(await sessionDirs(root, sessionId)).some((d) => real.startsWith(`${canonicalPath(d)}/`))) return null;
     const st = await stat(abs).catch(() => null);
     if (st === null || !st.isFile() || !['image', 'video'].includes(mediaKind(`http://x/${encodeURIComponent(basename(abs))}`))) return null;
-    return dlPath(this.opts.token ?? '', root, abs, st.mtimeMs);
+    return dlPath(this.fileKey, root, abs, st.mtimeMs);
   }
 
   /**
@@ -2580,7 +2592,7 @@ export class Daemon {
     const item = async (f: string): Promise<AnswerMedia[]> => {
       const st = await stat(f).catch(() => null);
       if (st === null || !st.isFile()) return [];
-      const url = `${base}${dlPath(this.opts.token ?? '', root, f, st.mtimeMs)}`;
+      const url = `${base}${dlPath(this.fileKey, root, f, st.mtimeMs)}`;
       return [{ url, kind: mediaKind(url), title: basename(f) }];
     };
     const on = saved !== null && base !== '';
@@ -3118,6 +3130,10 @@ export class Daemon {
   private readonly pageModelVisits = new PageModelVisits();
   /** Sessions deleted in this daemon's life: never shown again, even from an older snapshot. */
   private readonly removedSessions = new Set<string>();
+  /** This Senka on its person's phone, through the team server (phone-door.ts). Null until start(). */
+  private phoneDoor: PhoneDoor | null = null;
+  /** Signs the addresses of saved files (downloads.ts loadFileKey); start() replaces it with the one kept on disk. */
+  private fileKey = newToken();
 
   /**
    * Snapshot: knowledge, MCP (separate owner/colleague views), storage, Laya,
@@ -3160,7 +3176,8 @@ export class Daemon {
 
   /** The live voice's search (voice-find.ts), over the same sessions the rail shows. */
   private readonly voiceFinder = finder(() => ({
-    sessions: async () => this.railVisible((await (this.statusSnapshot ??= this.createStatusSnapshot()).read()).sessions),
+    // The live voice is the owner's only (media-routes.ts).
+    sessions: async () => this.railVisible((await (this.statusSnapshot ??= this.createStatusSnapshot()).read()).sessions, 'owner'),
     conversation: (id) => this.store.conversation(id),
     downloads: downloadsRoot(this.opts.stateRoot),
     vault: this.journalPaths().vault,
@@ -3185,10 +3202,44 @@ export class Daemon {
     return this.index ?? undefined;
   }
 
-  /** The sessions the rail shows anyone; the conversation search reads exactly these, so it can never show more. */
-  private railVisible<T extends { readonly id: string }>(rows: readonly T[]): T[] {
-    return rows.filter((row) => !this.removedSessions.has(row.id));
+  /**
+   * The sessions the rail shows this person; the conversation search reads exactly these, so it
+   * can never show more. A colleague with a key of their own gets their own sessions only.
+   */
+  private async railVisible<T extends { readonly id: string }>(rows: readonly T[], actor: string): Promise<T[]> {
+    const live = rows.filter((row) => !this.removedSessions.has(row.id));
+    if (isOwner(actor, this.people)) return live;
+    const own = await Promise.all(live.map((row) => {
+      const facts = this.whose.get(row.id);
+      return facts !== undefined && isSessionOf(actor, facts, (id) => this.whose.get(id));
+    }));
+    return live.filter((_, i) => own[i] === true);
   }
+
+  /** Whose each listed session is, kept beside the rail's rows: the rows go to the panel, this does not. */
+  private whose: ReadonlyMap<string, OwnershipFacts> = new Map();
+
+  /** Is this session the colleague's own? False for one that does not exist. */
+  private async isTheirs(actor: string, id: string): Promise<boolean> {
+    const factsOf = async (sid: string): Promise<OwnershipFacts | undefined> => {
+      const snap = await this.store.load(sid);
+      return snap === null ? undefined : ownershipFacts(snap);
+    };
+    const facts = await factsOf(id);
+    return facts !== undefined && isSessionOf(actor, facts, factsOf);
+  }
+
+  /** Does a colleague's request name a session that exists and is not theirs? A log that cannot be read counts as one. */
+  private async namesOthers(actor: string, ids: readonly string[]): Promise<boolean> {
+    for (const id of new Set(ids)) {
+      const exists = await this.store.load(id).then((s) => s !== null, () => true);
+      if (exists && !(await this.isTheirs(actor, id).catch(() => false))) return true;
+    }
+    return false;
+  }
+
+  /** Requests of colleagues: their JSON body is held to the same rule as their address (handle, body). */
+  private readonly colleagueOf = new WeakMap<IncomingMessage, string>();
 
   /**
    * Is an unmarked session known to be someone else's? Main Senka only.
@@ -3213,6 +3264,7 @@ export class Daemon {
   }
 
   private async statusSessionRows(rows: Awaited<ReturnType<Store['list']>>) {
+    this.whose = new Map(rows.map((row) => [row.id, row]));
     return Promise.all(rows.map(async ({ id, title, at, workDir, workingIn, branch, chatSession, firstMessage, autoTags, lastOutcome, pendingApproval, github, done, color, contractDefined, delivery, parent, copiedFrom, linkedTo }) => {
       // One row's repository lookup failing -- or hanging -- costs that row
       // its `repo` for this build, never the whole rail: the rows are what the
@@ -12100,6 +12152,11 @@ export class Daemon {
      * and on /api/status, so it is visible rather than merely true.
      */
     clock.mark('scheduler and copilot bridge started');
+    try {
+      this.fileKey = await loadFileKey(this.opts.stateRoot);
+    } catch (e) {
+      this.startupProblems.push(`the key for saved files could not be read, so their links work only until the next restart: ${(e as Error).message}`);
+    }
     this.tls = await loadTls(this.opts.stateRoot, this.opts.tlsDomain ?? null);
     clock.mark('tls loaded');
     const handler = (req: IncomingMessage, res: ServerResponse): void => {
@@ -12114,8 +12171,8 @@ export class Daemon {
           res.end(JSON.stringify({ ok: false, error: 'the request body is not valid JSON' }));
           return;
         }
-        if (e instanceof MemoryError && e.status === 413) {
-          res.writeHead(413, { 'content-type': 'application/json' });
+        if (e instanceof MemoryError && (e.status === 413 || e.status === 404)) {
+          res.writeHead(e.status, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: e.message }));
           return;
         }
@@ -12123,6 +12180,19 @@ export class Daemon {
         res.end(JSON.stringify({ error: String(e) }));
       });
     };
+
+    this.phoneDoor = new PhoneDoor({
+      stateRoot: this.opts.stateRoot,
+      target: () => this.cloud.hubTarget(),
+      user: () => (this.cloud.isMember ? this.cloud.userId : null),
+      handle: handler,
+      upgrade: handleUpgrade,
+    });
+    // Stays closed when its list cannot be read: started anyway, it would write a new list over the phones approved before.
+    await this.phoneDoor.load().then(
+      () => this.phoneDoor?.start(),
+      (e: unknown) => this.startupProblems.push(`Phone is off: the approved phones could not be read: ${(e as Error).message}`),
+    );
 
     // With a certificate: HTTP/2, so the app's requests share one connection
     // instead of queueing behind the browser's six (http2-compat.ts), and
@@ -12260,6 +12330,7 @@ export class Daemon {
       close: async () => {
         // The background scan's git children must not outlive the daemon.
         this.abandonedAbort?.abort(new Error('daemon closing'));
+        this.phoneDoor?.stop();
         for (const t of this.autoMergeTimers.keys()) clearTimeout(t);
         this.autoMergeTimers.clear();
         for (const c of this.turnCompletions.values()) if (c.timer !== undefined) clearTimeout(c.timer);
@@ -16016,8 +16087,9 @@ This request comes from the person's Senka session, where they asked for the res
     if (size > limit) throw new MemoryError(413, 'The request is too large.');
     const raw = Buffer.concat(chunks).toString('utf8');
     if (raw === '') return {};
+    let parsed: Record<string, unknown>;
     try {
-      return JSON.parse(raw) as Record<string, unknown>;
+      parsed = JSON.parse(raw) as Record<string, unknown>;
     } catch {
       // The parser's own message QUOTES the offending input, and one of these
       // routes carries an API key. Replaced with a fixed string: a malformed
@@ -16025,6 +16097,9 @@ This request comes from the person's Senka session, where they asked for the res
       // worth echoing a secret to learn.
       throw new BadRequestBody();
     }
+    const colleague = this.colleagueOf.get(req);
+    if (colleague !== undefined && (await this.namesOthers(colleague, sessionIdsIn(parsed)))) throw new MemoryError(404, 'no such session');
+    return parsed;
   }
 
   private json(res: ServerResponse, status: number, value: unknown): undefined {
@@ -16343,11 +16418,14 @@ This request comes from the person's Senka session, where they asked for the res
     // token, no people): authorise() then lets every caller through as the
     // owner, and the lookup would only add process spawns to every first
     // request -- measured, enough to reorder two near-simultaneous turns.
-    const asksWho = (this.opts.token ?? '') !== '' || this.people.length > 0;
+    // A phone (phone-door.ts) is judged by its own approval and nothing else: never by an
+    // address, and never by "nothing is configured".
+    const phone = phoneOf(req);
+    const asksWho = phone !== undefined || (this.opts.token ?? '') !== '' || this.people.length > 0;
     const socket = connSocket(req);
-    const protocol = 'encrypted' in socket && socket.encrypted === true ? 'https:' : 'http:';
-    const remote = asksWho && (isApi || path.startsWith('/p/')) ? await effectiveRemote(socket) : (socket.remoteAddress ?? '');
-    const auth = { token: this.opts.token ?? '', people: this.people };
+    const protocol = phone !== undefined || ('encrypted' in socket && socket.encrypted === true) ? 'https:' : 'http:';
+    const remote = phone !== undefined ? '' : asksWho && (isApi || path.startsWith('/p/')) ? await effectiveRemote(socket) : (socket.remoteAddress ?? '');
+    const auth = phone?.auth ?? { token: this.opts.token ?? '', people: this.people };
     const headers = req.headers as Record<string, string | string[] | undefined>;
     if (isMemoryRoute(path)) {
       res.setHeader('Cache-Control', 'no-store');
@@ -16442,6 +16520,30 @@ This request comes from the person's Senka session, where they asked for the res
       }
     }
 
+    /**
+     * A colleague's own key opens their own sessions and nothing of anybody else's (TODO -901).
+     * Asked once, here: a session named anywhere in the address, or in the JSON body (body()),
+     * whatever the route is called -- so a route added later is covered before anyone thinks of it.
+     */
+    const owns = isOwner(actor, this.people);
+    if (isApi && !owns) {
+      let address: string;
+      try {
+        address = decodeURIComponent(path + url.search);
+      } catch {
+        return this.json(res, 400, { error: 'the address is not valid' });
+      }
+      // A merge job and a held change are a session's too, under an id of their own. These three must be
+      // THEIRS, so an unknown id is refused as well; elsewhere an id may be of something that is no session.
+      const job = /^\/api\/merge-jobs\/([^/]+)/.exec(path)?.[1];
+      const change = /^\/api\/proposal\/([^/]+)/.exec(path)?.[1];
+      const via = job !== undefined ? (this.merges.get(job)?.sessionId ?? '') : change !== undefined ? (this.proposals.get(change)?.sessionId ?? '') : /^\/api\/session\/([^/?]+)/.exec(address)?.[1];
+      if ((await this.namesOthers(actor, address.match(SESSION_IDS) ?? [])) || (via !== undefined && !(via !== '' && (await this.isTheirs(actor, via).catch(() => false))))) {
+        return this.json(res, 404, { error: 'no such session' });
+      }
+      this.colleagueOf.set(req, actor);
+    }
+
     // Senka as an MCP server (mcp-server.ts): thin wrappers over the routes
     // below, re-entered with this caller's own headers, and over send().
     if (path === '/mcp') {
@@ -16458,9 +16560,19 @@ This request comes from the person's Senka session, where they asked for the res
     // Published pages: served sandboxed, authorised by share token or sign-in.
     const pageAuth = () =>
       authorise(
-        { token: this.opts.token ?? '', people: this.people },
+        auth,
         { headers: req.headers as Record<string, string | string[] | undefined>, remoteAddress: remote },
       );
+    // Without its link, a page opens for the owner and for the colleague whose page, or whose session's page, it is.
+    const pageTheirs = async (who: string, meta: PageMeta): Promise<boolean> => {
+      if (isOwner(who, this.people) || meta.createdBy.actor === who) return true;
+      const by = currentSession(meta);
+      return by !== undefined && (await this.isTheirs(who, by).catch(() => false));
+    };
+    const pageViewer = async (meta: PageMeta): Promise<boolean> => {
+      const v = pageAuth();
+      return v.ok && (await pageTheirs(v.who, meta));
+    };
     if (path.startsWith(DL_PREFIX) && (req.method === 'GET' || req.method === 'HEAD')) {
       // A file the session saved for the owner (downloads.ts): the signature in the address is the key, like a page's share token.
       let rel = '';
@@ -16469,7 +16581,12 @@ This request comes from the person's Senka session, where they asked for the res
       } catch {
         // a malformed escape is not a file
       }
-      const file = rel === '' ? null : dlResolve(this.opts.token ?? '', downloadsRoot(this.opts.stateRoot), rel, url.searchParams.get('s') ?? '');
+      // Addresses made before this installation had its own key were signed with the access token.
+      // With no token that is '', the same on every Senka, so such an address counts on this machine only.
+      const old = this.opts.token ?? '';
+      const keys = [this.fileKey, ...(old !== '' || isLoopback(remote) ? [old] : [])];
+      const sig = url.searchParams.get('s') ?? '';
+      const file = rel === '' ? null : (keys.map((k) => dlResolve(k, downloadsRoot(this.opts.stateRoot), rel, sig)).find((f) => f !== null) ?? null);
       const st = file === null ? null : await stat(file).catch(() => null);
       if (file === null || st === null || !st.isFile()) {
         res.writeHead(404, { 'content-type': 'text/plain' });
@@ -16498,7 +16615,7 @@ This request comes from the person's Senka session, where they asked for the res
       else createReadStream(file, part ?? {}).on('error', () => res.destroy()).pipe(res);
       return;
     }
-    if (await pageRoute(req, res, path, url, { store: this.pages, viewer: pageAuth, written: (id) => void this.track(() => this.sendPromptPage(id)) })) return;
+    if (await pageRoute(req, res, path, url, { store: this.pages, viewer: pageViewer, written: (id) => void this.track(() => this.sendPromptPage(id)) })) return;
     // Public conversation links (public-link.ts): they publish what is the owner's.
     if (PUBLIC_LINK_PATH.test(path)) {
       if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: 'only the owner of this Senka shares its conversations' });
@@ -16525,6 +16642,7 @@ This request comes from the person's Senka session, where they asked for the res
       store: this.pages,
       online: this.onlinePages,
       actor,
+      theirs: (meta) => pageTheirs(actor, meta),
       // A marked-part edit reaches the publishing session as an ordinary
       // message (the same send the panel's own /send uses): a running turn
       // queues it in the inbox, and a session that is gone is reported, never
@@ -16611,13 +16729,44 @@ This request comes from the person's Senka session, where they asked for the res
     if (
       await pushRoute(path, req, res, {
         push: this.push,
-        token: this.opts.token ?? '',
-        people: this.people,
-        body: (r) => this.body(r),
+        // On a phone, that phone's own key: a Senka with no token of its own rings there too.
+        token: auth.token ?? '',
+        people: auth.people ?? [],
+        body: async (r) => {
+          const b = await this.body(r);
+          if (phone !== undefined && path === '/api/push/subscribe' && typeof b['endpoint'] === 'string') await this.phoneDoor?.rings(phone.id, b['endpoint']);
+          return b;
+        },
         json: (r, s, v) => this.json(r, s, v),
       })
     ) {
       return;
+    }
+
+    // This Senka on its person's phone (phone-door.ts): turned on, and a phone approved, only in Senka on the computer itself.
+    if (path === '/api/phone' || path === '/api/phone/code') {
+      const door = this.phoneDoor;
+      if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: 'only the owner of this Senka manages its phones' });
+      if (door === null) return this.json(res, 503, { ok: false, error: 'Senka is still starting' });
+      if (req.method === 'GET' && path === '/api/phone') return this.json(res, 200, { ...door.status(), here: phone === undefined });
+      if (phone !== undefined) return this.json(res, 403, { ok: false, error: 'change this in Senka on your computer' });
+      if (req.method === 'POST' && path === '/api/phone/code') {
+        const made = door.newCode();
+        if (made === null) return this.json(res, 409, { ok: false, error: 'not connected to the team server yet' });
+        return this.json(res, 200, { ok: true, code: made.code, url: made.url, expiresAt: made.expiresAt, qr: qrSvg(made.url) });
+      }
+      if (req.method === 'POST') {
+        const on = (await this.body(req))['on'];
+        if (typeof on !== 'boolean') return this.json(res, 400, { ok: false, error: 'on must be true or false' });
+        await door.setOn(on);
+        return this.json(res, 200, { ok: true, ...door.status() });
+      }
+      if (req.method === 'DELETE' && path === '/api/phone') {
+        const gone = await door.remove(url.searchParams.get('id') ?? '');
+        if (gone?.push !== undefined) await this.push.unsubscribe(gone.push);
+        return this.json(res, gone !== null ? 200 : 404, { ok: gone !== null, ...(gone === null ? { error: 'no such phone' } : {}), ...door.status() });
+      }
+      return this.json(res, 405, { ok: false, error: 'GET, POST or DELETE' });
     }
 
     // Scheduled and one-shot future turns (schedule-routes.ts): reading is open
@@ -16792,7 +16941,7 @@ This request comes from the person's Senka session, where they asked for the res
     if (path === '/api/media-rail' && req.method === 'GET') {
       const session = url.searchParams.get('session') ?? '';
       // The key comes only with the open session (mediaKey below): another session's id alone is refused.
-      if (!sessionMediaKeyOk(this.opts.token ?? '', session, url.searchParams.get('key') ?? '')) return this.json(res, 403, { items: [], error: 'not this session\'s media' });
+      if (!sessionMediaKeyOk(this.fileKey, session, url.searchParams.get('key') ?? '')) return this.json(res, 403, { items: [], error: 'not this session\'s media' });
       if (!isOwner(actor, this.people)) return this.json(res, 200, { items: [] });
       return this.json(res, 200, { items: await railMedia(join(this.opts.stateRoot, 'sessions'), (id) => id === session) });
     }
@@ -17254,7 +17403,7 @@ This request comes from the person's Senka session, where they asked for the res
       if (!listing.snapshot.loaded.includes('sessions')) {
         return this.json(res, 503, { error: 'The session list is not ready. Try searching again.' });
       }
-      const visible = this.railVisible(listing.sessions);
+      const visible = await this.railVisible(listing.sessions, actor);
       const rows = repo === '' ? visible : visible.filter((row) => (repoKey(row.repo ?? row.workDir) === repo) !== exclude);
       const cap = 200;
       // Through the index (search-index.ts): any of the words, best fit first.
@@ -17408,7 +17557,11 @@ This request comes from the person's Senka session, where they asked for the res
       // microphone vanish with its reason in a log file nobody opens.
       const voiceWhy = voiceUnavailableWhy();
       const speakWhy = speakUnavailableWhy();
-      const liveRows = this.railVisible(slow.sessions);
+      const liveRows = await this.railVisible(slow.sessions, actor);
+      // The lists of ids below name sessions too: a colleague's hold only their own.
+      const shownIds = owner ? null : new Set(liveRows.map((r) => r.id));
+      const seen = (id: string): boolean => shownIds === null || shownIds.has(id);
+      const bg = this.bg.summary();
       // The rail read is what refills the child -> parent map after a restart.
       for (const r of liveRows) if (r.parent !== undefined) this.parentOf.set(r.id, r.parent);
       // Use the current links: a cached status read can predate a link change.
@@ -17524,26 +17677,26 @@ This request comes from the person's Senka session, where they asked for the res
         // Which sessions are mid-turn right now. Without this the rail cannot
         // show that three things are running, which is the entire point of being
         // able to run three things.
-        running: [...this.busy],
+        running: [...this.busy].filter(seen),
         // Background processes (bg_start): counted so an idle check sees them.
-        background: this.bg.summary(),
+        background: { ...bg, bySession: Object.fromEntries(Object.entries(bg.bySession).filter(([id]) => seen(id))) },
         // The owner's daily morning brief (morning-brief.ts).
         morningBrief: this.morningBrief.status(),
         // Sessions running a turn with the desktop switch on, whichever one is
         // on screen: the ones Ctrl+Shift+X would stop. (Idle sessions with
         // the switch on are not listed -- nothing there can click.)
-        desktopOn: [...this.desktopUntil.keys()].filter((s) => this.busy.has(s)),
+        desktopOn: [...this.desktopUntil.keys()].filter((s) => this.busy.has(s) && seen(s)),
         // Turns the previous daemon abandoned, closed when this one started.
         // Reported here because the broadcast that announced them happened
         // before any client could have been listening.
-        interrupted: this.interrupted,
+        interrupted: this.interrupted.filter(seen),
         // Worktrees a dead fan-out left holding work. Named here because a
         // folder nobody mentions is a folder nobody looks in.
-        abandoned: this.abandoned,
+        abandoned: owner ? this.abandoned : [],
         // What the session log weighs. Reported, never reaped: these are the
         // only record of what was done, and deleting the one conversation
         // someone needed is worse than a large directory.
-        storage: slow.storage,
+        storage: { ...slow.storage, largest: slow.storage.largest.filter((s) => seen(s.id)) },
         /**
          * Where this daemon can be reached from another device.
          *
@@ -17845,6 +17998,12 @@ This request comes from the person's Senka session, where they asked for the res
       let lock: unknown = null;
       if (folder !== null) {
         lock = await readLockHolder(folder).catch((e: unknown) => ({ error: `the merge lock cannot be read: ${String(e)}` }));
+      }
+      if (!owns) {
+        // A colleague sees the merges of their own sessions, not the branches of everybody's.
+        const mine: typeof own = [];
+        for (const j of own) if (j.sessionId !== '' && (await this.isTheirs(actor, j.sessionId).catch(() => false))) mine.push(j);
+        return this.json(res, 200, { jobs: mine, otherLocks: [], lock: null, configured: queue !== null || (repo !== null && this.opts.mqScriptPath !== undefined) });
       }
       const others = await otherQueues(folder);
       return this.json(res, 200, {
@@ -18792,8 +18951,10 @@ This request comes from the person's Senka session, where they asked for the res
     if (path === '/api/proposals') {
       // Everything still held, so a client that reconnected can pick up a diff it
       // never saw announced. Bodies are omitted; they are fetched by id.
+      const shown = [];
+      for (const h of this.proposals.values()) if (owns || (await this.isTheirs(actor, h.sessionId).catch(() => false))) shown.push(h);
       return this.json(res, 200, {
-        proposals: [...this.proposals.values()].map((h) => ({
+        proposals: shown.map((h) => ({
           id: h.proposal.id,
           path: h.proposal.path,
           isNew: h.proposal.isNew,
@@ -18949,7 +19110,7 @@ This request comes from the person's Senka session, where they asked for the res
             reused: true,
             playbookPath: playbookPin.path,
             workDir: existing.workDir,
-            mediaKey: sessionMediaKey(this.opts.token ?? '', existing.id),
+            mediaKey: sessionMediaKey(this.fileKey, existing.id),
           });
         }
       }
@@ -19001,6 +19162,7 @@ This request comes from the person's Senka session, where they asked for the res
         undefined,
         localOwner,
         b['chatSession'] === true && parent === undefined && playbookPin === undefined,
+        localOwner ? undefined : actor,
       );
       if (parent !== undefined) this.parentOf.set(id, parent);
 
@@ -19008,7 +19170,7 @@ This request comes from the person's Senka session, where they asked for the res
         id,
         ...(playbookPin === undefined ? {} : { playbookPath: playbookPin.path }),
         workDir,
-        mediaKey: sessionMediaKey(this.opts.token ?? '', id),
+        mediaKey: sessionMediaKey(this.fileKey, id),
       });
     }
 
@@ -19166,7 +19328,7 @@ This request comes from the person's Senka session, where they asked for the res
           approved: [...snap.approved],
           branch,
           cost: this.ledger.forSession(id),
-          mediaKey: sessionMediaKey(this.opts.token ?? '', id),
+          mediaKey: sessionMediaKey(this.fileKey, id),
         });
       }
 
@@ -19942,7 +20104,12 @@ This request comes from the person's Senka session, where they asked for the res
         res.write(': connected\n\n');
         const listener: Listener = { sessionId: id, res };
         this.listeners.add(listener);
-        req.on('close', () => this.listeners.delete(listener));
+        // A mobile network drops a connection that says nothing for a few minutes.
+        const ping = phone === undefined ? undefined : setInterval(() => res.write(': ping\n\n'), 25_000);
+        req.on('close', () => {
+          clearInterval(ping);
+          this.listeners.delete(listener);
+        });
         return;
       }
     }

@@ -53,10 +53,12 @@ test('two people on one Senka: A tags and bookmarks, B sees none of it, and the 
     assert.deepEqual(b['tags'], {}, 'B sees none of A\'s tags');
     assert.deepEqual(b['bookmarks'], [], 'B sees none of A\'s bookmarks');
 
-    // B organises the same session her own way; A's stays as it was.
-    assert.equal((await call(port, ana, 'POST', '/api/me/tags', { session: sid, tags: ['mine'] })).status, 200);
-    assert.deepEqual(((await call(port, OWNER, 'GET', '/api/me/personal')).json['tags'] as Record<string, string[]>)[sid], ['topaz', 'refund', 'two-words']);
-    assert.deepEqual(((await call(port, ana, 'GET', '/api/me/personal')).json['tags'] as Record<string, string[]>)[sid], ['mine']);
+    // B organises her own session her own way, not A's (TODO -901); A's stays as it was.
+    assert.equal((await call(port, ana, 'POST', '/api/me/tags', { session: sid, tags: ['mine'] })).status, 404);
+    const hers = String((await call(port, ana, 'POST', '/api/session', { title: 'Hers' })).json['id']);
+    assert.equal((await call(port, ana, 'POST', '/api/me/tags', { session: hers, tags: ['mine'] })).status, 200);
+    assert.deepEqual((await call(port, OWNER, 'GET', '/api/me/personal')).json['tags'], { [sid]: ['topaz', 'refund', 'two-words'] });
+    assert.deepEqual((await call(port, ana, 'GET', '/api/me/personal')).json['tags'], { [hers]: ['mine'] });
 
     // Nothing in the shared places: the session log, and the rows everyone is served.
     const log = await readFile(join(stateRoot, 'sessions', `${sid}.jsonl`), 'utf8');
@@ -137,7 +139,9 @@ test('personal folders move one session tree, keep older sessions readable and s
     const interior = await folder('Enterijer');
     assert.deepEqual((await change({ action: 'move', folder: house, session: main })).json['folderBySession'], { [main]: house });
     assert.deepEqual((await change({ action: 'move', folder: interior, session: child })).json['folderBySession'], { [main]: interior });
-    assert.equal((await change({ action: 'move', folder: house, session: main }, other)).status, 400);
+    assert.equal((await change({ action: 'move', folder: house, session: main }, other)).status, 404, 'the owner’s session is not hers to file (TODO -901)');
+    const hers = (await call(d.port, other, 'POST', '/api/session', { title: 'Hers' })).json['id'];
+    assert.equal((await change({ action: 'move', folder: house, session: hers }, other)).status, 400, 'nor is the owner’s folder');
     const reopened = await new PersonalStore(stateRoot).read('owner');
     assert.deepEqual(reopened.folderBySession, { [main]: interior });
     assert.deepEqual((await call(d.port, other, 'GET', '/api/me/personal')).json['folders'], []);
@@ -145,7 +149,7 @@ test('personal folders move one session tree, keep older sessions readable and s
     assert.equal((await change({ action: 'move', folder: 'missing', session: main })).status, 400);
     assert.deepEqual((await new PersonalStore(stateRoot).read('owner')).folderBySession, { [main]: interior });
     assert.deepEqual((await change({ action: 'remove', folder: interior })).json['folderBySession'], {});
-    assert.deepEqual((await store.list()).map((s) => s.id).sort(), [main, child].sort());
+    assert.deepEqual((await store.list()).map((s) => s.id).sort(), [main, child, String(hers)].sort());
     assert.equal((await store.load(child))?.parent, main);
   } finally {
     await d.close();

@@ -27,6 +27,11 @@ veličine čuva za imenovanog kolegu dok ne istekne (7 dana) ili ga ne opozoveš
   **Continue** — nova lokalna sesija u praznom folderu, bez prenetih odobrenja i
   bez pomeranja u bilo koji repo.
 
+## Senka na telefonu
+
+Svaki član otvara **svoju** Senku na telefonu preko adrese tima (Settings →
+**Phone**), bez Tailscale-a. Ceo put i šta je čime zaštićeno: `docs/TELEFON.md`.
+
 ## Uloge
 
 | Uloga | Šta sme |

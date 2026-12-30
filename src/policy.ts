@@ -526,6 +526,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   // owner's phone notifications that look like Senka's own.
   /(^|[\s"'\\/])state[\\/]push([\\/]|$|[\s"'])/i,
   /vapid\.json/i,
+  // Which phones may open this Senka (phone-door.ts), and what signs its saved files' addresses (downloads.ts).
+  /(^|[\s"'\\/])state[\\/](?:phones\.json|file-key)/i,
   // The Senka window's own browser profile (app/main.js). The chat column is
   // signed in there, so this storage holds that account's session: a worker
   // that reads it holds the account. The folder name alone is not matched --

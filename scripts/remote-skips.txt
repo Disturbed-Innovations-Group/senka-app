@@ -46,3 +46,4 @@ src/team-share.live.test.ts :: live cloud reachable
 src/team-share.live.test.ts :: team skills and session shares, against a real Supabase
 src/cloud-sign-in.live.test.ts :: two doors, one account, against a real Supabase
 src/stvorio-team-join.live.test.ts :: a colleague in the owner's Stvorio team joins the Senka team on Stvorio sign-in, end to end
+src/phone.live.test.ts :: two real accounts: the owner’s unshared session stays closed, a shared one opens, and a removed member is out within a minute

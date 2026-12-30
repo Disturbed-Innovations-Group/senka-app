@@ -132,7 +132,11 @@ function http(port: number, method: string, path: string, body?: unknown): Promi
 async function start(live: string, providers: Provider[] = []) {
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-am-state-'));
   // No resolver model: a clean branch still lands; a conflict cannot be combined and stops.
-  const daemon = new Daemon({ port: 0, stateRoot, providers, system: 't', mqScriptPath: REAL_MQ, ownDir: live });
+  const daemon = new Daemon({
+    port: 0, stateRoot, providers, system: 't', mqScriptPath: REAL_MQ, ownDir: live,
+    // A restart after a test merge must not exit the test runner.
+    exitForRestart: () => {},
+  });
   const { port, close } = await daemon.start();
   const call = (method: string, p: string, body?: unknown) => http(port, method, p, body);
   const get = async (p: string) => (await call('GET', p)).body;

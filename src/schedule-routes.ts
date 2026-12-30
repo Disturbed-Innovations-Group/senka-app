@@ -131,7 +131,9 @@ export async function scheduleRoute(path: string, req: IncomingMessage, res: Ser
   // Before the local `/api/schedules/:id` routes: "cloud" is not a local id.
   if (await cloudRoute(path, req, res, actor, d)) return true;
   if (path === '/api/schedules' && req.method === 'GET') {
-    d.json(res, 200, { schedules: await d.schedules.list() });
+    // A schedule carries its whole instruction: a colleague reads only what they made.
+    const all = await d.schedules.list();
+    d.json(res, 200, { schedules: isOwner(actor, d.people) ? all : all.filter((s) => s.createdBy === actor) });
     return true;
   }
   if (path === '/api/schedules' && req.method === 'POST') {

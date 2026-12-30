@@ -38,7 +38,7 @@ import { commandCandidate } from './cli-command.ts';
 import { codexLiveArgs } from './codex-live.ts';
 import { ANSWER_SCHEMA, CLAUDE_LIVE_SCRIPT, agyArgs, agyEnv, childEnv, claudeArgs, codexArgs, codexRateLimitsText, imageExt, killTree, runQuiet } from './cli-provider.ts';
 import { HUB_MEDIA_MARK, HUB_POLL_MS, HUB_WHY_LOGIN, HUB_WHY_REVOKED, readSpec, type HubAnswer, type HubEvent, type HubEventBody, type HubRunSpec } from './hub-protocol.ts';
-import { DEFAULT_CLOUD, validCloudUrl } from './cloud.ts';
+import { Cloud, DEFAULT_CLOUD, validCloudUrl } from './cloud.ts';
 import { HUB_DICTATION, HUB_OFF_MESSAGE, HUB_REVOKED_MESSAGE, decideKeyCall, decideRun, type HubPolicy } from './hub-access.ts';
 import { BudgetLedger, budgetPool, type BudgetPool, claudeShareEvent, codexShareText, decideBudget, shareWindows } from './hub-budget.ts';
 import { parseAgyUsage, parseClaudeEvents, parseCodexRateLimits, parseKimiUsages } from './plan-usage.ts';
@@ -47,6 +47,8 @@ import { TRANSCRIPTION_KEY_NAMES, TRANSCRIPTION_MODEL } from './voice.ts';
 import { HubAuth, looksLikeJwt, type HubCloud } from './hub-auth.ts';
 import { CLAUDE_TOKEN_ENV, claudeLogin, claudeToken, codexLogin, deadLogin, hubLogins, longLivedClaude } from './hub-logins.ts';
 import { McpRelay, readOffer } from './hub-mcp.ts';
+import { PHONE_LINK_PATH, PhoneRelay } from './phone-relay.ts';
+import { loadSignInApps } from './sign-in-apps.ts';
 import { PageModelQuota } from './page-model-quota.ts';
 import { PAGE_MODEL_MAX_BODY, PAGE_MODEL_SYSTEM, pageModelRequest } from './page-model.ts';
 
@@ -91,6 +93,8 @@ export interface HubOptions {
   readonly cloudFetch?: typeof fetch;
   /** Policy cache, ms (default 20 s). */
   readonly policyTtlMs?: number;
+  /** How often a computer joined for phones is asked for its membership again (phone-relay.ts CHECK_MS). */
+  readonly phoneCheckMs?: number;
   /**
    * How often the hub reads its subscriptions' percents on its own (Codex,
    * Kimi, Gemini; Claude every second time, since its reading costs a one-word
@@ -299,6 +303,59 @@ export async function startHub(o: HubOptions): Promise<Hub> {
   };
   let authSig = '';
   let cloudAuth: HubAuth | null = null;
+
+  /**
+   * The phones' address (phone-relay.ts). Off until HUB_PHONE_ORIGIN names it: then no page, no
+   * route and no upgrade listener exist, and a computer that asks to join is answered 404. The app
+   * people sign in with is read from sign-in.json beside the hub's config (config/sign-in.json's shape).
+   */
+  let phones: PhoneRelay | null = null;
+  const startPhones = async (): Promise<void> => {
+    const origin = env['HUB_PHONE_ORIGIN'] ?? '';
+    if (origin === '') return;
+    const cloud = config().cloud;
+    const { apps, problem } = loadSignInApps(join(dirname(o.configFile), 'sign-in.json'));
+    const app = apps[0];
+    // http only for this machine's own name, as validCloudUrl has it: a test, never a phone.
+    if (!/^(?:https:\/\/[^\s/]+|http:\/\/(?:127\.0\.0\.1|localhost):\d+)$/.test(origin) || cloud === undefined || app === undefined) {
+      log(`hub: phones are OFF: ${cloud === undefined ? 'this hub has no Senka Cloud team' : app === undefined ? (problem ?? 'there is no sign-in.json beside its config') : 'HUB_PHONE_ORIGIN must be https://<name>'}`);
+      return;
+    }
+    const keyFile = join(dirname(o.configFile), 'phone-key');
+    let key = '';
+    try {
+      key = readFileSync(keyFile, 'utf8').trim();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+    if (key.length < 32) {
+      key = newToken();
+      writeFileSync(keyFile, `${key}\n`, { encoding: 'utf8', mode: 0o600 });
+    }
+    // Only asks who a person is; it signs nobody in here and has nothing to keep.
+    const client = new Cloud({
+      stateRoot: join(tmpdir(), 'senka-hub-keeps-nothing'),
+      secrets: { load: async () => {}, get: () => null, set: async () => {}, delete: async () => false, reason: () => null },
+      env: { SENKA_CLOUD_URL: cloud.url, SENKA_CLOUD_KEY: cloud.key },
+      apps,
+      ...(o.cloudFetch !== undefined ? { fetch: o.cloudFetch } : {}),
+    });
+    await client.load();
+    const off = { ok: false, status: 503, error: 'this hub no longer accepts Senka Cloud sign-ins' } as const;
+    phones = new PhoneRelay({
+      origin,
+      key,
+      auth: {
+        identify: async (t) => cloudAuth?.identify(t) ?? off,
+        policy: async (u, t) => cloudAuth?.policy(u, t) ?? { ...off, definitive: false },
+      },
+      signIn: { send: (email) => client.sendAppCode(app, email), verify: (email, code) => client.identifyWithApp(app, email, code) },
+      app: app.label,
+      log,
+      ...(o.phoneCheckMs !== undefined ? { checkMs: o.phoneCheckMs } : {}),
+    });
+    log(`hub: phones open ${origin}`);
+  };
 
   /**
    * Re-judge a live Cloud run against its owner's policy now. Ends it only on
@@ -778,6 +835,8 @@ export async function startHub(o: HubOptions): Promise<Hub> {
   sweep.unref();
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // The phones' address is a place of its own: none of the routes below exists there.
+    if (phones?.owns(req) === true) return phones.handle(req, res);
     const url = new URL(req.url ?? '/', 'http://hub');
     const path = url.pathname;
 
@@ -1375,6 +1434,19 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       json(res, 500, { error: 'the hub failed on this request' });
     });
   });
+  await startPhones().catch((e: unknown) => log(`hub: phones are OFF: ${(e as Error).message}`));
+  const relayed = phones as PhoneRelay | null;
+  if (relayed !== null) {
+    server.on('upgrade', (req, socket, head) => {
+      if (relayed.owns(req)) relayed.upgrade(req, socket, head);
+      else if ((req.url ?? '').split('?')[0] === PHONE_LINK_PATH) {
+        relayed.join(req, socket, head).catch((e: unknown) => {
+          log(`hub: a computer could not join for phones: ${(e as Error).name}`);
+          socket.destroy();
+        });
+      } else socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n');
+    });
+  }
   // A held tool call or a long-poll may wait; the hub ends those itself.
   server.requestTimeout = 0;
   server.headersTimeout = 60_000;
@@ -1396,6 +1468,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       clearInterval(sweep);
       if (poll !== null) clearInterval(poll);
       for (const r of runs.values()) if (!r.exited) end(r, 'the hub is stopping');
+      relayed?.close();
       server.closeAllConnections();
       await new Promise<void>((ok) => server.close(() => ok()));
     },

@@ -126,6 +126,8 @@ export type Record_ =
       readonly chatSession?: boolean;
       /** Opened through the panel: by the authenticated owner (true) or by someone else (false). Legacy, imported and Senka's own sessions have no mark. */
       readonly localOwner?: boolean;
+      /** The colleague who opened it with their own key (main-senka.ts isSessionOf). Absent on the owner's. */
+      readonly openedBy?: string;
       /**
        * The Playbook this session was opened from, if any -- see `playbooks.ts`.
        *
@@ -1058,6 +1060,7 @@ export class Store {
     planOnly?: true,
     localOwner?: boolean,
     chatSession?: boolean,
+    openedBy?: string,
   ): Promise<string> {
     const id = randomUUID();
     await this.append(id, {
@@ -1074,6 +1077,7 @@ export class Store {
       ...(planOnly === true ? { planOnly } : {}),
       ...(chatSession !== undefined ? { chatSession } : {}),
       ...(localOwner !== undefined && origin === undefined ? { localOwner } : {}),
+      ...(openedBy !== undefined ? { openedBy } : {}),
       ...(playbook === undefined
         ? {}
         : {
@@ -1651,6 +1655,7 @@ export function ownershipFacts(snap: SessionSnapshot): OwnershipFacts {
     workDir: snap.workDir,
     ...(snap.localOwner !== undefined ? { localOwner: snap.localOwner } : {}),
     ...(head?.t === 'session' && head.origin !== undefined ? { imported: true as const } : {}),
+    ...(head?.t === 'session' && head.openedBy !== undefined ? { openedBy: head.openedBy } : {}),
     ...(firstBy !== undefined && firstBy !== '' ? { firstBy } : {}),
     ...(snap.parent !== undefined ? { parent: snap.parent } : {}),
   };
@@ -1686,6 +1691,8 @@ export interface SessionListing {
   readonly chatSession?: boolean;
   readonly copiedFrom?: string;
   readonly localOwner?: boolean;
+  /** The colleague who opened it with their own key. */
+  readonly openedBy?: string;
   /** Imported from a teammate's share. */
   readonly imported?: true;
   /** Who wrote the first message. */

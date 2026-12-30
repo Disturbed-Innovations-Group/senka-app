@@ -14,8 +14,9 @@
  */
 import { realpathSync } from 'node:fs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { readdir, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { newToken } from './auth.ts';
 import { slug } from './copilot-work.ts';
 import { localDay } from './journal.ts';
 
@@ -61,6 +62,29 @@ export async function sessionDirs(root: string, id: string): Promise<string[]> {
   for (const day of (await readdir(root).catch(() => [] as string[])).filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).sort())
     for (const n of await readdir(join(root, day)).catch(() => [] as string[])) if (n === tail || n.endsWith(`-${tail}`)) out.push(join(root, day, n));
   return out;
+}
+
+/**
+ * This installation's own key for file addresses, made once and kept in `state/file-key`.
+ * Until 2026-12-29 the access token was the key, so every Senka without a token signed
+ * with '' -- the same signature on every computer.
+ */
+export async function loadFileKey(stateRoot: string): Promise<string> {
+  const file = join(stateRoot, 'file-key');
+  const have = await readFile(file, 'utf8').then(
+    (s) => s.trim(),
+    (e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return '';
+      throw e;
+    },
+  );
+  if (have.length >= 32) return have;
+  const made = newToken();
+  await mkdir(stateRoot, { recursive: true });
+  await writeFile(`${file}.tmp`, `${made}
+`, { encoding: 'utf8', mode: 0o600 });
+  await rename(`${file}.tmp`, file);
+  return made;
 }
 
 /** Where Senka serves a saved file from (daemon.ts), and how an address is signed. */

@@ -861,6 +861,27 @@
       ]
     },
     {
+      "id": "telefon",
+      "ime": "Senka on the phone, through the team server",
+      "namena": "TIM",
+      "kanal": "hub (relay)",
+      "src": [
+        "phone-door",
+        "phone-relay",
+        "phone-page",
+        "qr"
+      ],
+      "belezi": [
+        "phones.json"
+      ],
+      "rute": [
+        "phone"
+      ],
+      "tabovi": [
+        "phone"
+      ]
+    },
+    {
       "id": "profili",
       "ime": "Profile, personal tags and Main Senka",
       "namena": "TIM",
@@ -895,6 +916,9 @@
         "media",
         "media-links",
         "media-routes"
+      ],
+      "belezi": [
+        "file-key"
       ],
       "rute": [
         "media-rail"

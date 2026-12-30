@@ -1349,8 +1349,8 @@ export async function integrationBranch(dir: string, signal?: AbortSignal): Prom
  *
  * Detached, on the integration branch or on the production branch: the
  * integration branch, by name, so the start is its tip and not a stale
- * checkout of it. On any other branch: HEAD -- that branch is the base the
- * owner picked.
+ * checkout of it. Also use integration for a branch strictly behind it.
+ * Otherwise keep the branch the owner picked, including any unique commits.
  *
  * Any other 'HEAD' carries `why`: git failed, or the integration branch has
  * no local ref. That fallback is the stale start this exists to prevent, so
@@ -1368,7 +1368,11 @@ export async function sessionStartPoint(dir: string, signal?: AbortSignal): Prom
   if (name === 'HEAD' || name === integration) return { start: integration, why: null };
   const production = await productionBranch(dir, integration);
   if (gitFailed(production)) return { start: 'HEAD', why: `git could not read the production branch: ${production.error}` };
-  return production === name ? { start: integration, why: null } : { start: 'HEAD', why: null };
+  if (production === name) return { start: integration, why: null };
+  // A branch strictly behind integration has no work of its own to carry forward.
+  const ahead = await git(['rev-list', '--left-right', '--count', `HEAD...refs/heads/${integration}`], dir, signal);
+  if (ahead.code !== 0) return { start: 'HEAD', why: 'git could not compare the checked-out branch with integration' };
+  return { start: /^0\s+[1-9]/.test(ahead.text) ? integration : 'HEAD', why: null };
 }
 
 /**

@@ -111,6 +111,19 @@ test('a ~500 KB session folded: the decision at record #20 is kept verbatim and 
   assert.ok(byRe.text.includes(`#20 user (owner): ${DECISION}`), byRe.text.slice(0, 200));
 });
 
+test('history: resume a long record at the cut even when the pattern occurs after it', () => {
+  const ideas = Array.from({ length: 20 }, (_, i) => 'card-' + i);
+  const detail = 'x'.repeat(6000 - 'tool result: '.length) + 'IDEAS=' + JSON.stringify(ideas);
+  const record = { t: 'result' as const, at: 'now', ok: true, detail };
+  const records = Array(775).fill(record);
+  const range = { from: 774, to: 774 };
+  assert.match(historyText(records, { ...range, pattern: 'IDEAS' }).text, /record cut at 6000/);
+  const page = historyText(records, { ...range, offset: 6000 });
+  assert.equal(page.text, '#774 IDEAS=' + JSON.stringify(ideas));
+  assert.equal(historyText(records, { ...range, offset: 6000, pattern: 'result' }).text, page.text);
+  assert.equal(historyText(records, { ...range, offset: -1 }).ok, false);
+});
+
 test('history: a bad regex and an empty request are refused, a range is clipped to the log', () => {
   const recs = [
     { t: 'user', at: 'a', text: 'prvo' },

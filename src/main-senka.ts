@@ -16,6 +16,8 @@ export interface OwnershipFacts {
   readonly id: string;
   /** true: opened by the owner. false: opened by someone else. Absent: a log older than the mark, or one Senka opened. */
   readonly localOwner?: boolean;
+  /** The colleague who opened it with their own key. */
+  readonly openedBy?: string;
   /** Imported from a teammate's share. */
   readonly imported?: true;
   /** Who wrote its first message. */
@@ -44,6 +46,28 @@ export async function isOwnersSession(
     cur = await parentOf(cur.parent);
   }
   return true;
+}
+
+/**
+ * Is this a colleague's own session (TODO -901)? One they opened, one they wrote in first that the
+ * owner did not open, or one below such a session. Whatever is not known to be theirs is not.
+ */
+export async function isSessionOf(
+  who: string,
+  facts: OwnershipFacts,
+  parentOf: (id: string) => OwnershipFacts | undefined | Promise<OwnershipFacts | undefined>,
+): Promise<boolean> {
+  const seen = new Set<string>();
+  let cur: OwnershipFacts | undefined = facts;
+  while (cur !== undefined) {
+    if (cur.openedBy !== undefined) return cur.openedBy === who;
+    if (cur.localOwner === true || cur.imported === true) return false;
+    if (cur.firstBy === who) return true;
+    if (cur.parent === undefined || seen.has(cur.parent)) return false;
+    seen.add(cur.parent);
+    cur = await parentOf(cur.parent);
+  }
+  return false;
 }
 
 export function mainSenkaOverview(rows: readonly MainSenkaRow[], now = new Date()) {

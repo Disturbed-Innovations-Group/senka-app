@@ -199,6 +199,7 @@ const PLATFORM_READ = new Map([
   ['src/repo-request.test.ts', 'adds the drive-letter and case spellings to the one-key test on Windows; every test runs on both'],
   ['src/app-boot-mode.test.ts', "hands main.js a stand-in process with platform 'win32' inside a vm; every test runs on both"],
   ['src/restart-hold.test.ts', 'the proof-exit test stands in a bash function for PowerShell off Windows; every test runs on both'],
+  ['src/colleague-sessions.test.ts', 'adds the upper-case spelling of an id where the disk takes it for the same file; every test runs on both'],
   ['src/cloud-sign-in.test.ts', 'the live-daemon test names a key file on Linux, where the key store needs one; every test runs on both'],
 ]);
 

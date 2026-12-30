@@ -1,5 +1,46 @@
 # Senka na telefonu — ceo put
 
+Dva načina. **Za tim: adresa tima, bez Tailscale-a** (odmah ispod). Tailscale
+ostaje kao rezerva i radi kao i do sada (od „Tailscale" nadole).
+
+## Bez Tailscale-a (članovi tima)
+
+Računar mora da bude upaljen, sa Senkom prijavljenom u tim.
+
+1. Na računaru: **Settings → Phone**, uključi **Let my phones open this Senka**,
+   pa **Add a phone**. Pokaže se QR kod i pored njega isti kod kao tekst (važi
+   5 minuta, za jedan telefon).
+2. Na telefonu: skeniraj QR kod. Prijavi se mejlom svog Stvorio naloga i kodom
+   koji stigne na mejl. Telefon je time odobren i otvara **tvoju** Senku.
+3. Prijava važi 30 dana. Posle toga samo mejl i kod — odobrenje telefona ostaje.
+
+**iPhone, ikonica na početnom ekranu:** Share → Add to Home Screen, pa otvori tu
+ikonicu i prijavi se **u njoj** još jednom. iPhone joj daje odvojeno pamćenje i
+u njoj nema skenera, pa kod ukucaj. Obaveštenja na iPhone-u rade samo odatle.
+
+**Više računara:** telefon pita koji i pamti izbor; menja se u Settings → Phone
+na telefonu. **Izgubljen telefon:** Settings → Phone na računaru, **Remove** —
+odmah gubi pristup i obaveštenja.
+
+Šta ko vidi: svako samo Senku sa svog računara. Tuđa sesija se vidi samo ako ju
+je vlasnik podelio, isto kao na računaru.
+
+Kako je zaštićeno, tri brave jedna za drugom:
+
+| Brava | Ko proverava |
+|---|---|
+| Prijava nalogom koji je u timu | server tima |
+| Isti nalog na telefonu i na računaru | server tima |
+| Telefon odobren kodom sa računara | **računar**, ne server |
+
+Vezu otvara računar, i to samo dok je Phone uključen; na ruteru i na računaru se
+ništa ne otvara. Server tima samo spaja: ne čuva sesije ni fajlove i ne piše
+sadržaj u log. Ko izađe iz tima gubi pristup najkasnije za minut.
+
+---
+
+## Tailscale (rezerva)
+
 Izmereno na ovoj mašini 2026-09-19, pre pisanja:
 
 | Stvar | Stanje |

@@ -41,7 +41,6 @@ import { copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFi
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AuthVerdict } from './auth.ts';
 import { renameWithRetry } from './owner-file.ts';
 import { withLightbox } from './page-lightbox.ts';
 import { pageModelKey } from './page-model.ts';
@@ -1432,8 +1431,8 @@ function send(res: ServerResponse, status: number, headers: Readonly<Record<stri
 
 export interface PageRouteDeps {
   readonly store: PageStore;
-  /** The request's own authentication (auth.ts), asked only when no share token is presented. */
-  readonly viewer: () => AuthVerdict;
+  /** May this request's own sign-in open this page (auth.ts)? Asked only when no share token is presented. */
+  readonly viewer: (meta: PageMeta) => Promise<boolean>;
   /** Told after the page's own script changed its data (a button that asks Senka for something). */
   readonly written?: (id: string) => void;
   /** Tests only: the clock a public link's end is judged by. */
@@ -1481,8 +1480,7 @@ export async function pageRoute(req: IncomingMessage, res: ServerResponse, path:
       foreign = true;
     }
   }
-  const signedIn = !byToken && !foreign && deps.viewer().ok;
-  if (meta === null || (!byToken && !signedIn)) return notFound();
+  if (meta === null || !(byToken || (!foreign && (await deps.viewer(meta))))) return notFound();
   if (meta.chat !== undefined) {
     // The latest snapshot only: an older version may hold what an update took out.
     if (sub !== undefined || chatExpired(meta, deps.now?.())) return notFound();
@@ -1589,6 +1587,8 @@ export interface PagesApiDeps {
   readonly online: OnlinePages;
   /** Who is asking (auth.ts): a copy is theirs. Absent, the owner. */
   readonly actor?: string;
+  /** May they see this page without its link? Absent, every page. */
+  readonly theirs?: (meta: PageMeta) => Promise<boolean>;
   /**
    * Hand a marked-part edit to a session as an ordinary message (the daemon's
    * own send path). Resolves false when no such session exists -- the route
@@ -1641,7 +1641,9 @@ export async function pagesApiRoute(
   };
 
   if (path === '/api/pages' && req.method === 'GET') {
-    const { pages, problems } = await store.list();
+    const { pages: all, problems } = await store.list();
+    const seen = await Promise.all(all.map((m) => deps.theirs?.(m) ?? true));
+    const pages = all.filter((_, i) => seen[i] === true);
     return json(200, {
       ok: true,
       // Public conversation links have their own list (public-link.ts).
@@ -1717,6 +1719,8 @@ export async function pagesApiRoute(
     // Any signed-in person: a local copy spends nothing of the owner's and leaves the original alone.
     const cp = /^\/api\/pages\/([^/]+)\/copy$/.exec(path);
     if (cp !== null && req.method === 'POST') {
+      const original = await store.meta(cp[1] ?? '');
+      if (original !== null && deps.theirs !== undefined && !(await deps.theirs(original))) return json(404, { ok: false, error: 'no such page' });
       const b = await body();
       const { meta, version } = await store.copy(cp[1] ?? '', { actor: deps.actor ?? 'owner', owner }, { title: b['title'], withData: b['withData'] === true });
       return json(200, { ok: true, id: meta.id, title: meta.title, version: version.n, share: sharePath(meta) });

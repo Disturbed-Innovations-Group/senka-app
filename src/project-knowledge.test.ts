@@ -173,8 +173,8 @@ test('HTTP and the normal Send route enforce owner scope and keep source content
   } as RequestInit);
   assert.equal(oversized.status, 413);
 
-  const create = async (workDir: string, playbookId?: string) => {
-    const r = await call('/api/session', { workDir, playbookId, goal: 'Check knowledge', doneWhen: 'The model receives its reference' });
+  const create = async (workDir: string, playbookId?: string, token = ownerToken) => {
+    const r = await call('/api/session', { workDir, playbookId, goal: 'Check knowledge', doneWhen: 'The model receives its reference' }, token);
     assert.equal(r.status, 200, await r.clone().text());
     return '/api/session/' + (await r.json() as { id: string }).id;
   };
@@ -193,7 +193,9 @@ test('HTTP and the normal Send route enforce owner scope and keep source content
   assert.match(playbookPrompt, /Vega42/);
   assert.match(playbookPrompt, /Fixture Playbook brief/);
   assert.doesNotMatch(await send(await create(other)), /Vega42/);
-  assert.doesNotMatch(await send(session, memberToken), /Vega42/);
+  // A member works in a session of their own (TODO -901), and the owner's sources do not reach it.
+  assert.equal((await call(session + '/send', { text: 'Read the fixture', prefer: 'stub' }, memberToken)).status, 404);
+  assert.doesNotMatch(await send(await create(first, undefined, memberToken), memberToken), /Vega42/);
   assert.equal((await call(path, { project, revision: 1, id: saved.files[0]!.id, remove: true })).status, 200);
   assert.doesNotMatch(await send(session), /Vega42/);
 });

@@ -62,9 +62,22 @@ test('a checkout on the production branch starts at the integration branch', asy
   assert.deepEqual(await sessionStartPoint(dir), { start: 'development', why: null });
 });
 
+test('a stale feature branch with no work of its own starts the session at development', async () => {
+  const { dir, tip } = await repo();
+  git(dir, 'checkout', '-q', '-b', 'feat/foundation');
+  const { start } = await sessionStartPoint(dir);
+  const wt = `${dir}-session`;
+  git(dir, 'worktree', 'add', '-q', wt, '-b', 'wip/session-new', start);
+  assert.equal(git(wt, 'rev-parse', 'HEAD'), tip);
+  assert.equal(git(dir, 'branch', '--show-current'), 'feat/foundation');
+});
+
 test('a branch the owner chose stays the base', async () => {
   const { dir } = await repo();
   git(dir, 'checkout', '-q', '-b', 'feat/chosen');
+  await writeFile(join(dir, 'own.txt'), 'own work');
+  git(dir, 'add', 'own.txt');
+  git(dir, 'commit', '-qm', 'feature work');
   // A chosen base carries no reason: it is not a fallback.
   assert.deepEqual(await sessionStartPoint(dir), { start: 'HEAD', why: null });
 });

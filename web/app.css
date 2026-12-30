@@ -2426,6 +2426,15 @@ div.fo-copilot-group::before { content: none; }
 .fo-nav-sep { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--fo-line-strong, var(--fo-line)); }
 @media (max-width: 719px) { .fo-nav-sep { display: none; } }
 
+/* Settings -> Phone: the QR code beside how to use it; under each other on a narrow screen. */
+.fo-phone-code { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; margin: 16px 0; }
+.fo-phone-qr { flex: none; width: 200px; height: 200px; border-radius: 8px; background: #fff; }
+.fo-phone-how { flex: 1 1 220px; min-width: 0; }
+.fo-phone-how .fo-set-label { margin: 0; }
+.fo-phone-digits { margin: 10px 0; font: 600 22px/1.2 var(--fo-mono); letter-spacing: .08em; color: var(--fo-ink); user-select: all; }
+.fo-phone-row { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--fo-line); }
+.fo-phone-row .fo-set-help { flex: 1 1 auto; margin: 0; }
+
 /* One reachable address, with the button that copies its link. */
 .fo-reach {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;

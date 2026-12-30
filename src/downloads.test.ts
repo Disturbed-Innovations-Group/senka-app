@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Daemon } from './daemon.ts';
-import { dlPath, downloadsDir, downloadsRoot } from './downloads.ts';
+import { dlPath, downloadsDir, downloadsRoot, loadFileKey } from './downloads.ts';
 import { localDay } from './journal.ts';
 import { decide, type PolicyContext } from './policy.ts';
 import type { Provider, Turn } from './providers.ts';
@@ -237,4 +237,24 @@ test('a file copied in from elsewhere is new here, though a Windows copy keeps t
   const since = Date.now();
   await copyFile(old, join(dir, 'render.png'));
   assert.equal((await filesSince(dir, since)).length, 1);
+});
+
+test('file addresses are signed with a key of this installation alone, and those made before it still open', async (t) => {
+  const parent = await mkdtemp(join(tmpdir(), 'senka-dl-key-'));
+  const stateRoot = join(parent, 'state');
+  const { port, close } = await new Daemon({ port: 0, stateRoot, providers: [], system: 't', token: 'the-access-token' }).start();
+  t.after(async () => {
+    await close();
+    await rm(parent, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const root = downloadsRoot(stateRoot);
+  const file = join(root, '2026-12-29', 'x-abc12345', 'a.txt');
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, 'saved');
+  const status = async (key: string): Promise<number> => (await fetch(`http://127.0.0.1:${port}${dlPath(key, root, file)}`)).status;
+  const own = await loadFileKey(stateRoot);
+  assert.equal(await loadFileKey(stateRoot), own, 'made once, then kept');
+  const other = await loadFileKey(join(parent, 'another-installation'));
+  assert.notEqual(own, other);
+  assert.deepEqual([await status(own), await status('the-access-token'), await status(other), await status('')], [200, 200, 404, 404]);
 });

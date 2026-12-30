@@ -19,13 +19,14 @@ export const HISTORY_TOOL: ToolDefinition = {
   description:
     "Read this session's own log, which keeps every record whole -- including what a fold summarised as \"#n\". " +
     'Give `from` and `to` (record numbers, inclusive) to read records, or `pattern` (a regular expression, ' +
-    'case-insensitive) to find them; both together search only that range. To recover images set includeImages and give one exact record (from and to equal). Set imageIndex to a zero-based index to retrieve a single image. Read-only, this session only.',
+    'case-insensitive) to find them; both together search only that range. For a long record set from and to to its number and offset to the character count already read, excluding the #n prefix. To recover images set includeImages and give one exact record (from and to equal). Set imageIndex to a zero-based index to retrieve a single image. Read-only, this session only.',
   parameters: {
     type: 'object',
     properties: {
       pattern: { type: 'string' },
       from: { type: 'number' },
       to: { type: 'number' },
+      offset: { type: 'integer', minimum: 0 },
       includeImages: { type: 'boolean' },
       imageIndex: { type: 'number' },
     },
@@ -59,8 +60,10 @@ function recordText(r: Record_): string {
   }
 }
 
-function clip(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max)}\n[... record cut at ${max} characters]` : s;
+function clip(text: string, offset: number): string {
+  const end = offset + RECORD_MAX_CHARS;
+  const page = text.slice(offset, end);
+  return text.length > end ? `${page}\n[... record cut at ${end} characters]` : page;
 }
 
 export function historyText(records: readonly Record_[], input: Readonly<Record<string, unknown>>): {
@@ -73,6 +76,10 @@ export function historyText(records: readonly Record_[], input: Readonly<Record<
   const from = Math.max(0, num(input['from']) ?? 0);
   const to = Math.min(records.length - 1, num(input['to']) ?? records.length - 1);
   const pattern = typeof input['pattern'] === 'string' && input['pattern'] !== '' ? input['pattern'] : undefined;
+  const offset = input['offset'] ?? 0;
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
+    return { ok: false, text: 'ERROR: offset must be a non-negative integer' };
+  }
   const includeImages = input['includeImages'] === true;
   if (includeImages && (num(input['from']) !== from || num(input['to']) !== from || to !== from)) {
     return { ok: false, text: 'ERROR: image recovery needs one existing session-log record (from and to must be equal)' };
@@ -103,7 +110,7 @@ export function historyText(records: readonly Record_[], input: Readonly<Record<
       out.push(`[stopped at ${MAX_HITS} records -- narrow the pattern or the range]`);
       break;
     }
-    const line = `#${i} ${clip(text, RECORD_MAX_CHARS)}`;
+    const line = `#${i} ${clip(text, offset)}`;
     if (size + line.length > HISTORY_MAX_CHARS) {
       out.push(`[stopped before #${i}: answer cap of ${HISTORY_MAX_CHARS} characters -- continue with from: ${i}]`);
       break;

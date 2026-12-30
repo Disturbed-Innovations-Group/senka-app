@@ -18,6 +18,7 @@ export function ownerAction(method: string, url: URL, configured: boolean): stri
     (path.startsWith('/api/cloud/') && ['PUT', 'POST', 'DELETE'].includes(method))
   );
   const privileged = changesCredentials || (configured && credential)
+    || (configured && method !== 'GET' && /^\/api\/phone(?:$|\/)/.test(path))
     || (method === 'GET' && /^\/api\/providers\/[^/]+\/models$/.test(path))
     || (method === 'POST' && (path === '/api/connect-app' || postSettings.has(path) || authorityChange.test(path)));
   return privileged ? `${method} ${path}${url.search}` : null;
