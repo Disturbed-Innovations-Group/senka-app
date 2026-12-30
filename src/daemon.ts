@@ -268,7 +268,8 @@ import { loadSkills as loadSkillDocs, type Doc as KnowledgeDoc, type RuleBlock }
 import { buildTurnContext, ruleTexts, type SentStats, type TurnContextSnapshot } from './turn-context.ts';
 import { compact } from './compact.ts';
 import { serveMcp, routeInProcess, callTool as callSenkaTool } from './mcp-server.ts';
-import { hostToolsFor, type HostTools } from './copilot-tools.ts';
+import { hostToolsFor, joinHostTools, type HostTools } from './copilot-tools.ts';
+import { directorHostTools } from './blocking-tool.ts';
 import { weeklyReportBody, weeklyReportTitle, sendReport, sessionReportBody, type ReportPost, type ReporterDeps } from './copilot-report.ts';
 import { decide as policyDecide } from './policy.ts';
 import { commandCandidate, sealRealCli } from './cli-command.ts';
@@ -7040,9 +7041,10 @@ export class Daemon {
         ...(kind === 'copilot' && actor?.actorUserId === undefined && isOwner(by ?? 'owner', this.people)
           ? { hostTools: this.copilotHostTools() }
           // A linked session, or a main one: `main_card` (session-links.ts). Not in plan mode, which changes nothing.
-          : cardMain !== undefined && kind === undefined && snap.planOnly !== true
-            ? {
-                hostTools: linkHostTools({
+          // and the Director's blocking in every session (blocking-tool.ts).
+          : kind === undefined && snap.planOnly !== true
+            ? hostToolsOpt(joinHostTools([
+                cardMain === undefined ? undefined : linkHostTools({
                   self: sessionId,
                   main: cardMain,
                   mainTitle: cardMainTitle,
@@ -7050,7 +7052,8 @@ export class Daemon {
                   titleOf: async (sid) => (await this.store.load(sid).catch(() => null))?.title || sid.slice(0, 8),
                   mainRecords: async () => (await this.store.load(cardMain).catch(() => null))?.records ?? null,
                 }),
-              }
+                this.directorTools(sessionId, snap.title),
+              ]))
             : {}),
         // `skill`: the index built above. On a Copilot turn only the narrow
         // set of plan item 2.6 (turnSkills) -- a chat answer has no business
@@ -12502,6 +12505,8 @@ export class Daemon {
   /** The Stvorio Copilot bridge, when configured. Stopped in close(). */
   private copilot: CopilotBridge | null = null;
   private blocking: BlockingWorker | null = null;
+  /** Where the app serves the blocking player; null until the bridge is up. */
+  private blockingPlayerUrl: string | null = null;
 
   /** The bridge and the blocking worker beside it: at start with a key already set, or the moment one is saved (startSavedBridge). */
   private startCopilot(cfg: CopilotBridgeConfig): void {
@@ -12562,10 +12567,11 @@ export class Daemon {
     // The video Director's blocking jobs: the same bridge and key, a queue of their own (blocking-jobs.ts).
     const page = cfg.pages?.['video'];
     if (page !== undefined) {
+      this.blockingPlayerUrl = new URL('/blocking-player.html', page).href;
       this.blocking = new BlockingWorker({
         post,
         writer: () => this.blockingWriter(),
-        playerUrl: new URL('/blocking-player.html', page).href,
+        playerUrl: this.blockingPlayerUrl,
         put: putVideo,
         picture: fetchPicture,
         track: (work) => this.track(work),
@@ -12595,6 +12601,18 @@ export class Daemon {
     } catch (e) {
       console.error(`copilot-bridge: not started with the saved key -- ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  /** `director_blocking` for one session; undefined while no app page serves the player. */
+  private directorTools(sessionId: string, title: string | undefined): HostTools | undefined {
+    const playerUrl = this.blockingPlayerUrl;
+    if (playerUrl === null) return undefined;
+    return directorHostTools({
+      writer: () => this.blockingWriter(),
+      playerUrl,
+      outDir: () => downloadsDir(downloadsRoot(this.opts.stateRoot), { id: sessionId, ...(title !== undefined ? { title } : {}) }),
+      blockedPorts: () => (this.listenPort === undefined ? [] : [this.listenPort]),
+    });
   }
 
   /** Who writes a blocking film: GPT's strongest (Astra, the owner's decision), else the strongest of whoever is up. */
@@ -20612,4 +20630,9 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
       : `mcp: ${m.tools} tools from ${m.connected.length} server(s): ${m.connected.join(', ')}` +
         (m.failed.length > 0 ? `\n  DID NOT START: ${m.failed.map((f) => `${f.name} (${f.why})`).join('; ')}` : ''),
   );
+}
+
+/** The loop option for host tools; nothing when there are none. */
+function hostToolsOpt(h: HostTools | undefined): { hostTools?: HostTools } {
+  return h === undefined ? {} : { hostTools: h };
 }

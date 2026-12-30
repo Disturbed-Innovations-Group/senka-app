@@ -718,6 +718,7 @@
         "blocking-film",
         "blocking-jobs",
         "blocking-render",
+        "blocking-tool",
         "blocking-write",
         "generation-defaults"
       ],

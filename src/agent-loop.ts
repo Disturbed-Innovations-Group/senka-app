@@ -2945,7 +2945,16 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       // name that is not among them falls through to the usual dispatch.
       const hostDef = opts.hostTools?.defs.find((d) => d.name === call.name);
       if (hostDef !== undefined && opts.hostTools !== undefined) {
-        const r = await opts.hostTools.call(call.name, call.input, opts.ctx).catch((e: unknown) => ({ ok: false, text: `ERROR: ${e instanceof Error ? e.message : String(e)}` }));
+        // A host tool of minutes (director_blocking) ends on Stop: its abort makes the call fail, and the loop's next stop check ends the turn.
+        const stop = new AbortController();
+        const poll = opts.shouldStop === undefined ? undefined : setInterval(() => {
+          let asked = true; // a stop question that throws counts as Stop, as for a running tool
+          try { asked = opts.shouldStop?.() === true; } catch { /* asked stays true */ }
+          if (asked) stop.abort();
+        }, STOP_POLL_MS);
+        const r = await opts.hostTools.call(call.name, call.input, opts.ctx, stop.signal)
+          .catch((e: unknown) => ({ ok: false, text: `ERROR: ${e instanceof Error ? e.message : String(e)}` }))
+          .finally(() => clearInterval(poll));
         const text = r.ok ? r.text : r.text.startsWith('ERROR') ? r.text : `ERROR: ${r.text}`;
         emit({ type: 'result', provider: opts.provider.id, detail: text.slice(0, 300), callId: call.id, ok: r.ok, full: text });
         messages.push({ role: 'tool', content: text, toolCallId: call.id });

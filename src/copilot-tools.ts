@@ -178,7 +178,21 @@ export async function putFile(input: Readonly<Record<string, unknown>>, deps: Pu
  */
 export interface HostTools {
   readonly defs: readonly ToolDefinition[];
-  call(name: string, input: Readonly<Record<string, unknown>>, ctx: PolicyContext): Promise<{ ok: boolean; text: string }>;
+  /** `signal` aborts on Stop; a tool of seconds may ignore it. */
+  call(name: string, input: Readonly<Record<string, unknown>>, ctx: PolicyContext, signal?: AbortSignal): Promise<{ ok: boolean; text: string }>;
+}
+
+/** Several hosts' tools as one, each call answered by the host that offers the name; undefined when there are none. */
+export function joinHostTools(parts: readonly (HostTools | undefined)[]): HostTools | undefined {
+  const hosts = parts.filter((p): p is HostTools => p !== undefined);
+  if (hosts.length <= 1) return hosts[0];
+  return {
+    defs: hosts.flatMap((h) => h.defs),
+    call: (name, input, ctx, signal) => {
+      const host = hosts.find((h) => h.defs.some((d) => d.name === name));
+      return host === undefined ? Promise.resolve({ ok: false, text: `unknown tool "${name}"` }) : host.call(name, input, ctx, signal);
+    },
+  };
 }
 
 /** What the daemon hands hostToolsFor: how to reach Senka's own session routes, read only. */
