@@ -24,7 +24,7 @@ import { commitRefusal } from './commit-gate.ts';
 import { mergeWithMq, submitMerge, type JobqConfig, type MqFallback, type MqRouteFor } from './jobq.ts';
 import { findBash, NO_BASH } from './shell.ts';
 import { stripNoise } from './shell-noise.ts';
-import { DB_CLIENT, DB_TIMEOUT_MS, NO_BACKGROUND_FLAG, SHELL_PREAMBLE, TIMEOUT_HINT, promptRefusal } from './no-prompt.ts';
+import { DB_CLIENT, DB_TIMEOUT_MS, handedOverText, NO_BACKGROUND_FLAG, SHELL_PREAMBLE, TIMEOUT_HINT, promptRefusal } from './no-prompt.ts';
 import type { Attachment } from './providers.ts';
 import type { McpApp } from './mcp.ts';
 import { fetchPublic, isPrivateHost } from './net-private.ts';
@@ -1168,7 +1168,12 @@ async function executeTool(
           cwd: ctx.workDir,
           timeoutMs,
           ...(signal !== undefined ? { signal } : {}),
+          // A database client at its limit is a prompt, never work: killed as before.
+          ...(ctx.handOver !== undefined && !DB_CLIENT.test(command) ? { handOver: ctx.handOver } : {}),
         });
+        if (out.handedOver !== undefined) {
+          return { ok: true, content: `${handedOverText(out.handedOver, timeoutMs)}\n${clip(stripNoise(out.text, ctx.shellNoise ?? [])) || '(no output yet)'}` };
+        }
         const killed = killedMessage(out, timeoutMs);
         // The profile's own lines out BEFORE clipping (shell-noise.ts): a
         // command that printed nothing then says "(no output)" again, and a

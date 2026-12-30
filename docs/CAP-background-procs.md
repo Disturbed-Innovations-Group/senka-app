@@ -1,10 +1,13 @@
 # Background processes (`bg_*` tools)
 
-`bash` waits for its command and kills the whole tree after 10 minutes
-(`DEFAULT_BASH_TIMEOUT_MS`). A dev server, a build in watch mode or a log tail
-needs something else: start it, keep working, and be told when something happens.
+`bash` waits for its command for 10 minutes (`DEFAULT_BASH_TIMEOUT_MS`). A command
+still running then is not killed: it goes on here, and the worker gets its id
+(`adopt`; a database client is still killed, at 60 s). Killed as before only where
+these tools are not offered (delegates, Copilot turns). A dev server, a build in
+watch mode, a proof or anything else long starts here in the first place
+(`LONG_WORK_RULE` in `src/no-prompt.ts`, told to every worker and in every Playbook).
 
-Code: `src/background.ts` (all logic), tests `src/background.test.ts`, UI `web/procs.js`.
+Code: `src/background.ts` (all logic), `src/bg-host.mjs` (the process each job runs under), tests `src/background-restart.test.ts`, `src/background.test.ts`, UI `web/procs.js`.
 
 ## Tools
 
@@ -24,9 +27,13 @@ offered the tools.
 ## Lifecycle
 
 - Output: `<stateRoot>/bg/<id>.log`, rotated to `<id>.log.1` past 20 MB; the index is `<stateRoot>/bg/records.json`.
-- Killed when the session is deleted, on `close()` and before the restart exit (75).
-- **They do not survive a daemon restart.** On boot, records the previous process left
-  `running` are marked `lost` (their pid is NOT killed: it may belong to something else by now).
+- Killed when the session is deleted and on `close()`. The restart exit (75) kills those of finished sessions.
+- **A job someone still waits for survives a restart** (the same rule as for holding it, below).
+  Its host writes `<id>.log` while there is no daemon and `<id>.exit` when it ends; the next start
+  finds it by pid + id on the command line, reads on, and its watches still fire. A daemon that
+  crashed leaves its jobs the same way. An adopted `bash` command does not survive: it hangs on the daemon's pipes.
+- A record left `running` whose process is not found is marked `lost` (its pid is NOT killed: it may belong to something else by now).
+- The same command is not started twice in one session and folder while it runs.
 - Limits: 8 running per session, 16 in total; refused with the reason.
 - A running process holds a restart (`restartHolds`, `restart-hold.ts`) only while someone
   still waits for it: its session is mid-turn, its session's last turn did not end cleanly

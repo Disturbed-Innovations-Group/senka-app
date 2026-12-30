@@ -24,6 +24,7 @@ import { mapLimited } from './worktree.ts';
 import { CACHE_BOUNDARY } from './cache-boundary.ts';
 import { foldKey, underKey } from './path-key.ts';
 import { looksSecret } from './policy.ts';
+import { LONG_WORK_RULE } from './no-prompt.ts';
 import { readMarkdownHeader, readMarkdownPrefix } from './markdown-source.ts';
 
 export interface Doc {
@@ -919,6 +920,8 @@ export function buildContext(
     }
     if (pins.note !== undefined && pins.note !== '') lines.push(`NOTE: ${pins.note}`);
     if (pins.brief !== undefined && pins.brief !== '') lines.push(pins.brief);
+    // After the brief: a brief that names a command to "run once" does not say how long it takes.
+    lines.push(`HOW LONG STEPS RUN, whatever the text above says: ${LONG_WORK_RULE}`);
     for (const k of pins.knowledge ?? []) lines.push(`## Knowledge file: ${k.path}\n\n${k.text}`);
     add('playbook', `Playbook: ${pins.path}`, 'builtin:playbook', `# Playbook: ${pins.path}\n\n${lines.join('\n\n')}`);
   }

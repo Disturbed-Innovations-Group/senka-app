@@ -197,7 +197,6 @@ test('a server that will not start is NAMED, not silently absent', async () => {
       cfg(await fakeServer('normal'), 'good'),
       { name: 'broken', transport: 'stdio', command: process.execPath, args: ['/does/not/exist.mjs'] },
     ],
-    3000,
   );
   try {
     assert.deepEqual(reg.connected, ['good']);
@@ -219,7 +218,6 @@ test('a server that failed at start is picked up by retryFailed, the working one
   const late = join(dir, 'late.mjs');
   const reg = await connectAll(
     [cfg(await fakeServer('normal'), 'good'), { name: 'late', transport: 'stdio', command: process.execPath, args: [late] }],
-    3000,
   );
   try {
     assert.deepEqual(reg.failed.map((f) => f.name), ['late']);

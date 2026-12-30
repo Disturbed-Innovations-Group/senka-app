@@ -49,6 +49,20 @@ export const TIMEOUT_HINT =
   'split it into separate calls and put `timeout 60` before each slow part (also inside `$(...)`). ' +
   'Do not run it again unchanged: the same kind of command at its limit twice ends this run.';
 
+/** Told to every worker, and again inside every Playbook (knowledge.ts), whatever the Playbook's own text says. */
+export const LONG_WORK_RULE =
+  'Anything that may take more than a few minutes -- a proof, a full test or type-check run, a build, an install, a download, a render, a long script, waiting for a merge -- ' +
+  'starts with bg_start from the first try, never in bash: a background job has no time limit and lives through a restart of Senka. ' +
+  'Wait for it with bg_wait (no pattern, timeoutSec up to 600), as many times as it takes, and read its exit code: anything but 0 is a failure. ' +
+  'A bash command still running after ten minutes is not stopped: it moves to the background and you get its id. Never start the same job twice.';
+
+/** What a worker is told when its command passed the limit and goes on in the background (background.ts `adopt`). */
+export const handedOverText = (id: string, limitMs: number): string =>
+  `Still running after ${Math.round(limitMs / 1000)} s and NOT stopped: it goes on in the background as ${id}. It has no result yet. Do not start it again. ` +
+  `Wait for it with bg_wait (id ${id}, no pattern, timeoutSec up to 600), again if needed, and read its exit code: anything but 0 is a failure. ` +
+  'If it is not real work but waits for input nobody will type or for a server that does not answer, or walks a huge folder tree, end it with bg_stop. ' +
+  'Next time start work this long with bg_start: that also lives through a restart of Senka, this one does not.';
+
 /**
  * Claude Code's own Bash tool takes `run_in_background`; Senka's bash does not.
  * Measured 2026-10-28 (session dd26a8f9, Kimi): a model-probe asked for it,

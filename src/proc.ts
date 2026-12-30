@@ -17,6 +17,7 @@
 
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { findBash } from './shell.ts';
 import { belowNormalNote, lowerIfBackground } from './worker-priority.ts';
 
@@ -27,6 +28,20 @@ export interface RunOptions {
   readonly signal?: AbortSignal;
   /** Written to stdin, which is then closed. Absent: stdin is closed at once. */
   readonly stdin?: string;
+  /**
+   * Asked at `timeoutMs`, before the kill: whoever takes the live process
+   * (background.ts `adopt`) answers with its id, and this run ends with
+   * `handedOver` while the process goes on. null: nobody took it, it is killed.
+   */
+  readonly handOver?: (p: HandedProcess) => string | null;
+}
+
+/** A process still running at its limit, with what it has printed so far. */
+export interface HandedProcess {
+  readonly child: ChildProcess;
+  readonly runId: string;
+  readonly startedAt: number;
+  readonly text: string;
 }
 
 export type KillReason = 'timeout' | 'aborted' | 'orphan';
@@ -36,6 +51,8 @@ export interface RunResult {
   readonly text: string;
   /** Set when the run was ended by us rather than by the process. */
   readonly killed?: KillReason;
+  /** The id it goes on under, when `handOver` took it. */
+  readonly handedOver?: string;
   /**
    * Pids that were still alive after the kill. Empty means the kill was
    * CONFIRMED, not merely attempted.
@@ -45,7 +62,7 @@ export interface RunResult {
   readonly stdout: Buffer;
 }
 
-function alive(pid: number): boolean {
+export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -133,6 +150,23 @@ function marked(runId: string): Promise<number[] | null> {
   });
 }
 
+/**
+ * Whether `pid` is a process whose command line holds `word`; null when the
+ * system did not answer. A pid alone proves nothing: Windows hands it out again.
+ */
+export async function runsWith(pid: number, word: string): Promise<boolean | null> {
+  if (!alive(pid)) return false;
+  if (process.platform === 'linux') {
+    return await readFile(`/proc/${pid}/cmdline`, 'utf8').then((s) => s.includes(word), () => false);
+  }
+  const [file, args] = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]] as const
+    : ['ps', ['-o', 'command=', '-p', String(pid)]] as const;
+  return await new Promise((res) => {
+    execFile(file, [...args], { windowsHide: true, timeout: LOOKUP_TIMEOUT_MS }, (err, stdout) => res(err !== null ? null : stdout.includes(word)));
+  });
+}
+
 /** Set in every run's environment, so its processes can be found without their parents. */
 export const RUN_ENV = 'SENKA_RUN';
 
@@ -180,7 +214,7 @@ function taskkill(pid: number): Promise<void> {
  * tree. Only the run's own marker is trusted then.
  */
 export async function killTree(
-  child: ChildProcess,
+  child: Pick<ChildProcess, 'pid' | 'kill'>,
   startedAt: number,
   runId?: string,
   rootExited = false,
@@ -258,7 +292,7 @@ export function runProcess(file: string, args: readonly string[], opts: RunOptio
     const timers: NodeJS.Timeout[] = [];
     let exitCode: number | null = null;
 
-    const finish = (code: number, extra = ''): void => {
+    const finish = (code: number, extra = '', handedOver?: string): void => {
       if (settled) return;
       settled = true;
       for (const t of timers) clearTimeout(t);
@@ -268,6 +302,7 @@ export function runProcess(file: string, args: readonly string[], opts: RunOptio
         text: text + extra,
         stdout: Buffer.concat(chunks),
         ...(killed !== undefined ? { killed } : {}),
+        ...(handedOver !== undefined ? { handedOver } : {}),
         ...(survivors !== undefined ? { survivors } : {}),
       });
     };
@@ -305,10 +340,13 @@ export function runProcess(file: string, args: readonly string[], opts: RunOptio
 
     const onAbort = (): void => stop('aborted');
 
-    child.stdout?.on('data', (d: Buffer) => { chunks.push(d); text += d.toString('utf8'); });
-    child.stderr?.on('data', (d: Buffer) => { text += d.toString('utf8'); });
+    const onOut = (d: Buffer): void => { chunks.push(d); text += d.toString('utf8'); };
+    const onErr = (d: Buffer): void => { text += d.toString('utf8'); };
+    child.stdout?.on('data', onOut);
+    child.stderr?.on('data', onErr);
     child.on('error', (e) => finish(127, `\n${e.message}`));
     child.on('exit', (code) => {
+      if (settled) return;
       exitCode = code ?? -1;
       // The shell is gone. If `close` does not follow, something it started
       // is holding its output open.
@@ -327,7 +365,13 @@ export function runProcess(file: string, args: readonly string[], opts: RunOptio
     child.stdin?.on('error', () => {});
 
     if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
-      timers.push(setTimeout(() => stop('timeout'), opts.timeoutMs));
+      timers.push(setTimeout(() => {
+        const id = !settled && killed === undefined && exitCode === null ? (opts.handOver?.({ child, runId, startedAt, text }) ?? null) : null;
+        if (id === null) return stop('timeout');
+        child.stdout?.off('data', onOut);
+        child.stderr?.off('data', onErr);
+        finish(-1, '', id);
+      }, opts.timeoutMs));
     }
     if (opts.signal !== undefined) {
       if (opts.signal.aborted) stop('aborted');

@@ -24,6 +24,7 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { mayAttachTo, riskyAction, type ChromeSettings } from './chrome-attach-policy.ts';
 import type { HookConfig, HookVerdict } from './hooks.ts';
+import type { RunOptions } from './proc.ts';
 import type { ResultSchema } from './playbook-result.ts';
 import type { CheckpointSink } from './checkpoints.ts';
 import { decideBrowser } from './browser-policy.ts';
@@ -233,6 +234,8 @@ export interface PolicyContext {
    * raise its own ceiling is a model with no ceiling.
    */
   readonly bashTimeoutMs?: number;
+  /** Takes a shell command still running at that limit into the background instead of the kill. The loop sets it where bg tools are offered. */
+  readonly handOver?: RunOptions['handOver'];
   /**
    * Set by the daemon on a session that works with the Stvorio Copilot
    * File reads stay in this session's work and download folders, plus the

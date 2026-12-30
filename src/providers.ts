@@ -808,6 +808,9 @@ export function safeUrl(url: string): string {
  */
 let knownSecrets: readonly string[] = [];
 
+/** For a process that must redact without this one (bg-host.mjs). Only ever passed through a pipe. */
+export const knownSecretValues = (): readonly string[] => knownSecrets;
+
 /**
  * Tell the redactor the exact values it must never let through.
  *

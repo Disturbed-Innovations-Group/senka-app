@@ -360,6 +360,7 @@ import { BranchWatcher, type TrackedSession } from './branch-watch.ts';
 import { redactResult, runAgentLoop, runMcp, runWebSearch, searchFor, untilStopped, withSupervisorDirection, type LoopEvent, type LoopOptions } from './agent-loop.ts';
 import { BLOCKER_PREFIX } from './known-blocker.ts';
 import { BackgroundProcs, bgRoute, type WatchEvent } from './background.ts';
+import { LONG_WORK_RULE } from './no-prompt.ts';
 import { INTERRUPTION_SOURCE, commandTimeoutMs, interruptionText, span, type InterruptionKind } from './interruption.ts';
 import { copilotRequest, copilotRoomOf, mediaLinks, namedFolders, namesProduct, ownerNamedLookup, slipOf } from './copilot-scope.ts';
 import { attemptsGallery, attemptsText, judgeAttempt, noteCanvas, noteJob, openTargets, reconcile, RenderBooks, renderNext, targetOf, touchedSince, withAttempts, type OwnerAsk, type RoomGuard } from './render-attempts.ts';
@@ -12020,11 +12021,12 @@ export class Daemon {
     }
     clock.mark('merge jobs recovered');
 
-    // Background processes do not survive a restart: records the previous
-    // process left running are marked lost, never shown as running.
+    // Background jobs the previous process left running go on being read here;
+    // one that cannot be found is marked lost, never shown as running.
     try {
       const boot = await this.bg.init();
       if (boot.problem !== undefined) this.startupProblems.push(boot.problem);
+      if (boot.found !== undefined) console.log(`bg: ${boot.found.length} background process(es) of the previous run picked up again: ${boot.found.join(', ')}`);
       if (boot.lost.length > 0) console.log(`bg: ${boot.lost.length} background process(es) from the previous run marked lost at restart: ${boot.lost.join(', ')}`);
       for (const id of boot.lost) {
         const proc = this.bg.get(id);
@@ -14058,7 +14060,7 @@ This request comes from the person's Senka session, where they asked for the res
           console.error(`restart: the sessions to resume were not saved (${String(e)}); they are closed as interrupted, not resumed`);
         }
         console.log(`restart: the ${Math.round((this.opts.restartDeadlineMs ?? RESTART_DEADLINE_MS) / 60_000)}-minute drain for ${source} is over; restarting anyway, cutting off: ${blockers.join('; ')}; ${saved} session(s) resume after it`);
-        void this.exitForRestart();
+        void this.exitForRestart(new Set(holds.procs.map((p) => p.id)));
         return;
       }
       // Said now and then, never silent: a stuck session would otherwise
@@ -14191,9 +14193,9 @@ This request comes from the person's Senka session, where they asked for the res
    * MCP_CLOSE_GRACE_MS: a taskkill still starting when its parent exits may
    * never run, and a hung one must not keep Senka from coming back.
    */
-  private async exitForRestart(): Promise<void> {
-    // Background processes do not survive a restart; killed here, not orphaned.
-    const killed = await this.bg.shutdown().catch((e: unknown) => [`bg shutdown failed: ${String(e)}`]);
+  private async exitForRestart(keep: ReadonlySet<string> = new Set()): Promise<void> {
+    // Background jobs somebody still waits for go on under their own hosts; the rest are killed here, not orphaned.
+    const killed = await this.bg.shutdown(keep).catch((e: unknown) => [`bg shutdown failed: ${String(e)}`]);
     if (killed.length > 0) console.log(`restart: background processes: ${killed.join('; ')}`);
     const mcp = this.mcp ?? this.opts.mcpRoster ?? null;
     this.mcp = null;
@@ -17108,7 +17110,8 @@ This request comes from the person's Senka session, where they asked for the res
               ? `restart forced through the panel, cutting off: ${blockers.join(', ')}; exiting for the launcher`
               : 'restart requested through the panel; exiting for the launcher',
           );
-          void this.exitForRestart();
+          // Forced: decided from memory alone (restartCutOff). Not forced: nothing holds, so nothing is kept.
+          void this.exitForRestart(new Set(this.bg.running().filter((p) => p.watched || this.busy.has(p.rec.sessionId)).map((p) => p.rec.id)));
         };
         if (bridge === null || bridge.idle) return exit();
         console.log('restart requested through the panel; waiting for the Copilot answer in progress first');
@@ -20526,7 +20529,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
       'You may READ files anywhere on this machine. When the person points you to a place, go and read it. When you think what you need is elsewhere, say where you want to look and why, then look -- except for secrets, which are refused everywhere. A session that works with an app Copilot looks only in its own session (history), its folder\'s Copilot session (copilot_log), the canvas and the work folder, and anywhere else only where the owner names the place.',
       'For work of three or more steps, call plan first and update it as you go. The person watching reads that list to know where you are; a turn that finishes with a step still pending must show it pending rather than quietly dropping it.',
       'Never claim work is done without evidence. Run the proof and read its exit code.',
-      'A foreground shell command has a ten-minute limit. When the owner requests work that needs longer, start it with bg_start and track its output and exit until it finishes.',
+      LONG_WORK_RULE,
       // Measured 2026-10-23: 1.18 tool calls per step over 27,649 calls, and the
       // model was only ~26 % of a turn's time -- most of the rest was waiting.
       'Do several things in ONE step: calls that do not depend on each other go out together (read_many for several files, several greps, several read-only delegates for research that needs many reads). One call per step only when the next call needs this one\'s answer.',

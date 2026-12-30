@@ -16,6 +16,9 @@ import { Daemon } from './daemon.ts';
 import { Store } from './state.ts';
 import { RESTART_DEADLINE_MS, RESUME_FILE, parseResume } from './restart-hold.ts';
 import type { Provider } from './providers.ts';
+import { BackgroundProcs } from './background.ts';
+import { alive } from './proc.ts';
+import { findBash } from './shell.ts';
 
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const exists = (p: string) => stat(p).then(() => true, () => false);
@@ -108,6 +111,36 @@ test('past the deadline it goes anyway, saving the session it cut off first', as
   const resume = parseResume(await readFile(join(root, RESUME_FILE), 'utf8'));
   assert.deepEqual(resume.sessions, [hung], 'saved before the exit');
   assert.match(resume.message, /wait expired.*request from the panel/);
+});
+
+test('past the deadline the job of a working session goes on; the server of a finished one is stopped', { skip: findBash() === null }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-drain-jobs-'));
+  const s = new Store(root);
+  const working = await s.create('working', root, []);
+  const finished = await s.create('finished', root, []);
+  await s.append(finished, { t: 'user', at: '1', text: 'x' });
+  await s.append(finished, { t: 'outcome', at: '2', provider: 'stub', status: 'done', report: 'y' });
+  const d = await boot(root, counting().provider, 300);
+  const bg = (d.daemon as unknown as { bg: BackgroundProcs }).bg;
+  const start = (sessionId: string) => {
+    const r = bg.start({ sessionId, command: 'sleep 300', cwd: root });
+    assert.ok(r.ok);
+    return r.rec;
+  };
+  const job = start(working);
+  const server = start(finished);
+  const next = new BackgroundProcs({ dir: join(root, 'bg'), log: () => {} });
+  t.after(async () => {
+    await next.shutdown();
+    await d.close();
+  });
+  d.inside.busy.add(working);
+  await fetch(`${d.base}/api/restart`, { method: 'POST' });
+  for (let i = 0; i < 600 && d.exits.length === 0; i++) await tick(100);
+  assert.equal(d.exits.length, 1);
+  assert.ok(alive(job.pid!), 'the job goes on');
+  assert.ok(!alive(server.pid!), 'the server does not');
+  assert.deepEqual((await next.init()).found, [job.id], 'and the next start has it again');
 });
 
 test('a cut-off session resumes after the restart exactly once, its history kept', async (t) => {

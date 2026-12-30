@@ -70,6 +70,7 @@
         "worker-rpc",
         "tls",
         "background",
+        "bg-host",
         "report-mode",
         "session-links"
       ],

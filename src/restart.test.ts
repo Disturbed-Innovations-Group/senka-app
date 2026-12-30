@@ -258,7 +258,7 @@ test('a forced restart is refused to anyone but the owner, before anything else 
   const route = src.slice(src.indexOf("path === '/api/restart'"), src.indexOf("path === '/api/desktop/off'"));
   const owner = route.indexOf('if (now && !isOwner(actor, this.people))');
   assert.ok(owner > 0, 'the forced path checks the owner');
-  assert.ok(owner < route.indexOf('void this.exitForRestart()'), 'before it can exit');
+  assert.ok(owner < route.indexOf('void this.exitForRestart('), 'before it can exit');
   assert.doesNotMatch(route, /process\.exit\(/, 'every exit goes through exitForRestart, which closes MCP first');
 });
 

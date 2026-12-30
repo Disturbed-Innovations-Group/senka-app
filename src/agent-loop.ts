@@ -56,7 +56,7 @@ import {
 } from './skills.ts';
 import { delegateTool, routeWrite } from './delegate.ts';
 import { PAGE_TOOLS, PAGE_TOOL_NAMES, answerPageCall, type PageTools } from './pages.ts';
-import { BG_TOOL_DEFS, BG_TOOLS, runBgTool, type BgBinding } from './background.ts';
+import { alreadyRuns, BG_TOOL_DEFS, BG_TOOLS, runBgTool, type BgBinding } from './background.ts';
 import { ADOPT_TOOL, limiter } from './write-delegate.ts';
 import { RENAME_TOOL, validateTask, validateTitle } from './session-title.ts';
 import { isPrivateHost } from './net-private.ts';
@@ -3714,11 +3714,20 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
       // bg_start runs in its own `cwd`: a relative script path resolves there.
       const shellCwd = call.name === 'bg_start' && typeof call.input['cwd'] === 'string' ? resolve(root.dir, call.input['cwd']) : root.dir;
       const unlearned = call.name === 'bash' || call.name === 'powershell' || call.name === 'bg_start' ? await learnRunSecrets(shellCmd, shellCwd, undefined, abort.signal) : null;
+      // A command still running at the shell's limit goes on in the background instead of being killed.
+      const bg = call.name === 'bash' ? opts.background : undefined;
+      const twin = bg?.procs.twin(bg.sessionId, shellCmd, root.dir);
+      const shellCtx: PolicyContext = bg === undefined ? ctx : {
+        ...ctx,
+        handOver: (p) => bg.procs.adopt({ sessionId: bg.sessionId, command: shellCmd, cwd: root.dir, ...(bg.by !== undefined ? { by: bg.by } : {}) }, p)?.id ?? null,
+      };
       // Before the command runs: a proof's token is judged against this start.
       const callStartMs = Date.now();
       try {
         r = unlearned !== null
           ? { ok: false as const, error: unlearned }
+          : twin !== undefined
+          ? { ok: false as const, error: alreadyRuns(twin) }
           : isMcp(call.name)
           ? await runMcp(call.name, call.input, ctx, opts.mcp)
           : opts.background !== undefined && BG_TOOLS.has(call.name)
@@ -3727,7 +3736,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
             ? await runBrowserTool(opts.browser, call.name, call.input, ctx)
           : opts.chrome !== undefined && opts.chrome.tools.some((t) => t.name === call.name)
             ? await opts.chrome.call(call.name, call.input, ctx, abort.signal)
-            : await execute({ tool: call.name, input: call.input }, ctx, opts.jobq, abort.signal, opts.mq, opts.mqFor, folderRules);
+            : await execute({ tool: call.name, input: call.input }, shellCtx, opts.jobq, abort.signal, opts.mq, opts.mqFor, folderRules);
       } finally {
         if (poll !== undefined) clearInterval(poll);
       }

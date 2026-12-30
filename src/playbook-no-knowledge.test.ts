@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContextEngine } from './context-engine.ts';
 import type { ContextInput } from './context-service.ts';
+import { LONG_WORK_RULE } from './no-prompt.ts';
 
 // PLAN-playbooks, section 3: the brief must reach the worker even when
 // knowledgeFor returns null. An existing session must still read live edits.
@@ -49,6 +50,8 @@ test('a Playbook brief stays live across turns without configured knowledge', as
     assert.doesNotMatch(after.system, /LIVE-BRIEF-BEFORE-EDIT/);
     for (const result of [before, after]) {
       assert.match(result.system, /BASE-SYSTEM-MUST-REMAIN/);
+      // Every Playbook carries it, whatever its own text says about its steps.
+      assert.ok(result.system.includes(LONG_WORK_RULE));
       assert.doesNotMatch(result.system, /SAVED-BRIEF-MUST-NOT-OVERRIDE-LIVE/);
     }
   } finally {

@@ -10,7 +10,9 @@
  * waits for it -- its session is mid-turn, its session's last turn did not end
  * cleanly done (a question, an approval, a stop, steps left open), or a
  * bg_watch is set on it. The process of a finished session is what bg_start
- * always said it is: "killed when ... Senka restarts" (exitForRestart).
+ * always said it is: killed when Senka restarts (exitForRestart). One that does
+ * hold is left running when the drain is over, and the next start finds it
+ * again (background.ts `init`): a job may take longer than any drain.
  */
 
 import { sessionState, type LastOutcome, type SessionState } from './session-state.ts';
@@ -30,6 +32,7 @@ export const RESTART_DEADLINE_MS = 10 * 60_000;
 /** The file a forced restart leaves: the sessions it cut off mid-turn, resumed once by the next start. */
 export const RESUME_FILE = 'restart-resume.json';
 
+const JOBS_TEXT = 'Background processes you started with bg_start go on through a restart: look with bg_list and wait for the ones still running; do not start them again.';
 const CONTINUE_TEXT = 'Check what is already on disk, then go on from where you stopped; do not redo work that is already done.';
 const RESUME_PREFIX = 'Senka restarted after its wait expired. The restart was requested by ';
 
@@ -46,7 +49,7 @@ export function parseResume(text: string): { sessions: string[]; message: string
   const identified = source === 'a newly shipped version' || source === 'a merge queue update' || source === 'a request from the panel';
   return {
     sessions: Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string' && x !== '') : [],
-    message: identified ? `${RESUME_PREFIX}${source}. Your last turn was interrupted. ${CONTINUE_TEXT}` : RESUME_TEXT,
+    message: identified ? `${RESUME_PREFIX}${source}. Your last turn was interrupted. ${CONTINUE_TEXT} ${JOBS_TEXT}` : RESUME_TEXT,
   };
 }
 

@@ -22,18 +22,28 @@
  *     alone leaves the server it started running.
  *
  * Lifecycle, stated rather than implied: processes are killed when their
- * session is deleted and when the daemon shuts down or restarts. They do NOT
- * survive a daemon restart. On boot, records the previous process left as
- * "running" are marked `lost` -- never shown as running, because nothing in
- * this process is reading their output any more.
+ * session is deleted and when the daemon shuts down. A RESTART ends only those
+ * nobody waits for any more (restart-hold.ts procHold). The rest go on: each
+ * bg_start runs under its own host process (bg-host.mjs) that outlives the
+ * daemon, keeps the log and writes the exit code to `<id>.exit`; the next
+ * daemon picks them up in `init`, their watches included. Until 2026-12-30
+ * every restart killed them all: a job longer than the 10-minute drain could
+ * never finish on a day with a release.
+ *
+ * A bash command that reached its limit is taken over here too (`adopt`),
+ * still running. It hangs on this process's own pipes, so a restart ends it.
+ *
+ * A record left "running" whose process cannot be found again is marked
+ * `lost` -- never shown as running.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { redactKnown } from './providers.ts';
-import { killTree, RUN_ENV, workerEnv } from './proc.ts';
+import { fileURLToPath } from 'node:url';
+import { knownSecretValues, redactKnown } from './providers.ts';
+import { alive, killTree, RUN_ENV, runsWith, workerEnv, type HandedProcess } from './proc.ts';
 import { findBash, NO_BASH } from './shell.ts';
 import { lowerIfBackground } from './worker-priority.ts';
 import { gate, type ToolDefinition, type ToolResult } from './tools.ts';
@@ -47,8 +57,9 @@ export const BG_TOOL_DEFS: readonly ToolDefinition[] = [
     name: 'bg_start',
     description:
       'Start a long-running shell command in the background (dev server, build, watcher, log tail) and return its id at once. ' +
-      'Same shell and same policy as bash. The process keeps running after this call and after your turn; it is killed when the session is deleted or Senka restarts. ' +
-      'A restart waits for it only while this session is still at work or waiting for the person, or while a bg_watch is set on it. ' +
+      'Same shell and same policy as bash. There is no time limit: use it for anything that may take more than a few minutes. ' +
+      'The process keeps running after this call and after your turn, and through a restart of Senka while this session is still at work or waiting for the person, or while a bg_watch is set on it. ' +
+      'It is killed when the session is deleted, or by a restart once the session is finished. ' +
       'Use bg_wait to wait for a line such as "ready", bg_output to read it, bg_stop to end it, bg_watch to be told later.',
     parameters: {
       type: 'object',
@@ -141,6 +152,21 @@ export interface BgRecord {
   logError?: string;
   /** Why a record is `lost`, or what a stop measured. */
   note?: string;
+  /** Runs under bg-host.mjs, so a restart can leave it running and find it again. */
+  readonly hosted?: true;
+  /** The run marker its tree carries (proc.ts RUN_ENV), for a kill after a restart. */
+  readonly runId?: string;
+  /** How many bytes of the log this process had handled when it let the job go on without it. */
+  logAt?: number;
+  /** Its bg_watches, so they still fire after a restart. */
+  watches?: readonly SavedWatch[];
+}
+
+export interface SavedWatch {
+  readonly pattern: string;
+  readonly message?: string;
+  readonly resume: boolean;
+  readonly by?: string;
 }
 
 export interface BgLine {
@@ -200,7 +226,10 @@ interface Watch {
 
 interface Live {
   readonly rec: BgRecord;
-  readonly child: ChildProcess | null;
+  /** What a kill needs. For a job found again after a restart there is only its pid. */
+  readonly child: Pick<ChildProcess, 'pid' | 'kill' | 'exitCode' | 'signalCode'>;
+  /** Found again after a restart: its host writes the log, and this reads it. */
+  readonly tail: { at: number; rest: string; timer?: ReturnType<typeof setTimeout> } | null;
   readonly runId: string;
   readonly startedMs: number;
   readonly ring: BgLine[];
@@ -215,8 +244,17 @@ interface Live {
   flushing: Promise<void>;
   flushTimer: ReturnType<typeof setTimeout> | undefined;
   stopRequested: boolean;
+  /** This process let it go on alone (a restart); nothing more is read here. */
+  released: boolean;
   closed: Promise<void>;
+  readonly setClosed: () => void;
 }
+
+const HOST = fileURLToPath(new URL('./bg-host.mjs', import.meta.url));
+/** How often the log of a job found again after a restart is read. */
+const TAIL_MS = 500;
+/** How much of that log's past goes back into the ring. */
+const TAIL_BACK = 1024 * 1024;
 
 export interface BackgroundOptions {
   /** `<stateRoot>/bg`. */
@@ -324,16 +362,22 @@ export class BackgroundProcs {
     return join(this.opts.dir, `${id}.log`);
   }
 
+  private exitFile(id: string): string {
+    return join(this.opts.dir, `${id}.exit`);
+  }
+
   private say(line: string): void {
     (this.opts.log ?? ((l: string) => console.log(l)))(line);
   }
 
   /**
-   * Load the index the previous process wrote, and mark every record it left
-   * running as `lost`: this process never saw those children and reads none of
-   * their output. Returns the ids so the daemon can say so at startup.
+   * Load the index the previous process wrote. A job it left running under its
+   * own host is picked up again (`found`), whether it still runs or ended
+   * meanwhile; any other is marked `lost`: this process never saw those
+   * children and reads none of their output. Returns the ids so the daemon can
+   * say so at startup.
    */
-  async init(): Promise<{ lost: string[]; problem?: string }> {
+  async init(): Promise<{ lost: string[]; found?: string[]; problem?: string }> {
     await mkdir(this.opts.dir, { recursive: true });
     let raw: string;
     try {
@@ -350,11 +394,21 @@ export class BackgroundProcs {
     }
     if (!Array.isArray(list)) return { lost: [], problem: 'background process index is not a list; previous records ignored' };
     const lost: string[] = [];
+    const found: string[] = [];
     const at = new Date().toISOString();
-    for (const r of list as BgRecord[]) {
-      if (typeof r?.id !== 'string' || typeof r.sessionId !== 'string') continue;
+    const records = (list as BgRecord[]).filter((r) => typeof r?.id === 'string' && typeof r.sessionId === 'string');
+    const here = await Promise.all(records.map(async (r) => {
+      if (r.state !== 'running' || r.hosted !== true || r.pid === null) return false;
+      if ((await stat(this.exitFile(r.id)).catch(() => null)) !== null) return true;
+      // Asked twice when the system does not answer: a wrong "gone" would leave a working job with no owner.
+      return ((await runsWith(r.pid, r.id)) ?? (await runsWith(r.pid, r.id))) === true || (await stat(this.exitFile(r.id)).catch(() => null)) !== null;
+    }));
+    for (const [i, r] of records.entries()) {
       const rec: BgRecord = { ...r };
-      if (rec.state === 'running') {
+      if (here[i] === true) {
+        await this.pickUp(rec);
+        found.push(rec.id);
+      } else if (rec.state === 'running') {
         rec.state = 'lost';
         rec.endedAt = at;
         // Not killed: the pid may since belong to an unrelated process, and
@@ -365,7 +419,66 @@ export class BackgroundProcs {
       this.records.set(rec.id, rec);
     }
     if (lost.length > 0) await this.save();
-    return { lost };
+    return { lost, ...(found.length > 0 ? { found } : {}) };
+  }
+
+  /** A job of the previous process, read from its log from now on. */
+  private async pickUp(rec: BgRecord): Promise<void> {
+    const pid = rec.pid as number;
+    const l = this.track(rec, { pid, kill: (s) => process.kill(pid, s), exitCode: null, signalCode: null }, rec.runId ?? '', Date.parse(rec.startedAt), { at: rec.logAt ?? 0, rest: '' });
+    for (const w of rec.watches ?? []) {
+      const re = compile(w.pattern);
+      if (!('error' in re)) {
+        const id = randomBytes(3).toString('hex');
+        l.watches.set(id, { id, re, ...w });
+      }
+    }
+    // What it printed before the restart: shown again, never matched again.
+    const back = Math.max(0, (rec.logAt ?? 0) - TAIL_BACK);
+    const past = await readFrom(this.logFile(rec.id), back, rec.logAt ?? 0).catch(() => '');
+    for (const t of past.split('\n').slice(back > 0 ? 1 : 0)) if (LOG_LINE.test(t)) this.keep(l, t);
+    this.follow(l);
+  }
+
+  /** Read what the host has written since, then its exit; again until the job has ended. */
+  private follow(l: Live): void {
+    const tail = l.tail!;
+    tail.timer = setTimeout(() => {
+      void (async () => {
+        if (l.released || l.rec.state !== 'running') return;
+        // Both asked BEFORE the log is read, so the last lines are never missed.
+        const gone = !alive(l.rec.pid as number);
+        const exit = await readFile(this.exitFile(l.rec.id), 'utf8').then((t) => JSON.parse(t) as { code: number }, () => null);
+        try {
+          const file = this.logFile(l.rec.id);
+          const st = await stat(file);
+          if (st.size < tail.at) {
+            // Rotated: the end of the old file first.
+            this.readLines(l, await readFrom(`${file}.1`, tail.at).catch(() => ''));
+            tail.at = 0;
+          }
+          l.lastLineMs = Math.max(l.lastLineMs, st.mtimeMs);
+          const text = await readFrom(file, tail.at, st.size);
+          tail.at = st.size;
+          this.readLines(l, text);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') l.rec.logError = String(e);
+        }
+        if (l.released) return;
+        if (exit !== null) this.ended(l, exit.code);
+        else if (gone) this.ended(l, -1, l.stopRequested ? undefined : '[it is gone and left no exit code: something outside Senka ended it]');
+        else this.follow(l);
+      })().catch((e: unknown) => {
+        this.say(`bg: ${l.rec.id} could not be followed: ${String(e)}`);
+        this.follow(l);
+      });
+    }, TAIL_MS);
+  }
+
+  private readLines(l: Live, text: string): void {
+    const parts = (l.tail!.rest + text).split('\n');
+    l.tail!.rest = parts.pop() ?? '';
+    for (const t of parts) if (LOG_LINE.test(t)) this.took(l, t);
   }
 
   private save(): Promise<void> {
@@ -445,39 +558,82 @@ export class BackgroundProcs {
     const id = `bg-${randomBytes(4).toString('hex')}`;
     const runId = randomUUID();
     const startedMs = Date.now();
-    let child: ChildProcess;
+    let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(shell.file, [...shell.args(req.command)], {
+      child = spawn(process.execPath, [HOST, id], {
         cwd: req.cwd,
         env: workerEnv({ [RUN_ENV]: runId }),
         windowsHide: true,
         // Pipes this process drains: an inherited handle would tie the child's
         // lifetime to whoever started the daemon (background-server memory).
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // On Windows too: a child that is not detached dies with this process (bg-host.mjs).
+        detached: true,
       });
     } catch (e) {
       return { ok: false, error: `could not start: ${(e as Error).message}` };
     }
     lowerIfBackground(child);
+    // A host that could not start is said by its own 'error' or exit.
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify({
+      file: shell.file,
+      args: shell.args(req.command),
+      log: this.logFile(id),
+      exit: this.exitFile(id),
+      capBytes: this.opts.logCapBytes ?? DEFAULT_LOG_CAP,
+      maxLine: MAX_LINE,
+      secrets: knownSecretValues(),
+    }));
 
-    const rec: BgRecord = {
-      id,
+    const l = this.attach(this.newRecord({ ...req, id, runId, hosted: true, pid: child.pid ?? null, startedMs }), child, runId, startedMs);
+    return { ok: true, rec: l.rec };
+  }
+
+  /**
+   * Take over a bash command that reached its foreground limit, still running
+   * (proc.ts handOver). Past the session limits too: the process is already
+   * there, and refusing it would be the kill this exists to avoid. null only
+   * while Senka is going down.
+   */
+  adopt(req: { sessionId: string; command: string; cwd: string; by?: string }, p: HandedProcess): BgRecord | null {
+    if (this.shuttingDown) return null;
+    const id = `bg-${randomBytes(4).toString('hex')}`;
+    const l = this.attach(this.newRecord({ ...req, id, runId: p.runId, pid: p.child.pid ?? null, startedMs: p.startedAt }), p.child, p.runId, p.startedAt);
+    this.ingest(l, 'out', p.text);
+    return l.rec;
+  }
+
+  /** A job of this session already running this very command there: what a worker should wait for instead of starting it again. */
+  twin(sessionId: string, command: string, cwd: string): BgRecord | undefined {
+    return [...this.live.values()].find((l) => l.rec.state === 'running' && l.rec.sessionId === sessionId && l.rec.command === command && l.rec.cwd === cwd)?.rec;
+  }
+
+  private newRecord(req: { id: string; sessionId: string; command: string; cwd: string; name?: string; by?: string; runId: string; hosted?: true; pid: number | null; startedMs: number }): BgRecord {
+    return {
+      id: req.id,
       sessionId: req.sessionId,
       ...(req.by !== undefined ? { by: req.by } : {}),
       name: (req.name ?? '').trim().slice(0, 80) || req.command.slice(0, 60),
       command: req.command,
       cwd: req.cwd,
-      pid: child.pid ?? null,
-      startedAt: new Date(startedMs).toISOString(),
+      pid: req.pid,
+      startedAt: new Date(req.startedMs).toISOString(),
       state: 'running',
       exitCode: null,
       endedAt: null,
+      runId: req.runId,
+      ...(req.hosted === true ? { hosted: true as const } : {}),
     };
-    let closedResolve!: () => void;
+  }
+
+  private track(rec: BgRecord, child: Live['child'], runId: string, startedMs: number, tail: Live['tail']): Live {
+    let setClosed!: () => void;
+    const closed = new Promise<void>((r) => (setClosed = r));
     const l: Live = {
       rec,
       child,
+      tail,
       runId,
       startedMs,
       ring: [],
@@ -486,45 +642,57 @@ export class BackgroundProcs {
       partial: { out: '', err: '' },
       waiters: new Set(),
       watches: new Map(),
-      pending: `# ${rec.startedAt} ${rec.id} started in ${rec.cwd}: ${redactKnown(rec.command)}\n`,
+      pending: tail !== null ? '' : `# ${rec.startedAt} ${rec.id} started in ${rec.cwd}: ${redactKnown(rec.command)}\n`,
       logBytes: 0,
       flushing: Promise.resolve(),
       flushTimer: undefined,
       stopRequested: false,
-      closed: new Promise<void>((r) => (closedResolve = r)),
+      released: false,
+      closed,
+      setClosed,
     };
-    this.live.set(id, l);
-    this.records.set(id, rec);
+    this.live.set(rec.id, l);
+    this.records.set(rec.id, rec);
+    return l;
+  }
+
+  /** A process on this daemon's own pipes: read until it closes. */
+  private attach(rec: BgRecord, child: ChildProcess, runId: string, startedMs: number): Live {
+    const l = this.track(rec, child, runId, startedMs, null);
     void this.save();
     this.scheduleFlush(l);
 
     child.stdout?.on('data', (d: Buffer) => this.ingest(l, 'out', d.toString('utf8')));
     child.stderr?.on('data', (d: Buffer) => this.ingest(l, 'err', d.toString('utf8')));
-    let ended = false;
-    const end = (code: number | null, why?: string): void => {
-      if (ended) return;
-      ended = true;
-      for (const k of ['out', 'err'] as const) {
-        if (l.partial[k] !== '') this.line(l, k, l.partial[k]);
-        l.partial[k] = '';
-      }
-      if (why !== undefined) this.line(l, 'err', why);
-      rec.exitCode = code;
-      rec.endedAt = new Date().toISOString();
-      rec.state = l.stopRequested ? 'stopped' : 'exited';
-      l.pending += `# ${rec.endedAt} ${rec.state}${code !== null ? ` (exit ${code})` : ''}\n`;
-      this.scheduleFlush(l, true);
-      for (const w of l.waiters) w.done({ why: 'exit', lines: this.since(l, w.fromSeq).slice(-50) });
-      l.waiters.clear();
-      this.fireOnExit(l);
-      void Promise.all([l.flushing, this.save()]).then(() => closedResolve());
-    };
-    child.on('error', (e) => end(127, `[could not run: ${e.message}]`));
+    child.on('error', (e) => this.ended(l, 127, `[could not run: ${e.message}]`));
     // `close`, not `exit`: the output is complete only when the pipes are.
     // A shell that exits while a child it started still holds them stays
     // `running` -- which is the truth: something is still producing output.
-    child.on('close', (code) => end(code ?? -1));
-    return { ok: true, rec };
+    child.on('close', (code) => this.ended(l, code ?? -1));
+    return l;
+  }
+
+  private ended(l: Live, code: number, why?: string): void {
+    const rec = l.rec;
+    if (rec.state !== 'running' || l.released) return;
+    for (const k of ['out', 'err'] as const) {
+      if (l.partial[k] !== '') this.line(l, k, l.partial[k]);
+      l.partial[k] = '';
+    }
+    if (why !== undefined) this.line(l, 'err', why);
+    rec.exitCode = code;
+    rec.endedAt = new Date().toISOString();
+    rec.state = l.stopRequested ? 'stopped' : 'exited';
+    if (l.tail === null) l.pending += `# ${rec.endedAt} ${rec.state} (exit ${code})\n`;
+    this.scheduleFlush(l, true);
+    for (const w of l.waiters) w.done({ why: 'exit', lines: this.since(l, w.fromSeq).slice(-50) });
+    l.waiters.clear();
+    this.fireOnExit(l);
+    // The record holds the exit code now; the file only after the record is on disk.
+    void Promise.all([l.flushing, this.save()])
+      .then(() => rm(this.exitFile(rec.id), { force: true }))
+      .catch((e: unknown) => this.say(`bg: exit file of ${rec.id} not removed: ${String(e)}`))
+      .then(() => l.setClosed());
   }
 
   private ingest(l: Live, k: 'out' | 'err', chunk: string): void {
@@ -544,13 +712,24 @@ export class BackgroundProcs {
     // A key a command printed must not reach the ring or the log file on disk (TODO -406).
     const raw = redactKnown(rawIn);
     const text = `${new Date().toISOString().slice(11, 23)}${k === 'err' ? ' !' : '  '} ${raw.length > MAX_LINE ? `${raw.slice(0, MAX_LINE)}…` : raw}`;
-    const seq = ++l.seq;
+    if (l.tail === null) {
+      l.pending += `${text}\n`;
+      this.scheduleFlush(l);
+    }
     l.lastLineMs = Date.now();
-    l.ring.push({ seq, text });
+    this.took(l, text);
+  }
+
+  private keep(l: Live, text: string): void {
+    l.ring.push({ seq: ++l.seq, text });
     const cap = this.opts.ringLines ?? DEFAULT_RING;
     if (l.ring.length > cap) l.ring.splice(0, l.ring.length - cap);
-    l.pending += `${text}\n`;
-    this.scheduleFlush(l);
+  }
+
+  /** A new line, in the log's own format: kept, then shown to every wait and watch. */
+  private took(l: Live, text: string): void {
+    this.keep(l, text);
+    const raw = text.slice(15);
 
     for (const w of [...l.waiters]) {
       if (w.re !== null && w.re.test(raw)) {
@@ -565,7 +744,7 @@ export class BackgroundProcs {
     }
     for (const w of [...l.watches.values()]) {
       if (!w.re.test(raw)) continue;
-      l.watches.delete(w.id);
+      this.unwatch(l, w.id);
       this.fire(l, w, 'match', this.since(l, 0).slice(-5));
     }
   }
@@ -718,10 +897,10 @@ export class BackgroundProcs {
     const rec = this.records.get(id);
     if (rec === undefined) return { ok: false, error: `no background process ${id}` };
     const l = this.live.get(id);
-    if (l === undefined || l.child === null) return { ok: false, error: `${id} is from before the last restart (${rec.state}); Senka holds no handle to it` };
+    if (l === undefined) return { ok: false, error: `${id} is from before the last restart (${rec.state}); Senka holds no handle to it` };
     const wasRunning = rec.state === 'running';
     l.stopRequested = true;
-    const rootExited = l.child.exitCode !== null || l.child.signalCode !== null;
+    const rootExited = l.child.exitCode !== null || l.child.signalCode !== null || (l.tail !== null && !wasRunning);
     const left = await (this.opts.killTree ?? killTree)(l.child, l.startedMs, l.runId, rootExited);
     // `close` follows the kill; bounded so a handle held elsewhere cannot hang this.
     await Promise.race([l.closed, new Promise((r) => setTimeout(r, 5_000).unref?.())]);
@@ -757,8 +936,11 @@ export class BackgroundProcs {
     return out;
   }
 
-  /** Daemon going down: every tree killed, the index written. */
-  async shutdown(): Promise<string[]> {
+  /**
+   * Daemon going down: every tree killed, the index written. `keep`: jobs a
+   * restart leaves running under their own hosts, for the next daemon's `init`.
+   */
+  async shutdown(keep: ReadonlySet<string> = new Set()): Promise<string[]> {
     this.shuttingDown = true;
     if (this.resumeTimer !== undefined) clearInterval(this.resumeTimer);
     this.resumeTimer = undefined;
@@ -768,6 +950,11 @@ export class BackgroundProcs {
     if (this.live.size === 0) return [];
     const out: string[] = [];
     for (const l of this.live.values()) {
+      if (l.rec.state === 'running' && l.rec.hosted === true && keep.has(l.rec.id)) {
+        await this.release(l);
+        out.push(`${l.rec.id} "${l.rec.name}" goes on without Senka`);
+        continue;
+      }
       l.watches.clear();
       if (l.rec.state !== 'running') continue;
       const r = await this.stop(l.rec.id, 'restart');
@@ -778,7 +965,40 @@ export class BackgroundProcs {
     return out;
   }
 
+  /** Let go of a job without ending it: from here its host writes the log. */
+  private async release(l: Live): Promise<void> {
+    l.released = true;
+    if (l.tail !== null) {
+      clearTimeout(l.tail.timer);
+      l.rec.logAt = l.tail.at - Buffer.byteLength(l.tail.rest, 'utf8');
+      return;
+    }
+    const child = l.child as ChildProcess;
+    for (const k of ['out', 'err'] as const) {
+      if (l.partial[k] !== '') this.line(l, k, l.partial[k]);
+      l.partial[k] = '';
+    }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.unref();
+    await this.flushed(l.rec.id);
+    l.rec.logAt = l.logBytes;
+  }
+
   // --- watches ------------------------------------------------------------
+
+  /** The record carries the watches, so a restart keeps them. */
+  private saveWatches(l: Live): void {
+    l.rec.watches = [...l.watches.values()].map(({ pattern, message, resume, by }) => ({
+      pattern, resume, ...(message !== undefined ? { message } : {}), ...(by !== undefined ? { by } : {}),
+    }));
+    void this.save();
+  }
+
+  private unwatch(l: Live, id: string): void {
+    l.watches.delete(id);
+    this.saveWatches(l);
+  }
 
   addWatch(id: string, o: { pattern: string; message?: string; resume?: boolean; by?: string }): { ok: true; text: string } | { ok: false; error: string } {
     const rec = this.records.get(id);
@@ -798,12 +1018,13 @@ export class BackgroundProcs {
       ...(message !== undefined && message !== '' ? { message } : {}),
       ...(o.by !== undefined ? { by: o.by } : {}),
     });
+    this.saveWatches(l);
     return {
       ok: true,
       text:
         `watching ${id} "${rec.name}" for /${o.pattern}/ (or an exit with an error); ` +
         `the owner is notified${o.resume === true ? ' and this session gets a follow-up message with the matching lines' : ''}. ` +
-        'It fires once. It ends if the process is stopped, the session is deleted or Senka restarts.',
+        `It fires once. It ends if the process is stopped or the session is deleted${rec.hosted === true ? '; a restart of Senka keeps it' : ', or Senka restarts'}.`,
     };
   }
 
@@ -819,7 +1040,7 @@ export class BackgroundProcs {
       this.fire(l, { id: 'exit', re: /$^/, pattern: '', resume: false, ...(l.rec.by !== undefined ? { by: l.rec.by } : {}) }, 'exit', l.ring.slice(-10).map((x) => x.text), true);
     }
     for (const w of [...l.watches.values()]) {
-      l.watches.delete(w.id);
+      this.unwatch(l, w.id);
       this.fire(l, w, code !== 0 ? 'exit' : 'ended', l.ring.slice(-10).map((x) => x.text));
     }
   }
@@ -910,6 +1131,21 @@ export function patternHint(out: { ok: true; text: string } | { ok: false; error
   return '. Your pattern matched NO line printed so far. If you are waiting for the run to end, call bg_wait WITHOUT pattern: the exit code is the verdict';
 }
 
+/** A line of a job's log, as `line` and bg-host.mjs write it; `#` lines are the log's own. */
+const LOG_LINE = /^\d\d:\d\d:\d\d\.\d{3}(?:  | !) /;
+
+async function readFrom(file: string, from: number, to?: number): Promise<string> {
+  const f = await open(file, 'r');
+  try {
+    const n = Math.max(0, (to ?? (await f.stat()).size) - from);
+    const buf = Buffer.alloc(n);
+    const { bytesRead } = await f.read(buf, 0, n, from);
+    return buf.toString('utf8', 0, bytesRead);
+  } finally {
+    await f.close();
+  }
+}
+
 function stateWords(r: BgRecord): string {
   switch (r.state) {
     case 'running':
@@ -966,6 +1202,9 @@ export function redirectedOutput(command: string): string | null {
   return null;
 }
 
+export const alreadyRuns = (r: BgRecord): string =>
+  `Not started: this same command already runs in this folder as ${r.id} (since ${r.startedAt}). Wait for it with bg_wait, or end it with bg_stop first.`;
+
 export async function runBgTool(call: ToolCall, ctx: PolicyContext, bg: BgBinding, signal?: AbortSignal): Promise<ToolResult> {
   const verdict = await gate(call, ctx);
   if (verdict.kind === 'deny') return { ok: false, error: `Refused by policy: ${verdict.reason}` };
@@ -990,6 +1229,8 @@ export async function runBgTool(call: ToolCall, ctx: PolicyContext, bg: BgBindin
         const cwd = resolve(ctx.workDir, str(inp['cwd']) === '' ? '.' : str(inp['cwd']));
         const st = await stat(cwd).catch(() => null);
         if (st === null || !st.isDirectory()) return { ok: false, error: `no such folder: ${cwd}` };
+        const twin = bg.procs.twin(bg.sessionId, command, cwd);
+        if (twin !== undefined) return { ok: false, error: alreadyRuns(twin) };
         const name = str(inp['name']);
         const r = bg.procs.start({ sessionId: bg.sessionId, command, cwd, ...(name !== '' ? { name } : {}), ...(bg.by !== undefined ? { by: bg.by } : {}) });
         if (!r.ok) return { ok: false, error: r.error };
@@ -1014,7 +1255,7 @@ export async function runBgTool(call: ToolCall, ctx: PolicyContext, bg: BgBindin
           ok: true,
           content:
             `started ${r.rec.id} "${r.rec.name}" (pid ${r.rec.pid ?? '?'}) in ${cwd}. ` +
-            'It keeps running after this turn; it is killed when this session is deleted or Senka restarts. ' +
+            'It keeps running after this turn, with no time limit, and through a restart of Senka while this session still waits for it. ' +
             `Use bg_wait / bg_output / bg_stop with id ${r.rec.id}.` +
             (file === null
               ? ''
