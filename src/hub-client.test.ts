@@ -25,7 +25,7 @@ import { HubError, hubTarget, runOnHub, startHubRun } from './hub-client.ts';
 import { readHubTarget } from './hub-protocol.ts';
 import { KNOWN_PROVIDERS, availability, createProvider } from './providers.ts';
 import { Router } from './router.ts';
-import { parkedCount } from './cli-live.ts';
+import { liveText, parkedCount } from './cli-live.ts';
 import { BackgroundProcs } from './background.ts';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'test-fixtures', 'fake-claude-live.mjs');
@@ -115,6 +115,55 @@ test('a whole turn from a computer with no CLI: the model runs on the hub, the f
     assert.equal(parkedCount(), 0);
   } finally {
     await s.hub.close();
+  }
+});
+
+test('Chat through the hub: the pieces reach the computer while Claude still writes, with tools and without', async () => {
+  const pieces = ['Zdravo', ', ', 'kako ', 'si?'];
+  const s = await setup([{ messages: [], text: pieces.join(''), pieces, pieceMs: 300 }]);
+  // The toolless step has no --mcp-config, which the live stand-in needs: the general one plays it.
+  const dir = mkdtempSync(join(tmpdir(), 'senka-hub-chat-'));
+  const ev = (event: object) => JSON.stringify({ type: 'stream_event', event });
+  const answer = { text: pieces.join(''), tool_calls: [] };
+  const stdout = [
+    JSON.stringify({ type: 'system', subtype: 'init', tools: ['StructuredOutput'], apiKeySource: 'none', model: claude.model, mcp_servers: [] }),
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } }),
+    ...pieces.map((text) => ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })),
+    JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '', structured_output: answer, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: { [claude.model]: {} } }),
+  ].join('\n');
+  writeFileSync(join(dir, 'log.jsonl'), '');
+  writeFileSync(join(dir, 'replies.json'), JSON.stringify([{ stdout }]));
+  addPerson(join(dir, 'hub.json'), 'korisnik', hashToken('tok-a'), true);
+  const plain = await startHub({
+    port: 0,
+    host: '127.0.0.1',
+    configFile: join(dir, 'hub.json'),
+    env: { ...process.env, SENKA_FAKE_CLI_JS: join(dirname(FAKE), 'fake-cli.mjs'), FAKE_CLI_LOG: join(dir, 'log.jsonl'), FAKE_CLI_REPLIES: join(dir, 'replies.json') },
+    log: () => undefined,
+  });
+  const ask = async (tools: typeof TOOLS) => {
+    const got: string[] = [];
+    let first = 0;
+    const turn = await liveText.run((t) => {
+      if (first === 0) first = Date.now();
+      got.push(t);
+    }, () => createProvider(claude).send([{ role: 'user', content: 'zdravo' }], tools as never, 's'));
+    assert.equal(turn.text, pieces.join(''));
+    return { got, ahead: Date.now() - first };
+  };
+  try {
+    await asComputer(s.base, 'tok-a', async () => {
+      const r = await ask(TOOLS);
+      assert.deepEqual(r.got, pieces);
+      assert.ok(r.ahead >= 600, `the first piece came ${r.ahead} ms before the end of a 1200 ms answer`);
+    });
+    await asComputer(`http://127.0.0.1:${plain.port}`, 'tok-a', async () => {
+      assert.deepEqual((await ask([])).got, pieces);
+    });
+    assert.match(readFileSync(join(dir, 'log.jsonl'), 'utf8'), /--include-partial-messages/, 'the hub asked the CLI for the pieces');
+  } finally {
+    await s.hub.close();
+    await plain.close();
   }
 });
 

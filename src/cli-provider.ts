@@ -1413,7 +1413,7 @@ async function liveStep(
         // needs, and its tool calls come back to `url` -- this run's server.
         try {
           await writeFile(callsFile, '', 'utf8');
-          const remote = await startHubRun(hub, { mode: 'live', model, ...(effort !== undefined ? { effort } : {}), system: `${procSystem}\n\n${CLI_LIVE_TOOL_NOTE}`, tools: mcpTools(tools), toolTimeoutMs }, { url, token }, callsFile);
+          const remote = await startHubRun(hub, { mode: 'live', model, ...(effort !== undefined ? { effort } : {}), system: `${procSystem}\n\n${CLI_LIVE_TOOL_NOTE}`, tools: mcpTools(tools), toolTimeoutMs, ...(toChat !== undefined ? { stream: true } : {}) }, { url, token }, callsFile);
           return { child: asChild(remote), callsFile, cleanup };
         } catch (e) {
           await cleanup();
@@ -1668,6 +1668,7 @@ async function hubStep(
   mcp: readonly ToolDefinition[],
 ): Promise<Parsed> {
   const withTools = mcp.length > 0;
+  const toChat = liveText.getStore();
   let r: Awaited<ReturnType<typeof runOnHub>>;
   try {
     r = await runOnHub(
@@ -1678,10 +1679,13 @@ async function hubStep(
         ...(effort !== undefined ? { effort } : {}),
         system: withTools ? `${withPonytail(system)}\n\n${CLI_MCP_TOOL_NOTE}` : `${system}\n\n${CLI_TOOL_NOTE}`,
         ...(withTools ? { tools: mcpTools(mcp) } : {}),
+        ...(toChat !== undefined ? { stream: true } : {}),
       },
       claudeStdin(prompt, images),
       timeoutMs,
       signal,
+      'claude',
+      toChat === undefined ? undefined : chatLines(toChat),
     );
   } catch (e) {
     // Stop is the person's, not the hub's: it stays a Stop.
@@ -2212,6 +2216,7 @@ async function hubAgyStep(
   // Named under the hub's mark; the hub writes them in its own folder and allows exactly those (hub-protocol HUB_MEDIA_MARK).
   const media = images.map((img, i) => `${HUB_MEDIA_MARK}/media-${i + 1}.${imageExt(img.mime)}`);
   const withTools = tools.length > 0;
+  const toChat = liveText.getStore();
   let r: Awaited<ReturnType<typeof runOnHub>>;
   try {
     r = await runOnHub(
@@ -2229,6 +2234,7 @@ async function hubAgyStep(
       timeoutMs,
       signal,
       'agy',
+      toChat === undefined ? undefined : agyChatLines(toChat),
     );
   } catch (e) {
     if (e instanceof Error && !(e instanceof HubError) && e.message.includes('stopped by you')) throw e;

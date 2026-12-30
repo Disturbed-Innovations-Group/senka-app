@@ -198,3 +198,17 @@ test('only the stream events cli-live reads cross the network', () => {
   assert.equal(keepLine('{"type":"stream_event","event":{"type":"message_delta"}}'), true);
   assert.equal(keepLine('{"type":"stream_event","event":{"type":"content_block_delta"}}'), false);
 });
+
+test('a Chat run also gets the answer pieces, but not the thinking', () => {
+  const ev = (event: object) => JSON.stringify({ type: 'stream_event', event });
+  const start = ev({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
+  const text = ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'a' } });
+  const json = ev({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{' } });
+  for (const line of [start, text, json]) {
+    assert.equal(keepLine(line, true), true, line);
+    assert.equal(keepLine(line), false, line);
+  }
+  assert.equal(keepLine(ev({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'x' } }), true), false);
+  assert.equal((readSpec({ mode: 'plain', model: 'm', system: 's', stream: true }) as { stream?: boolean }).stream, true);
+  assert.equal((readSpec({ mode: 'plain', model: 'm', system: 's', stream: 'yes' }) as { stream?: boolean }).stream, undefined);
+});

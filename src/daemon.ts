@@ -11636,7 +11636,8 @@ export class Daemon {
   }
 
   /** Delete one session and everything that is only its: processes, browser, held diffs, pictures. */
-  private async removeOne(id: string): Promise<boolean> {
+  private async removeOne(id: string, by: string): Promise<boolean> {
+    const last = await this.store.load(id).catch(() => null);
     // Its background processes go with it.
     await this.bg.killSession(id);
     void this.browsers.closeSession(id);
@@ -11644,6 +11645,8 @@ export class Daemon {
       if (held.sessionId === id) this.proposals.delete(pid);
     }
     const removed = await this.store.remove(id);
+    // The log file is gone from here on: this line is the only trace of what was deleted and by whom (TODO -1000).
+    if (removed) console.log(`session ${id}: DELETED ${new Date().toISOString()} by ${by}; title ${JSON.stringify(last?.title ?? null)}, ${last?.records.length ?? 'unknown'} record(s)`);
     if (removed) await this.voiceJobs.forget(id);
     this.parentOf.delete(id);
     // Linked sessions stay (session-links.ts); only the link and this session's own card go.
@@ -20066,8 +20069,9 @@ This request comes from the person's Senka session, where they asked for the res
         this.stop(id);
         for (const x of below) this.stopOne(x);
         // Deepest first, so a failure part-way leaves a smaller tree, never a child without its parent.
-        for (const x of [...below].reverse()) await this.removeOne(x);
-        const removed = await this.removeOne(id);
+        const by = `${actor}, ${url.searchParams.has('ifIdle') ? 'batch delete' : 'single delete'}`;
+        for (const x of [...below].reverse()) await this.removeOne(x, `${by}, with ${id}`);
+        const removed = await this.removeOne(id, by);
         return this.json(res, removed ? 200 : 404, { ok: removed, ...(below.length > 0 ? { children: below.length } : {}) });
       }
 

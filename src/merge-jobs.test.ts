@@ -273,6 +273,32 @@ test('TODO -883: a commit made during land reaches development before the job sa
   assert.match((finished?.repairs ?? []).join('; '), /merging the newer commits/);
 });
 
+test('TODO -1001: commits submitted during the last try land too; commits only made then go back to the author', async () => {
+  for (const submitted of [true, false]) {
+    const store = new MergeJobStore(await mkdtemp(join(tmpdir(), 'senka-mj-')));
+    const { deps, calls } = fakes({ returnToSession: [true] });
+    const tips = ['c1', 'c2', 'c3', 'c4'];
+    let at = 0;
+    const development = new Set<string>();
+    const q: MergeQueue = new MergeQueue(store, {
+      ...deps,
+      branchTip: async () => tips[at]!,
+      isAncestor: async (_job, ref) => development.has(ref),
+      async land(job) {
+        development.add(job.tip);
+        if (at < 3) at++;
+        if (submitted && job.tip === 'c3') assert.equal((await q.enqueue({ ...REQ, target: 'development', tip: 'c4' })).id, job.id);
+        return { code: 0, output: '' };
+      },
+    });
+    const job = await q.enqueue({ ...REQ, target: 'development', tip: 'c1' });
+    await q.idle('r');
+    assert.equal(q.get(job.id)?.state, submitted ? 'merged' : 'failed', JSON.stringify(q.get(job.id)));
+    assert.deepEqual([...development], submitted ? tips : tips.slice(0, 3));
+    assert.equal(calls.filter((c) => c.startsWith('returnToSession')).length, submitted ? 0 : 1);
+  }
+});
+
 test('a conflict is resolved on a copy, the copy lands, and the copy is gone before "merged" is said', async () => {
   const { job, calls } = await run({ ancestor: [false, true], clean: [false] });
   assert.equal(job.state, 'merged');

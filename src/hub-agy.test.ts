@@ -21,6 +21,7 @@ import { decideRun, type HubPolicy } from './hub-access.ts';
 import { AvailabilityService } from './availability-service.ts';
 import { agyRunsOnHub, cliProvider } from './cli-provider.ts';
 import { KNOWN_PROVIDERS, availability } from './providers.ts';
+import { liveText } from './cli-live.ts';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'test-fixtures', 'fake-cli.mjs');
 const GEMINI = KNOWN_PROVIDERS.find((p) => p.id === 'gemini')!;
@@ -108,6 +109,17 @@ test('a picture crosses to the hub: the computer names it by the mark, agy is gi
   const stdin = calls[0]!.stdin;
   assert.ok(!stdin.includes(HUB_MEDIA_MARK), 'the hub replaced the mark before agy read the prompt');
   assert.match(stdin, /image 1 at \S*senka-hub-[^\s/\\]+[/\\]media-1\.png/, 'agy is told the hub\'s own file');
+});
+
+test('Chat with Gemini on the hub: the answer pieces reach the chat', async () => {
+  const say = (text_delta: string) => ({ step_type: 'agent_response', state: 'ACTIVE', text_delta });
+  const got: string[] = [];
+  await withHub([{ stdout: agyStream([say('Zdra'), say('vo.')], 'Zdravo.') }], async () => {
+    const turn = await liveText.run((t) => got.push(t), () =>
+      cliProvider(GEMINI, 'agy', GEMINI.model, undefined, 30_000, new AvailabilityService()).send([{ role: 'user', content: 'hi' }], [], 'test system'));
+    assert.equal(turn.text, 'Zdravo.');
+  });
+  assert.deepEqual(got, ['Zdra', 'vo.']);
 });
 
 test('after a Gemini run the hub asks agy /usage in its own profile, and a member reads only the percents', async () => {

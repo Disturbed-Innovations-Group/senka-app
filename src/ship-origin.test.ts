@@ -201,6 +201,10 @@ test('the waiting list marks the session\'s own branch; shipping only it leaves 
     await store.append(sid, { t: 'moved', at: new Date().toISOString(), workDir: wt, branch: 'feat/mine' });
     // A second session on the same repository sees the same list, none of it green.
     const other = await store.create('someone else', dir, []);
+    // The rail's row says which branch the session works on; one that never moved says none.
+    // Read before the slow requests: the daemon records a measured branch for every session each 30 s.
+    const listed = new Map((await store.list()).map((r) => [r.id, r.branch]));
+    assert.deepEqual([listed.get(sid), listed.get(other)], ['feat/mine', undefined]);
 
     const w = await get(`/api/session/${sid}/ship-it/waiting`);
     assert.equal(w['ok'], true, JSON.stringify(w));
@@ -223,9 +227,6 @@ test('the waiting list marks the session\'s own branch; shipping only it leaves 
     assert.equal('others' in w, false, 'the whole list does not claim there is more');
     const none = await get(`/api/session/${other}/ship-it/waiting?mine=1`);
     assert.deepEqual([none['waiting'], none['others']], [[], 3]);
-    // The rail's row says which branch the session works on; one that never moved says none.
-    const listed = new Map((await store.list()).map((r) => [r.id, r.branch]));
-    assert.deepEqual([listed.get(sid), listed.get(other)], ['feat/mine', undefined]);
 
     // A session list that cannot be read leaves names out and nothing else: same rows, order, origins, HTTP answer.
     const realList = Store.prototype.list;

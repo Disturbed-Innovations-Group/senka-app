@@ -408,7 +408,8 @@ export async function startHubRun(target: HubTarget, spec: HubRunSpec, live?: Lo
 /**
  * One whole step on the hub without a live channel (capture or plain mode):
  * the prompt in, everything out. Like cli-provider's runChild, a timeout or a
- * Stop ends the run -- on the hub, where it runs -- and rejects.
+ * Stop ends the run -- on the hub, where it runs -- and rejects. `onStdout`
+ * (Chat) sees the output as it arrives.
  */
 export async function runOnHub(
   target: HubTarget,
@@ -417,6 +418,7 @@ export async function runOnHub(
   timeoutMs: number,
   signal?: AbortSignal,
   cli = 'claude',
+  onStdout?: (chunk: string) => void,
 ): Promise<{ code: number | null; stdout: string; stderr: string; recorded: string | undefined; gate?: string }> {
   if (signal?.aborted === true) throw new Error(`${cli} CLI step stopped by you before it started`);
   // The step's time limit starts now, not when the hub answers: a slow start
@@ -429,7 +431,10 @@ export async function runOnHub(
     let settled = false;
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d: string) => (out += d));
+    child.stdout.on('data', (d: string) => {
+      out += d;
+      if (!settled) onStdout?.(d);
+    });
     child.stderr.on('data', (d: string) => (err += d));
     const finish = (f: () => void): void => {
       if (settled) return;

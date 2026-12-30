@@ -249,11 +249,13 @@ function readBody(req: IncomingMessage, maxBytes = MAX_BODY): Promise<unknown> {
  * A stdout line worth sending. The partial-message stream (one event per
  * token) is dropped except the two LiveRun reads -- message_start (a message
  * began) and message_delta (its exact usage) -- exactly what cli-live.ts take()
- * keeps; everything else would cross the network to be thrown away.
+ * keeps; everything else would cross the network to be thrown away. A Chat run
+ * (`stream`) also gets what claudeDelta reads: block starts and answer pieces.
  */
-export function keepLine(line: string): boolean {
+export function keepLine(line: string, stream = false): boolean {
   if (!line.includes('"type":"stream_event"')) return true;
-  return line.includes('"message_start"') || line.includes('"message_delta"');
+  if (line.includes('"message_start"') || line.includes('"message_delta"')) return true;
+  return stream && (line.includes('"content_block_start"') || line.includes('"text_delta"') || line.includes('"input_json_delta"'));
 }
 
 export interface Hub {
@@ -391,7 +393,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
    * team member gets their own share in its place, or nothing.
    */
   const outLine = (run: Run, line: string): string[] => {
-    if (!keepLine(line)) return [];
+    if (!keepLine(line, run.spec.stream)) return [];
     if (!line.includes('"rate_limit_event"')) return [line];
     const w = parseClaudeEvents(line);
     if (w !== null) ledger.observe('claude', ledgerKey(run), w);
@@ -624,7 +626,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         ? codexServer !== undefined
           ? codexLiveArgs(spec.model, spec.effort, codexServer, spec.toolTimeoutMs ?? 12 * 60_000, codexImages)
           : codexArgs(spec.model, spec.effort, schemaFile, codexImages)
-        : [...claudeArgs(spec.model, spec.effort, systemFile, mcpArgs), ...(spec.mode === 'live' ? ['--include-partial-messages'] : [])];
+        : [...claudeArgs(spec.model, spec.effort, systemFile, mcpArgs), ...(spec.mode === 'live' || spec.stream === true ? ['--include-partial-messages'] : [])];
     const childEnvNow: NodeJS.ProcessEnv = cli === 'agy' ? agyEnv(spec.model, agyHomeDir, env) : { ...childEnv(spec.model, env) };
     if (cli === 'agy') {
       childEnvNow['SENKA_AGY_TOOLS'] = join(scratch, 'tools.json');

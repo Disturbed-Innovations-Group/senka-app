@@ -203,6 +203,28 @@ test('?ifIdle deletes an IDLE session exactly like the plain route', async () =>
   }
 });
 
+test('every deleted session leaves one line in the daemon log: which, what it was called, how long, and who asked', async (t) => {
+  const { base, stateRoot, close } = await boot();
+  const said: string[] = [];
+  t.mock.method(console, 'log', (...a: unknown[]) => void said.push(a.join(' ')));
+  try {
+    const store = new Store(stateRoot);
+    const name = 'the first\none';
+    const one = await store.create(name, process.cwd(), []);
+    const two = await store.create('second', process.cwd(), []);
+    assert.equal((await del(base, one)).status, 200);
+    assert.equal((await fetch(`${base}/api/session/${two}?ifIdle`, { method: 'DELETE' })).status, 200);
+    assert.equal((await del(base, 'does-not-exist')).status, 404);
+    const lines = said.filter((l) => l.includes(': DELETED '));
+    assert.equal(lines.length, 2, 'one line each, none for a session that was not there');
+    assert.ok(lines[0]!.startsWith(`session ${one}: DELETED 20`), lines[0]);
+    assert.ok(lines[0]!.includes(` by owner, single delete; title ${JSON.stringify(name)}, 1 record(s)`), lines[0]);
+    assert.ok(lines[1]!.startsWith(`session ${two}: DELETED 20`) && lines[1]!.includes(' by owner, batch delete; title "second"'), lines[1]);
+  } finally {
+    await close();
+  }
+});
+
 test('a deleted session takes its images with it, one at a time or in a batch', async () => {
   // Reusing the single-session route is what makes this true for a batch for
   // free. A separate batch route is the version that forgets.

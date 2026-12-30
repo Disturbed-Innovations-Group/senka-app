@@ -195,9 +195,10 @@ export function filmFromAnswer(text: string, t: Timeline): { readonly film: Bloc
     if (got['id'] !== want.id) problems.push(`shot at index ${k}: the id must be ${JSON.stringify(want.id)}, the answer has ${JSON.stringify(got['id'])}`);
     else if (got['seconds'] !== want.seconds) problems.push(`shot ${want.id}: the timeline gives it ${want.seconds} s, the answer ${JSON.stringify(got['seconds'])} s`);
   }
-  if (problems.length > 0) return { problems };
   // Told together: a card told only after the set is right has no attempt left to be put right in.
-  const off = [...standProblems(film as unknown as BlockingFilm, [t.about ?? '', ...t.shots.map(shotSaid)].join(' ')), ...offCard(film as unknown as BlockingFilm, t)];
+  // A film whose only fault is something out of the picture is whole enough to be measured (TODO -910).
+  if (problems.some((p) => !p.includes(' is never in the picture; '))) return { problems };
+  const off = [...problems, ...standProblems(film as unknown as BlockingFilm, [t.about ?? '', ...t.shots.map(shotSaid)].join(' ')), ...offCard(film as unknown as BlockingFilm, t)];
   return off.length > 0 ? { problems: off } : { film: film as unknown as BlockingFilm };
 }
 

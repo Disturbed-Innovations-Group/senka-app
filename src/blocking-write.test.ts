@@ -197,6 +197,11 @@ test('a shot drawn as something else than its card says goes back in words, and 
   // The card says a close-up; the probe film's first shot is a wide push in on a 24 mm lens.
   const refused = filmFromAnswer(good, planned);
   assert.ok('problems' in refused);
+  // Something out of the picture does not hide what the card says: both are told in the same attempt.
+  const lost = filmFromAnswer(answer((s) => { s[0]!['objects'].can = { keys: [{ t: 0, pos: [300, 300, 0] }] }; }), planned);
+  assert.ok('problems' in lost);
+  assert.match(lost.problems[0] ?? '', /^shot 1: can is never in the picture; /);
+  assert.deepEqual(lost.problems.slice(1), refused.problems);
   assert.deepEqual(refused.problems, [
     'shot 1: the card says Shot size "Close-up", but hero is 0.27 times as high as the picture at frame 0 (that reads as Wide). It needs the figure 3.6 to 5.73 times as high as the picture, its head in the picture: with fov_v_deg 13.6 that is the camera 1.32 to 2.09 m from the middle of the figure.',
     'shot 1: the card says Lens "85 mm", but fov_v_deg 40 (that reads as 24 mm). It needs fov_v_deg 10.8 to 17.6 (a 85 mm lens is 13.6).',

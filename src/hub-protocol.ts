@@ -58,6 +58,8 @@ export interface HubRunSpec {
   readonly tools?: readonly HubTool[];
   /** The CLI's own wait on one tool call (MCP_TOOL_TIMEOUT), live only. */
   readonly toolTimeoutMs?: number;
+  /** Chat (cli-live.ts liveText): send the answer's text pieces while Claude writes them. An older hub ignores it. */
+  readonly stream?: boolean;
 }
 
 /** What one held tool call is answered with: the live MCP server's shape (claude-live-mcp.mjs). */
@@ -215,5 +217,6 @@ export function readSpec(x: unknown): HubRunSpec | string {
     system,
     ...(tools !== undefined ? { tools } : {}),
     ...(typeof tt === 'number' ? { toolTimeoutMs: tt } : {}),
+    ...(o['stream'] === true ? { stream: true } : {}),
   };
 }

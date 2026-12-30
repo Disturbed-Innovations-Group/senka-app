@@ -11,6 +11,7 @@
 //   follow at once, as the calls of ONE model step do (the CLI streams each alone).
 //   `lingerMs`: stay alive this long after printing `result`, as the real CLI
 //   does (~2.2 s measured 2026-10-15) -- the answer must not wait for it.
+//   `pieces` / `pieceMs`: the final answer first streams as these text deltas, that far apart.
 // FAKE_LIVE_LOG: one JSON line per process ({ start }), per prompt received
 // ({ fed, waitedMs } -- how long the process sat started before its prompt
 // came) and per result ({ result }).
@@ -109,6 +110,13 @@ async function main() {
   // `echo`: calls the model ALSO lists in its structured answer, as models do.
   const answer = { text: plan.text, tool_calls: (plan.echo ?? []).map((c) => ({ name: c.name, input_json: JSON.stringify(c.input) })) };
   streamStart(k);
+  if (partial && plan.pieces !== undefined) {
+    ev({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+    for (const text of plan.pieces) {
+      ev({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text } });
+      await new Promise((r) => setTimeout(r, plan.pieceMs ?? 0));
+    }
+  }
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: answer }] } });
   streamEnd(k);
   const result = { type: 'result', subtype: 'success', is_error: false, result: '', structured_output: answer, usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 90, output_tokens: 5, server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 } }, modelUsage: { [model]: {} } };

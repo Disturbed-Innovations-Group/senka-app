@@ -458,6 +458,8 @@ export class MergeQueue {
   private readonly deadlineMs: number;
   /** Jobs left queued for a restart (waitForRestart): they hold nothing, so they do not hold the restart. */
   private readonly parked = new Set<string>();
+  /** Running jobs whose branch was submitted again with newer commits (TODO -1001). shortcut: memory only, a restart falls back to the plain bound. */
+  private readonly resubmitted = new Set<string>();
   /** Serialises updates to finished jobs. */
   private dismissing: Promise<void> = Promise.resolve();
 
@@ -488,7 +490,10 @@ export class MergeQueue {
    */
   async enqueue(req: EnqueueRequest): Promise<MergeJob> {
     const running = [...this.jobs.values()].find((j) => j.repo === req.repo && j.branch === req.branch && !TERMINAL.has(j.state));
-    if (running !== undefined) return running;
+    if (running !== undefined) {
+      if (req.tip !== running.tip) this.resubmitted.add(running.id);
+      return running;
+    }
     const now = this.deps.now().toISOString();
     const job: MergeJob = { id: randomUUID(), ...req, state: 'queued', words: WORDS.queued, at: now, updatedAt: now, attempt: 0 };
     // Known in memory BEFORE the disk write: the check above and this line
@@ -1233,7 +1238,8 @@ export class MergeQueue {
         } else if (tipLanded || (landing !== job.branch && landing !== healedTo && (await this.deps.isAncestor(job, landing)))) {
           // The branch advanced while the merge ran or while the copy was being fixed.
           const effects = await this.afterLanding(job);
-          if (job.attempt + 1 >= MAX_ATTEMPTS) {
+          // Commits its session submitted meanwhile are owed a try of their own; a branch that only keeps moving is not.
+          if (job.attempt + 1 >= MAX_ATTEMPTS && !this.resubmitted.delete(job.id)) {
             await toAuthor(job, `${landing} landed in ${job.target}, but ${job.branch} has newer commits that are not there yet (stopped after ${MAX_ATTEMPTS} tries)`, effects);
             return;
           }
