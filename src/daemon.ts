@@ -33,7 +33,7 @@ import { StatusSnapshot, statusAddresses } from './status-snapshot.ts';
 import { githubRepoFromRemote, matchesGithubRef, parseGithubRef, sessionsForRef } from './github-ref.ts';
 import { foldedOf, parseQuery, searchRecords, stemHit, type SessionHits } from './session-search.ts';
 import { SearchIndex, sessionsMatched, syncSessions } from './search-index.ts';
-import { termsOf } from './voice-vault.ts';
+import { heldIn, termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
 import { VoiceJobs, Refused } from './voice-jobs.ts';
 import { readTalk, talkFrom, validTalkId, writeTalk } from './voice-talks.ts';
@@ -118,7 +118,7 @@ import {
 import { KeyStore } from './keys.ts';
 import { currentHubTarget, readHubTarget, useCloudHub, HUB_EFFORTS } from './hub-protocol.ts';
 import type { Effort } from './providers.ts';
-import { chatDecisions, chatLevel, chatOrder, chatSource, chatMismatch, chatRoutes, type ChatLevel, type ChatRoutes, LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, isLightMode, lightSystem, reviewerOf, verifyTail, type LightMode } from './light-modes.ts';
+import { CHAT_HISTORY, historyAnswer, type ChatHistory, chatDecisions, chatLevel, chatOrder, chatSource, chatMismatch, chatRoutes, type ChatLevel, type ChatRoutes, LIGHT_MAX_STEPS, LIGHT_MODES, LIGHT_TOOLS, isLightMode, lightSystem, reviewerOf, verifyTail, type LightMode } from './light-modes.ts';
 import { runResearch, type ResearchClock } from './research-mode.ts';
 import { TeamMcpClient, TeamMcpOffer, TeamMcpSettings, withTeamTools } from './hub-mcp.ts';
 import { Cloud, CloudError, signInDecidesAppKey, type AppSession, type SignInApp } from './cloud.ts';
@@ -524,6 +524,8 @@ type ChatPrompt = {
   lang: ReplyLang;
   web: LoopOptions['webResearch'];
   lookup?: { text: string; urls: string[] };
+  actor: string | undefined;
+  history?: ChatHistory;
 };
 
 export interface DaemonOptions {
@@ -10652,7 +10654,7 @@ export class Daemon {
     const lang = await this.replyLangOf(turnPerson(chat?.by ?? actor, snap.records));
     const system =
       chat !== undefined
-        ? { snap, lang, web: this.webResearchFor(sessionId, 1, signal) }
+        ? { snap, lang, actor, web: this.webResearchFor(sessionId, 1, signal) }
         : `You answer a side question about this session. You are NOT its worker: do not continue the task, do not propose next steps, do not call tools. Answer briefly (2-5 sentences).\n\n${replyLanguageInstruction(lang)}`;
     const asked = chat !== undefined ? question : `[The owner asks, while the main worker goes on in this session:]\n${question}`;
     try {
@@ -10733,11 +10735,64 @@ export class Daemon {
     return [...history, ...asides, { role: 'user', content: text }];
   }
 
-  /** A direct streaming answer, with one optional public lookup for Chat only. */
+  /** Reopen the indexed hits: a citation belongs to the actual message, not the session's last activity. */
+  private async chatHistory(current: SessionSnapshot, query: unknown): Promise<ChatHistory> {
+    if (typeof query !== 'string' || query.length > 256) throw new Error('invalid session query');
+    const terms = termsOf(query).slice(0, 8);
+    const index = this.searchIndex();
+    if (!index || !terms.length) throw new Error('session search unavailable or missing terms');
+    const rows = await this.railVisible(await this.store.list(true), 'owner');
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const others = this.othersSession();
+    const mine = (row: OwnershipFacts) => isOwnersSession(row, id => byId.get(id), others);
+    if (!await mine(ownershipFacts(current))) throw new Error('not a private chat');
+    const allowed = await Promise.all(rows.map(row => mine(row)));
+    const named = rows.filter((row, i) => allowed[i] && row.id !== current.id);
+    const unread = await syncSessions(index, named, id => this.store.stamp(id), id => this.store.conversation(id));
+    const { found, asked, capped } = sessionsMatched(index, named, terms);
+    let incomplete = unread > 0 || capped;
+    const sources: ChatHistory['sources'] = [];
+    for (const { row, parts } of found.filter(h => h.parts.length).slice(0, 5)) {
+      const records = await this.store.conversation(row.id);
+      if (!records || this.removedSessions.has(row.id)) { incomplete = true; continue; }
+      const items = foldedOf(records);
+      const hits = parts.flatMap(p => {
+        const item = items[p.part];
+        if (!item || item.at !== p.at || item.kind === 'plan') return [];
+        const held = heldIn(asked, item.folded);
+        if (!held.length) return [];
+        const at = item.folded.search(held[0]!.re);
+        const start = Math.max(0, at - 180);
+        const excerpt = item.text.slice(start, start + 760).split('<!--')[0]!;
+        if (excerpt.length <= at - start) return [];
+        const end = excerpt.lastIndexOf('. ');
+        const quote = (end > at - start + 100 ? excerpt.slice(0, end + 1) : excerpt).trim();
+        return [{ item, quote, count: held.length }];
+      });
+      // Include recent decisions even when a shorter, obsolete message ranks first.
+      hits.sort((a, b) => b.item.at.localeCompare(a.item.at));
+      const recent = hits.find(h => h.item.kind === 'report' && h.count >= Math.min(2, asked.length));
+      hits.sort((a, b) => b.count - a.count);
+      if (recent) hits.unshift(recent);
+      const seen = new Set<string>();
+      for (const { item, quote } of hits) {
+        if (seen.has(quote)) continue;
+        seen.add(quote);
+        sources.push({ id: row.id, title: redactSecretsOnly(row.title).text, at: item.at, kind: item.kind, quote });
+        if (seen.size === 3) break;
+      }
+    }
+    return { sources, incomplete };
+  }
+
+  /** A direct streaming answer, with one optional lookup for Chat only. */
   private async quickAnswer(sessionId: string, worker: Provider, messages: Message[], prompt: string | ChatPrompt, signal: AbortSignal, onText: (text: string) => void): Promise<Turn> {
     const lookup = typeof prompt === 'string' ? undefined : prompt.lookup;
-    const search = typeof prompt === 'string' || lookup ? undefined : searchFor(prompt.web, worker.id);
-    const system = typeof prompt === 'string' ? prompt : lightSystem('chat', { lang: replyLanguageName(prompt.lang), web: lookup ? 'result' : !!search });
+    const chat = typeof prompt === 'string' ? undefined : prompt;
+    const recall = !!chat?.snap.chatSession && !lookup && chat.actor !== undefined && isOwner(chat.actor, this.people)
+      && !isCopilotWorkDir(this.opts.stateRoot, chat.snap.workDir);
+    const search = !chat || lookup || chat.history ? undefined : searchFor(chat.web, worker.id);
+    const system = typeof prompt === 'string' ? prompt : lightSystem('chat', { lang: replyLanguageName(prompt.lang), web: lookup ? 'result' : !!search, recall });
     const send = async (tools: readonly ToolDefinition[]) => {
       signal.throwIfAborted();
       let visible = false;
@@ -10747,7 +10802,7 @@ export class Daemon {
         onText(piece);
       }, () => worker.send(messages, tools, system, signal));
       // A search preamble belongs to this step, not to the answer after the lookup.
-      if (visible && turn.toolCalls.some(c => c.name === WEB_SEARCH_TOOL.name) && tools.length)
+      if (visible && turn.toolCalls.length && tools.length)
         this.broadcast(sessionId, { type: 'chat-reset' });
       if (turn.usage) this.ledger.add(sessionId, priceOf(turn.model ?? worker.id, turn.usage, worker.id));
       if (turn.toolCalls.length) messages.push({ role: 'assistant', content: turn.text, toolCalls: turn.toolCalls, ...(turn.native && { native: turn.native }) });
@@ -10766,7 +10821,34 @@ export class Daemon {
         messages.push({ role: 'user', content: JSON.stringify({ web_search: lookup.text }) });
         return await answerFrom(lookup.text, lookup.urls);
       }
-      const first = await send(search ? [WEB_SEARCH_TOOL] : []);
+      const fromHistory = async (history: ChatHistory): Promise<Turn> => {
+        const answer = await send([]);
+        if (!answer.text.trim() || answer.toolCalls.length) throw new Error('missing session search answer');
+        return { ...answer, text: historyAnswer(answer.text, history, chat?.lang === 'sr') };
+      };
+      const data = (h: ChatHistory) => JSON.stringify({ search_sessions: {
+        incomplete: h.incomplete,
+        excerpts: h.sources.map(({ at, kind, quote }, i) => ({ cite: `[S${i + 1}]`, at, kind, quote })),
+      } });
+      if (chat?.history) {
+        messages.push({ role: 'user', content: data(chat.history) });
+        return await fromHistory(chat.history);
+      }
+      const first = await send([...(recall ? [CHAT_HISTORY] : []), ...(search ? [WEB_SEARCH_TOOL] : [])]);
+      const local = first.toolCalls.find(c => c.name === CHAT_HISTORY.name);
+      if (local && recall && chat) {
+        signal.throwIfAborted();
+        const result = await withDeadline(this.chatHistory(chat.snap, local.input['query']), 15_000).catch((e: unknown) => {
+          console.error(`chat session search failed: ${String(e)}`);
+          return null;
+        });
+        chat.history = result?.ok ? result.value : { sources: [], incomplete: true };
+        signal.throwIfAborted();
+        for (const c of first.toolCalls) {
+          messages.push({ role: 'tool', toolCallId: c.id, content: c === local ? data(chat.history) : 'Refused. Answer from the session search only.' });
+        }
+        return await fromHistory(chat.history);
+      }
       const call = first.toolCalls.find(c => c.name === WEB_SEARCH_TOOL.name);
       if (!call || !search || typeof prompt === 'string') return first;
       signal.throwIfAborted();
@@ -10959,7 +11041,7 @@ export class Daemon {
           if (!choices.length) throw new Error('no eligible model is available right now');
           let depth: ChatLevel = deeper || routes[level]?.length ? level : 'light';
           // A retry on another model shares the same one-search allowance.
-          const system = { snap, lang: replyLang, web: this.webResearchFor(sessionId, 1, ctrl.signal) };
+          const system: ChatPrompt = { snap, lang: replyLang, actor: by, web: this.webResearchFor(sessionId, 1, ctrl.signal) };
           const cold = !snap.records.some(r => r.t === 'outcome' && r.chat);
           const chosen = Date.now();
           for (const [index, candidate] of choices.entries()) {

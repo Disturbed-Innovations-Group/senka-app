@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide } from './policy.ts';
-import { lightSystem, chatLevel, chatSource, chatOrder, chatMismatch, chatDecisions, LIGHT_TOOLS, reviewerOf, isLightMode } from './light-modes.ts';
+import { historyAnswer, lightSystem, chatLevel, chatSource, chatOrder, chatMismatch, chatDecisions, LIGHT_TOOLS, reviewerOf, isLightMode } from './light-modes.ts';
 import type { Provider } from './providers.ts';
 
 test('chat keeps the profile language with and without search and on a second model', () => {
@@ -10,6 +10,15 @@ test('chat keeps the profile language with and without search and on a second mo
     assert.match(system, /Answer in Serbian latinica/);
     assert.doesNotMatch(system, /language over the default/);
   }
+});
+
+test('session sources come from the cited message, never an invented or repeated reference', () => {
+  const source = { id: 'original', title: 'Kuća', at: '2026-12-01T01:01:01Z', quote: 'Kupatilo bez zida', kind: 'user' };
+  const report = historyAnswer('Da [S1] [S1] [S5]', { sources: [source], incomplete: false }, true);
+  assert.equal(report.split('original').length, 2);
+  assert.doesNotMatch(report, /S5/);
+  assert.match(report, /Kupatilo bez zida/);
+  assert.match(historyAnswer('Ne znam.', { sources: [], incomplete: true }, true), /Nisam uspela/);
 });
 
 test('the exact option and its later correction survive a long chat', () => {

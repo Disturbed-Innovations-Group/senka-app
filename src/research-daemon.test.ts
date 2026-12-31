@@ -116,7 +116,8 @@ test('ordinary Chat decides when to search, returns real source links and never 
     assert.match(await ask('bad', 3), /could not verify|Nisam uspela/);
     assert.match(await ask('sensitive', 4), /could not verify|Nisam uspela/);
     assert.deepEqual(searched, ['public rate today']);
-    assert.deepEqual(offers, [['web_search'], ['web_search'], [], ['web_search'], ['web_search']]);
+    const searches = ['search_sessions', 'web_search'];
+    assert.deepEqual(offers, [searches, searches, [], searches, searches]);
     assert.ok(!(await d.records()).some(r => r['t'] === 'approval' || (r['t'] === 'mode' && r['chatSession'] === false)));
   } finally {
     await d.close();
@@ -130,7 +131,7 @@ test('Chat keeps the first result and source when the model wants a second searc
     async send(messages, tools) {
       const last = messages.at(-1)!;
       if (last.role === 'user') {
-        assert.deepEqual(tools.map(t => t.name), ['web_search']);
+        assert.deepEqual(tools.map(t => t.name), ['search_sessions', 'web_search']);
         return call('web_search', { query: 'EUR RSD middle rate today' });
       }
       assert.equal(last.role, 'tool');

@@ -13,6 +13,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Daemon } from './daemon.ts';
+import { Store } from './state.ts';
 import type { Provider, Turn } from './providers.ts';
 
 test('Auto retries an empty answer once, a manual pick and Stop never switch', async () => {
@@ -40,6 +41,62 @@ test('Auto retries an empty answer once, a manual pick and Stop never switch', a
     stop = true;
     await daemon.light(session, 'hello', 'chat');
     assert.deepEqual(calls, ['alpha']);
+  } finally { await close(); }
+});
+
+test('private Chat cites refreshed session messages and excludes other people and the current chat', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-chat-history-'));
+  const store = new Store(root);
+  const create = (title: string, mine: boolean, chat = false) => store.create(
+    title, root, [], false, false, false, undefined, undefined, undefined, undefined, undefined, mine, chat,
+  );
+  const source = await create('Kuća', true);
+  const other = await create('Other', false);
+  const chat = await create('Chat', true, true);
+  const add = (id: string, text: string) => store.append(id, { t: 'user', text, at: '2026-12-01T09:00:00Z' });
+  await add(other, 'Gornje kupatilo 999 cm');
+  await add(chat, 'Gornje kupatilo 777 cm');
+  let excerpts = '';
+  let query = 'kupatilo';
+  const daemon = new Daemon({ port: 0, system: 'test', stateRoot: root, providers: [{
+    ...says('alpha', ''),
+    async send(messages, tools): Promise<Turn> {
+      const last = messages.at(-1)!;
+      if (last.role === 'tool') {
+        excerpts = last.content;
+        assert.equal(tools.length, 0);
+        return { text: 'Izvod [S1] [S99]', stop: 'end', toolCalls: [] };
+      }
+      if (!tools.some(t => t.name === 'search_sessions')) return { text: 'No access', stop: 'end', toolCalls: [] };
+      return { text: '', stop: 'tools', toolCalls: [{ id: 'h', name: 'search_sessions', input: { query } }] };
+    },
+  }] });
+  const { close } = await daemon.start();
+  async function ask(by = 'owner') {
+    await daemon.light(chat, 'Koje su mere gornjeg kupatila?', 'chat', by);
+    const r = (await store.load(chat))!.records.at(-1);
+    assert.ok(r?.t === 'outcome' && r.status === 'done');
+    return r.report;
+  }
+  try {
+    assert.match(await ask(), /no confirmation|nisam našla/);
+    await add(source, 'Gornje kupatilo bez pregrade, zid 240 cm.');
+    const report = await ask();
+    assert.ok(report.includes(source) && report.includes('2026-12-01') && report.includes('zid 240 cm.'));
+    assert.doesNotMatch(report, /S99/);
+    assert.doesNotMatch(excerpts, /999|777/);
+    for (const cm of [180, 190, 200]) await add(source, `Gornje kupatilo ormar lavabo ${cm} cm.`);
+    await store.append(source, { t: 'outcome', provider: 'test', status: 'done', at: '2026-12-30T20:00:00Z', report: 'Gornje kupatilo sada ima 235 cm.' });
+    query = 'gornje kupatilo ormar lavabo';
+    assert.match(await ask(), /2026-12-30.*235 cm/s);
+    const aside = await daemon.askAside(chat, 'Mere?', undefined, {}, 'owner');
+    assert.match(aside.answer, /235 cm/);
+    assert.equal((await daemon.askAside(chat, 'Mere?', undefined, undefined, 'owner')).answer, 'No access');
+    assert.equal(await ask('colleague'), 'No access');
+    query = 'nepostojecaprostorija';
+    assert.match(await ask(), /no confirmation|nisam našla/);
+    query = 'x'.repeat(300);
+    assert.match(await ask(), /could not check|Nisam uspela/);
   } finally { await close(); }
 });
 
