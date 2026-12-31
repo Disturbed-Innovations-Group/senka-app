@@ -1249,6 +1249,9 @@ interface TurnCompletion {
   checking?: boolean;
 }
 
+/** What a hub refresh needs of its ship, kept in hub-refresh.json until the hub serves it. */
+type HubShip = Pick<MergeJob, 'id' | 'sessionId' | 'target' | 'where' | 'root'>;
+
 export class Daemon {
   /**
    * Mutable, unlike everything else here, because a key typed into Settings must
@@ -12099,6 +12102,7 @@ export class Daemon {
     this.setupCheckTimer = setInterval(checkSetup, 30_000);
     this.setupCheckTimer.unref();
     checkSetup();
+    void this.track(() => this.resumeHubRefresh());
     // Stopped merges whose work landed while the daemon was down, or by hand:
     // once now (in the background -- git per stopped job must not hold the
     // start), then on a slow clock for landings no job of this queue made.
@@ -15045,8 +15049,12 @@ This request comes from the person's Senka session, where they asked for the res
    * (2026-11-11). Backgrounded: the script waits for the hub's running turns to
    * end before it restarts it. The script's own exit code is the verdict, and
    * it only exits 0 once /health reports the new code. Every outcome is said.
+   *
+   * hub-refresh.json names the ship until the hub serves it: the ship's own
+   * restart cut this wait off after 10 minutes and the hub stayed on the old
+   * code, said nowhere (2026-12-30 and 12-31). The next start goes on from it.
    */
-  private async refreshHub(job: MergeJob, dir: string): Promise<void> {
+  private async refreshHub(job: HubShip, dir: string): Promise<void> {
     const bash = findBash();
     // The hub's state is said in the session's one production line, rewritten in place (owner, 2026-12-24: one line, not seven).
     const say = async (ok: boolean, text: string) => {
@@ -15063,6 +15071,10 @@ This request comes from the person's Senka session, where they asked for the res
     };
     if (job.sessionId !== 'external') this.hubState.set(job.sessionId, `Team hub: refreshing onto ${job.target}.`);
     if (bash === null) return void (await say(false, teamHubSaid(-1, 'no bash on this computer to run scripts/hub-deploy.sh', job.target)));
+    const { id, sessionId, target, where, root } = job;
+    const mark = join(this.opts.stateRoot, 'hub-refresh.json');
+    await writeFile(mark, JSON.stringify({ id, sessionId, target, where, root }), 'utf8')
+      .catch((e: unknown) => console.error(`ship it: a restart will not resume the hub refresh after ${id}: ${String(e)}`));
     const r = await new Promise<{ code: number; out: string }>((done) => {
       const c = spawn(bash, ['scripts/hub-deploy.sh'], { cwd: dir, windowsHide: true, env: { ...process.env, HUB_REF: `refs/heads/${job.target}` } });
       let out = '';
@@ -15077,6 +15089,29 @@ This request comes from the person's Senka session, where they asked for the res
       });
     });
     await say(r.code === 0, teamHubSaid(r.code, r.out, job.target));
+    // Only this ship's mark goes: a newer ship may have written its own meanwhile.
+    if (r.code === 0 && (await this.hubShipWaiting())?.id === id) await rm(mark, { force: true });
+  }
+
+  /** The ship whose hub refresh has not succeeded yet; null when there is none. */
+  private async hubShipWaiting(): Promise<HubShip | null> {
+    const text = await readFile(join(this.opts.stateRoot, 'hub-refresh.json'), 'utf8').catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    });
+    return text === null ? null : (JSON.parse(text) as HubShip);
+  }
+
+  /** At start: go on with the hub refresh a restart cut off, or one that failed. */
+  private async resumeHubRefresh(): Promise<void> {
+    try {
+      const job = await this.hubShipWaiting();
+      if (job === null) return;
+      console.log(`ship it: resuming the hub refresh after ${job.id}`);
+      await this.refreshHub(job, existsSync(job.where) ? job.where : job.root);
+    } catch (e) {
+      console.error(`ship it: the hub refresh was NOT resumed: ${String(e)}`);
+    }
   }
 
   /**

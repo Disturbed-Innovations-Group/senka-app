@@ -548,6 +548,9 @@
         "scripts/hub-update.service",
         "scripts/hub-update.sh",
         "scripts/hub-update.timer"
+      ],
+      "belezi": [
+        "hub-refresh.json"
       ]
     },
     {

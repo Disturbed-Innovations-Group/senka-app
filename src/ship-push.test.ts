@@ -14,7 +14,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -118,6 +119,34 @@ test('installer confirmation resumes from the persisted public commit after a re
 
   await reopened['checkPendingInstallers'](get);
   assert.equal((await shipLines(stateRoot, sid, 1)).length, 1);
+});
+
+test('a team hub refresh that did not finish goes on at the next start, until the hub serves the new code', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'senka-hub-refresh-'));
+  // Windows holds the folder a moment after the last child process that ran in it.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }));
+  await mkdir(join(root, 'scripts'));
+  // Exit 9: the ship was not on disk BEFORE the script ran, so a restart during it would lose it.
+  await writeFile(join(root, 'scripts', 'hub-deploy.sh'), 'test -f hub-refresh.json || exit 9\ntest -f idle || { echo busy; exit 3; }\necho run >> runs\necho "hub-update: now serving $HUB_REF"\n', 'utf8');
+  const mark = join(root, 'hub-refresh.json');
+  const sid = await new Store(root).create('ship', root, []);
+  const daemon = () => new Daemon({ port: 0, stateRoot: root, providers: [], system: 'test', sweepStoppedMerges: false });
+  const before = daemon();
+  await before['refreshHub']({ id: 'ship-hub', sessionId: sid, target: 'main', where: join(root, 'gone'), root }, root);
+  assert.match(before['hubState'].get(sid) ?? '', /NOT refreshed \(exit 3\)/);
+  assert.ok(existsSync(mark), 'the unfinished refresh is kept');
+
+  await writeFile(join(root, 'idle'), '', 'utf8');
+  const after = daemon();
+  const { close } = await after.start();
+  try {
+    for (let i = 0; i < 200 && existsSync(mark); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(!existsSync(mark), 'finished: nothing left for a later start');
+    assert.ok(existsSync(join(root, 'runs')), 'the script ran again');
+    assert.match(after['hubState'].get(sid) ?? '', /refreshed onto main -- hub-update: now serving refs\/heads\/main/);
+  } finally {
+    await close();
+  }
 });
 
 test('a partial ship schedules a backmerge and records a rejected submission', async (t) => {
