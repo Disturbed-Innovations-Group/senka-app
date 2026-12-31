@@ -10,15 +10,18 @@
  */
 
 const LIGHTBOX_CSS = `
+/* No picture on a page is ever stretched; :where() lets any object-fit the page sets win. */
+:where(img){object-fit:contain}
 #sk-lbx{position:fixed;inset:0;z-index:2147483647;background:rgba(10,10,12,.92);display:none;align-items:center;justify-content:center;overflow:hidden}
 #sk-lbx.sk-open{display:flex;touch-action:none}
-#sk-lbx img{max-width:96vw;max-height:88vh;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}
+/* !important: the page's own img rules (width:100%, aspect-ratio, cover) reach this picture too, and with a height limit they stretch or crop it. */
+#sk-lbx img{width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;aspect-ratio:auto!important;object-fit:contain!important;max-width:96vw!important;max-height:88vh!important;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}
 #sk-lbx img.sk-drag{cursor:grabbing}
 #sk-lbx .sk-bar{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:10px;background:rgba(28,28,32,.9);padding:8px 12px;border-radius:999px;box-shadow:0 2px 12px rgba(0,0,0,.4)}
 #sk-lbx .sk-bar>*{appearance:none;box-sizing:border-box;display:grid;place-items:center;border:0;border-radius:999px;min-width:40px;height:40px;padding:0 12px;font:600 17px/1 system-ui,sans-serif;color:#fff;background:#3f3f46;cursor:pointer;text-decoration:none}
 #sk-lbx .sk-bar>*:hover{background:#55555e}
 #sk-lbx .sk-bar>*:focus-visible{outline:2px solid #fff;outline-offset:2px}
-@media (max-width:600px){#sk-lbx img{max-width:100vw;max-height:82vh}#sk-lbx .sk-bar>*{min-width:44px;height:44px}}
+@media (max-width:600px){#sk-lbx img{max-width:100vw!important;max-height:82vh!important}#sk-lbx .sk-bar>*{min-width:44px;height:44px}}
 `;
 
 const LIGHTBOX_HTML = `

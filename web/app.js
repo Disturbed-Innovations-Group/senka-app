@@ -15482,14 +15482,15 @@ export function mount(root, host) {
     };
     const fitScale = () => {
       const r = stage.getBoundingClientRect();
-      const w = img.naturalWidth || 1;
-      const h = img.naturalHeight || 1;
+      // The laid-out size, not naturalWidth: a drawing (SVG) without its own size is laid out larger than it reports.
+      const w = img.offsetWidth || 1;
+      const h = img.offsetHeight || 1;
       return Math.min(1, (r.width - 32) / w, (r.height - 32) / h);
     };
     const centre = () => {
       const r = stage.getBoundingClientRect();
-      x = (r.width - img.naturalWidth * scale) / 2;
-      y = (r.height - img.naturalHeight * scale) / 2;
+      x = (r.width - img.offsetWidth * scale) / 2;
+      y = (r.height - img.offsetHeight * scale) / 2;
     };
     function fit() {
       scale = fitScale();

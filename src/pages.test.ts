@@ -273,6 +273,11 @@ describe('PageStore', () => {
     assert.ok(out.indexOf('<p>x</p>') < out.indexOf('<style>'), 'viewer after the content');
     assert.ok(out.indexOf('#sk-lbx') < out.indexOf('</body>'), 'viewer inside the body');
   });
+
+  it("the page's own img rules cannot stretch or crop the picture in the viewer", () => {
+    const rule = /#sk-lbx img\{([^}]*)\}/.exec(withClient('<style>img{width:100%;height:auto}</style>', 'p-1', 'tok'))?.[1] ?? '';
+    for (const d of ['width:auto', 'height:auto', 'aspect-ratio:auto', 'object-fit:contain']) assert.ok(rule.split(';').includes(`${d}!important`), d);
+  });
 });
 
 // -------------------------------------------------------------------- policy
