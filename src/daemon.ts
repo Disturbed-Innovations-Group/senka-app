@@ -36,12 +36,12 @@ import { SearchIndex, sessionsMatched, syncSessions } from './search-index.ts';
 import { heldIn, termsOf } from './voice-vault.ts';
 import { finder } from './voice-find.ts';
 import { VoiceJobs, Refused } from './voice-jobs.ts';
-import { readTalk, talkFrom, validTalkId, writeTalk } from './voice-talks.ts';
+import { voiceKey, voiceLineFrom } from './voice-lines.ts';
 import { Store, waitingApproval, isProductionLine, withTeamHub, teamHubSaid, ownershipFacts, stepRecord, toMessages, recordsUpTo, pickedRecords, fanoutRounds, roundAnswer, type AnswerPick, type RewindMode, closeInterrupted, storageReport, adoptionHolds, turnEnded, stopStillOpen, type SessionSnapshot, type SessionListing, type RouteInfo, type Record_, type DeliveryEvidence, type ModelPick } from './state.ts';
 import { validateSessionContract, type SessionContract } from './session-contract.ts';
 import { deliveryEvidence } from './delivery-evidence.ts';
 import { askJudges, councilClass, highest, judgeContext, judgesSawRisk, judgeWaitFrom, JUDGE_IDS, JUDGE_QUORUM, JUDGE_WAIT_MS, NAMER_IDS, type JudgeVote } from './judges.ts';
-import { resolveTitle, resolveTitleFrom, validateTitle, ownerNamed, isDefaultTitle } from './session-title.ts';
+import { resolveTitle, resolveTitleFrom, validateTitle, ownerNamed, isDefaultTitle, firstSaid } from './session-title.ts';
 import { slimRecords, detailAt } from './session-slim.ts';
 import { redactSecretsOnly } from './share-redact.ts';
 import { OpenRequests, countBy } from './open-requests.ts';
@@ -1417,6 +1417,8 @@ export class Daemon {
   private readonly turnSent = new Map<string, SentStats>();
   /** The side question in flight per session (askAside): one at a time, cancelled by Stop. */
   private readonly asides = new Map<string, AbortController>();
+  /** The spoken lines each session already holds, by name (voice-lines.ts voiceKey): two requests for one line write it once. */
+  private readonly voiceLines = new Map<string, Set<string>>();
   private readonly inbox = new Map<string, { at: string; text: string; by?: string; images?: readonly { id: string; mime: string; bytes: number; name?: string }[] }[]>();
   /**
    * A model picked for a session after its turn started (setPick; cleared as
@@ -5982,7 +5984,7 @@ export class Daemon {
             },
             stateRoot: this.opts.stateRoot,
             ...(copilotServer !== undefined ? { server: copilotServer } : {}),
-            ...(kind !== 'copilot' ? { downloads: await downloadsDir(downloadsRoot(this.opts.stateRoot), { id: sessionId, title: snap.title }) } : {}),
+            ...(kind !== 'copilot' ? { downloads: await downloadsDir(downloadsRoot(this.opts.stateRoot), { id: sessionId, title: resolveTitle(snap.title, snap.records).title }) } : {}),
           }
         : undefined;
       // Only files on THIS ordinary message follow its synthetic Copilot call.
@@ -6820,7 +6822,7 @@ export class Daemon {
           ...(kind !== 'copilot'
             ? (() => {
                 const root = downloadsRoot(this.opts.stateRoot);
-                return { downloads: { root, dir: () => downloadsDir(root, { id: sessionId, title: snap.title }), dirs: () => sessionDirs(root, sessionId) } };
+                return { downloads: { root, dir: () => downloadsDir(root, { id: sessionId, title: resolveTitle(snap.title, snap.records).title }), dirs: () => sessionDirs(root, sessionId) } };
               })()
             : {}),
           ...(snap.planOnly ? {} : { isolateBeforeWrite: () => this.isolateBeforeWrite(sessionId, snap) }),
@@ -17952,22 +17954,6 @@ This request comes from the person's Senka session, where they asked for the res
       }
     }
 
-    // The corner voice's transcript, kept beside its session on this computer (voice-talks.ts).
-    const kept = /^\/api\/voice\/talk\/([^/]+)$/.exec(path);
-    if (kept !== null && (req.method === 'GET' || req.method === 'PUT')) {
-      res.setHeader('Cache-Control', 'no-store');
-      if (!isOwner(actor, this.people) || !(isLoopback(remote) || isThisMachine(remote, await this.statusReachable()))) {
-        return this.json(res, 403, { error: 'the voice transcript stays on this computer' });
-      }
-      const id = decodeURIComponent(kept[1]!);
-      if (!validTalkId(id)) return this.json(res, 400, { error: 'not a session id' });
-      if (req.method === 'GET') return this.json(res, 200, { talk: await readTalk(this.opts.stateRoot, id) });
-      const talk = talkFrom(await this.body(req));
-      if (talk === null) return this.json(res, 400, { error: 'a talk is { epoch, rows }' });
-      await writeTalk(this.opts.stateRoot, id, talk);
-      return this.json(res, 200, { ok: true, rows: talk.rows.length });
-    }
-
     // Pasted images, dictation and read-aloud (media-routes.ts).
     if (
       await mediaRoute(path, req, res, url, actor, {
@@ -19474,6 +19460,37 @@ This request comes from the person's Senka session, where they asked for the res
         } catch (e) {
           return this.json(res, 502, { ok: false, error: e instanceof Error ? e.message : String(e) });
         }
+      }
+
+      /**
+       * A line spoken in voice mode (web/voice.js), written into THIS session: the panel names the one that
+       * was open when the line closed (owner, 2026-12-31). A record to look at and to search, like a side
+       * question: it starts no turn and is taken while one runs. GET gives the session's spoken lines back.
+       */
+      if (action === 'voice' && (req.method === 'POST' || req.method === 'GET')) {
+        const line = req.method === 'POST' ? voiceLineFrom(await this.body(req)) : undefined;
+        if (line === null) return this.json(res, 400, { ok: false, error: 'a spoken line is { talk, turn, role, text }' });
+        const snap = await this.store.load(id).catch(() => null);
+        if (snap === null || this.removedSessions.has(id)) return this.json(res, 404, { ok: false, error: 'no such session' });
+        if (line === undefined) return this.json(res, 200, { rows: snap.records.filter((r) => r.t === 'voice') });
+        if (snap.done === true) return this.json(res, 409, { ok: false, done: true, error: 'this session is marked done' });
+        let held = this.voiceLines.get(id);
+        if (held === undefined) this.voiceLines.set(id, (held = new Set(snap.records.flatMap((r) => (r.t === 'voice' ? [voiceKey(r)] : [])))));
+        const key = voiceKey(line);
+        if (held.has(key)) return this.json(res, 200, { ok: true, existing: true });
+        // Taken before the write: a second request for the same line must not pass while this one is on its way to disk.
+        held.add(key);
+        const rec = { t: 'voice' as const, at: new Date().toISOString(), ...line };
+        try {
+          await this.store.append(id, rec);
+        } catch (e) {
+          held.delete(key);
+          throw e;
+        }
+        // The first thing said in a session names it in the rail and marks it Voice (state.ts list): the next status read waits for that.
+        if (line.role === 'user' && firstSaid(snap.records) === undefined) this.statusSnapshot?.dirty(true);
+        this.broadcast(id, { type: 'voice', ...rec });
+        return this.json(res, 200, { ok: true, at: rec.at });
       }
 
       if (action === 'send' && req.method === 'POST') {

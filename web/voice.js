@@ -42,7 +42,7 @@
  */
 
 import { createVad, start as vadStart, feed as vadFeed, rmsOf } from './vad.js';
-import { briefAnswer, privateTalks, afterListen, stateLabel, speakableText, mouthFor, isGoWord, selectedTask, isStopWord, gateSend, isOwnersOrder, isOpenWithIt, isApproveWord, planAction, listText, statusText } from './voice-flow.js';
+import { briefAnswer, privateTalks, recentLines, afterListen, stateLabel, speakableText, mouthFor, isGoWord, selectedTask, isStopWord, gateSend, isOwnersOrder, isOpenWithIt, isApproveWord, planAction, listText, statusText } from './voice-flow.js';
 import { openLive } from './voice-live.js';
 import { createWake } from './wake.js';
 
@@ -342,39 +342,29 @@ export function mount(root, host) {
   let openingMic = null;
   /** Bumped by every start/end, so a live session that opens after End is closed, not used. */
   let liveSeq = 0;
-  // A different session opening on screen must not redirect a pending voice order.
+  // The session the talk is in: the one on screen (followScreen), except while a proposal waits for its go.
   let sourceSession = null;
-  // The talk is kept beside its session on this computer (src/voice-talks.ts), written a moment after each line.
-  const talkUrl = id => `/api/voice/talk/${encodeURIComponent(id)}`;
   const auth = () => (host.token ? { authorization: `Bearer ${host.token}` } : {});
-  const unsaved = new Map();
-  let saveTimer = null;
-  function saveTalks(keepalive = false) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-    for (const [id, kept] of unsaved) {
-      unsaved.delete(id);
-      fetch(talkUrl(id), { method: 'PUT', keepalive, headers: { 'content-type': 'application/json', ...auth() }, body: JSON.stringify(kept) })
-        // 403: not the owner on this computer -- the talk then lives only in this run, as before.
-        .then(r => { if (!r.ok && r.status !== 403) throw new Error(`HTTP ${r.status}`); })
-        .catch(e => {
-          console.warn('voice: the talk was not kept', e);
-          figure?.postMessage({ note: tr('Could not keep the conversation.', 'Nisam sačuvala razgovor.'), tone: 'bad' });
-        });
-    }
-  }
-  const talks = privateTalks((id, epoch, rows) => {
-    unsaved.set(id, { epoch: epoch ?? null, rows: rows ?? [] });
-    saveTimer ??= setTimeout(saveTalks, 400);
+  // What is said is written into the session open on screen when each line closes (web/app.js senkaVoiceLine).
+  const openTalk = privateTalks(line => {
+    Promise.resolve(root.senkaVoiceLine?.(line)).catch(e => {
+      console.warn('voice: the line was not kept', e);
+      figure?.postMessage({ note: tr('Could not keep the conversation.', 'Nisam sačuvala razgovor.'), tone: 'bad' });
+    });
   });
-  async function keptTalk(id) {
+  /** The spoken lines of the session the talk is in, oldest first. Read from the session itself, so they are there after a restart. */
+  async function spokenHere() {
+    if (sourceSession === null) return [];
     try {
-      const res = await fetch(talkUrl(id), { headers: auth() });
+      // What was said a moment ago is still on its way into the session.
+      await root.senkaVoiceSettled?.();
+      const res = await fetch(`/api/session/${encodeURIComponent(sourceSession)}/voice`, { headers: auth() });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return (await res.json()).talk ?? null;
+      const rows = (await res.json()).rows;
+      return Array.isArray(rows) ? rows : [];
     } catch (e) {
-      console.warn('voice: the kept talk could not be read', e);
-      return null;
+      console.warn('voice: the spoken lines could not be read', e);
+      return [];
     }
   }
   let talk = null;
@@ -385,30 +375,24 @@ export function mount(root, host) {
     ownerSaid.clear();
     clearPending();
   }
-  root.senkaHasTalk = (id) => talks.has(id);
-  root.senkaForgetTalk = (id, stored = true) => {
-    talks.forget(id, stored);
-    if (sourceSession === id) {
-      lastReport = '';
-      if (active) end();
-    }
-  };
-  root.senkaReconcileTalks = rows => {
-    for (const id of talks.reconcile(rows)) root.senkaForgetTalk(id, rows.some(r => r.id === id));
-  };
   addEventListener('pagehide', () => {
     if (active) end();
-    saveTalks(true);
   });
+  /**
+   * The talk follows the session on screen (owner, 2026-12-31): what is said next belongs to the one open now.
+   * A proposal waiting for its go stays with the session it was made in, so the order cannot land elsewhere.
+   */
+  function followScreen() {
+    const now = root.senkaSessionId ?? null;
+    if (now === sourceSession || pendingTask !== null) return;
+    sourceSession = now;
+    lastReport = '';
+  }
+  /** Every spoken line passes here. */
   function record(role, text, turn, complete) {
-    try {
-      talk?.write(role, text, turn, complete);
-      return true;
-    } catch {
-      root.senkaForgetTalk(sourceSession);
-      figure?.postMessage({ note: tr('Could not keep the conversation.', 'Nisam sačuvala razgovor.'), tone: 'bad' });
-      return false;
-    }
+    followScreen();
+    talk?.write(role, text, turn, complete);
+    return true;
   }
   /** The worker's last finished answer, for the voice's senka_status tool. */
   let lastReport = '';
@@ -993,6 +977,7 @@ export function mount(root, host) {
   window.addEventListener('senka:outcome', (ev) => {
     const e = ev.detail ?? {};
     const text = typeof e.report === 'string' ? e.report : '';
+    followScreen();
     if (active && engine === 'live' && sourceSession !== (root.senkaSessionId ?? null)) return;
     if (e.voiceOrder || knownJobs.some(j => j.session === root.senkaSessionId && j.state === 'running')) {
       void pollJobs();
@@ -1074,6 +1059,12 @@ export function mount(root, host) {
   }
 
   async function sendFromVoice(proposal) {
+    // No session was on screen: the owner's sentence is opening one (web/app.js senkaVoiceLine), and "current" is that one.
+    if (proposal.session === 'current' && sourceSession === null) {
+      talk?.finish();
+      await root.senkaVoiceSettled?.();
+      sourceSession = root.senkaSessionId ?? null;
+    }
     const target = proposal.session === 'current' ? sourceSession ?? 'new' : proposal.session;
     const call = callId;
     const signature = JSON.stringify([ownerTurn, target, proposal.task.trim().toLowerCase().replace(/[.!?]+$/, '')]);
@@ -1118,17 +1109,18 @@ export function mount(root, host) {
     sentOrders.clear();
   }
 
-  function recap() {
+  async function recap(seq) {
     // Do not pass a private line to the live model or the speech server.
-    const previous = talks.recent(sourceSession);
-    if (!previous.length) return;
+    const previous = recentLines(await spokenHere());
+    if (!previous.length || seq !== liveSeq) return;
     const text = tr('Previous topic · ', 'Prethodna tema · ') + previous.findLast(r => r.role === 'user').text.slice(0, 140);
     detailEl.textContent = text;
     detailEl.hidden = false;
   }
 
-  function recallHere(query) {
-    const lines = talks.recent(sourceSession, query);
+  async function recallHere(query) {
+    followScreen();
+    const lines = recentLines(await spokenHere(), query);
     if (!lines.length) return false;
     const voice = window.speechSynthesis?.getVoices().find(v => v.localService && /^(sr|hr|bs)\b/i.test(v.lang));
     // Read aloud by a Serbian voice, so in Serbian; written, it is the panel's own line.
@@ -1171,8 +1163,8 @@ export function mount(root, host) {
       const job = jobs.find(j => j.deliver && !delivered.has(j.key));
       if (!job || state !== 'listening' || pendingTask || handsBusy) return;
       playingJob = job.key;
+      // Read aloud only: the report is already in its own session, so it is not written into this one as a spoken line.
       const line = briefAnswer(job);
-      if (!record('assistant', line, ownerTurn, false)) return;
       if (live) live.mute(true);
       else stopRecording({ cancel: true });
       setState('speaking', line);
@@ -1182,7 +1174,6 @@ export function mount(root, host) {
         live?.mute(false);
         if (live) setState('listening', problem || '');
         else void listen(problem);
-        talk?.finish(!!problem);
         if (problem) return;
         delivered.add(job.key);
         void jobRequest({ op: 'spoken', call, key: job.key }).catch(workWarning);
@@ -1224,6 +1215,9 @@ export function mount(root, host) {
 
   /** Put a proposal on the strip (Send / Cancel). Nothing is sent or stopped by this. */
   function propose(p) {
+    // Made in the session on screen now; the proposal it replaces holds the talk to its own no longer.
+    pendingTask = null;
+    followScreen();
     pendingTask = p;
     // Senka usually says the task back BEFORE calling this; that counts as
     // having spoken about it, so the owner's next utterance may be the order.
@@ -1433,6 +1427,7 @@ export function mount(root, host) {
   }
 
   async function voiceTool(name, args, hands) {
+    followScreen();
     // screen_receipt is the panel's own question (screenReceipt), never the voice's.
     if (name.startsWith('screen_') && name !== 'screen_receipt') {
       toldSinceOwner = true;
@@ -1484,7 +1479,7 @@ export function mount(root, host) {
     }
     if (name === 'recall_private') {
       toldSinceOwner = true;
-      if (!recallHere(String(args?.topic ?? '').trim())) {
+      if (!await recallHere(String(args?.topic ?? '').trim())) {
         detailEl.textContent = tr('No matching local discussion.', 'Nisam našla tu temu u ovoj sesiji.');
         detailEl.hidden = false;
       }
@@ -1500,7 +1495,7 @@ export function mount(root, host) {
             JSON.stringify(jobs.slice(0, 4).map(({ session, task, state, why, report, lastStep }) =>
               ({ session, task, state, why, lastStep, report: state === 'done' || state === 'question' ? report : '' })));
         }
-        if (talks.recent(sourceSession).length) return 'There was a private conversation but no confirmed order. Do not claim work.';
+        if (recentLines(await spokenHere()).length) return 'There was a private conversation but no confirmed order. Do not claim work.';
       }
       const current = sourceSession;
       const id = asked !== '' && asked !== 'current' ? asked : current;
@@ -1569,25 +1564,10 @@ export function mount(root, host) {
     releaseTalk();
     engine = 'live';
     setState('thinking', tr('Opening microphone…', 'Uključujem mikrofon…'));
+    // The talk opens with the microphone, whatever is on screen: each line goes to the session open when it closes.
+    talk = openTalk(crypto.randomUUID());
     async function prepare() {
-      try {
-        if (sourceSession !== null) {
-          const row = await root.senkaVoiceSession(sourceSession);
-          if (seq !== liveSeq || !active) return;
-          // A talk from an earlier run of Senka comes back from its session, so she can repeat it.
-          if (!talks.has(sourceSession)) {
-            const kept = await keptTalk(sourceSession);
-            if (seq !== liveSeq || !active) return;
-            talks.restore(sourceSession, row.lastClosed, kept);
-          }
-          talk = talks.open(sourceSession, row.lastClosed);
-        }
-        callId = crypto.randomUUID();
-      } catch {
-        if (seq !== liveSeq || !active) return;
-        talks.forget(sourceSession, false);
-        throw new Error(tr('Could not load the selected session.', 'Nisam mogla da učitam izabranu sesiju.'));
-      }
+      callId = crypto.randomUUID();
     }
     try {
       const session = await openLive({
@@ -1769,7 +1749,7 @@ export function mount(root, host) {
       }
       live = session;
       engine = 'live';
-      recap();
+      void recap(seq);
       void pollJobs();
       if (hushed) session.mic(false); // pressed while it was connecting
       // The ChatGPT voice comes with what it used of the subscription; only Google's has a bill to read.

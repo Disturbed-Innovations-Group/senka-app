@@ -55,8 +55,17 @@ export interface ResolvedTitle {
  * mode to a label.
  */
 export function resolveTitle(stored: string, records: readonly Record_[]): ResolvedTitle {
-  const first = records.find((r) => r.t === 'user');
-  return resolveTitleFrom(stored, first?.t === 'user' ? first.text : undefined);
+  return resolveTitleFrom(stored, firstSaid(records));
+}
+
+/**
+ * The first thing the person said in a session: typed, else spoken in voice
+ * mode (owner, 2026-12-31: a talk with no session open opens one, named after
+ * its first sentence). What Senka said never names a session.
+ */
+export function firstSaid(records: readonly Record_[]): string | undefined {
+  const first = records.find((r) => r.t === 'user') ?? records.find((r) => r.t === 'voice' && r.role === 'user');
+  return first?.t === 'user' || first?.t === 'voice' ? first.text : undefined;
 }
 
 /**

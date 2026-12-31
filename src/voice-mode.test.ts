@@ -27,41 +27,98 @@ const WEB = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const flow = await import(pathToFileURL(join(WEB, 'voice-flow.js')).href);
 const { afterListen, stateLabel, speakableText, mouthFor, MAX_FAILURES } = flow;
 
-test('the private talk is scoped, in memory and never reopens after completion, deletion, interruption or failure', () => {
-  const book = flow.privateTalks();
-  const a = book.open('a');
-  a.write('user', 'Probna', 1);
-  a.write('user', 'Probna rečenica', 1, true);
-  a.write('user', 'Probna rečenica', 1, true);
-  a.write('assistant', 'Proveriću', 1);
-  a.close();
-  a.write('assistant', 'Zakasneli paket', 1);
-  assert.deepEqual(book.recent('a').map((r: any) => [r.role, r.text, r.interrupted]), [
-    ['user', 'Probna rečenica', false], ['assistant', 'Proveriću', true],
+/** The lines a talk hands on, as [role, text, turn, part, interrupted]. */
+function talkOf(id = 't') {
+  const lines: unknown[][] = [];
+  const talk = flow.privateTalks((l: any) => lines.push([l.role, l.text, l.turn, l.part, l.interrupted]))(id);
+  return { talk, lines };
+}
+
+test('a talk hands each line on once: one per speaker and turn, closed when it is whole, never reopened by a late packet', () => {
+  const { talk, lines } = talkOf();
+  talk.write('user', 'Probna', 1);
+  assert.deepEqual(lines, [], 'a line still being heard is not handed on');
+  talk.write('user', 'Probna rečenica', 1, true);
+  talk.write('user', 'Probna rečenica', 1, true);
+  talk.write('user', '   ', 1, true);
+  talk.write('assistant', 'Proveriću', 1);
+  assert.deepEqual(lines, [['user', 'Probna rečenica', 1, undefined, undefined]], 'heard whole: handed on at once, and once');
+  talk.write('assistant', 'Proveriću odmah.', 1);
+  talk.finish();
+  assert.deepEqual(lines[1], ['assistant', 'Proveriću odmah.', 1, undefined, undefined], 'hers when her turn ends');
+  // She speaks again before the owner does: the rest of the same turn is a second part, never the first one again.
+  talk.write('assistant', 'Proveriću odmah.', 1);
+  talk.write('assistant', 'Proveriću odmah. Gotovo je.', 1);
+  talk.finish();
+  assert.deepEqual(lines[2], ['assistant', 'Gotovo je.', 1, 2, undefined]);
+  // The owner talks over her: the next turn closes hers as interrupted.
+  talk.write('assistant', 'Proveriću odmah. Gotovo je. A sada', 1);
+  talk.write('user', 'Stani', 2, true);
+  assert.deepEqual(lines.slice(3), [['assistant', 'A sada', 1, 3, true], ['user', 'Stani', 2, undefined, undefined]]);
+  // The end of the talk closes what is open, and nothing is taken after it.
+  talk.write('assistant', 'Dobro', 2);
+  talk.close();
+  talk.write('assistant', 'Zakasneli paket', 2);
+  talk.write('user', 'Late', 3, true);
+  talk.finish();
+  assert.deepEqual(lines.slice(5), [['assistant', 'Dobro', 2, undefined, true]]);
+  // Another talk numbers its turns from 1 again and shares nothing with this one.
+  const other = talkOf('u');
+  other.talk.write('user', 'Probna rečenica', 1, true);
+  assert.equal(other.lines.length, 1);
+});
+
+test('packets that arrive out of order write no sentence twice (the kept talk of 2026-12-30, replayed)', () => {
+  // As the ChatGPT voice delivered it: her line is everything said since the owner last spoke, the
+  // owner's final text comes again after she began, and her final text comes after his next turn began.
+  const ASKED = 'Okej, imam pitanje, kolika je širina ugradnog vodokotlića';
+  const TOLD = 'Samo da proverim mere ugradnog vodokotlića. Standardni je širok oko 50 centimetara.';
+  const { talk, lines } = talkOf();
+  talk.write('user', ASKED, 1, true);
+  talk.write('assistant', 'Samo', 1);
+  talk.write('user', ASKED, 1, true);
+  talk.write('assistant', TOLD, 1);
+  talk.write('user', 'O', 2);
+  talk.write('assistant', TOLD, 2);
+  talk.write('user', 'Okej', 2, true);
+  talk.write('assistant', TOLD, 2);
+  talk.write('assistant', TOLD + ' Znači, računaj približno 50.', 2);
+  talk.finish();
+  // A later turn whose late packet carries only what she said last.
+  talk.write('user', 'Hvala', 3, true);
+  talk.write('assistant', 'Znači, računaj približno 50.', 3);
+  talk.write('assistant', 'Znači, računaj približno 50. Nema na čemu.', 3);
+  talk.close();
+  assert.deepEqual(lines.map((l) => [l[0], l[1]]), [
+    ['user', ASKED],
+    ['assistant', TOLD],
+    ['user', 'Okej'],
+    ['assistant', 'Znači, računaj približno 50.'],
+    ['user', 'Hvala'],
+    ['assistant', 'Nema na čemu.'],
   ]);
-  assert.equal(book.recent('a')[0].at <= book.recent('a')[1].at, true);
-  assert.deepEqual(book.recent('copy'), []);
-  const b = book.open('b');
-  b.write('user', 'Druga tema', 1);
-  b.finish();
-  const next = book.open('a');
-  next.write('user', 'Sutradan', 1);
-  assert.equal(book.recent('a', 'probna')[0].text, 'Probna rečenica');
-  assert.deepEqual(book.reconcile([{ id: 'a', done: true }, { id: 'b' }]), ['a']);
-  next.write('user', 'Late', 2);
-  assert.deepEqual(book.recent('a'), []);
-  assert.equal(book.recent('b')[0].text, 'Druga tema');
-  book.open('a').write('user', 'Test', 1);
-  book.reconcile([{ id: 'a', lastClosed: 'closed then reopened' }]);
-  assert.deepEqual(book.recent('a'), []);
-  assert.deepEqual(book.recent('b'), []);
-  for (const why of ['interrupted', 'error', 'pagehide']) {
-    const h = book.open(why);
-    h.write('user', 'Test', 1);
-    book.clear();
-    h.write('user', 'Late', 1);
-    assert.deepEqual(book.recent(why), []);
-  }
+  assert.equal(new Set(lines.map((l) => `${l[0]}:${l[2]}:${l[3] ?? 1}`)).size, lines.length, 'every line has its own name');
+  // The Google voice gives no sign that the owner's sentence is whole: it closes when her turn ends.
+  const g = talkOf('g');
+  g.talk.write('user', 'Koliko', 1);
+  g.talk.write('user', 'Koliko je sati', 1);
+  g.talk.write('assistant', 'Devet.', 1);
+  assert.deepEqual(g.lines, []);
+  g.talk.finish();
+  assert.deepEqual(g.lines.map((l) => [l[0], l[1]]), [['user', 'Koliko je sati'], ['assistant', 'Devet.']]);
+});
+
+test('what was said is read back from the session: the last three exchanges, or the last one about a topic', () => {
+  const rows = [
+    { role: 'user', text: 'Probna rečenica' }, { role: 'assistant', text: 'Proveriću', interrupted: true },
+    { role: 'user', text: 'Druga tema' },
+    { role: 'user', text: 'Šta smo pričali?' }, { role: 'assistant', text: 'O probi.' },
+    { role: 'user', text: 'Sutradan' },
+  ];
+  assert.deepEqual(flow.recentLines(rows).map((r: any) => r.text), ['Probna rečenica', 'Proveriću', 'Druga tema', 'Sutradan'], 'a question about the talk is not a topic of it');
+  assert.deepEqual(flow.recentLines(rows, 'probna').map((r: any) => [r.text, r.interrupted]), [['Probna rečenica', undefined], ['Proveriću', true]]);
+  assert.deepEqual(flow.recentLines(rows, 'nema toga'), []);
+  assert.deepEqual(flow.recentLines([]), []);
 });
 
 test('the spoken finding comes from the verified report, never its introductory question', () => {

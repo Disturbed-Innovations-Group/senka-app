@@ -1611,6 +1611,33 @@ export function mount(root, host) {
       await refreshStatus();
     }
   };
+  // What is said in voice mode (voice.js) is written into the session open on screen when the line closed
+  // (owner, 2026-12-31). With none open, the owner's first sentence opens one the way a first typed
+  // message does; what Senka said before it waits for it, so her greeting alone opens nothing.
+  let voiceTail = Promise.resolve();
+  let voiceHeld = [];
+  root.senkaVoiceLine = (line) => {
+    // Read now, not when the queue reaches it: the line belongs to the session open when it closed.
+    const open = state.sessionId;
+    const run = voiceTail.then(async () => {
+      voiceHeld = voiceHeld.filter((l) => l.talk === line.talk);
+      // shortcut: a view that had no session takes the one it has by now -- also one the owner opened in that moment.
+      const had = open ?? state.sessionId;
+      const id = had ?? (line.role === 'user' ? await ensureSession('') : null);
+      if (id == null) return void voiceHeld.push(line);
+      for (const l of [...voiceHeld.splice(0), line]) {
+        await host.api(`/api/session/${id}/voice`, { method: 'POST', keepalive: true, body: JSON.stringify(l) });
+        // Drawn here as well: the stream of a session this sentence has just opened may not be listening yet (spokenLine draws a line once).
+        if (state.sessionId === id) spokenLine(l);
+      }
+      // The session this sentence opened is named after it: the rail reads that now, not at its next poll.
+      if (had == null) void refreshStatus();
+    });
+    voiceTail = run.catch(() => {});
+    return run;
+  };
+  /** Settles when every line handed in so far is written: an order for "current" waits for the session its sentence opens (voice.js). */
+  root.senkaVoiceSettled = () => voiceTail;
   // The owner's spoken "odobri" (voice.js): the ONE request the rail showed waiting while he spoke, and
   // only when a fresh reading still shows that same one. The daemon checks it once more (approve with `voice`).
   root.senkaApproveShown = async () => {
@@ -1629,28 +1656,6 @@ export function mount(root, host) {
     await approveInline(s.id, approval, true, true);
     return { ok: true, title: s.title || s.id.slice(0, 8), reason: approval.reason };
   };
-  root.senkaVoiceSession = async (id) => {
-    if (id === null) return null;
-    const status = await host.api('/api/status');
-    const row = status.sessions.find(r => r.id === id);
-    const snapshot = status.snapshot?.parts?.sessions;
-    // A stale rail can omit a session that the panel has just opened.
-    if (snapshot && snapshot !== 'fresh') return row ?? { id };
-    root.senkaReconcileTalks(status.sessions);
-    if (!row || row.done) throw new Error('Voice session closed');
-    return row;
-  };
-  async function confirmTalkEnd(ids) {
-    const all = new Set(ids);
-    const byId = new Map(state.sessions.map(s => [s.id, s]));
-    for (const id of all) {
-      for (const s of state.sessions) if (s.parent === id) all.add(s.id);
-    }
-    if (![...all].some(id => root.senkaHasTalk?.(id))) return true;
-    const names = [...all].map(id => byId.get(id)?.title || id.slice(0, 8));
-    const question = tr('Remove private voice history for these sessions?', 'Ukloniti privatni prepis glasa za ove sesije?') + '\n' + names.join('\n');
-    return typeof host.confirm === 'function' ? host.confirm(question) : window.confirm(question);
-  }
 
   root.innerHTML = `
     <div class="fo-shell" data-rail="closed">
@@ -6583,8 +6588,6 @@ export function mount(root, host) {
         return row;
       });
       state.sessions = reuse(state.sessions, rows, (x) => x.id);
-      const snapshot = s.snapshot?.parts?.sessions;
-      if (!snapshot || snapshot === 'fresh') root.senkaReconcileTalks?.(rows);
     }
     state.running = new Set(s.running ?? []);
     if (typeof renderBrowserBtn === 'function') renderBrowserBtn();
@@ -8850,7 +8853,6 @@ export function mount(root, host) {
         state.doneWrites ??= new Map();
         if (state.doneWrites.get(s.id) === true) return;
         const next = !isDone;
-        if (next && !await confirmTalkEnd([s.id])) return;
         state.doneWrites.set(s.id, true);
         renderSessions();
         try {
@@ -8860,7 +8862,6 @@ export function mount(root, host) {
           state.doneConfirmed ??= new Map();
           // `also`: the sub-sessions the daemon marked together with this one.
           for (const id of [s.id, ...(r.also ?? [])]) {
-            if (next) root.senkaForgetTalk?.(id);
             state.doneConfirmed.set(id, { poll: state.railPoll ?? 0, done: next });
             const current = state.sessions.find((row) => row.id === id);
             if (current) current.done = next;
@@ -9287,11 +9288,9 @@ export function mount(root, host) {
           if (!(typeof host.confirm === 'function' ? await host.confirm(ask) : window.confirm(ask))) return;
           tree = `?children=${below}`;
         }
-        if (!await confirmTalkEnd([s.id])) return;
         del.disabled = true;
         try {
           await host.api(`/api/session/${s.id}${tree}`, { method: 'DELETE' });
-          root.senkaForgetTalk?.(s.id);
         } catch (e) {
           turn('trace', '', `could not delete: ${String(e)}`, 'fo-err');
           return;
@@ -9596,7 +9595,7 @@ export function mount(root, host) {
    */
   async function deleteSelected() {
     const { ids } = selectionState();
-    if (ids.length === 0 || !await confirmTalkEnd(ids)) return;
+    if (ids.length === 0) return;
 
     const go = $('[data-act="batch-del"]');
     go.disabled = true;
@@ -9618,7 +9617,6 @@ export function mount(root, host) {
         // arithmetic depends on that: a host whose `api` returned instead of
         // throwing would turn every one of them into a silent success.
         await host.api(`/api/session/${id}?ifIdle`, { method: 'DELETE' });
-        root.senkaForgetTalk?.(id);
         state.selected.delete(id);
       } catch (e) {
         // Matched on the daemon's MESSAGE, not on a status code: `host.api`
@@ -11093,6 +11091,8 @@ export function mount(root, host) {
         onEvent({ type: 'supervisor', ...r });
       } else if (r.t === 'aside') {
         onEvent({ type: 'aside', ...r });
+      } else if (r.t === 'voice') {
+        onEvent({ type: 'voice', ...r });
       } else if (r.t === 'rewind' && (r.mode === 'files' || r.mode === 'conversation')) {
         // Files only keeps the messages above it: the line says the disk no longer holds what they wrote.
         turn('trace', '', r.mode === 'files'
@@ -11182,10 +11182,11 @@ export function mount(root, host) {
    * The creation in flight is shared, so every caller gets the same id.
    */
   let sessionInFlight = null;
-  async function ensureSession() {
+  /** `seed`: the first message it is named from; left out, the composer's words. A talk passes '' (senkaVoiceLine): it is named from its first spoken sentence. */
+  async function ensureSession(seed) {
     if (state.sessionId) return state.sessionId;
     if (sessionInFlight !== null) return sessionInFlight;
-    const mineInFlight = createSession();
+    const mineInFlight = createSession(seed);
     sessionInFlight = mineInFlight;
     try {
       return await mineInFlight;
@@ -11195,7 +11196,7 @@ export function mount(root, host) {
     }
   }
 
-  async function createSession() {
+  async function createSession(seed) {
     /**
      * The folder is refused HERE or nowhere.
      *
@@ -11232,7 +11233,7 @@ export function mount(root, host) {
     const askedIn = openSeq;
     let created;
     try {
-      created = await startSession(wanted);
+      created = await startSession(wanted, seed);
     } catch (e) {
       const said = String(e?.message ?? e);
       // The daemon's refusals about a path all name it. Anything else is a
@@ -11293,8 +11294,7 @@ export function mount(root, host) {
   }
 
   /** The request itself, kept apart so the folder failure above reads clearly. */
-  async function startSession(workDir) {
-    const seedMessage = input?.value ?? '';
+  async function startSession(workDir, seedMessage = input?.value ?? '') {
     return await host.api('/api/session', {
       method: 'POST',
       body: JSON.stringify({
@@ -11965,6 +11965,10 @@ export function mount(root, host) {
         // A side question and its answer (docs/PLAN-usputno-pitanje.md): marked apart, never part of the worker's conversation.
         settleAside(asideBox(e.question), e.provider, e.answer, e.failed === true);
         asideOpen = null;
+        return;
+      case 'voice':
+        // What was said in voice mode while this session was open (voice.js), among the written messages.
+        spokenLine(e);
         return;
       case 'aside-delta': {
         // Its answer while the model writes it; 'aside' replaces the whole of it.
@@ -13006,6 +13010,43 @@ export function mount(root, host) {
     if (!replaying) asideOpen = el;
     if (stick) pinLog();
     return el;
+  }
+  /**
+   * A line spoken in voice mode, drawn as chat: the owner's on the right, hers on the left, each under a
+   * small microphone (owner, 2026-12-31). A box of its own for the reasons asideBox gives: it is not a
+   * task (turn('user') would clear the running turn's plan and card) and not a step the work card folds in.
+   */
+  function spokenLine(e) {
+    // Once: the view that wrote the line draws it itself, and the stream brings it again.
+    const key = `${e.talk}:${e.turn}:${e.role}:${e.part ?? 1}`;
+    if (log.querySelector(`:scope > [data-spoken="${CSS.escape(key)}"]`)) return;
+    empty?.remove();
+    empty = null;
+    const stick = !replaying && atBottom();
+    const mine = e.role === 'user';
+    // A session a talk has just opened shows no name yet: the header reads as its first sentence, as after a first typed message.
+    if (mine && !replaying && !state.sessionTitle && state.sessionTask === null) {
+      if (state.sessionTaskStored === null) {
+        state.sessionTask = shortTask(e.text);
+        renderContext();
+      }
+    }
+    const el = document.createElement('div');
+    el.className = `fo-turn fo-spoken ${mine ? 'fo-spoken-you' : 'fo-spoken-senka'}`;
+    el.dataset['spoken'] = key;
+    const who = document.createElement('div');
+    who.className = 'fo-who';
+    who.dataset['i'] = 'mic';
+    who.textContent = [mine ? tr('You', 'Ti') : 'Senka', tr('voice', 'glas'), ...(e.interrupted === true ? [tr('interrupted', 'prekinuto')] : [])].join(' · ');
+    const words = document.createElement('div');
+    words.className = 'fo-bubble';
+    words.textContent = String(e.text ?? '');
+    words.dir = 'auto';
+    el.append(who, words);
+    const dots = log.querySelector(':scope > [data-working]');
+    if (dots) log.insertBefore(el, dots);
+    else log.append(el);
+    if (stick) pinLog();
   }
   // Chat, side answers and older records may still carry the file in the prose.
   // Never probe ordinary links. Only a visual path, declared type or known result loads.

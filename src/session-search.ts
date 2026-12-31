@@ -81,6 +81,8 @@ function find(folded: string, term: Term, from = 0): [number, number] | null {
 function textsOf(r: Record_): { kind: HitKind; text: string }[] {
   if (r.t === 'user') return [{ kind: 'user', text: typeof r.shown === 'string' ? r.shown : r.text }];
   if (r.t === 'assistant') return [{ kind: 'assistant', text: r.text }];
+  // Said in voice mode in this session (owner, 2026-12-31): found like what was typed, under the speaker's kind.
+  if (r.t === 'voice') return [{ kind: r.role, text: r.text }];
   if (r.t === 'outcome') {
     const out: { kind: HitKind; text: string }[] = [{ kind: 'report', text: r.report }];
     const plan = (r as { plan?: unknown }).plan;

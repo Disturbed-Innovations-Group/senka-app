@@ -19,7 +19,9 @@ export const HISTORY_TOOL: ToolDefinition = {
   description:
     "Read this session's own log, which keeps every record whole -- including what a fold summarised as \"#n\". " +
     'Give `from` and `to` (record numbers, inclusive) to read records, or `pattern` (a regular expression, ' +
-    'case-insensitive) to find them; both together search only that range. For a long record set from and to to its number and offset to the character count already read, excluding the #n prefix. To recover images set includeImages and give one exact record (from and to equal). Set imageIndex to a zero-based index to retrieve a single image. Read-only, this session only.',
+    'case-insensitive) to find them; both together search only that range. For a long record set from and to to its number and offset to the character count already read, excluding the #n prefix. To recover images set includeImages and give one exact record (from and to equal). Set imageIndex to a zero-based index to retrieve a single image. ' +
+    // One sentence, so a worker asked "look at what we said" knows where it is; the lines themselves are never in its conversation.
+    'What the person and Senka said in voice mode in this session is in the log too, not in your conversation: find it with pattern "spoken in voice mode". Read-only, this session only.',
   parameters: {
     type: 'object',
     properties: {
@@ -52,6 +54,9 @@ function recordText(r: Record_): string {
         r.toolImageIds === undefined ? '[image not available in resumed context]' : '[tool image]')}`;
     case 'outcome':
       return `outcome (${r.provider}, ${r.status}): ${r.report}`;
+    // Never in the worker's conversation (state.ts toMessages): read here, when the person asks for it.
+    case 'voice':
+      return `spoken in voice mode (${r.role === 'user' ? 'the person' : 'Senka'}${r.interrupted === true ? ', interrupted' : ''}): ${r.text}`;
     // The count only: a model's reasoning is a record for people, never text handed back to a model.
     case 'step':
       return `step (${r.provider}${r.model !== undefined ? ` ${r.model}` : ''}): ${r.inputTokens === undefined ? 'no usage reported' : `input ${r.inputTokens}, output ${r.outputTokens ?? 0}, cached ${r.cachedTokens ?? 0}`}`;

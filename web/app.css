@@ -5790,6 +5790,13 @@ button.fo-resume.fo-state:focus-visible {
 .fo-side-chat .fo-side-asked { justify-self: end; max-width: 75%; white-space: pre-wrap; border-color: transparent; border-radius: 16px 4px 16px 16px; background: var(--fo-msg-bg, color-mix(in srgb, var(--fo-accent) 11%, var(--fo-panel))); color: var(--fo-ink); }
 .fo-btw { margin-right: 4px; padding: 4px 10px; font-size: 12px; }
 
+/* A line spoken in voice mode, among the written messages (owner, 2026-12-31): yours on the right and hers on the left like the typed ones, each under a small microphone. */
+.fo-spoken .fo-who { display: inline-flex; align-items: center; gap: 4px; --i-size: 13px; font: 400 calc(12px * var(--fo-text-scale, 1))/1 var(--fo-sans); letter-spacing: 0; text-transform: none; color: var(--fo-faint); }
+.fo-spoken-you { justify-items: end; }
+.fo-spoken-you .fo-bubble { max-width: 75%; padding: 12px 16px; border-color: transparent; border-radius: var(--fo-r-xl) var(--fo-r-xl) var(--fo-r-sm) var(--fo-r-xl); background: var(--fo-msg-bg, var(--fo-raised)); color: var(--fo-ink); }
+.fo-spoken-senka { justify-items: start; }
+.fo-spoken-senka .fo-bubble { max-width: 92%; border-radius: 4px 16px 16px 16px; border-color: color-mix(in srgb, var(--fo-line) 55%, transparent); }
+
 /* A Playbook's run form and its JSON fields (docs/PLAN-playbook-obrazac-i-format.md). */
 .fo-playbook-run { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--fo-line-strong); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; max-width: 520px; }
 .fo-playbook-run-head { font-weight: 700; }

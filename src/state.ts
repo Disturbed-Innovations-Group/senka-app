@@ -27,6 +27,7 @@ import type { SessionContract } from './session-contract.ts';
 import type { ResultSchema } from './playbook-result.ts';
 import { linksOf, type GithubLink } from './github-ref.ts';
 import { isTurnNote } from './session-state.ts';
+import { firstSaid } from './session-title.ts';
 import { worstState, type BranchState } from './branch-state.ts';
 import type { OwnershipFacts } from './main-senka.ts';
 import type { Step } from './plan.ts';
@@ -110,6 +111,12 @@ export type Record_ =
   | ({ readonly t: 'route'; readonly at: string } & RouteInfo)
   /** A side question asked while a turn ran (docs/PLAN-usputno-pitanje.md): shown, never replayed to any worker. */
   | { readonly t: 'aside'; readonly at: string; readonly question: string; readonly answer: string; readonly provider: string; readonly tokens: number; readonly failed?: true }
+  /**
+   * A line spoken in voice mode while this session was open on screen (owner, 2026-12-31): shown in the
+   * session and found by search, never replayed to any worker (toMessages) and never shared (share-redact.ts).
+   * `talk`, `turn`, `role` and `part` name the line: one is written once (daemon.ts, the `voice` action).
+   */
+  | { readonly t: 'voice'; readonly at: string; readonly role: 'user' | 'assistant'; readonly text: string; readonly talk: string; readonly turn: number; readonly part?: number; readonly interrupted?: true }
   | {
       readonly t: 'session';
       readonly at: string;
@@ -1551,6 +1558,7 @@ export class Store {
       if (snap === null) continue;
       const head = snap.records.find((r) => r.t === 'session');
       const first = snap.records.find((r) => r.t === 'user');
+      const said = firstSaid(snap.records);
       // The newest outcome, for the rail's state icon. Searched from the end,
       // like the rename above. A user message AFTER it means a turn began and
       // has not ended -- that is either running (the daemon knows) or was
@@ -1575,10 +1583,7 @@ export class Store {
       const delivery = [...snap.records].reverse().find((r) => r.t === 'branch-state');
       if (snap.parent !== undefined && adoptionHolds(snap.records)) adopted.add(snap.id);
       const copied = snap.records.findLast((r) => r.t === 'copied');
-      // A tab can miss both closing and reopening a session between two polls.
-      const lastClosed = snap.records.findLast(r => r.t === 'done' && r.done)?.at;
       out.push({
-        ...(lastClosed ? { lastClosed } : {}),
         ...ownershipFacts(snap),
         ...(snap.chatSession !== undefined ? { chatSession: snap.chatSession } : {}),
         id: snap.id,
@@ -1604,8 +1609,9 @@ export class Store {
           snap.records.findLast((r) => r.t === 'moved' || (r.t === 'branch-state' && typeof r.branch === 'string')),
         ),
         ...(snap.repos.length > 0 ? { repoWorktrees: snap.repos.map((repo) => repo.dir) } : {}),
-        ...(first?.t === 'user' ? { firstMessage: first.text } : {}),
-        ...(first?.t === 'user' && first.voiceOrder !== undefined ? { voice: true as const } : {}),
+        // Typed, else spoken: a session a talk opened is named after its first sentence and marked Voice.
+        ...(said !== undefined ? { firstMessage: said } : {}),
+        ...((first?.t === 'user' ? first.voiceOrder !== undefined : said !== undefined) ? { voice: true as const } : {}),
         ...(lastOutcome !== undefined ? { lastOutcome } : {}),
         ...(pendingApproval !== undefined ? { pendingApproval } : {}),
         ...(snap.playbookId !== undefined ? { playbookId: snap.playbookId } : {}),
@@ -1731,7 +1737,6 @@ export interface SessionListing {
   readonly autoTags?: readonly string[];
   /** Finished and tucked out of the active list (server-side, per daemon). */
   readonly done?: boolean;
-  readonly lastClosed?: string;
   /** The rail colour label. */
   readonly color?: string;
   /** The newest outcome, unless a newer user message has started a turn since. */
@@ -2385,6 +2390,8 @@ export function toMessages(snap: SessionSnapshot, forProvider?: string): Message
         break;
       // The side question's isolation is this line: no worker ever sees it.
       case 'aside':
+      // Nor what was spoken in voice mode: a worker reads it only when it asks (history-tool.ts).
+      case 'voice':
       default:
         break;
     }

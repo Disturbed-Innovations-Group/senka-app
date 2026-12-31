@@ -27,90 +27,80 @@ export function briefAnswer(job) {
   return clean(job.task).slice(0, 85) + '. ' + line.slice(0, 230);
 }
 
-// No serialization. A call owns a handle, never a lookup that a late packet could reopen.
-// `changed(id, epoch, rows)` is told after every change, so the panel can keep the talk in its
-// session on this computer (owner, 2026-12-23: after a restart she could not repeat the talk);
-// rows null means the talk was removed.
-export function privateTalks(changed = () => {}) {
-  const sessions = new Map();
-  const tell = (id, s) => {
-    try { changed(id, s?.epoch, s ? s.rows.map(r => ({ ...r })) : null); } catch (e) { console.warn('voice: could not keep the talk', e); }
-  };
-  function forget(id, stored = true) {
-    const s = sessions.get(id);
-    if (s) {
-      s.rows.length = 0;
-      sessions.delete(id);
-    }
-    if (stored) tell(id, null);
-  }
-  /** Put back a talk kept from an earlier run, unless this run already holds one or the session was closed since. */
-  function restore(id, epoch, saved) {
-    if (sessions.has(id) || !saved || !Array.isArray(saved.rows) || (saved.epoch ?? null) !== (epoch ?? null)) return false;
-    const rows = saved.rows.filter(r => r && (r.role === 'user' || r.role === 'assistant') && typeof r.text === 'string' && r.text.trim() !== '')
-      .map(r => ({ role: r.role, turn: Number(r.turn) || 0, at: Number(r.at) || 0, text: r.text, interrupted: r.interrupted === true }));
-    if (!rows.length) return false;
-    sessions.set(id, { rows, epoch });
-    return true;
-  }
-  function open(id, epoch) {
-    const old = sessions.get(id);
-    if (old && old.epoch !== epoch) forget(id);
-    const s = sessions.get(id) ?? { rows: [], epoch };
-    sessions.set(id, s);
-    const key = {};
-    s.active = key;
-    let last = null;
-    function finish(interrupted = false) {
-      if (last && s.active === key) {
-        last.interrupted = interrupted;
-        tell(id, s);
+// What is said in voice mode, one line per speaker and turn, handed on ONCE -- when the line is closed --
+// to be written into the session open on screen (web/app.js senkaVoiceLine; owner, 2026-12-31). Nothing
+// is kept here. The owner's line closes when it is heard whole, hers when her turn ends or she is cut
+// off, and both when the next turn begins or the talk ends. Who speaks next does NOT close a line: a
+// packet of the same line comes late, after the other has begun -- measured 2026-12-30 on two kept
+// talks: the owner's sentence stood twice in turn 1, and her answer to it again under turn 2.
+export function privateTalks(closed = () => {}) {
+  /** One talk, from the microphone opening to its closing; `talk` names its lines. */
+  return function open(talk) {
+    /** The lines being said, by turn and speaker. */
+    const lines = new Map();
+    /** What each closed line had arrived as, and how many parts of it were handed on. */
+    const given = new Map();
+    /** Her last line as it arrived and as it was handed on: a late packet begins with one of them. */
+    let herLast = [];
+    let live = true;
+    function shut(key, interrupted) {
+      const line = lines.get(key);
+      if (!line) return;
+      lines.delete(key);
+      const before = given.get(key);
+      // More of a line already handed on (she spoke again before the owner did): only the rest is new.
+      let text = before && line.raw.startsWith(before.raw) ? line.raw.slice(before.raw.length).trim() : line.raw;
+      if (line.role === 'assistant') {
+        // shortcut: her whole previous line said again word for word at the start of the next reads as a late packet and is left out.
+        const again = herLast.find(p => text.startsWith(p));
+        if (again) text = text.slice(again.length).trim();
       }
-      last = null;
+      const part = (before?.parts ?? 0) + (text === '' ? 0 : 1);
+      given.set(key, { raw: line.raw, parts: part });
+      if (text === '') return;
+      if (line.role === 'assistant') herLast = [line.raw, text];
+      try {
+        closed({ talk, role: line.role, turn: line.turn, ...(part > 1 ? { part } : {}), text, ...(interrupted && line.role === 'assistant' ? { interrupted: true } : {}) });
+      } catch (e) {
+        console.warn('voice: could not hand the line on', e);
+      }
     }
+    /** Every line being said is over; `interrupted` says she was cut off in hers. */
+    const finish = (interrupted = false) => { for (const key of [...lines.keys()]) shut(key, interrupted); };
     return {
       write(role, text, turn, complete = false) {
-        if (s.active !== key || sessions.get(id) !== s || !text.trim()) return;
-        if (last?.role !== role || last.turn !== turn) {
-          finish(last?.role === 'assistant');
-          last = { role, turn, at: Date.now(), text, interrupted: !complete };
-          s.rows.push(last);
-        } else {
-          last.text = text;
-          last.interrupted = !complete;
-        }
-        tell(id, s);
+        const raw = String(text ?? '').trim();
+        if (!live || raw === '') return;
+        // A new turn: the lines of the one before are over, and hers was still being said.
+        for (const [key, l] of [...lines]) if (l.turn !== turn) shut(key, true);
+        const key = `${turn}:${role}`;
+        // A late packet of a line already handed on.
+        if (given.get(key)?.raw.startsWith(raw)) return;
+        const line = lines.get(key);
+        if (line) line.raw = raw;
+        else lines.set(key, { role, turn, raw });
+        if (role === 'user' && complete) shut(key, false);
       },
       finish,
       close() {
-        last = null;
-        if (s.active === key) s.active = null;
+        finish(true);
+        live = false;
       },
     };
-  }
-  function reconcile(rows) {
-    const ended = [];
-    for (const [id, s] of sessions) {
-      const row = rows.find(r => r.id === id);
-      if (!row || row.done || s.epoch !== row.lastClosed) {
-        forget(id, row !== undefined); // a row missing from a short list is not a session that ended
-        ended.push(id);
-      }
-    }
-    return ended;
-  }
-  /** With a topic: the last exchange about it. Without one: the last three exchanges, oldest first. */
-  function recent(id, query = '') {
-    const rows = sessions.get(id)?.rows ?? [];
-    const asked = r => r.role === 'user' && r.text.toLowerCase().includes(query.toLowerCase()) &&
-      !/^(jesi li|da li si|o čemu|šta smo|šta sam|šta si|ponovi|what did|did you)\b/iu.test(r.text);
-    const picked = [];
-    for (let i = rows.length - 1; i >= 0 && picked.length < (query ? 1 : 3); i--) if (asked(rows[i])) picked.unshift(i);
-    return picked.flatMap(i => rows.slice(i, i + (rows[i + 1]?.role === 'assistant' ? 2 : 1))).map(r => ({ ...r }));
-  }
-  return { open, restore, recent, reconcile, forget, has: id => sessions.has(id), clear: () => [...sessions.keys()].forEach(id => forget(id)) };
+  };
 }
 
+/**
+ * From a session's spoken lines, oldest first (its `voice` records). With a topic: the last exchange
+ * about it. Without one: the last three exchanges, oldest first.
+ */
+export function recentLines(rows, query = '') {
+  const asked = r => r.role === 'user' && r.text.toLowerCase().includes(query.toLowerCase()) &&
+    !/^(jesi li|da li si|o čemu|šta smo|šta sam|šta si|ponovi|what did|did you)\b/iu.test(r.text);
+  const picked = [];
+  for (let i = rows.length - 1; i >= 0 && picked.length < (query ? 1 : 3); i--) if (asked(rows[i])) picked.unshift(i);
+  return picked.flatMap(i => rows.slice(i, i + (rows[i + 1]?.role === 'assistant' ? 2 : 1))).map(r => ({ ...r }));
+}
 
 /**
  * Decide what one finished listen leads to.

@@ -216,7 +216,7 @@ describe('the repository picker', () => {
     );
     // And that value is what actually goes in the body, rather than being
     // recomputed there and drifting from the one the failure message names.
-    assert.match(src, /await startSession\(wanted\)/, 'the same value is sent');
+    assert.match(src, /await startSession\(wanted, seed\)/, 'the same value is sent');
     assert.match(src, /^\s*workDir,$/m, 'and passed through, not rebuilt');
   });
 

@@ -161,7 +161,7 @@ test('a session opened by voice carries a small Voice mark beside its name, and 
 async function voiceDoors(sessions: any[], next: () => any[], approveFails = false) {
   const src = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
   const from = src.indexOf('  root.senkaShowInRail =');
-  const to = src.indexOf('  root.senkaVoiceSession =');
+  const to = src.indexOf('  root.innerHTML = `', from);
   assert.ok(from >= 0 && to > from);
   const state: any = { sessions, sessionId: 's-active', running: new Set<string>() };
   const calls: { path: string; body: any }[] = [];

@@ -179,14 +179,15 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   });
   const bodies: string[] = [];
   const orders: { name: string; arguments: { session: string; text: string } }[] = [];
-  const kept = new Map<string, any>();
+  /** The spoken lines the panel wrote, each with the session it named. */
+  const written: { session: string; role: string; text: string; talk: string; turn: number }[] = [];
+  const saidIn = (id: string) => written.filter((l) => l.session === id).map((l) => l.text);
   define('fetch', async (url: string, init?: { body?: string; method?: string }) => {
     const json = (body: object) => ({ ok: true, status: 200, json: async () => body });
-    // The daemon on this computer keeps the talk beside its session (src/voice-talks.ts).
-    if (url.startsWith('/api/voice/talk/')) {
-      const id = decodeURIComponent(url.slice('/api/voice/talk/'.length));
-      if (init?.method === 'PUT') kept.set(id, JSON.parse(init.body!));
-      return json(init?.method === 'PUT' ? { ok: true } : { talk: kept.get(id) ?? null });
+    // The voice reads a session's spoken lines back from the session itself (GET /api/session/:id/voice).
+    if (url.startsWith('/api/session/') && url.endsWith('/voice')) {
+      const id = decodeURIComponent(url.slice('/api/session/'.length, -'/voice'.length));
+      return json({ rows: written.filter((l) => l.session === id) });
     }
     bodies.push(init?.body ?? '');
     if (url === '/api/voice/jobs') {
@@ -214,19 +215,25 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   const parts = new Map<string, El>();
   const part = (sel: string): El => parts.get(sel) ?? parts.set(sel, new El()).get(sel)!;
   const root = { senkaSessionId: 'source' as string | null, querySelector: (sel: string) => (sel.startsWith('[data-approval]') ? null : part(sel)) };
-  const panelRequests: string[] = [];
+  // The panel's own part, from web/app.js as it is: a closed line is written into the session open on screen.
   const app = await readFile(join(WEB, 'app.js'), 'utf8');
-  const startLookup = app.indexOf('  root.senkaVoiceSession =');
-  const endLookup = app.indexOf('  async function confirmTalkEnd', startLookup);
-  assert.ok(startLookup >= 0 && endLookup > startLookup);
-  let rail = { sessions: [{ id: 'source' }, { id: 'elsewhere' }], snapshot: { parts: { sessions: 'fresh' } } };
-  const panelApi = async (url: string) => {
-    panelRequests.push(url);
-    if (url === '/api/status') return rail;
-    if (url === '/api/session') return { id: 'phantom' };
-    return assert.fail('unexpected request: ' + url);
+  const endMark = '  root.senkaVoiceSettled = () => voiceTail;';
+  const startLines = app.indexOf('  let voiceTail = Promise.resolve();');
+  const endLines = app.indexOf(endMark, startLines);
+  assert.ok(startLines >= 0 && endLines > startLines);
+  /** The sessions a talk opened because none was on screen. */
+  let opened = 0;
+  const panelApi = async (url: string, init: { body: string }) => {
+    if (!url.startsWith('/api/session/') || !url.endsWith('/voice')) return assert.fail('unexpected request: ' + url);
+    written.push({ session: url.slice('/api/session/'.length, -'/voice'.length), ...JSON.parse(init.body) });
+    return { ok: true };
   };
-  new Function('root', 'host', 'refreshStatus', app.slice(startLookup, endLookup))(root, { api: panelApi }, () => {});
+  const ensureSession = async () => {
+    opened++;
+    return (root.senkaSessionId = 'opened-' + opened);
+  };
+  new Function('root', 'host', 'state', 'ensureSession', 'spokenLine', 'refreshStatus', app.slice(startLines, endLines + endMark.length))(
+    root, { api: panelApi }, { get sessionId() { return root.senkaSessionId; } }, ensureSession, () => {}, () => {});
   part('[data-act="stop"]').hidden = true;
   mount(root, { token: 'auth' });
 
@@ -283,7 +290,15 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   send('duplicate');
   await answered('chosen');
   await answered('duplicate');
-  assert.deepEqual(orders.slice(1), [{ name: 'voice', arguments: { session: 'source', text: choices[0]!.task } }]);
+  // The talk follows the screen once no proposal waits (owner, 2026-12-31): this one was made on the second
+  // session and is its own, while the one made on the first went to the first after the screen had moved.
+  assert.deepEqual(orders.slice(1), [{ name: 'voice', arguments: { session: 'elsewhere', text: choices[0]!.task } }]);
+  // The transcript follows it line by line: said before the switch in the first session, after it in the second, none in both.
+  await (root as any).senkaVoiceSettled();
+  assert.deepEqual(saidIn('source'), ['Proveri DeepSeek']);
+  assert.deepEqual(saidIn('elsewhere').slice(0, 2), ['Kome šaljem poziv, Mark ili Ana?', 'Može Mark, čekaj, nemoj.']);
+  assert.ok(saidIn('elsewhere').includes('Može Mark.') && !saidIn('elsewhere').includes('Proveri DeepSeek'));
+  assert.deepEqual([...new Set(written.map((l) => l.session))], ['source', 'elsewhere'], 'and nowhere else');
   // Owner, 2026-12-30: six verbs confirm a proposed task, each on its own, in the first reply.
   for (const reply of ['Otvori', 'Napravi.', 'Unesi', 'Pokreni to', 'Da, dodaj', 'Pošalji']) {
     proposal(reply, 'Proveri raspored', false);
@@ -417,7 +432,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   assert.match(part('[data-voice-detail]').textContent, /Privatna rečenica.+Privatan odgovor/);
   // Kept only by the daemon on this computer: never sent to Google, never put in the browser's storage.
   assert.doesNotMatch(JSON.stringify([ws.sent, bodies, [...storage]]), /Privatna rečenica|Privatan odgovor/);
-  await until('the talk kept in its session', () => /Privatna rečenica.+Privatan odgovor/.test(JSON.stringify(kept.get('elsewhere'))));
+  await until('the talk written into the session on screen', () => /Privatna rečenica.+Privatan odgovor/.test(JSON.stringify(saidIn('elsewhere'))));
   assert.equal(storage.get('senka.voice.home'), undefined, 'a talk on an open session does not move the voice home');
   // Google's transcript grows word by word with no sign of its end: "odobri" counts only when nothing follows it.
   const asked = approvals;
@@ -474,10 +489,9 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
   await until('late microphone released', () => tracks[2]?.stopped === true && corner.dataset.state === 'idle');
 
   g.navigator.mediaDevices.getUserMedia = open;
-  // A cached rail missing the current session cannot end its conversation.
+  // The talk opens on whatever is on screen: it asks the rail nothing, so a stale rail cannot end it.
   muteBtn.click();
   await pressed(false);
-  rail = { sessions: [], snapshot: { parts: { sessions: 'stale' } } };
   voiceBtn.click();
   await until('voice in a session absent from the cached rail', () => mics.length === 3 || corner.dataset.state === 'error');
   assert.equal(corner.dataset.state, 'listening');
@@ -490,7 +504,7 @@ test('a press on the icon mutes and unmutes the running talk, on the ChatGPT voi
     voiceBtn.click();
     await until('unassigned conversation', () => corner.dataset.state === 'listening' && mics.length === 4 + i);
     assert.equal(root.senkaSessionId, null);
-    assert.equal(panelRequests.filter(url => url === '/api/session').length, 0);
+    assert.equal(opened, 0, 'a talk with no sentence of the owner opens no session');
     if (i === 2) {
       gemini.at(-1)!({ toolCall: { functionCalls: [{ id: 'unassigned', name: 'propose_task', args: { task: 'Proveri mikrofon' } }] } });
       await until('unassigned task displayed', () => part('[data-voice-pending-text]').textContent.includes('Proveri mikrofon'));
