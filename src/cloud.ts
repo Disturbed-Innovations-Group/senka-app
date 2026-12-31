@@ -69,7 +69,7 @@ export interface SignInApp {
 export interface AppSession {
   /** The person's user id AT THE APP. */
   readonly userId: string;
-  /** What the app's Auth answered: tokens and user. Never stored by the cloud client. */
+  /** What the app's Auth answered. Only a linked chat keeps it with the encrypted cloud session. */
   readonly session: Readonly<Record<string, unknown>>;
   /** A request to the app as that person. */
   post(path: string, body: unknown): Promise<{ status: number; body: unknown }>;
@@ -114,7 +114,17 @@ export interface Team {
   readonly members: number;
 }
 
+/** Kept only inside the encrypted sign-in, including after the app rotates its tokens. */
+export interface ChatLogin {
+  readonly id: string;
+  readonly appUrl: string;
+  readonly page: string;
+  readonly userId: string;
+  readonly value: string;
+}
+
 interface Session {
+  chat?: ChatLogin;
   readonly accessToken: string;
   readonly refreshToken: string;
   /** Unix seconds. */
@@ -669,7 +679,51 @@ export class Cloud {
 
   /** The tokens held right now, for the log redactor. Never persisted by the caller. */
   secretValues(): readonly string[] {
-    return this.session === null ? [] : [this.session.accessToken, this.session.refreshToken];
+    if (!this.session) return [];
+    const tokens = [this.session.accessToken, this.session.refreshToken];
+    if (this.session.chat) {
+      const s = JSON.parse(this.session.chat.value) as { access_token: string; refresh_token: string };
+      tokens.push(s.access_token, s.refresh_token);
+    }
+    return tokens;
+  }
+
+  get chatLogin(): ChatLogin | undefined {
+    return this.session?.chat;
+  }
+
+  async keepChat(chat: ChatLogin): Promise<void> {
+    const s = this.session;
+    if (!s) return;
+    s.chat = chat;
+    await this.keepSession(s);
+  }
+
+  /** Only accept a rotation after the app itself confirms whose session it is. */
+  async checkChat(app: SignInApp, chat: ChatLogin, value: string): Promise<'ready' | 'checking' | 'reconnect'> {
+    if (this.chatLogin !== chat || app.url !== chat.appUrl) return 'checking';
+    const s = JSON.parse(value) as Record<string, unknown> | null;
+    const bearer = s?.['access_token'];
+    const refresh = s?.['refresh_token'];
+    if (typeof bearer !== 'string' || !bearer || typeof refresh !== 'string' || !refresh ||
+        (s?.['user'] as { id?: unknown } | undefined)?.id !== chat.userId) return 'reconnect';
+    this.onSecrets?.([bearer, refresh]);
+    const who = await this.callAt(app, '/auth/v1/user', { method: 'GET', bearer, timeoutMs: 5000 });
+    if (who.status === 401 || who.status === 403) return 'reconnect';
+    if (who.status !== 200 || this.chatLogin !== chat) return 'checking';
+    if ((who.body as { id?: unknown } | null)?.id !== chat.userId) return 'reconnect';
+    if (chat.value !== value) await this.keepChat({ ...chat, value });
+    return 'ready';
+  }
+
+  private closeChat(): void {
+    const chat = this.chatLogin;
+    if (!chat) return;
+    const app = this.apps.find((a) => a.url === chat.appUrl);
+    if (!app) return;
+    const bearer = (JSON.parse(chat.value) as { access_token: string }).access_token;
+    // As for the cloud itself, a network failure must never prevent local sign-out.
+    void this.callAt(app, '/auth/v1/logout?scope=local', { method: 'POST', bearer }).catch(() => undefined);
   }
 
   /** The signed-in cloud account's user id, or null when signed out: whose rows the cloud's RLS answers with. */
@@ -810,6 +864,7 @@ export class Cloud {
   }
 
   private async forgetSession(): Promise<void> {
+    this.closeChat();
     this.session = null;
     this.teamsListed = null;
     try {
@@ -868,6 +923,7 @@ export class Cloud {
       if (r.status === 200) {
         const s = this.sessionFrom(r.body);
         this.renewedAt = this.now();
+        if (current.chat && current.userId === s.userId) s.chat = current.chat;
         await this.keepSession(s);
         // Seen in the daemon log: the sign-in staying alive is otherwise invisible until it is not.
         console.log(`cloud: sign-in renewed, valid until ${new Date(s.expiresAt * 1000).toISOString()}`);
@@ -967,6 +1023,7 @@ export class Cloud {
       this.teamId = null;
       this.teamsListed = null;
     }
+    this.closeChat();
     await this.keepSession(s);
     if (s.userId === this.expiredUser) this.expiredUser = null;
     this.lastError = null;
@@ -1034,8 +1091,7 @@ export class Cloud {
    * hands a session; the cloud's app-sign-in function checks that session at
    * the app and answers with a one-time sign-in for the Senka Cloud user with
    * the same email (cloud/supabase/functions/app-sign-in). The app's session
-   * is then closed again (this device only) and never stored: Senka keeps the
-   * Senka Cloud sign-in, nothing of the app's.
+   * is closed again (this device only) unless the linked chat takes it over.
    *
    * `also` runs once the Senka sign-in landed, while the app's session is
    * still open: what else that one sign-in connects (the daemon's

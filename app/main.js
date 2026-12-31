@@ -1099,7 +1099,7 @@ function pageLoaded() {
  */
 function tellPage() {
   if (page === null) return;
-  const state = JSON.stringify({ chat: chat === null ? null : { open: chat.open, unread: chat.unread } });
+  const state = JSON.stringify({ chat: chat === null ? null : { open: chat.open, unread: chat.unread, ready: chat.ready } });
   page.webContents
     .executeJavaScript(`window.senkaWindow=${state};window.dispatchEvent(new CustomEvent('senka-window',{detail:window.senkaWindow}))`)
     .catch(() => {
@@ -1115,7 +1115,7 @@ function openInPage(url) {
 
 // ---------------------------------------------------------------- the chat column
 
-/** Where the chat's sign-in lives: a profile of its own, which the Senka page and the daemon never see. */
+/** Only standalone chats use a persistent browser profile. Linked accounts get a fresh in-memory partition per sign-in. */
 const CHAT_PARTITION = 'persist:chat';
 /** No keyboard or mouse for this long means nobody is reading, whatever is on screen. */
 const AWAY_SECONDS = 120;
@@ -1145,8 +1145,9 @@ function attention() {
  * by the daemon). It is the site's page, signed in to here once -- nothing of
  * the chat is copied or re-made in Senka.
  */
-function createChat(config) {
-  const ses = session.fromPartition(CHAT_PARTITION);
+function createChat(config, login = null) {
+  const partition = login ? `chat-${login.id}` : CHAT_PARTITION;
+  const ses = session.fromPartition(partition);
   // Copying text is all the chat page is granted. It does not show
   // notifications itself: it hands them to this window (chat-preload.js),
   // which knows whether anyone is looking and what a click should open.
@@ -1168,7 +1169,7 @@ function createChat(config) {
   });
 
   const view = new WebContentsView({
-    webPreferences: { ...WEB_PREFERENCES, partition: CHAT_PARTITION, preload: join(__dirname, 'chat-preload.js') },
+    webPreferences: { ...WEB_PREFERENCES, partition, preload: join(__dirname, 'chat-preload.js') },
   });
   view.setBackgroundColor('#1e1e1e');
   // Not put in the window until the column is opened (setChatOpen). A page
@@ -1176,8 +1177,19 @@ function createChat(config) {
   // 2026-11-22: the closed column's page loaded and typing in Senka went
   // nowhere. Outside the window it loads and listens just the same, and has
   // no keys to take.
-  chat = { config, view, open: false, viewerOpen: false, unread: 0, looking: false };
+  chat = { config, view, login, seed: !!login, ready: !login, retries: 0, open: false, viewerOpen: false, unread: 0, looking: false };
   const wc = view.webContents;
+  if (login) {
+    // The panel mounts even when its conversation list fails. Observe its own
+    // request, without inspecting a single message or marking anything read.
+    const inboxResult = (r) => {
+      if (chat?.view !== view || r.webContentsId !== wc.id || r.method !== 'POST' || r.url.split('?')[0] !== login.inbox) return;
+      chat.inbox = r.statusCode >= 200 && r.statusCode < 300;
+      if (!chat.inbox) chatReady(false);
+    };
+    ses.webRequest.onCompleted(inboxResult);
+    ses.webRequest.onErrorOccurred(inboxResult);
+  }
   followFullScreen(view);
 
   // A link leaves for the real browser; the column never leaves the chat's site.
@@ -1196,7 +1208,9 @@ function createChat(config) {
     if (isMainFrame) keepChatOnSite(e, url);
   });
   // "(3) Title": the chat's own count of unread messages, the one its tab shows.
-  wc.on('page-title-updated', (_e, title) => setUnread(Number(/^\((\d+)\+?\)/.exec(title)?.[1] ?? 0)));
+  wc.on('page-title-updated', (_e, title) => {
+    if (chat?.view === view) setUnread(Number(/^\((\d+)\+?\)/.exec(title)?.[1] ?? 0));
+  });
   wc.on('did-finish-load', () => {
     if (chat === null) return;
     chat.looking = looking();
@@ -1217,10 +1231,16 @@ function createChat(config) {
     chat.viewerOpen = false;
     layout();
   };
-  wc.on('did-start-navigation', (_e, _url, inPlace, isMainFrame) => {
+  wc.on('did-start-navigation', (_e, next, inPlace, isMainFrame) => {
     if (isMainFrame && !inPlace) resetViewer();
+    if (login && isMainFrame && chat?.view === view && (!inPlace || next.split(/[?#]/)[0] !== config.url.split(/[?#]/)[0])) {
+      chat.inbox = false;
+      chat.waitingSince = Date.now();
+      chatReady(false);
+    }
   });
   wc.on('render-process-gone', () => {
+    if (login && chat?.view === view) chatReady(false);
     resetViewer();
     again();
   });
@@ -1235,7 +1255,7 @@ function createChat(config) {
 
 /** Open or close the column. Closed, the chat stays loaded and listening. */
 function setChatOpen(open) {
-  if (chat === null || win === null || chat.open === open) return;
+  if (chat === null || win === null || chat.open === open || (open && !chat.ready)) return;
   chat.open = open;
   if (open) win.contentView.addChildView(chat.view);
   else win.contentView.removeChildView(chat.view);
@@ -1316,7 +1336,7 @@ function fromChat(e) {
 }
 
 ipcMain.on('senka-chat:notify', (e, n) => {
-  if (!fromChat(e) || n === null || typeof n !== 'object') return;
+  if (!fromChat(e) || !chat.ready || n === null || typeof n !== 'object') return;
   const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
   const title = text(n.title, 120);
   if (title === '') return;
@@ -1367,29 +1387,75 @@ function loopback() {
   return origin.startsWith('https:') ? `https://127.0.0.1:${PORT}` : `http://127.0.0.1:${PORT}`;
 }
 
-/**
- * One sign-in connects everything (owner, 2026-12-28): the person just signed
- * in at the chat's site through Senka, and the daemon hands that session over
- * once. The column takes it as its own, in the site's own storage, exactly
- * where the site's pages keep it -- so the chat is not signed in to again.
- */
-function signChatIn(s) {
-  if (chat === null || typeof s.name !== 'string' || typeof s.value !== 'string') return;
-  const wc = chat.view.webContents;
-  const url = chat.config.url;
-  const put = () => {
-    if (!wc.getURL().startsWith(`${new URL(url).origin}/`)) return;
-    wc.executeJavaScript(`localStorage.setItem(${JSON.stringify(s.name)}, ${JSON.stringify(s.value)}); location.replace(${JSON.stringify(url)});`).catch(() => {});
-  };
-  if (wc.isLoading()) wc.once('did-finish-load', put);
-  else put();
+ipcMain.on('senka-chat:seed', (e) => {
+  const seed = fromChat(e) && chat.seed && e.senderFrame.url === chat.config.url;
+  if (seed) chat.seed = false;
+  e.returnValue = seed ? chat.login : null;
+});
+
+function chatReady(ready) {
+  if (!chat || chat.ready === ready) return;
+  chat.ready = ready;
+  if (!ready) setChatOpen(false);
+  tellPage();
 }
 
-/** The column's page is up on the chat's site, so it can take a sign-in; until then the daemon keeps it. */
-function chatCanSignIn() {
-  if (chat === null) return false;
+function discardChat() {
+  if (!chat) return;
+  setChatOpen(false);
+  setUnread(0);
   const wc = chat.view.webContents;
-  return !wc.isLoading() && wc.getURL().startsWith(`${new URL(chat.config.url).origin}/`);
+  chat = null;
+  wc.close();
+  tellPage();
+  trayMenu();
+}
+
+/** Read from an isolated world, so the remote page cannot supply a fake storage getter. */
+async function syncChat(column) {
+  const { login, config, view } = column;
+  const wc = view.webContents;
+  const url = new URL(config.url);
+  let observed = null;
+  if (!wc.isLoading() && wc.getURL().startsWith(url.origin + '/')) {
+    observed = await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: `location.origin === ${JSON.stringify(url.origin)} && ({
+      value: localStorage.getItem(${JSON.stringify(login.name)}),
+      mounted: location.pathname === ${JSON.stringify(url.pathname)} && !!document.querySelector('[data-comms-panel]'),
+      redirected: location.pathname !== ${JSON.stringify(url.pathname)}
+    })` }]).catch(() => ({ value: null }));
+  }
+  if (column !== chat) return;
+  let session;
+  try {
+    session = JSON.parse(observed?.value ?? 'null');
+  } catch {
+    session = null;
+  }
+  const same = session?.user?.id === login.userId && !!session.access_token && !!session.refresh_token;
+  const mounted = same && observed.mounted && column.inbox === true && session.expires_at * 1000 > Date.now();
+  if (!mounted) chatReady(false);
+  const lost = observed && (!same || observed.redirected);
+  const stalled = observed && !mounted && Date.now() - column.waitingSince > 30_000;
+  const retry = lost || stalled;
+  const reconnect = retry && column.retries >= 2;
+  const changed = mounted && observed.value !== login.value;
+  const answer = await getJson(`${loopback()}/api/desktop`, {
+    id: login.id, mounted, reconnect, ...(changed ? { value: observed.value } : {}),
+  });
+  if (column !== chat) return;
+  if (answer?.state === 'off') return discardChat();
+  if (answer?.state === 'ready' && mounted && column.inbox && !wc.isLoading() && wc.getURL().split(/[?#]/)[0] === config.url.split(/[?#]/)[0]) {
+    if (changed) login.value = observed.value;
+    column.retries = 0;
+    chatReady(true);
+  } else {
+    chatReady(false);
+    if (retry && !reconnect) {
+      column.retries++;
+      column.seed = true;
+      await wc.loadURL(config.url).catch(() => {}); // did-fail-load schedules another try.
+    }
+  }
 }
 
 /** The stamp of the newest daemon message seen; null until the daemon has answered once. */
@@ -1406,12 +1472,29 @@ let noticeMark = null;
  * learns it has one.
  */
 async function askDaemon() {
-  const r = await getJson(`${loopback()}/api/desktop?chat=${chatCanSignIn() ? 1 : 0}${noticeMark === null ? '' : `&since=${noticeMark}`}`);
-  if (r?.ok !== true) return;
+  const api = `${loopback()}/api/desktop`;
+  const r = await getJson(api + (noticeMark === null ? '' : `?since=${noticeMark}`));
+  if (r?.ok !== true) {
+    if (chat?.login) chatReady(false);
+    return;
+  }
   daemonAnswered(r.restarting === true);
   if (win === null) return;
-  if (chat === null && r.chat && typeof r.chat.url === 'string' && Array.isArray(r.chat.readRequests)) createChat(r.chat);
-  if (r.chatSignIn) signChatIn(r.chatSignIn);
+  if (chat && (chat.config.url !== r.chat?.url || chat.login?.id !== r.chatId)) discardChat();
+  if (chat === null && typeof r.chat?.url === 'string' && Array.isArray(r.chat.readRequests)) {
+    if (!r.chat.signInApp) createChat(r.chat);
+    else if (r.chatId) {
+      const answer = await getJson(api, { id: r.chatId, restore: true });
+      if (win && answer?.login?.id === r.chatId) createChat(r.chat, answer.login);
+    }
+  }
+  if (chat?.login && !chat.syncing) {
+    const column = chat;
+    column.syncing = true;
+    void syncChat(column).catch(() => {
+      if (column === chat) chatReady(false);
+    }).finally(() => { column.syncing = false; });
+  }
   noticeMark = Number(r.mark) || 0;
   for (const item of r.voice ?? []) {
     const tag = 'voice-' + item.key;
@@ -1556,11 +1639,13 @@ async function showVersion() {
   win.setTitle(`Senka · ${r.sha}${when}${newer}`);
 }
 
-/** GET a JSON body, or null. Loopback only, so the certificate is not checked (see probe). */
-function getJson(url) {
+/** JSON over loopback only (see probe). Chat credentials never go into an address. */
+function getJson(url, post) {
   const secure = url.startsWith('https:');
   return new Promise((resolve) => {
-    const req = (secure ? https : http).get(url, { timeout: 3000, rejectUnauthorized: false }, (res) => {
+    const client = secure ? https : http;
+    const options = post ? { method: 'POST', headers: { 'content-type': 'application/json' }, timeout: 12_000 } : { timeout: 3000 };
+    const req = client.request(url, { ...options, rejectUnauthorized: false }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
         return resolve(null);
@@ -1581,6 +1666,7 @@ function getJson(url) {
       req.destroy();
       resolve(null);
     });
+    req.end(post ? JSON.stringify(post) : undefined);
   });
 }
 

@@ -65,6 +65,7 @@ function world() {
   const appUsers = new Map<string, { id: string; confirmed: boolean }>();
   const appCodes = new Map<string, string>();
   const appTokens = new Map<string, string>(); // access token -> email
+  const messages = new Map<string, unknown>();
   const ownerRpc = { on: false, emails: new Map<string, string>() }; // the app's my_team_owner_emails
   const appMemberships = new Map<string, { owner_id: string; invited_by: string | null }[]>(); // app user id -> accepted rows
   const appAccounts = new Map<string, string>(); // app user id -> email, as app_sign_in_teams records it
@@ -186,6 +187,17 @@ function world() {
       if (e === undefined) return res(401, { msg: 'invalid JWT' });
       const u = appUsers.get(e)!;
       return res(200, { id: u.id, email: e, email_confirmed_at: u.confirmed ? '2026-10-01T00:00:00Z' : null });
+    }
+    if (where === `${APP_URL}/rest/v1/rpc/comm_inbox`) {
+      const email = appTokens.get(bearer);
+      if (!email) return res(401, {});
+      return res(200, [{ last_message: messages.get(email) }]);
+    }
+    if (where === `${APP_URL}/rest/v1/rpc/comm_send`) {
+      const email = appTokens.get(bearer);
+      if (!email) return res(401, {});
+      messages.set(email, body['p_body']);
+      return res(200, {});
     }
     if (where === `${APP_URL}/rest/v1/rpc/my_team_owner_emails` && ownerRpc.on) {
       const e = appTokens.get(bearer);
@@ -561,6 +573,33 @@ describe('what a person pastes from a sign-in email', () => {
 });
 
 describe('one sign-in connects everything the email carries (owner, 2026-12-28)', () => {
+  it('keeps the linked chat through a cloud refresh and a restart, then forgets it at sign-out', async () => {
+    const w = world();
+    const original = w.fetchFn;
+    const email = 'owner@example.com';
+    w.appUsers.set(email, { id: 'owner', confirmed: true });
+    w.fetchFn = async (input, init) => String(input).includes('grant_type=refresh_token')
+      ? new Response(JSON.stringify({ access_token: 'new', refresh_token: 'next', user: { id: w.userOf(email), email } }))
+      : original(input, init);
+    const { c, box } = await cloudIn(w);
+    await c.sendAppCode(APP, email);
+    await c.signInWithApp(APP, email, '654321', async (s) => {
+      await c.keepChat({ id: 'login', userId: s.userId, appUrl: APP.url, page: 'https://example.test/chat', value: JSON.stringify(s.session) });
+      return true;
+    });
+    const saved = c.chatLogin;
+    assert.ok(saved);
+    assert.equal(await c.hubToken(await c.hubToken()), 'new');
+    c.stop();
+    const { c: restarted } = await cloudIn(w, box);
+    assert.deepEqual(restarted.chatLogin, saved);
+    assert.doesNotMatch(JSON.stringify(restarted.status()), /app-at-|app-rt-/);
+    await restarted.signOut();
+    assert.equal(restarted.chatLogin, undefined);
+    assert.equal(box.map.has('SENKA_CLOUD_SESSION'), false);
+    restarted.stop();
+  });
+
   it('the app session is open while `also` runs, closed after it, and left open only when taken over', async () => {
     const w = world();
     w.appUsers.set('owner@example.com', { id: 'st-owner', confirmed: true });
@@ -693,7 +732,8 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
       // The same state wherever it is read: the panel's status and the Team tab's own question.
       const now = (await api('/api/status')).body;
       assert.equal(now['copilotSetup'].keySource, 'store');
-      // The green tick's own condition, on the first look after the code and with no restart: the app answered this key.
+      // The app answered this key. The chat still has to open as this person.
+      assert.equal(now['copilotSetup'].chat, 'checking');
       assert.deepEqual(now['copilotLink'], { state: 'up', why: '' });
       assert.equal(now['copilotSetup'].bridge, true, 'nothing left that asks for a restart');
       assert.equal(now['copilotProduct'], 'Stvorio');
@@ -701,14 +741,43 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
       const team = (await api('/api/cloud')).body['cloud'];
       assert.equal(team.email, 'colleague@example.com');
       assert.equal(team.teamId, 'team-1');
-      // The chat column takes the app's session once; nobody is handed it twice, and it was not closed.
-      assert.equal((await api('/api/desktop')).body['chatSignIn'], undefined, 'a window that does not say it can take it leaves it for one that can');
-      const handed = (await api('/api/desktop?chat=1')).body['chatSignIn'];
+      const desktop = async () => (await api('/api/desktop')).body;
+      const chatState = async () => (await api('/api/status')).body['copilotSetup'].chat;
+      const sync = async (body: unknown) => (await api('/api/desktop', body)).body;
+      const id = (await desktop()).chatId;
+      assert.equal(typeof id, 'string');
+      assert.doesNotMatch(JSON.stringify([await desktop(), now, (await api('/api/desktop?chat=1')).body]), /app-at-|app-rt-/);
+      const restore = { id, restore: true };
+      const browser = await ownerFetch(`http://127.0.0.1:${port}/api/desktop`, {
+        method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://chat.example.test' }, body: JSON.stringify(restore),
+      });
+      assert.equal(browser.status, 403, 'the site cannot collect the sign-in itself');
+      const handed = (await sync(restore)).login;
       assert.equal(handed.name, 'sb-127-auth-token');
+      assert.equal(handed.inbox, `${app.base}/rest/v1/rpc/comm_inbox`);
       const session = JSON.parse(handed.value) as Record<string, unknown>;
-      assert.equal(w.appTokens.get(String(session['access_token'])), 'colleague@example.com');
+      const token = String(session['access_token']);
+      assert.equal(w.appTokens.get(token), 'colleague@example.com');
       assert.equal(typeof session['expires_at'], 'number');
-      assert.equal((await api('/api/desktop?chat=1')).body['chatSignIn'], undefined);
+      assert.equal((await sync({ id, mounted: false })).state, 'checking');
+      assert.equal((await sync(restore)).login.value, handed.value, 'a failed write is recoverable');
+      assert.equal(await chatState(), 'checking');
+      assert.equal((await sync({ id, mounted: true })).state, 'ready');
+      assert.equal(await chatState(), 'ready');
+      const headers = { Authorization: `Bearer ${token}`, apikey: APP.key, 'content-type': 'application/json' };
+      const rpc = (name: string, body = {}) => fetch(`${app.base}/rest/v1/rpc/${name}`, { method: 'POST', headers, body: JSON.stringify(body) });
+      assert.equal((await rpc('comm_send', { p_body: 'hello' })).status, 200);
+      assert.deepEqual(await (await rpc('comm_inbox')).json(), [{ last_message: 'hello' }]);
+      assert.equal((await sync({ id, mounted: false })).state, 'checking', 'a redirect clears the tick');
+      w.appTokens.set('rotated', 'colleague@example.com');
+      const rotated = JSON.stringify({ ...session, access_token: 'rotated', refresh_token: 'next' });
+      assert.equal((await sync({ id, mounted: true, value: rotated })).state, 'ready');
+      assert.equal((await sync(restore)).login.value, rotated);
+      w.appTokens.set('wrong', 'solo@example.com');
+      const wrong = JSON.stringify({ ...session, access_token: 'wrong' });
+      assert.equal((await sync({ id, mounted: true, value: wrong })).state, 'reconnect');
+      assert.equal(await chatState(), 'reconnect');
+      assert.equal((await sync(restore)).login.value, rotated, 'wrong account never replaces this login');
 
       // The same person again: the key stays, and the chat is signed in anew.
       assert.deepEqual((await connect('colleague@example.com'))['connected'], { key: 'kept', chat: true });
@@ -727,11 +796,21 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
       };
       assert.deepEqual(await link(), { key: 'store', mine: true, link: 'up' }, 'connected, on no team');
 
+      assert.equal((await sync({ id, mounted: true })).state, 'off', 'a late answer for another account is ignored');
+      assert.equal(await chatState(), 'checking');
+      const solo = (await sync({ id: (await desktop()).chatId, restore: true })).login;
+      const soloToken = (JSON.parse(solo.value) as { access_token: string }).access_token;
+      assert.equal((await sync({ id: solo.id, mounted: true })).state, 'ready');
+      assert.equal(await chatState(), 'ready');
+
       // 3. Signed out: no key, nothing running on it, no tick.
       const out = await api('/api/cloud/sign-out', {});
       assert.equal(out.body['cloud'].signedIn, false);
       assert.deepEqual(await link(), { key: null, mine: false, link: undefined });
-      assert.equal((await api('/api/desktop?chat=1')).body['chatSignIn'], undefined, 'a late window cannot take a signed-out session');
+      assert.equal((await desktop()).chatId, undefined);
+      assert.equal((await sync(restore)).state, 'off', 'a late window cannot take a signed-out session');
+      assert.equal((await sync({ id: solo.id, mounted: true })).state, 'off');
+      assert.equal((await fetch(`${app.base}/rest/v1/rpc/comm_send`, { method: 'POST', headers: { ...headers, Authorization: `Bearer ${soloToken}` } })).status, 401);
 
       // 4. A key from the launcher that no sign-in here left: it is nobody's, so no tick; the sign-in replaces it.
       launcher[KEY] = 'stv_mcp_launcher';

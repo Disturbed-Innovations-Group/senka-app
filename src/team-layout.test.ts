@@ -138,7 +138,26 @@ describe('Team tab layout (owner, 2026-10-19; two folds, 2026-10-27; no passkeys
     assert.match(await read('web', 'app.js'), /settings\.connectForm\(host, \{ app: setup\.signInApp/);
     // Signed in, on a team or on none: the rail's own green tick above it, on the rail's own condition.
     assert.match(await read('web', 'app.js'), /settings\.connectedMark\(product\)/);
-    assert.match(await team(), /link\?\.copilotLink\?\.state === 'up' && setup\?\.mine !== false\) body\.append\(appConnectedMark\(product\)\)/);
+    const draw = slice(await team(), 'function drawAppLink()', 'function drawNoTeam()');
+    let shown = '';
+    let update!: (e: { detail: unknown }) => void;
+    const row = { isConnected: true, replaceChildren: (v: string) => { shown = v; }, querySelector: () => null };
+    const env = {
+      body: { append() {} }, document: { addEventListener: (_: string, f: typeof update) => { update = f; } },
+      host: {}, el: (tag: string) => tag === 'div' ? row : 'waiting',
+      appConnectedMark: () => 'tick', appConnectForm: () => 'form',
+    };
+    new Function(...Object.keys(env), `let link = null; ${draw}; drawAppLink();`)(...Object.values(env));
+    const show = (chat: string, mine = true, state = 'up') => {
+      update({ detail: { copilotLink: { state }, copilotSetup: { signInApp: { label: 'App' }, mine, chat } } });
+      return shown;
+    };
+    assert.equal(show('checking'), 'waiting');
+    assert.equal(show('ready'), 'tick');
+    assert.equal(show('checking'), 'waiting', 'an open Team tab also loses its tick');
+    assert.equal(show('reconnect'), 'form');
+    assert.equal(show('ready', false), 'form');
+    assert.equal(show('ready', true, 'down'), 'waiting');
     // Connected from here, the rail shows it now: the tab says a key was saved, the rail asks the daemon again.
     assert.match(signIn, /await refresh\(\);\s*keysChanged\(\);/);
     assert.match(await read('web', 'app.js'), /addEventListener\('senka:keys-changed', \(\) => void refreshStatus\(\)\)/);

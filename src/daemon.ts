@@ -1270,8 +1270,8 @@ export class Daemon {
   /** The one thing here that holds key VALUES. See src/keys.ts. */
   private readonly keys: KeyStore;
   private readonly appConnection = new ConnectApp();
-  /** The app's session the chat column is to take as its own (connectAppWith), until the window collects it. */
-  private chatSignIn: { readonly name: string; readonly value: string; readonly timer: ReturnType<typeof setTimeout>; readonly close: AppSession['close'] } | null = null;
+  /** A live desktop column and a successful inbox request are both required. */
+  private chatProof: { id: string; seen: number; checked: number; state: 'ready' | 'checking' | 'reconnect' } | null = null;
   /** Team sign-in and usage reporting. See src/cloud.ts. */
   private readonly cloud: Cloud;
   /** The team's published skills, mirrored to disk. See src/team-skills.ts. */
@@ -13309,12 +13309,12 @@ export class Daemon {
    * (startSavedBridge); a key pasted by hand is read at the next start, so
    * `bridge: false` with a key means "restart".
    */
-  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; signInApp?: { id: string; label: string }; mine?: boolean; keySource: 'store' | 'env' | null; bridge: boolean } {
+  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; signInApp?: { id: string; label: string }; mine?: boolean; chat?: 'ready' | 'checking' | 'reconnect'; keySource: 'store' | 'env' | null; bridge: boolean } {
     const sealed = s.keyName === '' ? undefined : this.opts.mcpEnv?.[s.keyName];
     const keySource = s.keyName === '' ? null : (keySourceFor(s.keyName) ?? (sealed !== undefined && sealed.trim() !== '' ? 'env' : null));
     // The sign-in app whose one sign-in also leaves this key (connectAppWith): what the panel's Connect button signs in with.
     const app = s.connect === undefined ? undefined : this.opts.signInApps?.find((a) => a.registerKey !== undefined);
-    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), canConnect: s.connect !== undefined, ...(app !== undefined ? { signInApp: { id: app.id, label: app.label }, mine: this.appKeyIsMine(s.keyName) } : {}), keySource, bridge: this.opts.copilotBridge !== undefined };
+    return { keyName: s.keyName, mcpServer: s.mcpServer, ...(s.keyPage !== undefined ? { keyPage: s.keyPage } : {}), canConnect: s.connect !== undefined, ...(app !== undefined ? { signInApp: { id: app.id, label: app.label }, mine: this.appKeyIsMine(s.keyName), ...(this.opts.chat?.signInApp === app.id ? { chat: this.chatStatus() } : {}) } : {}), keySource, bridge: this.opts.copilotBridge !== undefined };
   }
 
   /** The Senka Cloud user whose sign-in left the key in use now; null when no sign-in here did (an older install, a key pasted by hand). */
@@ -13373,7 +13373,7 @@ export class Daemon {
    * True when the session was handed on and must not be closed by the caller.
    */
   private async connectAppWith(app: SignInApp, s: AppSession, out: { key: string; chat: boolean }): Promise<boolean> {
-    this.cancelChatSignIn();
+    this.chatProof = null;
     const setup = this.opts.copilotSetup;
     const reg = app.registerKey;
     if (setup?.connect !== undefined && setup.keyName !== '' && reg !== undefined) {
@@ -13407,36 +13407,56 @@ export class Daemon {
       if (out.key === 'saved' || out.key === 'kept') await this.startSavedBridge(setup.keyName);
     }
     const chat = this.opts.chat;
-    if (chat?.signInApp !== app.id || typeof s.session['access_token'] !== 'string' || typeof s.session['refresh_token'] !== 'string') return false;
+    if (chat?.signInApp !== app.id || typeof s.session['access_token'] !== 'string' || !s.session['access_token'] ||
+        typeof s.session['refresh_token'] !== 'string' || !s.session['refresh_token']) return false;
     const expiresIn = typeof s.session['expires_in'] === 'number' ? s.session['expires_in'] : 3600;
-    // A browser or phone may have no desktop window to collect the session.
-    const timer = setTimeout(() => this.cancelChatSignIn(), 60_000);
-    timer.unref();
-    this.chatSignIn = {
-      // The name the app's own pages keep their sign-in under in the site's storage.
-      name: `sb-${new URL(app.url).hostname.split('.')[0]}-auth-token`,
+    await this.cloud.keepChat({
+      id: randomUUID(), userId: s.userId, appUrl: app.url, page: chat.url,
       value: JSON.stringify({ ...s.session, expires_at: typeof s.session['expires_at'] === 'number' ? s.session['expires_at'] : Math.floor(Date.now() / 1000) + expiresIn }),
-      timer,
-      close: s.close,
-    };
+    });
     out.chat = true;
     return true;
   }
 
-  /** A late window must never collect a previous person's pending sign-in. */
-  private cancelChatSignIn(): void {
-    const held = this.chatSignIn;
-    if (held === null) return;
-    this.dropChatSignIn();
-    void held.close();
+  private chatStatus(): 'ready' | 'checking' | 'reconnect' {
+    const login = this.cloud.chatLogin;
+    if (!login || login.page !== this.opts.chat?.url || !this.opts.signInApps?.some((a) => a.id === this.opts.chat?.signInApp && a.url === login.appUrl)) return 'reconnect';
+    const proof = this.chatProof;
+    if (proof?.id !== login.id || Date.now() - proof.seen > 12_000) return 'checking';
+    return proof.state;
   }
 
-  private dropChatSignIn(): { name: string; value: string } | null {
-    const held = this.chatSignIn;
-    if (held === null) return null;
-    clearTimeout(held.timer);
-    this.chatSignIn = null;
-    return { name: held.name, value: held.value };
+  /** The window checks the mounted page every three seconds. Bind every answer to the sign-in that asked. */
+  private async desktopChat(b: Record<string, unknown>) {
+    const login = this.cloud.chatLogin;
+    const config = this.opts.chat;
+    const app = this.opts.signInApps?.find((a) => a.id === config?.signInApp);
+    if (!login || !app || login.page !== config?.url || login.appUrl !== app.url || login.id !== b['id']) return { state: 'off' };
+    if (b['restore'] === true) {
+      this.chatProof = null;
+      return { state: 'checking', login: {
+        id: login.id, userId: login.userId, name: `sb-${new URL(app.url).hostname.split('.')[0]}-auth-token`,
+        inbox: `${app.url}/rest/v1/rpc/comm_inbox`, value: login.value,
+      } };
+    }
+    const now = Date.now();
+    const prev = this.chatProof;
+    const value = typeof b['value'] === 'string' ? b['value'] : login.value;
+    const proof: NonNullable<typeof prev> = { id: login.id, seen: now, state: 'checking', checked: 0 };
+    if (b['reconnect'] === true) proof.state = 'reconnect';
+    else if (b['mounted'] === true) {
+      if (prev?.id === login.id && prev.state === 'ready' && value === login.value && now - prev.checked < 45_000 && now - prev.seen < 12_000) {
+        proof.checked = prev.checked;
+        proof.state = 'ready';
+      } else {
+        proof.state = await this.cloud.checkChat(app, login, value).catch(() => 'checking' as const);
+        proof.checked = now;
+      }
+    }
+    if (this.cloud.chatLogin?.id !== login.id || this.chatProof !== prev) return { state: 'off' };
+    this.chatProof = proof;
+    if (prev?.state !== proof.state) console.log(`desktop chat: ${proof.state}`);
+    return { state: proof.state };
   }
 
   /** The Copilot turn being answered, if any (CopilotBridge `inflight`). */
@@ -16350,7 +16370,7 @@ This request comes from the person's Senka session, where they asked for the res
       }
       if (path === '/api/cloud/sign-out' && post) {
         await this.oneAppSignIn(async () => {
-          this.cancelChatSignIn();
+          this.chatProof = null;
           await c.signOut();
           const setup = this.opts.copilotSetup;
           if (setup !== undefined && this.copilotSetupStatus(setup).signInApp !== undefined) await this.dropAppKey(setup);
@@ -17126,17 +17146,23 @@ This request comes from the person's Senka session, where they asked for the res
     // never disagree about what is news. `mark` is the newest one's stamp, to
     // ask from next time; without `since` only the mark is handed out, so a
     // window that just opened replays nothing.
+    if (path === '/api/desktop' && req.method === 'POST') {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!isOwner(actor, this.people) || !isLoopback(remote) || req.headers.origin !== undefined ||
+          req.headers['sec-fetch-site'] !== undefined || req.headers['content-type'] !== 'application/json') {
+        return this.json(res, 403, { error: 'only the local desktop window can sync chat' });
+      }
+      return this.json(res, 200, await this.desktopChat(await this.body(req, 64 * 1024)));
+    }
     if (path === '/api/desktop' && req.method === 'GET') {
       if (!isOwner(actor, this.people)) return this.json(res, 403, { ok: false, error: "only the owner's own window reads the owner's notifications" });
       const since = url.searchParams.get('since');
       const sent = this.push.sentSince(0);
       const notices = since === null || !/^\d{1,16}$/.test(since) ? [] : sent.filter((m) => m.at > Number(since));
       const voice = isLoopback(remote) ? await this.voiceJobs.notices().catch(() => []) : [];
-      // Handed over once, only to the window on this machine, and only when it says its chat page is up to take it:
-      // a window older than the hand-over would take it and throw it away (2026-12-29).
-      const chatSignIn = isLoopback(remote) && url.searchParams.get('chat') === '1' ? this.dropChatSignIn() : null;
+      const chatId = isLoopback(remote) && req.headers.origin === undefined && req.headers['sec-fetch-site'] === undefined ? this.cloud.chatLogin?.id : undefined;
       return this.json(res, 200, {
-        ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null, ...(chatSignIn !== null ? { chatSignIn } : {}),
+        ok: true, mark: sent.at(-1)?.at ?? 0, notices, ...(voice.length ? { voice } : {}), chat: this.opts.chat ?? null, chatId,
         restarting: this.restartSince !== null,
       });
     }

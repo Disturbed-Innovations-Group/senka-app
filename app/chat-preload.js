@@ -26,6 +26,19 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Seed the in-memory profile before the site's auth client starts. Only the
+// configured main frame can receive this, and only on its first load or retry.
+if (process.isMainFrame) {
+  const login = ipcRenderer.sendSync('senka-chat:seed');
+  if (login) {
+    try {
+      localStorage.setItem(login.name, login.value);
+    } catch {
+      // The window checks the actual stored session and retries failed writes.
+    }
+  }
+}
+
 let looking = false;
 let pendingOpen = null;
 const openers = new Set();

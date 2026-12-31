@@ -82,6 +82,46 @@ async function boot(opts: { safeUp: boolean; taskStatus: number }) {
   return { ctx, t, loads, tasks, shown, windows, html: ctx['offlineHtml'] as (s: string, n?: string) => string, startBoot: ctx['startBoot'] as () => Promise<void> };
 }
 
+test('the column needs the inbox and the same account, and retries a lost login before asking to reconnect', async () => {
+  const { ctx, t } = await boot({ safeUp: false, taskStatus: 1 });
+  const updates: string[] = [];
+  t.setPage({ webContents: { executeJavaScript: async (code: string) => updates.push(code) } });
+  const answers: string[] = [];
+  const loads: string[] = [];
+  const url = 'https://app.example/chat';
+  const session = { user: { id: 'me' }, access_token: 'test', refresh_token: 'test', expires_at: 4102444800 };
+  const observed = { value: JSON.stringify(session), mounted: true, redirected: false };
+  const wc = {
+    isLoading: () => false, getURL: () => url, loadURL: async (u: string) => loads.push(u),
+    executeJavaScriptInIsolatedWorld: async () => observed,
+  };
+  const column = { config: { url }, view: { webContents: wc }, login: { id: 'new', userId: 'me', value: observed.value }, open: false, ready: false, inbox: false, retries: 0 };
+  Object.assign(ctx, { column, answers });
+  vm.runInContext(`
+    chat = column;
+    getJson = async (_, b) => {
+      const state = b.reconnect ? 'reconnect' : b.mounted ? 'ready' : 'checking';
+      answers.push(state);
+      return { state };
+    };
+  `, ctx);
+  const tick = () => vm.runInContext('syncChat(chat)', ctx);
+  await tick();
+  column.inbox = true;
+  await tick();
+  assert.equal(column.ready, true);
+  observed.value = JSON.stringify({ ...session, user: { id: 'other' } });
+  await tick();
+  assert.equal(column.ready, false);
+  observed.value = '';
+  await tick();
+  await tick();
+  assert.deepEqual(loads, [url, url]);
+  assert.deepEqual(answers, ['checking', 'ready', 'checking', 'checking', 'reconnect']);
+  assert.equal(updates.length, 2);
+  assert.doesNotMatch(updates.join(''), /access_token|refresh_token|userId/);
+});
+
 test('a voice result is silent even with the window focused, and only a shown notice is acknowledged', async () => {
   for (const focused of [true, false]) {
     const { ctx, t, shown, windows } = await boot({ safeUp: false, taskStatus: 1 });

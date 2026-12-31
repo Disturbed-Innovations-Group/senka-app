@@ -2822,6 +2822,10 @@ export function mount(root, host) {
   const chatUnread = $('[data-chat-unread]');
   chatBtn.onclick = () => {
     const chat = state.status?.chat;
+    if (state.status?.copilotSetup?.chat && state.status.copilotSetup.chat !== 'ready') {
+      $('[data-link-list] button')?.click();
+      return;
+    }
     if (chat) window.open(chat.url, 'senka-chat');
   };
   function paintChat() {
@@ -2830,13 +2834,25 @@ export function mount(root, host) {
     if (chat === null) return;
     const column = window.senkaWindow?.chat ?? null;
     const unread = column?.unread ?? 0;
-    chatBtn.title = `${chat.label} chat${unread > 0 ? ` -- ${unread} unread` : ''}`;
+    const phase = state.status?.copilotSetup?.chat;
+    const checking = phase === 'checking' || (phase === 'ready' && !!window.senkaWindow && !column?.ready);
+    chatBtn.disabled = checking;
+    chatBtn.title = checking ? 'Checking chat…' : `${chat.label} chat${unread > 0 ? ` -- ${unread} unread` : ''}`;
     chatBtn.setAttribute('aria-label', chatBtn.title);
     chatBtn.setAttribute('aria-pressed', String(column?.open === true));
     chatUnread.hidden = unread === 0;
     chatUnread.textContent = unread > 99 ? '99+' : String(unread);
   }
-  window.addEventListener('senka-window', paintChat);
+  let chatReady;
+  window.addEventListener('senka-window', () => {
+    paintChat();
+    const ready = window.senkaWindow?.chat?.ready;
+    if (ready !== chatReady) {
+      chatReady = ready;
+      if (!ready && state.status) renderLink(state.status);
+      void refreshStatus();
+    }
+  });
 
   // ------------------------------------------------- the plan as a document
   //
@@ -6014,19 +6030,25 @@ export function mount(root, host) {
     if (!list) return;
     const product = s && typeof s.copilotProduct === 'string' && s.copilotProduct !== '' ? s.copilotProduct : 'Copilot';
     const link = s?.copilotLink;
+    // A redirect can arrive before the daemon's next poll.
+    if (s?.copilotSetup?.chat === 'ready' && globalThis.senkaWindow && !globalThis.senkaWindow.chat?.ready) {
+      s = { ...s, copilotSetup: { ...s.copilotSetup, chat: 'checking' } };
+    }
     const setup = s?.copilotSetup;
     const form = $('[data-link-form]');
-    // Green only for a link the app itself answers on now AND left by the person signed in (owner, 2026-12-29), never for a saved key alone.
     const view = s === null ? 'unknown'
-      : link?.state === 'up' && setup?.mine !== false ? 'on'
-      : setup?.signInApp && setup.mine === false && settings?.connectForm ? 'connect'
+      : link?.state === 'up' && setup?.mine !== false && (!setup?.chat || setup.chat === 'ready') ? 'on'
+      : setup?.signInApp && (setup.mine === false || setup.chat === 'reconnect') && settings?.connectForm ? 'connect'
+      : setup?.chat === 'checking' && link?.state === 'up' ? 'chat'
       : setup?.keySource && !setup.bridge ? 'restart'
       : link?.state === 'down' ? 'down'
       : link === undefined ? 'unset' : 'checking';
     // Redrawn only when it changed: a status poll must not take the button from under a click.
-    const sig = `${view}|${product}|${link?.why ?? ''}`;
+    const reconnect = setup?.mine === true && setup.chat === 'reconnect';
+    const sig = `${view}|${product}|${link?.why ?? ''}|${reconnect}`;
     if (list.dataset['sig'] === sig) return;
     list.dataset['sig'] = sig;
+    if (document.dispatchEvent) document.dispatchEvent(new CustomEvent('senka:app-link', { detail: s }));
     const act = (label, quiet, fn) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -6044,7 +6066,8 @@ export function mount(root, host) {
     }
     if (view === 'connect') {
       // One button, one connection (settings-ui.js appConnectForm): email, code, everything that account carries.
-      list.replaceChildren(act(`Connect ${product}`, false, () => {
+      if (form?.querySelector?.('.fo-connect-said li')) form.replaceChildren();
+      list.replaceChildren(act(`${reconnect ? 'Reconnect' : 'Connect'} ${product}`, false, () => {
         if (!form) return;
         if (form.childElementCount === 0) form.append(settings.connectForm(host, { app: setup.signInApp, onDone: () => refreshStatus() }));
         form.firstElementChild.focusFirst?.();
@@ -6058,7 +6081,8 @@ export function mount(root, host) {
       );
       return;
     }
-    const r = view === 'unknown' ? { tone: 'off', detail: 'unknown', why: 'the daemon did not answer' }
+    const r = view === 'chat' ? { tone: 'off', detail: 'checking chat…', why: 'Waiting for the desktop chat to open your conversations' }
+      : view === 'unknown' ? { tone: 'off', detail: 'unknown', why: 'the daemon did not answer' }
       : view === 'unset' ? { tone: 'off', detail: 'not set up', why: '' }
       : { tone: view === 'down' ? 'bad' : 'off', detail: view === 'down' ? 'not connected' : 'checking…', why: link.why ?? '' };
     list.replaceChildren(

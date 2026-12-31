@@ -1334,10 +1334,9 @@ export function appConnectForm(host, { app, onDone }) {
     line('ok', `Signed in as ${data.cloud?.email ?? email.value.trim()}`);
     // The team is what the cloud answered for this email, never a guess made here.
     line(data.cloud?.member === true ? 'ok' : 'off', data.cloud?.member === true ? 'This email is on a team: you are in it' : 'This email is on no team');
-    if (c.key === 'saved') line('ok', `${app.label} is connected to this computer`);
-    else if (c.key === 'kept') line('ok', `${app.label} was already connected to this computer`);
+    if (c.key === 'saved' || c.key === 'kept') line('ok', `${app.label} tools are set up on this computer`);
     else if (typeof c.key === 'string' && c.key.startsWith('failed')) line('bad', `${app.label} tools are not connected: ${c.key.slice(8)}`);
-    if (c.chat === true) line('ok', 'The chat signs in with the same account');
+    if (c.chat === true) line('off', 'Checking chat with this account…');
     first.hidden = true;
     second.hidden = true;
     say('');
@@ -2434,11 +2433,25 @@ function teamSection(host, openSession, part = 'team', recovery) {
 
   /** Signed in: the app's connection above the team, the rail's own tick or the same form. */
   function drawAppLink() {
-    const setup = link?.copilotSetup;
-    const product = link?.copilotProduct ?? setup?.signInApp?.label;
-    if (link?.copilotLink?.state === 'up' && setup?.mine !== false) body.append(appConnectedMark(product));
-    else if (setup?.signInApp && setup.mine === false) body.append(appConnectForm(host, { app: setup.signInApp, onDone: async () => { keysChanged(); await refresh(); } }));
-    else if (link?.copilotLink) body.append(el('p', 'fo-set-help', `${product} is not connected: ${link.copilotLink.why || 'waiting for its first answer'}`));
+    const row = el('div');
+    body.append(row);
+    const paint = () => {
+      const setup = link?.copilotSetup;
+      const product = link?.copilotProduct ?? setup?.signInApp?.label;
+      const ready = !setup?.chat || (setup.chat === 'ready' && (!globalThis.senkaWindow || globalThis.senkaWindow.chat?.ready));
+      if (link?.copilotLink?.state === 'up' && setup?.mine !== false && ready) row.replaceChildren(appConnectedMark(product));
+      else if (setup?.signInApp && (setup.mine === false || setup.chat === 'reconnect')) {
+        if (!row.querySelector('.fo-connect')) row.replaceChildren(appConnectForm(host, { app: setup.signInApp, onDone: async () => { keysChanged(); await refresh(); } }));
+      } else if (setup?.chat === 'checking') row.replaceChildren(el('p', 'fo-set-help', 'Checking chat with this account…'));
+      else row.replaceChildren(el('p', 'fo-set-help', link?.copilotLink?.why || 'Waiting for the connection…'));
+    };
+    paint();
+    const update = (e) => {
+      if (!row.isConnected) return document.removeEventListener('senka:app-link', update);
+      link = e.detail;
+      paint();
+    };
+    document.addEventListener('senka:app-link', update);
   }
 
   function drawNoTeam() {
