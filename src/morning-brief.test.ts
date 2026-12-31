@@ -13,6 +13,14 @@ import {
   localDay,
   briefDue,
   parseReleaseNotes,
+  parseFeed,
+  parseHn,
+  fetchAiNews,
+  pickAiNews,
+  aiNewsSection,
+  MAX_AI_NEWS,
+  type AiSource,
+  type AiNewsItem,
   fetchProductNews,
   summarizeBrief,
   composeBrief,
@@ -237,6 +245,7 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
     replyLang: async () => 'sr',
     now: () => new Date('2026-12-05T08:00:00'),
     newsUrl: NEWS_URL,
+    aiSources: [],
   });
 
   const first = await mb.tick(true);
@@ -244,6 +253,7 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
   assert.equal(sent.pages, 1);
   assert.equal(sent.pushes.length, 1);
   assert.deepEqual([sent.pushes[0]!.title, /[čćžšđ]|sesija|vesti/i.test(sent.pushes[0]!.body)], ['Morning brief', false], 'the phone reads English, whatever the reply language');
+  assert.equal(sent.pushes[0]!.url, '/?page=morning-brief', 'the tap opens Senka on the brief; "/page/<id>" is served by nothing (404, measured 2026-12-31)');
   assert.equal(sent.reports.length, 1);
   assert.match(sent.reports[0]!.report, /Zahtev pre preseka.*Pao korak iz prethodnog dana/);
   assert.doesNotMatch(sent.reports[0]!.report, /Nepovezana nova poruka/);
@@ -281,6 +291,7 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
     replyLang: async () => 'sr',
     now: () => new Date('2026-12-05T09:00:00'),
     newsUrl: NEWS_URL,
+    aiSources: [],
   });
   const afterRestart = await mb2.tick(false);
   assert.equal(afterRestart.kind, 'not-due');
@@ -309,4 +320,144 @@ test('MorningBrief skips on a member Senka', async () => {
   });
   const outcome = await mb.tick(true);
   assert.equal(outcome.kind, 'skipped');
+});
+
+// ------------------------------------------------------------------ AI news
+
+const NOW = new Date('2026-12-31T08:00:00Z');
+const rssOf = (items: readonly { title: string; link: string; date: string; text?: string }[]): string =>
+  `<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>${items
+    .map((i) => `<item><title><![CDATA[${i.title}]]></title><link>${i.link}</link><pubDate>${i.date}</pubDate><description>${i.text ?? ''}</description></item>`)
+    .join('')}</channel></rss>`;
+/** A fetch that answers from a table of address -> body; an address not in it is HTTP 500. */
+const fetchOf = (table: Readonly<Record<string, string>>): typeof fetch =>
+  (async (url: string | URL | Request) => {
+    const body = table[String(url)];
+    return body === undefined ? new Response('down', { status: 500 }) : new Response(body, { status: 200 });
+  }) as typeof fetch;
+
+test('parseFeed reads RSS and Atom; parseHn reads the front page', () => {
+  const rss = parseFeed(rssOf([{ title: 'GPT-9 &amp; friends', link: 'https://openai.com/news/gpt-9', date: 'Wed, 30 Dec 2026 10:00:00 GMT', text: '&lt;p&gt;A new model.&lt;/p&gt;' }]), 'OpenAI');
+  assert.deepEqual(rss, [{ source: 'OpenAI', title: 'GPT-9 & friends', url: 'https://openai.com/news/gpt-9', at: Date.parse('2026-12-30T10:00:00Z'), text: 'A new model.' }]);
+
+  const atom = parseFeed(
+    '<feed><entry><title>Notes on agents</title><link href="https://simonwillison.net/2026/Dec/30/a/?x=1&amp;y=2" rel="alternate"/><published>2026-12-30T09:00:00+00:00</published><summary type="html">&lt;p&gt;Text&lt;/p&gt;</summary></entry>' +
+      '<entry><title>No date</title><link href="https://simonwillison.net/b/" rel="alternate"/></entry></feed>',
+    'Simon Willison',
+  );
+  assert.equal(atom.length, 1, 'an entry without a date is left out: its freshness cannot be known');
+  assert.equal(atom[0]!.url, 'https://simonwillison.net/2026/Dec/30/a/?x=1&y=2');
+  assert.equal(atom[0]!.text, 'Text');
+
+  const hn = parseHn(JSON.stringify({ hits: [
+    { title: 'Show HN: An MCP server', url: 'https://example.com/mcp', created_at: '2026-12-30T12:00:00Z', objectID: '1', points: 250, num_comments: 40 },
+    { title: 'Ask HN: Which LLM?', url: null, created_at: '2026-12-30T12:00:00Z', objectID: '2', points: 90, num_comments: 12 },
+  ] }), 'Hacker News');
+  assert.equal(hn[0]!.text, '250 points and 40 comments on Hacker News.');
+  assert.equal(hn[1]!.url, 'https://news.ycombinator.com/item?id=2');
+});
+
+test('fetchAiNews keeps what is fresh and on topic, and survives a source that is down', async () => {
+  const sources: AiSource[] = [
+    { name: 'Vendor', url: 'https://vendor.test/rss', all: true },
+    { name: 'Pinned', url: 'https://mirror.test/rss', all: true, host: 'www.anthropic.com' },
+    { name: 'Hacker News', url: 'https://hn.test/api', kind: 'hn' },
+    { name: 'Down', url: 'https://down.test/rss', all: true },
+  ];
+  const got = await fetchAiNews(sources, NOW, fetchOf({
+    'https://vendor.test/rss': rssOf([
+      { title: 'A new video model', link: 'https://vendor.test/new', date: 'Wed, 30 Dec 2026 10:00:00 GMT' },
+      { title: 'Last month', link: 'https://vendor.test/old', date: 'Tue, 01 Dec 2026 10:00:00 GMT' },
+      { title: 'Plain http', link: 'http://vendor.test/http', date: 'Wed, 30 Dec 2026 10:00:00 GMT' },
+    ]),
+    'https://mirror.test/rss': rssOf([
+      { title: 'Claude news', link: 'https://www.anthropic.com/news/x', date: 'Wed, 30 Dec 2026 11:00:00 GMT' },
+      { title: 'Elsewhere', link: 'https://evil.test/x', date: 'Wed, 30 Dec 2026 11:00:00 GMT' },
+    ]),
+    'https://hn.test/api': JSON.stringify({ hits: [
+      { title: 'Claude Code gets MCP agents', url: 'https://www.anthropic.com/news/x', created_at: '2026-12-30T12:00:00Z', objectID: '1', points: 300, num_comments: 5 },
+      { title: 'A faster SQLite', url: 'https://sqlite.test/', created_at: '2026-12-30T12:00:00Z', objectID: '2', points: 900, num_comments: 5 },
+      { title: 'Open weights LLM released', url: 'https://weights.test/', created_at: '2026-12-30T12:00:00Z', objectID: '3', points: 100, num_comments: 5 },
+    ] }),
+  }));
+  assert.deepEqual(got.failed, ['Down (HTTP 500)'], 'the source that is down is named');
+  assert.deepEqual(got.items.map((i) => i.url).sort(), ['https://vendor.test/new', 'https://weights.test/', 'https://www.anthropic.com/news/x'], 'old, plain-http, wrong-host and off-topic items are out, and one address is one item');
+  assert.equal(got.items.find((i) => i.url === 'https://www.anthropic.com/news/x')!.source, 'Pinned', "the vendor's own announcement wins over its Hacker News twin");
+});
+
+const item = (n: number, source = `S${n}`): AiNewsItem => ({ source, title: `Title ${n}`, url: `https://news.test/${n}`, at: NOW.getTime() - n * 60_000, text: `Feed text ${n}.` });
+
+test("pickAiNews: the model names candidates by number; title, address and source stay the feed's", async () => {
+  const pool = [item(1), item(2), item(3)];
+  const reply = 'Evo: [{"n":3,"summary":"Ново: трећа вест."},{"n":1,"summary":"Vidi https://evil.test/x"},{"n":9,"summary":"nema"},{"n":3,"summary":"opet"}]';
+  const got = await pickAiNews([vendor('deepseek', reply)], pool, 'sr', { env: {} });
+  assert.equal(got.source, 'model');
+  assert.deepEqual(got.items, [
+    { title: 'Title 3', url: 'https://news.test/3', source: 'S3', summary: 'Novo: treća vest.' },
+    { title: 'Title 1', url: 'https://news.test/1', source: 'S1', summary: 'Feed text 1.' },
+  ], 'a number out of range and a repeat are dropped; a summary carrying an address gives way to the feed text');
+});
+
+test('pickAiNews falls back to the ranking: at most seven, at most two from one source', async () => {
+  const many = [...Array.from({ length: 5 }, (_, i) => item(i + 1, 'Busy')), ...Array.from({ length: 9 }, (_, i) => item(i + 10))];
+  const got = await pickAiNews([vendor('deepseek', 'I cannot answer in JSON')], many, 'sr', { env: {} });
+  assert.equal(got.source, 'fallback');
+  assert.match(got.tried ?? '', /unusable answer/);
+  assert.equal(got.items.length, MAX_AI_NEWS);
+  assert.equal(got.items.filter((i) => i.source === 'Busy').length, 2);
+  assert.deepEqual(await pickAiNews([], [], 'sr'), { items: [], source: 'fallback' });
+});
+
+test('aiNewsSection writes links that the page can render, and names unread sources', () => {
+  const md = aiNewsSection({ items: [{ title: 'A [new] model', url: 'https://news.test/a_(b)', source: 'OpenAI', summary: 'Kratko.' }], failed: ['Anthropic (HTTP 404)'] });
+  assert.equal(md, '1. **[A (new) model](https://news.test/a_%28b%29)** — Kratko. _(OpenAI)_\n\nCould not be read today: Anthropic (HTTP 404).');
+  assert.equal(aiNewsSection({ items: [], failed: [] }), 'Nothing new since the last brief.');
+});
+
+test('MorningBrief shows the AI news and never repeats an item on a later day', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'morning-brief-'));
+  const pages: string[] = [];
+  const pushes: PushMessage[] = [];
+  let now = new Date('2026-12-30T08:00:00');
+  const stamp = (d: Date): string => new Date(d.getTime() - 3_600_000).toUTCString();
+  const feed = (): string => rssOf([
+    { title: 'First', link: 'https://vendor.test/first', date: stamp(new Date('2026-12-30T08:00:00')), text: 'First text.' },
+    ...(now.getDate() === 31 ? [{ title: 'Second', link: 'https://vendor.test/second', date: stamp(now), text: 'Second text.' }] : []),
+  ]);
+  const mb = new MorningBrief({
+    stateRoot: dir,
+    product: 'Stvorio',
+    sessions: async () => [] as AuditSession[],
+    cloud: {
+      teamOrNull: () => 'team-1',
+      teams: async () => [{ id: 'team-1', role: 'owner' }],
+      observationsReceived: async () => ({ rows: [] as RoomObservationRow[], more: false }),
+      proposals: async () => [],
+      roomSkillHeads: async () => ({}),
+    },
+    pages: { publish: async (input) => { pages.push(String(input.markdown)); return { meta: { id: BRIEF_PAGE_ID } as PageMeta, version: { n: pages.length } as PageVersion }; } },
+    push: { send: async (msg: PushMessage) => { pushes.push(msg); return { sent: 1, removed: 0, failed: [] } as SendResult; } },
+    report: async () => true,
+    nameRoster: () => ({ picks: [], skipped: [] }),
+    replyLang: async () => 'sr',
+    now: () => now,
+    newsUrl: 'http://127.0.0.1:9/none',
+    aiSources: [{ name: 'Vendor', url: 'https://vendor.test/rss', all: true }, { name: 'Down', url: 'https://down.test/rss', all: true }],
+    fetch: (async (url: string | URL | Request) => (String(url) === 'https://vendor.test/rss' ? new Response(feed(), { status: 200 }) : new Response('down', { status: 500 }))) as typeof fetch,
+    log: () => {},
+  });
+
+  assert.equal((await mb.tick()).kind, 'sent', 'a source that is down does not stop the brief');
+  assert.match(pages[0]!, /### What is new in AI\n1\. \*\*\[First\]\(https:\/\/vendor\.test\/first\)\*\* — First text\. _\(Vendor\)_\n\nCould not be read today: Down \(HTTP 500\)\./);
+  assert.match(pushes[0]!.body, /AI news: 1\.$/);
+
+  // "Send it now" on the same day rewrites today's list; it does not empty it.
+  assert.equal((await mb.tick(true)).kind, 'sent');
+  assert.match(pages[1]!, /\[First\]/);
+
+  now = new Date('2026-12-31T08:00:00');
+  assert.equal((await mb.tick()).kind, 'sent');
+  assert.match(pages[2]!, /\[Second\]\(https:\/\/vendor\.test\/second\)/);
+  assert.doesNotMatch(pages[2]!, /\[First\]/, "yesterday's item is still in the feed and is not shown again");
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'morning-brief.json'), 'utf8')).news, { 'https://vendor.test/first': '2026-12-30', 'https://vendor.test/second': '2026-12-31' });
 });

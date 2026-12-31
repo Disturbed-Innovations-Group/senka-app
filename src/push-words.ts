@@ -57,6 +57,15 @@ export function sessionUrl(sessionId: string): string {
   return `/?session=${encodeURIComponent(sessionId)}`;
 }
 
+/**
+ * Where a notification about a published page leads: Senka itself, which opens
+ * the page in its own preview (web/app.js). Measured 2026-12-31: the morning
+ * brief pointed at "/page/<id>", an address nothing serves, so every tap was a 404.
+ */
+export function pageUrl(pageId: string): string {
+  return `/?page=${encodeURIComponent(pageId)}`;
+}
+
 /** ONE card per session: every news of a session shares this tag, so it refreshes in place. */
 export function sessionTag(sessionId: string): string {
   return `s-${sessionId.slice(0, 8)}`;

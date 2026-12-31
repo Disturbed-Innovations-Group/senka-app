@@ -21159,22 +21159,42 @@ export function mount(root, host) {
     void Promise.allSettled([refreshStatus(), refreshBranch()]).finally(() => { tickInFlight = false; });
   }, 15000);
 
-  // A tapped notification opens "/?session=<id>": go straight to that session.
+  /** A published page by its id (the morning brief's notification), shown the way every page is: in Senka's own preview. */
+  async function openPublishedPage(id) {
+    try {
+      const r = await host.api('/api/pages');
+      const page = (r.pages ?? []).find((p) => p.id === id);
+      if (page === undefined) return void turn('trace', '', 'the page "' + id + '" is not among your published pages', 'fo-err');
+      if (previewHost.open(page.share, String(page.title ?? 'Page'), 'page')) return;
+      if (host.openExternal) await host.openExternal(new URL(page.share, location.href).toString());
+      // Not window.open: nobody clicked here, and a popup without a click is blocked without a word.
+      else location.assign(page.share);
+    } catch (e) {
+      turn('trace', '', 'could not open the page "' + id + '": ' + String(e?.message ?? e), 'fo-err');
+    }
+  }
+  // A tapped notification opens "/?session=<id>" or "/?page=<id>": go straight there.
   // The parameter is dropped from the address so a reload does not reopen it.
   {
     const here = new URL(location.href);
     const wanted = here.searchParams.get('session');
-    if (wanted !== null && wanted !== '') {
+    const wantedPage = here.searchParams.get('page');
+    if ((wanted !== null && wanted !== '') || (wantedPage !== null && wantedPage !== '')) {
       here.searchParams.delete('session');
+      here.searchParams.delete('page');
       history.replaceState(null, '', here.toString());
-      void openSession(wanted);
+      if (wanted !== null && wanted !== '') void openSession(wanted);
+      else void openPublishedPage(wantedPage);
     }
   }
   // The same address from a notification of the Senka window (app/main.js
   // openInPage): the page is already open there, so it is told, not reloaded.
   window.addEventListener('senka-open', (ev) => {
-    const wanted = new URL(String(ev.detail), location.href).searchParams.get('session');
+    const asked = new URL(String(ev.detail), location.href).searchParams;
+    const wanted = asked.get('session');
+    const wantedPage = asked.get('page');
     if (wanted !== null && wanted !== '') void openSession(wanted);
+    else if (wantedPage !== null && wantedPage !== '') void openPublishedPage(wantedPage);
   });
 
   return {

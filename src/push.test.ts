@@ -12,13 +12,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createECDH, createHmac, createDecipheriv, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 
 import { Push, encrypt, isPushEndpoint, vapidHeader, type PushSubscriptionJSON } from './push.ts';
 import { Daemon } from './daemon.ts';
 import { decide } from './policy.ts';
+import { pageUrl } from './push-words.ts';
 
 /** A phone: its key pair and auth secret, and what it would send as a subscription. */
 function phone(endpoint = 'https://web.push.apple.com/QX1'): { sub: PushSubscriptionJSON; ecdh: ReturnType<typeof createECDH>; auth: Buffer } {
@@ -528,5 +530,31 @@ test('the window reads what was sent to the phone: nothing replayed on its first
   } finally {
     await close();
     await rm(stateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('sw.js: a tapped notification ends on its address, with a Senka window open and with none', async () => {
+  const src = await readFile(join(import.meta.dirname, '..', 'web', 'sw.js'), 'utf8');
+  const url = pageUrl('morning-brief');
+  assert.equal(url, '/?page=morning-brief');
+  for (const windowOpen of [true, false]) {
+    const did: string[] = [];
+    const client = { focus: async () => (did.push('focus'), client), navigate: async (u: string) => void did.push(`navigate ${u}`) };
+    const on: Record<string, (e: unknown) => void> = {};
+    let shown: { data: unknown } | undefined;
+    const self = {
+      addEventListener: (name: string, fn: (e: unknown) => void) => { on[name] = fn; },
+      registration: { showNotification: async (_title: string, o: { data: unknown }) => { shown = o; } },
+      clients: { matchAll: async () => (windowOpen ? [client] : []), openWindow: async (u: string) => void did.push(`openWindow ${u}`) },
+    };
+    runInNewContext(src, { self });
+    let done: Promise<unknown> = Promise.resolve();
+    const waitUntil = (p: Promise<unknown>): void => { done = p; };
+    // The pushed message first, so the address travels the whole way: push -> notification -> tap.
+    on['push']!({ data: { json: () => ({ title: 'Morning brief', body: '', url }) }, waitUntil });
+    await done;
+    on['notificationclick']!({ notification: { data: shown!.data, close: () => {} }, waitUntil });
+    await done;
+    assert.deepEqual(did, windowOpen ? ['focus', `navigate ${url}`] : [`openWindow ${url}`]);
   }
 });
