@@ -11665,7 +11665,7 @@ export function mount(root, host) {
     try {
       await host.api(`/api/session/${id}/send`, {
         method: 'POST',
-        body: JSON.stringify({ text: `Start the Playbook "${playbookPath}" now.${params ? ` (${Object.entries(params).map(([k, v]) => `${k} = ${v}`).join(', ')})` : ''}`, detach: true }),
+        body: JSON.stringify({ text: `Start the Playbook "${playbookPath}" now.${params ? ` (${Object.entries(params).map(([k, v]) => `${k} = ${v}`).join(', ')})` : ''}`, playbookStart: true, detach: true }),
       });
     } catch (e) {
       working(false);
@@ -11681,6 +11681,10 @@ export function mount(root, host) {
     const id = created.id;
     if (openSeq !== askedIn) {
       throw new Error(`the view changed while session ${id} was being created -- it is in the list; nothing was attached or sent to it`);
+    }
+    if (created.running) {
+      await openSession(id);
+      return id;
     }
     state.sessionId = id;
     state.mediaKey = created.mediaKey ?? null;

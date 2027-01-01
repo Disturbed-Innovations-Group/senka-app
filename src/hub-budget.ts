@@ -26,6 +26,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import type { HubPolicy } from './hub-access.ts';
 
@@ -71,9 +72,18 @@ export class BudgetLedger {
   private readonly log: (line: string) => void;
 
   /** `file`: where the ledger survives a restart (null = memory only). */
-  constructor(file: string | null, log: (line: string) => void = () => undefined) {
+  constructor(file: string | null, log: (line: string) => void = () => undefined, shared = false) {
     this.file = file;
     this.log = log;
+    this.shared = shared && file !== null;
+    this.load();
+  }
+
+  private readonly shared: boolean;
+
+  private load(): void {
+    const file = this.file;
+    const log = this.log;
     if (file === null) return;
     try {
       const j = JSON.parse(readFileSync(file, 'utf8')) as Partial<Stored>;
@@ -90,6 +100,20 @@ export class BudgetLedger {
    * pollUsage) -- the figure moves, nobody is charged for the growth.
    */
   observe(pool: BudgetPool, who: string | null, w: Readonly<Record<string, Reading>>, at: number = Date.now()): void {
+    if (!this.shared || this.file === null) return this.record(pool, who, w, at);
+    // Two workers can finish at once. A SQLite writer lock covers the entire
+    // read/modify/rename and is released by the OS even on a container crash.
+    const lock = new DatabaseSync(this.file + '.lock');
+    try {
+      lock.exec('PRAGMA busy_timeout=3000; BEGIN IMMEDIATE');
+      this.load();
+      this.record(pool, who, w, at);
+    } finally {
+      lock.close();
+    }
+  }
+
+  private record(pool: BudgetPool, who: string | null, w: Readonly<Record<string, Reading>>, at: number): void {
     const totals = (this.state.totals[pool] ??= {});
     const people = (this.state.people[pool] ??= {});
     let changed = false;
@@ -127,18 +151,21 @@ export class BudgetLedger {
 
   /** Points of `pool`'s window `who` used in the current window (0 once it reset). */
   used(pool: BudgetPool, who: string, key: BudgetWindow, at: number = nowS()): Reading | null {
+    if (this.shared) this.load();
     const m = this.state.people[pool]?.[who]?.[key];
     return m !== undefined && m.resetsAt > at ? m : null;
   }
 
   /** The subscription's own reading, while its window lasts. */
   total(pool: BudgetPool, key: string, at: number = nowS()): Reading | null {
+    if (this.shared) this.load();
     const t = this.state.totals[pool]?.[key];
     return t !== undefined && t.resetsAt > at ? t : null;
   }
 
   /** Unix ms of `pool`'s last reading, or null when it was never read. */
   readAt(pool: BudgetPool): number | null {
+    if (this.shared) this.load();
     return this.state.readAt[pool] ?? null;
   }
 
@@ -155,6 +182,7 @@ export class BudgetLedger {
 
   /** Everything current, for the owner's overview: totals and each person's points. */
   snapshot(at: number = nowS()): Record<string, { total: Windows; people: Record<string, Windows> }> {
+    if (this.shared) this.load();
     const out: Record<string, { total: Windows; people: Record<string, Windows> }> = {};
     for (const pool of ['claude', 'codex', 'kimi', 'gemini'] as const) {
       const total: Windows = { ...this.extras(pool, at) };

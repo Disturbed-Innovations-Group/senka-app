@@ -173,6 +173,60 @@ test('System > TODO max sees a clean integration worktree before its first statu
   }
 });
 
+test('TODO max opens the running session only for the same repo, including simultaneous clicks', async () => {
+  const home = await repo('senka-max-click-');
+  spawnSync('git', ['branch', 'development'], { cwd: home });
+  const other = await repo('senka-max-other-');
+  const state = await mkdtemp(join(tmpdir(), 'senka-max-click-state-'));
+  await writeFile(join(state, 'playbooks.json'), JSON.stringify([
+    { id: 'system', name: 'System', parent: null },
+    { id: 'max', name: 'TODO max', parent: 'system', brief: 'Check entries.' },
+  ]));
+  const gate = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((ready) => { resolve = ready; });
+    return { promise, resolve };
+  };
+  const started = gate();
+  const finish = gate();
+  let calls = 0;
+  const { base, close, create } = await start(state, {
+    ...quiet,
+    async send() {
+      calls++;
+      started.resolve();
+      await finish.promise;
+      return { text: 'checked', toolCalls: [], stop: 'end' };
+    },
+  });
+  const click = (pickedWorkDir = home) => create({ playbookId: 'max', pickedWorkDir });
+  try {
+    const [first, second] = await Promise.all([click(), click()]);
+    const id = first.json['id'];
+    assert.ok(id);
+    assert.equal(second.json['id'], id);
+    const send = () => fetch(`${base}/api/session/${String(id)}/send`, {
+      method: 'POST', body: JSON.stringify({ text: 'Start the Playbook "System > TODO max" now.', playbookStart: true }),
+    });
+    const pending = send();
+    await Promise.race([started.promise, pending.then(async r => assert.fail(await r.text()))]);
+    const again = await click();
+    assert.equal(again.json['id'], id);
+    assert.equal(again.json['running'], true);
+    assert.equal((await send()).status, 200);
+    assert.notEqual((await click(other)).json['id'], id);
+    finish.resolve();
+    assert.equal((await pending).status, 200);
+    assert.equal(calls, 1);
+    const next = await click();
+    assert.equal(next.status, 200);
+    assert.notEqual(next.json['id'], id);
+  } finally {
+    finish.resolve();
+    await close();
+  }
+});
+
 test('System > TODO max: the daemon holds the run while this repository has open entries with no row (session 13203d22)', async () => {
   const home = await repo('senka-todo-gate-');
   spawnSync('git', ['branch', 'development'], { cwd: home });

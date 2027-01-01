@@ -19256,6 +19256,10 @@ This request comes from the person's Senka session, where they asked for the res
         if (isDefaultTitle(seedTitle)) seedTitle = named;
       }
 
+      // Serialize the lookup through creation so simultaneous clicks see one row.
+      const todoMax = playbookPin?.path === TODO_MAX;
+      const releaseClick = todoMax ? await this.playbookTurn() : undefined;
+      try {
       // A second click on a Playbook whose last session was never sent a
       // message reuses that row instead of stacking another: the rail row is
       // the work, and a pile of never-run rows is the exact litter the bug
@@ -19273,19 +19277,21 @@ This request comes from the person's Senka session, where they asked for the res
       ) {
         // ...and only in the SAME folder: a picker moved to another repository
         // between two clicks asks for work there, not for the row left behind.
-        const existing = (await this.store.list()).find(
+        const matches = (await this.store.list()).filter(
           (s) =>
             s.playbookId === playbookPin.id &&
             s.localOwner === localOwner &&
-            s.firstMessage === undefined &&
             // Another project in the form is another job.
             JSON.stringify(s.playbookParams ?? {}) === JSON.stringify(playbookPin.params ?? {}) &&
             normPath(s.workDir) === normPath(workDir),
         );
+        const active = todoMax && matches.find((s) => this.busy.has(s.id));
+        const existing = active || matches.find((s) => s.firstMessage === undefined);
         if (existing !== undefined) {
           return this.json(res, 200, {
             id: existing.id,
             reused: true,
+            ...(active ? { running: true } : {}),
             playbookPath: playbookPin.path,
             workDir: existing.workDir,
             mediaKey: sessionMediaKey(this.fileKey, existing.id),
@@ -19350,6 +19356,9 @@ This request comes from the person's Senka session, where they asked for the res
         workDir,
         mediaKey: sessionMediaKey(this.fileKey, id),
       });
+      } finally {
+        releaseClick?.();
+      }
     }
 
     /**
@@ -19649,6 +19658,10 @@ This request comes from the person's Senka session, where they asked for the res
         }
         // Read in the same tick send() decides: a message to a session whose
         // own turn runs joins it (inbox) and is answered at once.
+        if (b['playbookStart'] === true && target?.playbookPath === TODO_MAX &&
+            (this.busy.has(id) || firstSaid(target.records) !== undefined)) {
+          return this.json(res, 200, { ok: true, reused: true });
+        }
         const joins = this.busy.has(id) && this.turns.has(id);
         /**
          * `detach`: answer once the turn has begun, not when it ends.

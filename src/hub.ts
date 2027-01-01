@@ -24,10 +24,11 @@
  * subscription process never outlives the person using it.
  */
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { connect } from 'node:net';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync, statSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -264,6 +265,8 @@ export function keepLine(line: string, stream = false): boolean {
 export interface Hub {
   readonly port: number;
   readonly server: Server;
+  /** Starts in flight and runs still owing the computer an answer. */
+  pending(): number;
   /** Runs with a live process. */
   running(): number;
   close(): Promise<void>;
@@ -276,6 +279,10 @@ export async function startHub(o: HubOptions): Promise<Hub> {
   const maxRuns = o.maxRunsPerPerson ?? 8;
   const maxBuffered = o.maxBuffered ?? 64 * 1024 * 1024;
   const runs = new Map<string, Run>();
+  const slot = env['HUB_SLOT'];
+  const delivered = new Set<string>();
+  let starting = 0;
+  const pending = () => starting + [...runs.values()].filter((r) => !r.exited || !delivered.has(r.id)).length;
   /** The team owner's shared MCP servers (hub-mcp.ts): relayed, never run here. */
   const relay = new McpRelay();
   /** The port really listened on (0 asks for any); set once listening, read by each run's live URL. */
@@ -386,7 +393,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
   };
 
   /** Who used how much of each subscription (hub-budget.ts), kept beside the config. */
-  const ledger = new BudgetLedger(join(dirname(o.configFile), 'hub-budget.json'), log);
+  const ledger = new BudgetLedger(join(dirname(o.configFile), 'hub-budget.json'), log, slot !== undefined);
   const pageModelQuota = new PageModelQuota(join(dirname(o.configFile), 'page-model-quota.json'));
   const ledgerKey = (run: { cloudUser: string | undefined; who: string }): string => run.cloudUser ?? run.who;
 
@@ -544,7 +551,8 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     const bin = commandCandidate(cli, env);
     if (bin === null) return `the ${cliName} CLI is not installed on this hub`;
     const scratch = await mkdtemp(join(tmpdir(), 'senka-hub-'));
-    const id = randomUUID();
+    const uuid = randomUUID();
+    const id = slot === '0' || slot === '1' ? slot + uuid.slice(1) : uuid;
     const run: Run = {
       id,
       who,
@@ -833,15 +841,30 @@ export async function startHub(o: HubOptions): Promise<Hub> {
   };
 
   const pollMs = o.usagePollMs ?? 0;
-  const poll = pollMs > 0 ? setInterval(() => void pollUsage(), pollMs) : null;
+  const activeWorker = () => slot === undefined || readFileSync('/route/active', 'utf8').startsWith(slot);
+  let serving = false;
+  const refreshUsage = () => {
+    try {
+      const active = activeWorker();
+      if (active && !serving) void probeLongLived();
+      serving = active;
+      if (active) void pollUsage();
+    } catch (error) {
+      log(`hub: could not read the active worker: ${String(error)}`);
+    }
+  };
+  const poll = pollMs > 0 ? setInterval(refreshUsage, pollMs) : null;
   poll?.unref();
-  if (pollMs > 0) void pollUsage();
+  if (pollMs > 0) refreshUsage();
 
   const sweep = setInterval(() => {
     const now = Date.now();
     for (const r of runs.values()) {
       if (!r.exited && now - r.lastSeen > idleMs) end(r, `its computer stopped asking for ${Math.round(idleMs / 1000)} s (switched off or offline?)`);
-      if (r.exited && now - r.exitedAt > KEEP_EXITED_MS) runs.delete(r.id);
+      if (r.exited && now - r.exitedAt > KEEP_EXITED_MS) {
+        runs.delete(r.id);
+        delivered.delete(r.id);
+      }
     }
   }, Math.min(10_000, Math.max(250, Math.floor(idleMs / 4))));
   sweep.unref();
@@ -854,7 +877,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
 
     if (req.method === 'GET' && path === '/health') {
       const c = config();
-      json(res, 200, { ok: true, service: 'senka-hub', instance, ready: c.people.length > 0 || cloudAuth !== null, claude: commandCandidate('claude', env) !== null, codex: commandCandidate('codex', env) !== null, agy: commandCandidate('agy', env) !== null, rev: env['SENKA_HUB_REV'] ?? null, key: env['SENKA_HUB_KEY'] ?? null, versions: { claude: env['SENKA_HUB_CLAUDE'] ?? null, codex: env['SENKA_HUB_CODEX'] ?? null }, running: [...runs.values()].filter((r) => !r.exited).length });
+      json(res, 200, { ok: true, service: 'senka-hub', instance, pending: pending(), ready: c.people.length > 0 || cloudAuth !== null, claude: commandCandidate('claude', env) !== null, codex: commandCandidate('codex', env) !== null, agy: commandCandidate('agy', env) !== null, rev: env['SENKA_HUB_REV'] ?? null, key: env['SENKA_HUB_KEY'] ?? null, versions: { claude: env['SENKA_HUB_CLAUDE'] ?? null, codex: env['SENKA_HUB_CODEX'] ?? null }, running: [...runs.values()].filter((r) => !r.exited).length });
       return;
     }
 
@@ -1284,6 +1307,8 @@ export async function startHub(o: HubOptions): Promise<Hub> {
     }
 
     if (req.method === 'POST' && path === '/hub/run') {
+      starting++;
+      res.once('close', () => { starting--; });
       const body = await readBody(req).catch((e: unknown) => e as Error);
       if (body instanceof Error) {
         json(res, 400, { error: body.message });
@@ -1393,6 +1418,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         });
       }
       run.lastSeen = Date.now();
+      if (run.exited) res.once('finish', () => delivered.add(run.id));
       json(res, 200, { events: ready(), exited: run.exited });
       return;
     }
@@ -1480,11 +1506,12 @@ export async function startHub(o: HubOptions): Promise<Hub> {
   if (addr !== null && typeof addr === 'object') port = addr.port;
   config();
   log(`hub: listening on ${o.host}:${port}`);
-  void probeLongLived();
+  if (pollMs === 0) void probeLongLived();
 
   return {
     port,
     server,
+    pending,
     running: () => [...runs.values()].filter((r) => !r.exited).length,
     close: async () => {
       clearInterval(sweep);
@@ -1515,8 +1542,74 @@ export function addPerson(configFile: string, name: string, hash: string, owner:
   renameSync(tmp, configFile);
 }
 
+// The listener owns no CLI or login. Only the updater can replace its route file.
+// Each start is forwarded once. A failed connection is never replayed.
+export function hubGate(route: () => string, workers: readonly [number, number], holdMs = 3000): Server {
+  const active = () => {
+    const [slot, until] = route().trim().split(' ');
+    if (slot !== '0' && slot !== '1') throw new Error('invalid hub slot');
+    return { port: workers[Number(slot)]!, until: Number(until ?? 0) };
+  };
+  const gate = createServer(async (req, res) => {
+    const fail = () => {
+      if (!res.headersSent) json(res, 503, { error: 'team hub unavailable during update' });
+      else res.destroy();
+    };
+    try {
+      const path = new URL(req.url ?? '/', 'http://hub').pathname;
+      let target = active();
+      if (req.method === 'POST' && path === '/hub/run') {
+        const deadline = Date.now() + holdMs;
+        while (target.until > Date.now() && Date.now() < deadline) {
+          await new Promise<void>((ok) => setTimeout(ok, 50));
+          if (res.destroyed) return;
+          target = active();
+        }
+      }
+      // A run never moves. In particular its tool answer can be "the new hub is live".
+      const run = /^\/hub\/run\/([01])[0-9a-f-]{35}\//.exec(path);
+      const port = run ? workers[Number(run[1])]! : target.port;
+      if (res.destroyed) return;
+      const upstream = request({ host: '127.0.0.1', port, method: req.method, path: req.url, headers: req.headers }, (reply) => {
+        if (res.destroyed) { reply.destroy(); return; }
+        res.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.on('error', () => res.destroy());
+        reply.pipe(res);
+      });
+      upstream.once('error', fail);
+      res.once('close', () => upstream.destroy());
+      req.pipe(upstream);
+    } catch {
+      fail();
+    }
+  });
+  gate.headersTimeout = 60_000;
+  // The phone relay upgrades the original HTTP connection to a WebSocket.
+  gate.on('upgrade', (req, client, head) => {
+    let port: number;
+    try { port = active().port; } catch { client.destroy(); return; }
+    const peer = connect(port, '127.0.0.1', () => {
+      peer.write(`GET ${req.url} HTTP/1.1\r\n`);
+      for (let i = 0; i < req.rawHeaders.length; i += 2) peer.write(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`);
+      peer.write('\r\n');
+      peer.write(head);
+      client.pipe(peer).pipe(client);
+    });
+    peer.on('error', () => client.destroy());
+    client.on('error', () => peer.destroy());
+    client.on('close', () => peer.destroy());
+    peer.on('close', () => client.destroy());
+  });
+  return gate;
+}
+
 async function main(): Promise<void> {
-  const [cmd = 'serve', ...rest] = process.argv.slice(2);
+  const [cmd = 'serve', ...rest] = process.argv.slice(2); // The gate only reads the route, never hub credentials.
+  if (cmd === 'gate') {
+    const gate = hubGate(() => readFileSync('/route/active', 'utf8'), [7791, 7792]);
+    gate.listen(7790, '0.0.0.0');
+    return;
+  }
   const configFile = process.env['HUB_CONFIG'] ?? resolve('state', 'hub.json');
   if (cmd === 'add-person') {
     const [name, hash] = rest;
@@ -1542,6 +1635,18 @@ async function main(): Promise<void> {
     usagePollMs: Number(process.env['HUB_USAGE_POLL_MS'] ?? HUB_USAGE_POLL_MS),
   });
   const stop = () => void hub.close().then(() => process.exit(0));
+  const slot = process.env['HUB_SLOT'];
+  if (slot !== undefined) {
+    let quietSince = Date.now();
+    const retire = setInterval(() => {
+      if (hub.pending() || !existsSync('/route/retire-' + slot)) quietSince = Date.now();
+      else if (Date.now() - quietSince >= 3000) {
+        clearInterval(retire);
+        stop();
+      }
+    }, 500);
+    retire.unref();
+  }
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }

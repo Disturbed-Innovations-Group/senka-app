@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashToken } from './auth.ts';
-import { addPerson, keepLine, startHub, type Hub } from './hub.ts';
+import { addPerson, hubGate, keepLine, startHub, type Hub } from './hub.ts';
 import { HUB_WHY_LOGIN, readSpec, type HubEvent } from './hub-protocol.ts';
 import { HubError } from './hub-client.ts';
 import { hubFailure } from './cli-provider.ts';
@@ -29,7 +29,7 @@ interface Setup {
   config: string;
 }
 
-async function setup(plans: unknown[], opts: { idleMs?: number; people?: boolean; home?: string } = {}): Promise<Setup> {
+async function setup(plans: unknown[], opts: { idleMs?: number; people?: boolean; home?: string; slot?: string } = {}): Promise<Setup> {
   const dir = mkdtempSync(join(tmpdir(), 'senka-hub-test-'));
   const log = join(dir, 'log.jsonl');
   const plansFile = join(dir, 'plans.json');
@@ -45,7 +45,7 @@ async function setup(plans: unknown[], opts: { idleMs?: number; people?: boolean
     host: '127.0.0.1',
     configFile: config,
     ...(opts.idleMs !== undefined ? { idleMs: opts.idleMs } : {}),
-    env: { ...process.env, SENKA_FAKE_CLI_JS: FAKE, FAKE_LIVE_LOG: log, FAKE_LIVE_PLANS: plansFile, ...(opts.home !== undefined ? { HOME: opts.home } : {}) },
+    env: { ...process.env, ...(opts.slot ? { HUB_SLOT: opts.slot, SENKA_HUB_KEY: 'key-' + opts.slot } : {}), SENKA_FAKE_CLI_JS: FAKE, FAKE_LIVE_LOG: log, FAKE_LIVE_PLANS: plansFile, ...(opts.home !== undefined ? { HOME: opts.home } : {}) },
     log: () => undefined,
   });
   return { hub, base: `http://127.0.0.1:${hub.port}`, log, config };
@@ -59,6 +59,43 @@ async function call(base: string, path: string, token: string | null, body?: unk
   });
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
+
+test('hub switch holds only new starts, once, and releases on commit, rollback or an abandoned update', async () => {
+  const plans = Array.from({ length: 6 }, () => ({ messages: [], text: 'waiting', hangAfterFeed: true }));
+  const before = await setup(plans);
+  const after = await setup(plans);
+  let route = '0';
+  const gate = hubGate(() => route, [before.hub.port, after.hub.port], 400);
+  await new Promise<void>(ready => gate.listen(0, '127.0.0.1', ready));
+  const addr = gate.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const start = () => call(base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-6', system: 's', tools: TOOLS });
+    for (const result of ['1', '0', 'timeout']) {
+      route = '0 ' + (Date.now() + 60_000);
+      const pending = Promise.all([start(), start(), start()]);
+      await new Promise(ok => setTimeout(ok, 100));
+      assert.equal(before.hub.running() + after.hub.running(), 0);
+      assert.equal((await call(base, '/health', null)).status, 200);
+      if (result !== 'timeout') route = result;
+      const worker = result === '1' ? after : before;
+      const replies = await pending;
+      const ids = new Set(replies.map(r => r.json['id']));
+      assert.equal(ids.size, 3);
+      assert.equal(worker.hub.running(), 3);
+      for (const id of ids) {
+        assert.equal((await call(worker.base, `/hub/run/${String(id)}/kill`, 'tok-a', {})).status, 200);
+      }
+      for (let i = 0; i < 100 && worker.hub.running(); i++) await new Promise(ok => setTimeout(ok, 50));
+      assert.equal(worker.hub.running(), 0);
+    }
+  } finally {
+    gate.closeAllConnections();
+    gate.close();
+    await Promise.all([before.hub.close(), after.hub.close()]);
+  }
+});
 
 /** Every event of a run until it exits, answering each tool call with `answer(name, args)`. */
 async function follow(base: string, id: string, token: string, answer: (name: string, args: Record<string, unknown>) => string): Promise<HubEvent[]> {
@@ -80,6 +117,63 @@ async function follow(base: string, id: string, token: string, answer: (name: st
   }
   throw new Error('the run never exited');
 }
+
+test('a waiting hub turn sees the new key before answering its own call; starts cross the gate once', async () => {
+  const old = await setup([{ messages: [[{ name: 'read', input: { path: 'wait' } }]], text: 'old finished' }], { slot: '0' });
+  const next = await setup([{ messages: [], text: 'new finished' }], { slot: '1' });
+  let route = '0';
+  const gate = hubGate(() => route, [old.hub.port, next.hub.port], 500);
+  await new Promise<void>(ok => gate.listen(0, '127.0.0.1', ok));
+  const address = gate.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  const begin = async () => {
+    const r = await call(base, '/hub/run', 'tok-a', { mode: 'live', model: 'claude-opus-5-6', system: 'test', tools: TOOLS });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const id = String(r.json['id']);
+    assert.equal((await call(base, `/hub/run/${id}/stdin`, 'tok-a', { data: '{"type":"user"}\n', end: true })).status, 200);
+    return id;
+  };
+  try {
+    const first = await begin();
+    let after = 0;
+    for (let i = 0; ; i++) {
+      assert.ok(i < 20, 'the old worker called its tool');
+      const reply = await call(base, `/hub/run/${first}/events?after=${after}&wait=1000`, 'tok-a');
+      assert.equal(reply.status, 200);
+      const events = reply.json['events'] as HubEvent[];
+      if (events.some(e => e.type === 'call')) break;
+      assert.equal(reply.json['exited'], false);
+      after = events.at(-1)?.seq ?? after;
+    }
+    route = '0 ' + (Date.now() + 5000);
+    const second = begin();
+    await new Promise(ok => setTimeout(ok, 100));
+    assert.equal(old.hub.running(), 1);
+    assert.equal(next.hub.running(), 0);
+    route = '1';
+    const id = await second;
+    assert.equal((await call(base, '/health', null)).json['key'], 'key-1');
+    assert.equal(old.hub.running(), 1, 'the old turn still waits for the deployment');
+    assert.equal((await call(base, `/hub/run/${first}/events?wait=0`, 'tok-b')).status, 404);
+    const fresh = await follow(base, id, 'tok-a', () => assert.fail());
+    assert.equal(fresh.at(-1)?.type, 'exit');
+    const events = await follow(base, first, 'tok-a', () => 'the new key is serving');
+    assert.equal(events.at(-1)?.type, 'exit');
+    assert.equal(old.hub.pending(), 0, 'safe to stop only after the answer was delivered');
+    await old.hub.close();
+    assert.equal((await call(base, '/health', null)).json['key'], 'key-1');
+    for (const s of [old, next]) {
+      assert.equal(s.hub.running(), 0);
+      assert.equal(readFileSync(s.log, 'utf8').split('\n').filter(line => line.includes('"fed"')).length, 1);
+    }
+  } finally {
+    gate.closeAllConnections();
+    gate.close();
+    if (old.hub.server.listening) await old.hub.close();
+    await next.hub.close();
+  }
+});
 
 test('a live run: the CLI runs on the hub, its tool call comes to the computer, and the answer goes back into the same process', async () => {
   const s = await setup([{ messages: [[{ name: 'read', input: { path: 'notes.txt' } }]], text: 'finished' }]);

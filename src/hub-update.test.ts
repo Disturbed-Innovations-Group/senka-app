@@ -68,7 +68,7 @@ case "$cmd" in
     if [ "$1" = --rm ]; then d="$(img "$4")"; p="$3"; shift 4; cli "$d" "$p" "$@"; exit; fi
     name=""; key=""; last=""
     while [ $# -gt 0 ]; do
-      case "$1" in --name) name="$2"; shift;; -e) case "$2" in SENKA_HUB_KEY=*) key="%{2#*=}";; esac; shift;; --env-file|--restart|--cpu-shares|--cpus|--memory|-p|-v) shift;; -d) ;; *) last="$1";; esac
+      case "$1" in --name) name="$2"; shift;; -e) case "$2" in SENKA_HUB_KEY=*) key="%{2#*=}";; esac; shift;; --network|--env-file|--restart|--cpu-shares|--cpus|--memory|-p|-v) shift;; -d) ;; *) last="$1";; esac
       shift
     done
     [ -f "$F/fail-start" ] && exit 125
@@ -78,6 +78,11 @@ case "$cmd" in
     if [ "$1" = -i ]; then
       [ -f "$(c "$2")/running" ] || exit 1
       shift 2; "$@"; exit
+    fi
+    if [ "$2" = node ]; then
+      [ -f "$(c "$1")/running" ] || exit 1
+      FAKE_WORKER="$1" curl -fsS http://127.0.0.1:7791/health
+      exit
     fi
     [ "$1" = -w ] && shift 2
     d="$(c "$1")"; [ -f "$d/running" ] || exit 1
@@ -96,10 +101,12 @@ const CURL = sh`#!/usr/bin/env bash
 url="%{@: -1}"
 case "$url" in
   */health)
-    d="$FAKE/c/senka-hub"; [ -f "$d/running" ] || exit 7
+    d="$FAKE/c/%{FAKE_WORKER:-senka-hub}"; [ -f "$d/running" ] || exit 7
     v="$(cat "$FAKE/i/$(tr ':/' '__' <"$d/image")/claude")"; [ -f "$FAKE/sick-$v" ] && exit 7
     if [ -f "$FAKE/health-override" ]; then cat "$FAKE/health-override"; exit; fi
-    echo "{\"ok\":true,\"service\":\"senka-hub\",\"key\":\"$(cat "$d/key")\",\"running\":0}";;
+    n=0
+    if [ -f "$d/busy" ]; then n=1; fi
+    echo "{\"ok\":true,\"service\":\"senka-hub\",\"key\":\"$(cat "$d/key")\",\"running\":$n,\"pending\":$n}";;
   */latest) p="%{url%/latest}"; cat "$FAKE/reg-%{p##*/}" || exit 22;;
 esac
 `;
@@ -343,6 +350,42 @@ test('a deploy keeps the CLIs a daily update moved, and leaves its source for th
   assert.equal(readFileSync(join(h.root, 'src', '.hub-rev'), 'utf8').trim(), 'def5678 key2');
   assert.equal(h.run('daily').code, 0);
   assert.equal(h.image('senka-hub'), 'senka-hub:def5678-claude2.1.322-codex0.167.2');
+});
+
+test('the rejected standby never sees a public start and leaves the same key serving', { skip }, () => {
+  const h = setup();
+  assert.equal(h.run('daily').code, 0);
+  const candidate = join(h.root, '..', 'refused');
+  mkdirSync(candidate);
+  writeFileSync(join(candidate, 'Dockerfile.hub'), 'ARG CLAUDE_CODE_VERSION=2.1.323\nARG CODEX_VERSION=0.167.2\n');
+  writeFileSync(join(h.fake, 'sick-2.1.323'), '');
+  const r = h.run('deploy', fwd(candidate), 'def5678', 'key2');
+  assert.equal(r.code, 1, r.out);
+  assert.equal(readFileSync(join(h.root, 'route', 'active'), 'utf8').trim(), '0');
+  assert.equal(h.image('senka-hub'), NEW);
+  assert.ok(h.running('senka-hub'));
+  assert.equal(h.image('senka-hub-next'), null);
+  assert.equal(existsSync(join(h.root, 'handoff')), false);
+  assert.equal(h.volumes(), UNTOUCHED);
+});
+
+test('a busy worker drains after the key switches, without stopping the deployment caller', { skip }, () => {
+  const h = setup();
+  assert.equal(h.run('daily').code, 0);
+  assert.ok(h.running('senka-hub-gate'));
+  const live = join(h.fake, 'c', 'senka-hub');
+  writeFileSync(join(live, 'busy'), 'waiting for key2');
+  const next = join(h.root, '..', 'under-load');
+  mkdirSync(next);
+  writeFileSync(join(next, 'Dockerfile.hub'), 'ARG CLAUDE_CODE_VERSION=2.1.322\nARG CODEX_VERSION=0.167.2\n');
+  const r = h.run('deploy', fwd(next), 'def5678', 'key2');
+  assert.equal(r.code, 0, r.out);
+  assert.equal(readFileSync(join(h.root, 'route', 'active'), 'utf8').trim(), '1');
+  assert.equal(readFileSync(join(live, 'key'), 'utf8').trim(), 'key2');
+  assert.equal(h.running('senka-hub-prev'), true);
+  assert.ok(existsSync(join(h.root, 'route', 'retire-0')));
+  assert.equal(existsSync(join(h.root, 'handoff')), false);
+  assert.equal(h.volumes(), UNTOUCHED);
 });
 
 test('a deploy reads CRLF Dockerfile versions without treating carriage returns as part of semver', { skip }, () => {

@@ -23,6 +23,17 @@ import { parseClaudeEvents, parseCodexRateLimits } from './plan-usage.ts';
 const NOW = 1_800_000_000;
 const WEEK = NOW + 3 * 86_400;
 const FIVE = NOW + 3_600;
+
+test('the last reading of a draining hub cannot overwrite the new worker’s charges', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'hub-drain-')), 'ledger.json');
+  const old = new BudgetLedger(file, undefined, true);
+  const next = new BudgetLedger(file, undefined, true);
+  old.observe('claude', null, { seven_day: { usedPercent: 25, resetsAt: WEEK } });
+  next.observe('claude', 'a', { seven_day: { usedPercent: 32, resetsAt: WEEK } });
+  old.observe('claude', 'b', { seven_day: { usedPercent: 35, resetsAt: WEEK } });
+  assert.equal(old.used('claude', 'a', 'seven_day', NOW)?.usedPercent, 7);
+  assert.equal(next.used('claude', 'b', 'seven_day', NOW)?.usedPercent, 3);
+});
 const member: HubPolicy = { teamId: 't', userId: 'm', role: 'member', serverAccess: 'seats', seats: [], models: null, version: 1, budgetWeekPct: 20, budget5hPct: 10, reservePct: null };
 
 test('ledger: growth goes to whoever brought the reading; the first reading is a baseline; a new window starts at 0', () => {
