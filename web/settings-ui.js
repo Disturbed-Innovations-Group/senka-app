@@ -1290,7 +1290,6 @@ export function appConnectForm(host, { app, onDone }) {
   code.autocomplete = 'one-time-code';
   const note = el('p', 'fo-set-help');
   note.setAttribute('role', 'status');
-  const said = el('ul', 'fo-connect-said');
   const say = (text, bad) => {
     note.textContent = text;
     note.className = bad ? 'fo-set-help fo-err' : 'fo-set-help';
@@ -1324,22 +1323,11 @@ export function appConnectForm(host, { app, onDone }) {
   const go = button(`Connect ${app.label}`, false, async () => {
     const data = await host.api('/api/cloud/app/verify', post({ app: app.id, email: email.value, code: code.value }));
     code.value = '';
-    const c = data.connected ?? {};
-    const line = (tone, text) => {
-      const li = el('li', 'fo-connect-line', text);
-      li.dataset['tone'] = tone;
-      said.append(li);
-    };
-    said.replaceChildren();
-    line('ok', `Signed in as ${data.cloud?.email ?? email.value.trim()}`);
-    // The team is what the cloud answered for this email, never a guess made here.
-    line(data.cloud?.member === true ? 'ok' : 'off', data.cloud?.member === true ? 'This email is on a team: you are in it' : 'This email is on no team');
-    if (c.key === 'saved' || c.key === 'kept') line('ok', `${app.label} tools are set up on this computer`);
-    else if (typeof c.key === 'string' && c.key.startsWith('failed')) line('bad', `${app.label} tools are not connected: ${c.key.slice(8)}`);
-    if (c.chat === true) line('off', 'Checking chat with this account…');
-    first.hidden = true;
+    const key = data.connected?.key;
+    const failed = typeof key === 'string' && key.startsWith('failed');
+    first.hidden = !failed;
     second.hidden = true;
-    say('');
+    say(failed ? `${app.label} tools are not connected: ${key.slice(8)}` : '', failed);
     await onDone?.(data);
   });
   email.onkeydown = (e) => { if (e.key === 'Enter') send.click(); };
@@ -1349,7 +1337,7 @@ export function appConnectForm(host, { app, onDone }) {
   const second = el('div', 'fo-connect-row');
   second.hidden = true;
   second.append(code, go);
-  box.append(first, second, note, said);
+  box.append(first, second, note);
   box.focusFirst = () => email.focus();
   return box;
 }
@@ -2419,12 +2407,9 @@ function teamSection(host, openSession, part = 'team', recovery) {
               await recovery.verify();
               recovery = undefined;
             }
-            say('Signed in.');
+            say('');
             await refresh();
             keysChanged(); // the rail's tick follows now (app.js), not at its next poll
-            if (data.connected?.key === 'saved') {
-              say(`Signed in, and ${a.label} is connected to this computer.`);
-            }
           },
         }),
       );
@@ -2442,7 +2427,9 @@ function teamSection(host, openSession, part = 'team', recovery) {
       if (link?.copilotLink?.state === 'up' && setup?.mine !== false && ready) row.replaceChildren(appConnectedMark(product));
       else if (setup?.signInApp && (setup.mine === false || setup.chat === 'reconnect')) {
         if (!row.querySelector('.fo-connect')) row.replaceChildren(appConnectForm(host, { app: setup.signInApp, onDone: async () => { keysChanged(); await refresh(); } }));
-      } else if (setup?.chat === 'checking') row.replaceChildren(el('p', 'fo-set-help', 'Checking chat with this account…'));
+      } else if (setup?.chat === 'checking') row.replaceChildren(el('p', 'fo-set-help', product));
+      else if (setup?.chat === 'reopen' || setup?.chat === 'timeout') row.replaceChildren(el('p', 'fo-set-help fo-err',
+        setup.chat === 'reopen' ? 'Quit and reopen Senka to connect chat.' : 'Chat timed out. Retrying…'));
       else row.replaceChildren(el('p', 'fo-set-help', link?.copilotLink?.why || 'Waiting for the connection…'));
     };
     paint();

@@ -622,7 +622,7 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
     c.stop();
   });
 
-  it('LIVE daemon: not connected -> email -> code -> account, team, key and chat at once; the key follows the email, and a sign-out takes it away', async () => {
+  it('LIVE daemon: not connected -> email -> code -> account, team, key and chat at once; the key follows the email, and a sign-out takes it away', async (t) => {
     const w = world();
     // The owner's Senka team; the app itself answers whose team a member is on (its my_team_owner_emails).
     w.teams.set(w.userOf('owner@example.com'), [{ team_id: 'team-1', name: 'Owner team', role: 'owner', members: 1 }]);
@@ -752,7 +752,11 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
         method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://chat.example.test' }, body: JSON.stringify(restore),
       });
       assert.equal(browser.status, 403, 'the site cannot collect the sign-in itself');
+      let later = Date.now() + 31_000;
+      const clock = t.mock.method(Date, 'now', () => later);
+      assert.equal(await chatState(), 'reopen', 'the previous desktop only polls GET and never sends proof');
       const handed = (await sync(restore)).login;
+      assert.equal(await chatState(), 'checking', 'the new window does not inherit the old timeout');
       assert.equal(handed.name, 'sb-127-auth-token');
       assert.equal(handed.inbox, `${app.base}/rest/v1/rpc/comm_inbox`);
       const session = JSON.parse(handed.value) as Record<string, unknown>;
@@ -760,6 +764,14 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
       assert.equal(w.appTokens.get(token), 'colleague@example.com');
       assert.equal(typeof session['expires_at'], 'number');
       assert.equal((await sync({ id, mounted: false })).state, 'checking');
+      later += 31_000;
+      assert.equal((await sync({ id, mounted: false })).state, 'checking');
+      assert.equal(await chatState(), 'timeout', 'pending pings do not extend the deadline');
+      assert.equal((await sync({ id, reconnect: true })).state, 'checking', 'a stalled window cannot invalidate a valid sign-in');
+      assert.equal(await chatState(), 'timeout');
+      assert.equal((await sync({ id, mounted: true })).state, 'ready', 'the window recovered without an email code');
+      assert.equal(await chatState(), 'ready');
+      clock.mock.restore();
       assert.equal((await sync(restore)).login.value, handed.value, 'a failed write is recoverable');
       assert.equal(await chatState(), 'checking');
       assert.equal((await sync({ id, mounted: true })).state, 'ready');
@@ -778,6 +790,8 @@ describe('one sign-in connects everything the email carries (owner, 2026-12-28)'
       assert.equal((await sync({ id, mounted: true, value: wrong })).state, 'reconnect');
       assert.equal(await chatState(), 'reconnect');
       assert.equal((await sync(restore)).login.value, rotated, 'wrong account never replaces this login');
+      w.appTokens.delete('rotated');
+      assert.equal((await sync({ id, reconnect: true })).state, 'reconnect', 'the app rejected the saved login');
 
       // The same person again: the key stays, and the chat is signed in anew.
       assert.deepEqual((await connect('colleague@example.com'))['connected'], { key: 'kept', chat: true });

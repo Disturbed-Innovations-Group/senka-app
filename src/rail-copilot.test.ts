@@ -228,13 +228,15 @@ test("the link card's green tick needs the link AND the person whose sign-in lef
       host: {}, refreshStatus: () => {}, restartBtn: null, openSettingsPanel: () => {},
     };
     new Function(...Object.keys(env), 's', `${lift(src, 'sysRow')}\n${lift(src, 'renderLink')}\nrenderLink(s);`)(...Object.values(env), status);
-    return list.children.map((c) => c.textContent);
+    return list.children.map((c) => c.textContent || c.children.map((v) => v.textContent).filter(Boolean).join(' '));
   };
   const app = { id: 'app', label: 'Stvorio' };
   const at = (keySource: string | null, mine: boolean, link?: string, chat?: string) =>
     draw({ copilotProduct: 'Stvorio', copilotSetup: { keySource, mine, chat, bridge: link !== undefined, signInApp: app }, ...(link === undefined ? {} : { copilotLink: { state: link, why: '' } }) });
   assert.deepEqual(at('store', true, 'up'), ['TICK'], 'no chat configured');
-  assert.notDeepEqual(at('store', true, 'up', 'checking'), ['TICK']);
+  assert.deepEqual(at('store', true, 'up', 'checking'), ['Stvorio']);
+  assert.deepEqual(at('store', true, 'up', 'reopen'), ['Stvorio Quit and reopen Senka']);
+  assert.deepEqual(at('store', true, 'up', 'timeout'), ['Stvorio Chat timed out. Retrying…']);
   assert.deepEqual(at('store', true, 'up', 'ready'), ['TICK']);
   assert.deepEqual(at('store', true, 'up', 'reconnect'), ['Reconnect Stvorio']);
   assert.notDeepEqual(at('store', false, 'up', 'ready'), ['TICK']);

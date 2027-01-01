@@ -2836,8 +2836,10 @@ export function mount(root, host) {
     const unread = column?.unread ?? 0;
     const phase = state.status?.copilotSetup?.chat;
     const checking = phase === 'checking' || (phase === 'ready' && !!window.senkaWindow && !column?.ready);
-    chatBtn.disabled = checking;
-    chatBtn.title = checking ? 'Checking chat…' : `${chat.label} chat${unread > 0 ? ` -- ${unread} unread` : ''}`;
+    chatBtn.disabled = checking || phase === 'timeout' || phase === 'reopen';
+    chatBtn.title = phase === 'reopen' ? 'Quit and reopen Senka to connect chat.'
+      : phase === 'timeout' ? 'Chat timed out. Retrying…'
+      : checking ? 'Connecting…' : `${chat.label} chat${unread > 0 ? ` -- ${unread} unread` : ''}`;
     chatBtn.setAttribute('aria-label', chatBtn.title);
     chatBtn.setAttribute('aria-pressed', String(column?.open === true));
     chatUnread.hidden = unread === 0;
@@ -6039,6 +6041,7 @@ export function mount(root, host) {
     const view = s === null ? 'unknown'
       : link?.state === 'up' && setup?.mine !== false && (!setup?.chat || setup.chat === 'ready') ? 'on'
       : setup?.signInApp && (setup.mine === false || setup.chat === 'reconnect') && settings?.connectForm ? 'connect'
+      : setup?.chat === 'reopen' || setup?.chat === 'timeout' ? setup.chat
       : setup?.chat === 'checking' && link?.state === 'up' ? 'chat'
       : setup?.keySource && !setup.bridge ? 'restart'
       : link?.state === 'down' ? 'down'
@@ -6057,16 +6060,14 @@ export function mount(root, host) {
       b.onclick = fn;
       return b;
     };
+    if (view !== 'connect' && view !== 'unknown') form?.replaceChildren();
     if (view === 'on') {
       // Connected, said so it is seen (owner, 2026-12-28): the same green tick the Team tab shows (settings-ui.js appConnectedMark).
       list.replaceChildren(settings?.connectedMark ? settings.connectedMark(product) : sysRow({ name: product, tone: 'ok', detail: 'connected', title: '' }));
-      // The form's last word stays until the link is up; then the tick says it.
-      form?.replaceChildren();
       return;
     }
     if (view === 'connect') {
       // One button, one connection (settings-ui.js appConnectForm): email, code, everything that account carries.
-      if (form?.querySelector?.('.fo-connect-said li')) form.replaceChildren();
       list.replaceChildren(act(`${reconnect ? 'Reconnect' : 'Connect'} ${product}`, false, () => {
         if (!form) return;
         if (form.childElementCount === 0) form.append(settings.connectForm(host, { app: setup.signInApp, onDone: () => refreshStatus() }));
@@ -6081,7 +6082,9 @@ export function mount(root, host) {
       );
       return;
     }
-    const r = view === 'chat' ? { tone: 'off', detail: 'checking chat…', why: 'Waiting for the desktop chat to open your conversations' }
+    const r = view === 'chat' ? { tone: 'off', detail: '', why: 'Connecting…' }
+      : view === 'reopen' ? { tone: 'bad', detail: 'Quit and reopen Senka', why: 'The desktop window is not responding to chat checks.' }
+      : view === 'timeout' ? { tone: 'bad', detail: 'Chat timed out. Retrying…', why: 'Conversations did not load in time.' }
       : view === 'unknown' ? { tone: 'off', detail: 'unknown', why: 'the daemon did not answer' }
       : view === 'unset' ? { tone: 'off', detail: 'not set up', why: '' }
       : { tone: view === 'down' ? 'bad' : 'off', detail: view === 'down' ? 'not connected' : 'checking…', why: link.why ?? '' };

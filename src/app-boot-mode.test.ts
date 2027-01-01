@@ -71,6 +71,7 @@ async function boot(opts: { safeUp: boolean; taskStatus: number }) {
     setTimeout,
     setImmediate,
     setInterval,
+    clearTimeout,
     clearInterval,
   };
   vm.createContext(ctx);
@@ -95,7 +96,7 @@ test('the column needs the inbox and the same account, and retries a lost login 
     isLoading: () => false, getURL: () => url, loadURL: async (u: string) => loads.push(u),
     executeJavaScriptInIsolatedWorld: async () => observed,
   };
-  const column = { config: { url }, view: { webContents: wc }, login: { id: 'new', userId: 'me', value: observed.value }, open: false, ready: false, inbox: false, retries: 0 };
+  const column = { waitingSince: Date.now(), config: { url }, view: { webContents: wc }, login: { id: 'new', userId: 'me', value: observed.value }, open: false, ready: false, inbox: false, retries: 0 };
   Object.assign(ctx, { column, answers });
   vm.runInContext(`
     chat = column;
@@ -120,6 +121,16 @@ test('the column needs the inbox and the same account, and retries a lost login 
   assert.deepEqual(answers, ['checking', 'ready', 'checking', 'checking', 'reconnect']);
   assert.equal(updates.length, 2);
   assert.doesNotMatch(updates.join(''), /access_token|refresh_token|userId/);
+
+  // A renderer stuck between two pages cannot hold the next poll hostage.
+  column.retries = 0;
+  column.waitingSince = Date.now() - 31_000;
+  wc.executeJavaScriptInIsolatedWorld = () => new Promise(() => {});
+  wc.loadURL = () => new Promise(() => {});
+  ctx['setTimeout'] = (f: () => void) => setImmediate(f);
+  await tick();
+  assert.equal(column.retries, 1);
+  assert.equal(column.ready, false);
 });
 
 test('a voice result is silent even with the window focused, and only a shown notice is acknowledged', async () => {

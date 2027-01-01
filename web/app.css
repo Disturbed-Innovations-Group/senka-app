@@ -5709,12 +5709,7 @@ button.fo-resume.fo-state:focus-visible {
 .fo-connect-row[hidden] { display: none; }
 .fo-connect-row > .fo-set-text { flex: 1 1 180px; min-width: 0; }
 .fo-connect > .fo-set-help { margin: 0; }
-.fo-connect > .fo-set-help:empty, .fo-connect-said:empty { display: none; }
-.fo-connect-said { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font: 500 calc(13px * var(--fo-scale, 1))/1.4 var(--fo-sans); color: var(--fo-ink); }
-.fo-connect-line::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--fo-faint); }
-.fo-connect-line[data-tone="ok"]::before { background: var(--fo-ok); }
-.fo-connect-line[data-tone="bad"]::before { background: var(--fo-bad); }
-.fo-connect-line[data-tone="bad"] { color: var(--fo-bad); }
+.fo-connect > .fo-set-help:empty { display: none; }
 /* System, MCP, Computers and Servers share one card; narrow panels can scroll its tabs. */
 .fo-sys-head[role="tablist"] { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .fo-sys-head[role="tablist"]::-webkit-scrollbar { display: none; }

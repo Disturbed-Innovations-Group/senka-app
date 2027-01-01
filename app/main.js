@@ -1193,7 +1193,7 @@ function createChat(config, login = null) {
   // 2026-11-22: the closed column's page loaded and typing in Senka went
   // nowhere. Outside the window it loads and listens just the same, and has
   // no keys to take.
-  chat = { config, view, login, seed: !!login, ready: !login, retries: 0, open: false, viewerOpen: false, unread: 0, looking: false };
+  chat = { config, view, login, seed: !!login, ready: !login, retries: 0, waitingSince: Date.now(), open: false, viewerOpen: false, unread: 0, looking: false };
   const wc = view.webContents;
   if (login) {
     // The panel mounts even when its conversation list fails. Observe its own
@@ -1434,11 +1434,15 @@ async function syncChat(column) {
   const url = new URL(config.url);
   let observed = null;
   if (!wc.isLoading() && wc.getURL().startsWith(url.origin + '/')) {
-    observed = await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: `location.origin === ${JSON.stringify(url.origin)} && ({
+    const read = wc.executeJavaScriptInIsolatedWorld(1001, [{ code: `location.origin === ${JSON.stringify(url.origin)} && ({
       value: localStorage.getItem(${JSON.stringify(login.name)}),
       mounted: location.pathname === ${JSON.stringify(url.pathname)} && !!document.querySelector('[data-comms-panel]'),
       redirected: location.pathname !== ${JSON.stringify(url.pathname)}
-    })` }]).catch(() => ({ value: null }));
+    })` }]).catch(() => null);
+    // Navigation can suspend the isolated world. Never leave the polling loop locked.
+    let timer;
+    observed = await Promise.race([read, new Promise(resolve => { timer = setTimeout(() => resolve(null), 5000); })])
+      .finally(() => clearTimeout(timer));
   }
   if (column !== chat) return;
   let session;
@@ -1451,7 +1455,7 @@ async function syncChat(column) {
   const mounted = same && observed.mounted && column.inbox === true && session.expires_at * 1000 > Date.now();
   if (!mounted) chatReady(false);
   const lost = observed && (!same || observed.redirected);
-  const stalled = observed && !mounted && Date.now() - column.waitingSince > 30_000;
+  const stalled = !mounted && Date.now() - column.waitingSince > 30_000;
   const retry = lost || stalled;
   const reconnect = retry && column.retries >= 2;
   const changed = mounted && observed.value !== login.value;
@@ -1463,13 +1467,15 @@ async function syncChat(column) {
   if (answer?.state === 'ready' && mounted && column.inbox && !wc.isLoading() && wc.getURL().split(/[?#]/)[0] === config.url.split(/[?#]/)[0]) {
     if (changed) login.value = observed.value;
     column.retries = 0;
+    column.waitingSince = Date.now();
     chatReady(true);
   } else {
     chatReady(false);
-    if (retry && !reconnect) {
+    if ((retry && !reconnect) || (stalled && answer?.state === 'checking')) {
       column.retries++;
-      column.seed = true;
-      await wc.loadURL(config.url).catch(() => {}); // did-fail-load schedules another try.
+      column.waitingSince = Date.now();
+      if (lost) column.seed = true;
+      void wc.loadURL(config.url).catch(() => {}); // did-fail-load schedules another try.
     }
   }
 }

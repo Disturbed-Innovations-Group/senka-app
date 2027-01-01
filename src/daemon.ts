@@ -1272,6 +1272,7 @@ export class Daemon {
   private readonly appConnection = new ConnectApp();
   /** A live desktop column and a successful inbox request are both required. */
   private chatProof: { id: string; seen: number; checked: number; state: 'ready' | 'checking' | 'reconnect' } | null = null;
+  private chatWaitingSince = Date.now();
   /** Team sign-in and usage reporting. See src/cloud.ts. */
   private readonly cloud: Cloud;
   /** The team's published skills, mirrored to disk. See src/team-skills.ts. */
@@ -13309,7 +13310,7 @@ export class Daemon {
    * (startSavedBridge); a key pasted by hand is read at the next start, so
    * `bridge: false` with a key means "restart".
    */
-  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; signInApp?: { id: string; label: string }; mine?: boolean; chat?: 'ready' | 'checking' | 'reconnect'; keySource: 'store' | 'env' | null; bridge: boolean } {
+  private copilotSetupStatus(s: CopilotSetup): { keyName: string; mcpServer: string; keyPage?: string; canConnect: boolean; signInApp?: { id: string; label: string }; mine?: boolean; chat?: ReturnType<Daemon['chatStatus']>; keySource: 'store' | 'env' | null; bridge: boolean } {
     const sealed = s.keyName === '' ? undefined : this.opts.mcpEnv?.[s.keyName];
     const keySource = s.keyName === '' ? null : (keySourceFor(s.keyName) ?? (sealed !== undefined && sealed.trim() !== '' ? 'env' : null));
     // The sign-in app whose one sign-in also leaves this key (connectAppWith): what the panel's Connect button signs in with.
@@ -13414,16 +13415,21 @@ export class Daemon {
       id: randomUUID(), userId: s.userId, appUrl: app.url, page: chat.url,
       value: JSON.stringify({ ...s.session, expires_at: typeof s.session['expires_at'] === 'number' ? s.session['expires_at'] : Math.floor(Date.now() / 1000) + expiresIn }),
     });
+    this.chatWaitingSince = Date.now();
     out.chat = true;
     return true;
   }
 
-  private chatStatus(): 'ready' | 'checking' | 'reconnect' {
+  private chatStatus(): 'ready' | 'checking' | 'reconnect' | 'reopen' | 'timeout' {
     const login = this.cloud.chatLogin;
     if (!login || login.page !== this.opts.chat?.url || !this.opts.signInApps?.some((a) => a.id === this.opts.chat?.signInApp && a.url === login.appUrl)) return 'reconnect';
     const proof = this.chatProof;
-    if (proof?.id !== login.id || Date.now() - proof.seen > 12_000) return 'checking';
-    return proof.state;
+    const now = Date.now();
+    const live = proof?.id === login.id && now - proof.seen <= 12_000;
+    if (live && proof.state !== 'checking') return proof.state;
+    // Older windows never send a proof. Repeated pending answers must not extend the deadline either.
+    if (now - this.chatWaitingSince < 30_000) return 'checking';
+    return live ? 'timeout' : 'reopen';
   }
 
   /** The window checks the mounted page every three seconds. Bind every answer to the sign-in that asked. */
@@ -13432,19 +13438,30 @@ export class Daemon {
     const config = this.opts.chat;
     const app = this.opts.signInApps?.find((a) => a.id === config?.signInApp);
     if (!login || !app || login.page !== config?.url || login.appUrl !== app.url || login.id !== b['id']) return { state: 'off' };
+    const now = Date.now();
+    const prev = this.chatProof;
     if (b['restore'] === true) {
-      this.chatProof = null;
+      // Give a newly opened window its own deadline, even if the old one timed out.
+      if (prev?.id !== login.id || now - prev.seen > 12_000) this.chatWaitingSince = now;
+      this.chatProof = { id: login.id, seen: now, state: 'checking', checked: 0 };
       return { state: 'checking', login: {
         id: login.id, userId: login.userId, name: `sb-${new URL(app.url).hostname.split('.')[0]}-auth-token`,
         inbox: `${app.url}/rest/v1/rpc/comm_inbox`, value: login.value,
       } };
     }
-    const now = Date.now();
-    const prev = this.chatProof;
     const value = typeof b['value'] === 'string' ? b['value'] : login.value;
     const proof: NonNullable<typeof prev> = { id: login.id, seen: now, state: 'checking', checked: 0 };
-    if (b['reconnect'] === true) proof.state = 'reconnect';
-    else if (b['mounted'] === true) {
+    if (b['reconnect'] === true) {
+      // A slow inbox or a failed page load says nothing about the saved sign-in.
+      if (prev?.id === login.id && prev.state !== 'ready' && now - prev.checked < 30_000) {
+        proof.state = prev.state;
+        proof.checked = prev.checked;
+      } else {
+        const saved = await this.cloud.checkChat(app, login, login.value).catch(() => 'checking' as const);
+        if (saved === 'reconnect') proof.state = 'reconnect';
+        proof.checked = now;
+      }
+    } else if (b['mounted'] === true) {
       if (prev?.id === login.id && prev.state === 'ready' && value === login.value && now - prev.checked < 45_000 && now - prev.seen < 12_000) {
         proof.checked = prev.checked;
         proof.state = 'ready';
@@ -13455,6 +13472,7 @@ export class Daemon {
     }
     if (this.cloud.chatLogin?.id !== login.id || this.chatProof !== prev) return { state: 'off' };
     this.chatProof = proof;
+    if (proof.state !== 'checking') this.chatWaitingSince = now;
     if (prev?.state !== proof.state) console.log(`desktop chat: ${proof.state}`);
     return { state: proof.state };
   }
