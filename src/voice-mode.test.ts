@@ -258,7 +258,7 @@ test('each character in the icon menu is one the page knows, with all its pictur
   }
 });
 
-test('the icon comes in four sizes, the one it always had is the default, and the page zooms her to the window (owner, 2026-12-31)', async () => {
+test('the icon comes in six sizes, small is the default, and the page zooms her to the window (owner, 2027-01-01)', async () => {
   const main = await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8');
   const cut = (start: string, end: string): string => {
     const at = main.indexOf(start);
@@ -268,15 +268,54 @@ test('the icon comes in four sizes, the one it always had is the default, and th
   // The shipped table and functions, over what corner.json holds.
   const source = [cut('const CORNER_SIZES = ', '\n'), cut('const size = ', '\n'), cut('function cornerSize() {', '\n}')].join('');
   const windowFor = (saved: unknown): { width: number; height: number } => new Function('cornerPrefs', `${source}\nreturn cornerSize();`)(() => ({ size: saved }));
-  assert.deepEqual(windowFor(undefined), { width: 340, height: 180 }, 'nothing picked: the window it always had');
-  assert.deepEqual(windowFor('toString'), { width: 340, height: 180 }, 'a size nobody offers is the default, not a crash');
-  assert.deepEqual(['small', 'normal', 'large', 'xlarge'].map((id) => windowFor(id)), [{ width: 304, height: 144 }, { width: 340, height: 180 }, { width: 394, height: 234 }, { width: 448, height: 288 }]);
+  assert.deepEqual(windowFor(undefined), { width: 304, height: 144 }, 'nothing picked: small, the one she starts in');
+  assert.deepEqual(windowFor('toString'), { width: 304, height: 144 }, 'a size nobody offers is the default, not a crash');
+  assert.deepEqual(['tiny', 'xsmall', 'small', 'normal', 'large', 'xlarge'].map((id) => windowFor(id)), [{ width: 232, height: 72 }, { width: 268, height: 108 }, { width: 304, height: 144 }, { width: 340, height: 180 }, { width: 394, height: 234 }, { width: 448, height: 288 }]);
   // Every place that sizes the window asks cornerSize, and a pick from the menu is saved and applied at once.
   assert.doesNotMatch(main, /CORNER_WIDTH|CORNER_HEIGHT/);
   assert.match(main, /label: 'Size',[\s\S]*?click: \(\) => \(saveCorner\(\{ size: id \}\), placeFigure\(\)\)/);
   // The page follows the window: she is drawn at 180 px and zoomed to its height.
   assert.match(await readFile(join(WEB, 'figure.js'), 'utf8'), /corner\.style\.zoom = window\.innerHeight \/ 180;\r?\n\};\r?\naddEventListener\('resize', fit\);\r?\nfit\(\);/);
   assert.match(await readFile(join(WEB, 'figure.html'), 'utf8'), /#corner \{ position: absolute; right: 0; bottom: 0; width: 180px; height: 180px;/);
+});
+
+test('the icon stands beside the chat field until it is dragged, and snaps back from its menu (owner, 2027-01-01)', async () => {
+  const main = await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8');
+  const from = main.indexOf('let docked = null;');
+  const source = main.slice(from, main.indexOf('/** (Re)load the figure', from));
+  let prefs: { right?: number; bottom?: number } = {};
+  let placed: unknown = null;
+  let minimized = false;
+  let composer = { right: 1870, bottom: 1380 };
+  const electron = {
+    screen: {
+      getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 2560, height: 1392 } }],
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 2560, height: 1392 } }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 2560, height: 1392 } }),
+    },
+  };
+  const figure = { isDestroyed: () => false, setBounds: (b: unknown) => { placed = b; } };
+  const win = { isVisible: () => true, isMinimized: () => minimized, getContentBounds: () => ({ x: 0, y: 0 }) };
+  const page = { webContents: { executeJavaScript: async () => composer, getZoomFactor: () => 1 } };
+  const { follow, place } = new Function('require', 'figure', 'win', 'page', 'showing', 'cornerDrag', 'cornerPrefs', 'cornerSize', 'CORNER_SIZES', 'size',
+    `${source}
+return { follow: followComposer, place: placeFigure };`)(
+    () => electron, figure, win, page, 'senka', null, () => prefs, () => ({ width: 304, height: 144 }), { small: ['Small', 144] }, () => 'small');
+  await follow();
+  assert.deepEqual(placed, { x: 1710, y: 1236, width: 304, height: 144 }, 'her square starts at the field, bottoms level');
+  minimized = true;
+  composer = { right: 500, bottom: 500 };
+  await follow();
+  place();
+  assert.deepEqual(placed, { x: 1710, y: 1236, width: 304, height: 144 }, 'the window is away: she stays');
+  minimized = false;
+  prefs = { right: 900, bottom: 700 };
+  place();
+  await follow();
+  assert.deepEqual(placed, { x: 596, y: 556, width: 304, height: 144 }, 'dragged: she stays where she was put');
+  assert.match(main, /label: 'Snap next to the chat field', click: \(\) => \(saveCorner\(\{ right: undefined, bottom: undefined \}\), placeFigure\(\), followComposer\(\)\)/);
+  assert.match(main, /setInterval\(\(\) => void followComposer\(\), 500\)/);
+  assert.match(await readFile(join(WEB, 'app.js'), 'utf8'), /<form class="fo-composer" data-composer>/);
 });
 
 test('the icon hidden from its own menu comes back from the one beside the clock', async () => {

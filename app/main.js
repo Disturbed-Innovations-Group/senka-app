@@ -664,8 +664,8 @@ function createWindow(offline = false) {
 
 // ---------------------------------------------------------------- the figure in the corner
 
-/** The character's height in each size the menu offers; 'normal' is the one before there was a choice. The page zooms her to the window (web/figure.js fit). */
-const CORNER_SIZES = { small: ['Small', 144], normal: ['Normal', 180], large: ['Large', 234], xlarge: ['Extra large', 288] };
+/** The character's height in each size the menu offers, from the tiniest up; 'small' is the one she starts in. The page zooms her to the window (web/figure.js fit). */
+const CORNER_SIZES = { tiny: ['Tiny', 72], xsmall: ['Extra small', 108], small: ['Small', 144], normal: ['Normal', 180], large: ['Large', 234], xlarge: ['Extra large', 288] };
 /** The characters (web/figure.js LOOKS, web/figure-<id>-*.png). A look saved before them opens as Senka. */
 const CORNER_LOOKS = { senka: 'Senka', iskra: 'Iskra', kap: 'Kap', oblacko: 'Oblačko' };
 const HOTKEYS = ['Control+Shift+Space', 'Control+Alt+Space'];
@@ -695,7 +695,7 @@ function saveCorner(change) {
 }
 
 const look = () => (Object.hasOwn(CORNER_LOOKS, cornerPrefs().look) ? cornerPrefs().look : 'senka');
-const size = () => (Object.hasOwn(CORNER_SIZES, cornerPrefs().size) ? cornerPrefs().size : 'normal');
+const size = () => (Object.hasOwn(CORNER_SIZES, cornerPrefs().size) ? cornerPrefs().size : 'small');
 
 /** The corner window: the character's square on the right, 160 px for its line of text to the left. */
 function cornerSize() {
@@ -752,7 +752,16 @@ function cornerMenu() {
         click: () => (saveCorner({ size: id }), placeFigure()),
       })),
     },
-    { label: 'Move to the bottom right corner', click: () => (saveCorner({ right: undefined, bottom: undefined }), placeFigure()) },
+    // Forgetting the dragged place is the snap: she goes back beside the chat field and follows it.
+    { label: 'Snap next to the chat field', click: () => (saveCorner({ right: undefined, bottom: undefined }), placeFigure(), followComposer()) },
+    {
+      label: 'Move to the bottom right corner',
+      click: () => {
+        const { workArea: a } = require('electron').screen.getPrimaryDisplay();
+        saveCorner({ right: a.x + a.width - 8, bottom: a.y + a.height - 6 });
+        placeFigure();
+      },
+    },
     { label: 'Hide the icon until the next start', click: () => figure?.hide() },
     // Only with the icon beside the clock: it is the way back.
     ...(tray === null ? [] : [{ label: 'Hide the icon for good', click: () => (saveCorner({ hidden: true }), figure?.close()) }]),
@@ -853,15 +862,40 @@ function createFigure() {
   loadFigure();
 }
 
+/** The place beside the chat field as last measured; kept while Senka's window is away, so she does not jump. */
+let docked = null;
+
+/** Until she is dragged she stands right of the chat field, their bottoms level (owner, 2027-01-01). */
+async function followComposer() {
+  const snapped = () => figure !== null && !figure.isDestroyed() && cornerDrag === null && typeof cornerPrefs().right !== 'number';
+  if (!snapped() || win === null || page === null || showing !== 'senka' || !win.isVisible() || win.isMinimized()) return;
+  const box = await page.webContents
+    .executeJavaScript("(() => { const r = document.querySelector('[data-composer]')?.getBoundingClientRect(); return r && r.width > 0 ? { right: r.right, bottom: r.bottom } : null; })()")
+    .catch(() => null); // a page that is loading: asked again on the next tick
+  if (box === null || !snapped() || win === null || page === null) return;
+  const { screen } = require('electron');
+  const at = win.getContentBounds();
+  const zoom = page.webContents.getZoomFactor();
+  const x = Math.round(at.x + box.right * zoom);
+  const y = Math.round(at.y + box.bottom * zoom);
+  const { workArea: a } = screen.getDisplayNearestPoint({ x, y });
+  // Her square starts at the field's right edge; never past the screen.
+  const next = { right: Math.min(x + CORNER_SIZES[size()][1], a.x + a.width), bottom: Math.min(y, a.y + a.height) };
+  if (next.right === docked?.right && next.bottom === docked?.bottom) return;
+  docked = next;
+  placeFigure();
+}
+
 /**
- * Where the owner left it, or the bottom-right of the main screen's work area
- * (never on the taskbar). A place on a screen that is gone falls back there.
+ * Where the owner dragged it; else beside the chat field; else the bottom-right
+ * of the main screen's work area (never on the taskbar). A place on a screen
+ * that is gone falls back there too.
  */
 function placeFigure() {
   if (figure === null || figure.isDestroyed()) return;
   // Read here, not at the top: the screen module is usable only once the app is ready.
   const { screen } = require('electron');
-  let { right, bottom } = cornerPrefs();
+  let { right, bottom } = typeof cornerPrefs().right === 'number' ? cornerPrefs() : (docked ?? {});
   const onScreen = typeof right === 'number' && typeof bottom === 'number' && screen.getAllDisplays().some(({ workArea: a }) => right > a.x + 96 && right <= a.x + a.width + 20 && bottom > a.y + 40 && bottom <= a.y + a.height + 20);
   if (!onScreen) {
     const a = screen.getPrimaryDisplay().workArea;
@@ -1800,6 +1834,8 @@ app.whenReady().then(async () => {
   }, 3000);
   // Someone walking away, or coming back, moves nothing in the window: asked on a clock.
   setInterval(attention, 10_000);
+  // The chat field moves with its window and its panels, and says nothing when it does.
+  setInterval(() => void followComposer(), 500);
 
   app.on('activate', showWindow);
   // A screen added, removed or rescaled: back into the corner of the work area.
