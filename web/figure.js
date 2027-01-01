@@ -47,6 +47,12 @@ function stopChatter() {
 }
 
 const corner = document.getElementById('corner');
+// Her size is the window's height (app/main.js CORNER_SIZES): drawn at 180 px, zoomed to it.
+const fit = () => {
+  corner.style.zoom = window.innerHeight / 180;
+};
+addEventListener('resize', fit);
+fit();
 const bubble = document.getElementById('bubble');
 const say = document.getElementById('say');
 const LOOKS = ['senka', 'iskra', 'kap', 'oblacko'];

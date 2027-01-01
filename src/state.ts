@@ -15,6 +15,7 @@
  * unparseable trailing line is dropped and counted, never guessed at.
  */
 
+import { constants } from 'node:fs';
 import { appendFile, readFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -1120,8 +1121,11 @@ export class Store {
         await this.writeProductionLine(p, serialized ?? JSON.stringify(record));
         this.parsed.delete(id);
       } else {
-        await mkdir(dirname(p), { recursive: true });
-        await appendFile(p, `${serialized ?? JSON.stringify(record)}\n`, 'utf8');
+        // Only the header can create a log. A late event queued after remove must fail
+        // at open time, even if another process removed the file in the meantime.
+        if (record.t === 'session') await mkdir(dirname(p), { recursive: true });
+        const flag = record.t === 'session' ? 'a' : constants.O_WRONLY | constants.O_APPEND;
+        await appendFile(p, `${serialized ?? JSON.stringify(record)}\n`, { flag });
       }
       this.notify(record.t, id);
     });

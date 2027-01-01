@@ -219,6 +219,8 @@ interface Announced {
  * line ends the answer, and whether the CLI has reached its API yet.
  */
 export interface LiveStream {
+  /** Answer text streamed outside Claude's stream_event envelope. */
+  delta?(line: string): string | undefined;
   /**
    * One complete stdout line that is an assistant message: its prose and the
    * Senka calls it carries (names with `prefix` stripped, only those in
@@ -617,6 +619,10 @@ export class LiveRun {
         continue;
       }
       this.stdout += `${line}\n`;
+      if (this.onDelta !== undefined && this.stream.delta !== undefined) {
+        const delta = this.stream.delta(line);
+        if (delta) this.onDelta(delta);
+      }
       const u = this.stream.usage?.(line) ?? null;
       if (u !== null) this.spent = addUsage(this.spent, fullUsage(u));
       const t = this.stream.thinking?.(line) ?? null;

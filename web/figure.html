@@ -18,8 +18,8 @@
 -->
 <style>
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; font: 13px/1.35 "Segoe UI", system-ui, sans-serif; }
-  /* 100vh: a window opened before the characters is 96 px high until Senka's window is reopened. */
-  #corner { position: absolute; right: 0; bottom: 0; width: min(180px, 100vh); height: min(180px, 100vh); cursor: pointer; --c: #e8d9bc; }
+  /* Drawn at 180 px; figure.js (fit) zooms it, marks and all, to the window's height -- the size picked in the icon's menu. */
+  #corner { position: absolute; right: 0; bottom: 0; width: 180px; height: 180px; cursor: pointer; --c: #e8d9bc; }
 
   #corner[data-state="listening"] { --c: #4fd38a; }
   #corner[data-state="thinking"]  { --c: #f0c04a; }
@@ -84,7 +84,8 @@
   }
 
   /* The line beside her. Plain: a note of Senka's own (what she does, why she stopped). */
-  #bubble { position: absolute; right: 170px; bottom: 22px; box-sizing: border-box; max-width: 158px; padding: 8px 11px; border-radius: 12px; background: rgb(24 21 19 / .94); color: #f3e6cf; border: 1px solid #574c40; }
+  /* Beside her at every size (100vh is her width); its letters stay the size they are. */
+  #bubble { position: absolute; right: calc(100vh - 10px); bottom: calc(100vh * 22 / 180); box-sizing: border-box; max-width: 158px; padding: 8px 11px; border-radius: 12px; background: rgb(24 21 19 / .94); color: #f3e6cf; border: 1px solid #574c40; }
   #bubble[hidden] { display: none; }
   #say { line-height: 18px; max-height: 72px; overflow: hidden; overflow-wrap: anywhere; }
   /* Senka's words: a light cloud, its tail towards her. */

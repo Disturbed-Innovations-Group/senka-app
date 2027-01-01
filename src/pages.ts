@@ -1449,6 +1449,11 @@ export interface PageRouteDeps {
  * write page B's data. Across origins, only B's token opens B.
  */
 export async function pageRoute(req: IncomingMessage, res: ServerResponse, path: string, url: URL, deps: PageRouteDeps): Promise<boolean> {
+  // Notifications already delivered to phones still carry the old panel link.
+  if (req.method === 'GET' && path.startsWith('/page/')) {
+    const id = path.slice('/page/'.length);
+    if (ID_RE.test(id)) return send(res, 302, { Location: `/?page=${id}` }, '');
+  }
   if (!path.startsWith('/p/')) return false;
   const m = /^\/p\/([^/]+)(?:\/(v\d+|data|select|manifest\.webmanifest|f\/[^/]+))?\/?$/.exec(path);
   const origin = req.headers['origin'];

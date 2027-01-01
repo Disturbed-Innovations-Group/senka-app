@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { authorise, hashToken, newToken, type Person } from './auth.ts';
 import { AGY_CAPTURE_SCRIPT, cleanupAgyStep, conversationIdOf, prepareAgyHome } from './agy.ts';
 import { commandCandidate } from './cli-command.ts';
-import { codexLiveArgs } from './codex-live.ts';
+import { appTurn, codexAppArgs, codexLiveArgs } from './codex-live.ts';
 import { ANSWER_SCHEMA, CLAUDE_LIVE_SCRIPT, agyArgs, agyEnv, childEnv, claudeArgs, codexArgs, codexRateLimitsText, imageExt, killTree, runQuiet } from './cli-provider.ts';
 import { HUB_MEDIA_MARK, HUB_POLL_MS, HUB_WHY_LOGIN, HUB_WHY_REVOKED, readSpec, type HubAnswer, type HubEvent, type HubEventBody, type HubRunSpec } from './hub-protocol.ts';
 import { Cloud, DEFAULT_CLOUD, validCloudUrl } from './cloud.ts';
@@ -124,6 +124,9 @@ interface Run {
   readonly liveToken: string;
   readonly scratch: string;
   readonly callsFile: string;
+  /** Codex Chat accepts just the task. Only the hub writes app-server protocol messages. */
+  startTurn?: (task: string) => void;
+  startedChat?: boolean;
   child: ChildProcessWithoutNullStreams | undefined;
   events: HubEvent[];
   seq: number;
@@ -596,7 +599,7 @@ export async function startHub(o: HubOptions): Promise<Hub> {
         for (const [i, img] of (spec.images ?? []).entries()) {
           const file = join(scratch, `image-${i + 1}.${imageExt(img.mime)}`);
           await writeFile(file, Buffer.from(img.base64, 'base64'));
-          codexImages.push(`--image=${file}`);
+          codexImages.push(file);
         }
       } else await writeFile(systemFile, spec.system, 'utf8');
       if (spec.mode !== 'plain' && cli !== 'agy') {
@@ -619,13 +622,17 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
       return `could not prepare the run: ${(e as Error).message}`;
     }
+    const imageArgs = codexImages.map((file) => `--image=${file}`);
+    const chatServer = spec.stream === true ? codexServer : undefined;
     const args =
-      cli === 'agy'
+      chatServer !== undefined
+        ? codexAppArgs(spec.effort, chatServer, spec.toolTimeoutMs ?? 12 * 60_000)
+      : cli === 'agy'
         ? agyArgs(spec.model, spec.effort)
         : cli === 'codex'
         ? codexServer !== undefined
-          ? codexLiveArgs(spec.model, spec.effort, codexServer, spec.toolTimeoutMs ?? 12 * 60_000, codexImages)
-          : codexArgs(spec.model, spec.effort, schemaFile, codexImages)
+          ? codexLiveArgs(spec.model, spec.effort, codexServer, spec.toolTimeoutMs ?? 12 * 60_000, imageArgs)
+          : codexArgs(spec.model, spec.effort, schemaFile, imageArgs)
         : [...claudeArgs(spec.model, spec.effort, systemFile, mcpArgs), ...(spec.mode === 'live' || spec.stream === true ? ['--include-partial-messages'] : [])];
     const childEnvNow: NodeJS.ProcessEnv = cli === 'agy' ? agyEnv(spec.model, agyHomeDir, env) : { ...childEnv(spec.model, env) };
     if (cli === 'agy') {
@@ -666,6 +673,9 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       return `the ${cliName} CLI could not start: ${(e as Error).message}`;
     }
     run.child = child;
+    if (chatServer !== undefined) {
+      run.startTurn = (task) => appTurn(child, { model: spec.model, cwd: scratch, task, images: codexImages });
+    }
     child.stdin.on('error', () => undefined);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -1403,6 +1413,16 @@ export async function startHub(o: HubOptions): Promise<Hub> {
       const child = run.child;
       if (child === undefined || run.exited || child.stdin.destroyed) {
         json(res, 409, { error: 'the process is gone' });
+        return;
+      }
+      if (run.startTurn !== undefined) {
+        if (body['end'] !== true || typeof body['data'] !== 'string' || run.startedChat) {
+          json(res, 400, { error: 'Codex Chat expects one complete prompt' });
+          return;
+        }
+        run.startedChat = true;
+        run.startTurn(body['data']);
+        json(res, 200, { ok: true });
         return;
       }
       if (typeof body['data'] === 'string' && body['data'] !== '') child.stdin.write(run.spec.cli === 'agy' ? body['data'].split(HUB_MEDIA_MARK).join(jsonText(run.scratch)) : body['data']);

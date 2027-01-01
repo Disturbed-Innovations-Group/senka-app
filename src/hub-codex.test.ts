@@ -20,6 +20,9 @@ import { cliProvider, codexRunsOnHub, codexUsageText } from './cli-provider.ts';
 import { PlanUsage, parseCodexRateLimits } from './plan-usage.ts';
 import { KNOWN_PROVIDERS, availability } from './providers.ts';
 
+import { liveText } from './cli-live.ts';
+import { withCodexLive } from './codex-live.ts';
+
 const FAKE_CODEX = `
 import { readFileSync, statSync } from 'node:fs';
 const argv = process.argv.slice(2);
@@ -134,6 +137,54 @@ test('the spec for Codex is checked: plain only, pictures only for Codex, nothin
   const ok = readSpec({ cli: 'codex', mode: 'plain', model: 'm', system: '', images: [{ mime: 'image/png', base64: 'AAAA' }], args: ['--dangerously-bypass-approvals-and-sandbox'] });
   assert.equal(typeof ok, 'object');
   assert.equal((ok as unknown as Record<string, unknown>)['args'], undefined, 'the computer cannot add arguments');
+});
+
+test('GPT Chat through the hub streams pieces before the completed answer, even without tools', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'senka-hub-codex-chat-'));
+  const fake = join(dir, 'chat.mjs');
+  writeFileSync(fake, `
+import { createInterface } from 'node:readline';
+if (process.argv[2] !== 'app-server') process.exit(3);
+const send = (m) => console.log(JSON.stringify(m));
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.id === 0) send({ id: 0, result: {} });
+  if (m.id === 1) {
+    if (m.params.sandbox !== 'read-only') process.exit(4);
+    send({ id: 1, result: { thread: { id: 'chat' } } });
+  }
+  if (m.id === 2) {
+    if (!m.params.input[0].text.includes('zdravo')) process.exit(5);
+    for (const delta of ['Dobar ', 'dan']) send({ method: 'item/agentMessage/delta', params: { delta } });
+    setTimeout(() => {
+      send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'Dobar dan' } } });
+      send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+    }, 1200);
+  }
+});
+`);
+  const config = join(dir, 'hub.json');
+  addPerson(config, 'korisnik', hashToken('tok-a'), true);
+  const hub = await startHub({ port: 0, host: '127.0.0.1', configFile: config, env: { ...process.env, SENKA_FAKE_CLI_JS: fake }, log: () => undefined });
+  try {
+    await asComputer(`http://127.0.0.1:${hub.port}`, 'tok-a', async () => {
+      const cfg = KNOWN_PROVIDERS.find((p) => p.id === 'gpt')!;
+      const service = new AvailabilityService();
+      const step = cliProvider(cfg, 'codex', cfg.model, 'high', 30_000, service);
+      const provider = withCodexLive(step, () => step, cfg.model, 'high', service);
+      const parts: string[] = [];
+      let last = 0;
+      const turn = await liveText.run((text) => {
+        parts.push(text);
+        last = Date.now();
+      }, () => provider.send([{ role: 'user', content: 'zdravo' }], [], 'test'));
+      assert.deepEqual(parts, ['Dobar ', 'dan']);
+      assert.ok(Date.now() - last >= 600, 'both pieces arrived before the final answer');
+      assert.equal(turn.text, parts.join(''));
+    });
+  } finally {
+    await hub.close();
+  }
 });
 
 /** A stand-in `codex app-server` that answers account/rateLimits/read with these two windows. */

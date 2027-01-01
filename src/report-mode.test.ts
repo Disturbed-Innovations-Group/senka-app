@@ -5,11 +5,27 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reportMode, turnFacts } from './report-mode.ts';
+import { ReportFacts, reportMode, turnFacts } from './report-mode.ts';
 import type { Message } from './providers.ts';
 
 const DL = 'C:/Users/me/senka/downloads/2026-12-22/s1';
 const call = (name: string, input: Record<string, unknown>): Message => ({ role: 'assistant', content: '', toolCalls: [{ id: name, name, input }] });
+
+test('a fold before publication keeps a committed change in the six-point report', () => {
+  const facts = new ReportFacts();
+  for (const message of [
+    call('edit', { path: 'src/a.ts' }),
+    call('bash', { command: 'git commit -m change -- src/a.ts' }),
+    call('submit_merge', {}),
+  ]) facts.observe(message.toolCalls ?? []);
+
+  // Only the publication is still in context. The working tree is clean.
+  facts.observe(call('publish_page', { gallery: { items: [{ now: [`${DL}/result.png`] }] } }).toolCalls ?? []);
+  const result = facts.summary([`${DL}/result.png`], DL, false);
+  assert.equal(result.madeMedia, 1);
+  assert.equal(reportMode(result), 'work');
+  assert.equal(reportMode(new ReportFacts().summary([`${DL}/result.png`], DL, false)), 'creative');
+});
 
 test('creative: a render through the Copilot room and nothing changed in the repository', () => {
   const f = turnFacts([call('mcp__stvorio__run_in_copilot', { renders: true, request: 'slika' }), call('view_media', { path: `${DL}/a.png` })], [], DL, false);

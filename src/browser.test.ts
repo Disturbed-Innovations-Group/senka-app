@@ -26,6 +26,7 @@ import {
   describeScroll,
   type SnapshotData,
 } from './browser.ts';
+import { withLightbox } from './page-lightbox.ts';
 import { decide, type PolicyContext } from './policy.ts';
 import { browserUrlVerdict, decideBrowser, BROWSER_TOOL_NAMES, BROWSER_READ_TOOLS } from './browser-policy.ts';
 
@@ -450,6 +451,45 @@ test('real browser: read-only handle, session close kills the browser and remove
   const deadline = Date.now() + CLOSE_BUDGET_MS;
   while ((await readdir(idleRoot)).length > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
   assert.equal((await readdir(idleRoot)).length, 0, 'closed after the idle window');
+});
+
+// Here, not in pages.test.ts: that file runs on the Linux worker, which has no browser.
+test('a fitted portrait clears the toolbar and 1:1 restores its pixel width on desktop and mobile', { skip }, async () => {
+  if ('why' in found) return;
+  const browser = new BrowserInstance({ exe: found.exe, root: tmpdir(), privateNetwork: () => false, blockedPorts: () => [] });
+  const html = withLightbox('<!doctype html><style>img{width:100%}</style><img id="original">');
+  try {
+    await browser.launch();
+    for (const [width, height] of [[1280, 800], [390, 780]]) {
+      const measured = await browser.eval(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.width = ${width};
+        frame.height = ${height};
+        frame.srcdoc = ${JSON.stringify(html)};
+        await new Promise(resolve => { frame.onload = resolve; document.body.replaceChildren(frame); });
+        const doc = frame.contentDocument;
+        const canvas = doc.createElement('canvas');
+        canvas.width = 600;
+        canvas.height = 1350;
+        const original = doc.querySelector('#original');
+        original.src = canvas.toDataURL();
+        await original.decode();
+        original.click();
+        const img = doc.querySelector('#sk-lbx img');
+        await img.decode();
+        const bottom = img.getBoundingClientRect().bottom;
+        const top = doc.querySelector('.sk-bar').getBoundingClientRect().top;
+        doc.querySelector('[data-sk="reset"]').click();
+        return { clear: bottom < top, actual: img.getBoundingClientRect().width, natural: img.naturalWidth };
+      })()`);
+      const result = JSON.parse(measured);
+      assert.ok(result.clear, `toolbar covers portrait at ${width}x${height}`);
+      assert.equal(result.natural, 600);
+      assert.ok(Math.abs(result.actual - result.natural) < 0.01, measured);
+    }
+  } finally {
+    await browser.close();
+  }
 });
 
 test('no browser: tools not offered, status says why', () => {

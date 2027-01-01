@@ -664,9 +664,8 @@ function createWindow(offline = false) {
 
 // ---------------------------------------------------------------- the figure in the corner
 
-/** The corner window: the character on the right, its line of text to the left. */
-const CORNER_WIDTH = 340;
-const CORNER_HEIGHT = 180;
+/** The character's height in each size the menu offers; 'normal' is the one before there was a choice. The page zooms her to the window (web/figure.js fit). */
+const CORNER_SIZES = { small: ['Small', 144], normal: ['Normal', 180], large: ['Large', 234], xlarge: ['Extra large', 288] };
 /** The characters (web/figure.js LOOKS, web/figure-<id>-*.png). A look saved before them opens as Senka. */
 const CORNER_LOOKS = { senka: 'Senka', iskra: 'Iskra', kap: 'Kap', oblacko: 'Oblačko' };
 const HOTKEYS = ['Control+Shift+Space', 'Control+Alt+Space'];
@@ -696,6 +695,13 @@ function saveCorner(change) {
 }
 
 const look = () => (Object.hasOwn(CORNER_LOOKS, cornerPrefs().look) ? cornerPrefs().look : 'senka');
+const size = () => (Object.hasOwn(CORNER_SIZES, cornerPrefs().size) ? cornerPrefs().size : 'normal');
+
+/** The corner window: the character's square on the right, 160 px for its line of text to the left. */
+function cornerSize() {
+  const height = CORNER_SIZES[size()][1];
+  return { width: 160 + height, height };
+}
 
 /** Say a line beside the icon. */
 function cornerNote(text) {
@@ -736,6 +742,16 @@ function cornerMenu() {
         },
       })),
     },
+    {
+      label: 'Size',
+      submenu: Object.entries(CORNER_SIZES).map(([id, [label]]) => ({
+        label,
+        type: 'radio',
+        checked: size() === id,
+        // It grows from the corner it stands in: placeFigure keeps its bottom right where it was.
+        click: () => (saveCorner({ size: id }), placeFigure()),
+      })),
+    },
     { label: 'Move to the bottom right corner', click: () => (saveCorner({ right: undefined, bottom: undefined }), placeFigure()) },
     { label: 'Hide the icon until the next start', click: () => figure?.hide() },
     // Only with the icon beside the clock: it is the way back.
@@ -754,7 +770,7 @@ function cornerPress() {
     const at = screen.getCursorScreenPoint();
     if (!drag.moved && Math.hypot(at.x - from.x, at.y - from.y) < 5) return;
     drag.moved = true;
-    figure?.setBounds({ x: x + at.x - from.x, y: y + at.y - from.y, width: CORNER_WIDTH, height: CORNER_HEIGHT });
+    figure?.setBounds({ x: x + at.x - from.x, y: y + at.y - from.y, ...cornerSize() });
   }, 16);
   cornerDrag = drag;
 }
@@ -803,8 +819,7 @@ function claimHotkey() {
  */
 function createFigure() {
   figure = new BrowserWindow({
-    width: CORNER_WIDTH,
-    height: CORNER_HEIGHT,
+    ...cornerSize(),
     show: false,
     frame: false,
     transparent: true,
@@ -853,7 +868,8 @@ function placeFigure() {
     right = a.x + a.width - 8;
     bottom = a.y + a.height - 6;
   }
-  figure.setBounds({ x: right - CORNER_WIDTH, y: bottom - CORNER_HEIGHT, width: CORNER_WIDTH, height: CORNER_HEIGHT });
+  const { width, height } = cornerSize();
+  figure.setBounds({ x: right - width, y: bottom - height, width, height });
 }
 
 /** (Re)load the figure from the daemon -- also after the daemon came back on another port. */

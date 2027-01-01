@@ -47,6 +47,21 @@ test('a conversation keeps one id and one category across reloads, including a l
   }
 });
 
+test('a late rename queued behind removal cannot recreate a headerless session', async () => {
+  const dir = await root();
+  const changes: string[] = [];
+  const store = new Store(dir, (kind) => changes.push(kind));
+  const id = await store.create('old', dir, []);
+  const other = await store.create('keep', dir, []);
+  const removed = store.remove(id);
+  const late = store.append(id, { t: 'rename', at: new Date().toISOString(), title: 'late' });
+  await assert.rejects(late, { code: 'ENOENT' });
+  assert.equal(await removed, true);
+  assert.equal(await store.stamp(id), null);
+  assert.deepEqual(changes, ['session', 'session', 'delete']);
+  assert.equal((await store.load(other))?.title, 'keep');
+});
+
 test('appends that are never awaited still land in call order', async () => {
   // Exactly how the daemon writes: `void store.append(...)`, one after
   // another, with nothing awaiting them in between.

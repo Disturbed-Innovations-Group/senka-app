@@ -89,7 +89,20 @@ export function sessionsInAuditWindow(sessions: readonly AuditSession[], now: Da
 
 /** The morning view always reads the same completed day, never a fixed UTC offset. */
 export function nightlyReport(sessions: readonly AuditSession[], now: Date, timeZone = SELF_AUDIT_TIME_ZONE): string {
-  return morningReport(sessions, auditWindow(now, timeZone));
+  const findings = prioritizedFindings(sessions, auditWindow(now, timeZone));
+  if (findings.length === 0) return CLEAR_REVIEW;
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const f of findings) {
+    if (seen.has(f.sessionId)) continue;
+    seen.add(f.sessionId);
+    const title = short(f.title) || 'Untitled session';
+    const reason = f.kind === 'failed' ? 'Work stopped' : f.kind === 'waiting' ? 'Decision or next step pending' : 'Proof missing';
+    const detail = f.kind === 'unconfirmed' ? '' : f.happened.split(/[.!?]\s/, 1)[0]!.slice(0, 100);
+    lines.push(`- **${title}** — ${reason}${detail ? ': ' + detail : ''}`);
+    if (lines.length === 5) break;
+  }
+  return lines.join('\n');
 }
 
 /** Accepts only keys that still exist in this report, once each. */
@@ -159,11 +172,18 @@ export function auditSessions(sessions: readonly AuditSession[], window?: AuditW
   return findings;
 }
 
-/** Short owner-facing text, capped at five actionable proposals. */
-export function morningReport(sessions: readonly AuditSession[], window?: AuditWindow): string {
+const CLEAR_REVIEW = 'The review is done: no confirmed blockers or unverified completions.';
+
+function prioritizedFindings(sessions: readonly AuditSession[], window?: AuditWindow): AuditFinding[] {
   const findings = auditSessions(sessions, window);
   const priority: Record<AuditFindingKind, number> = { failed: 0, waiting: 1, unconfirmed: 2 };
   findings.sort((a, b) => priority[a.kind] - priority[b.kind] || Date.parse(b.at) - Date.parse(a.at) || a.key.localeCompare(b.key));
-  if (findings.length === 0) return 'The review is done: no confirmed blockers or unverified completions.';
+  return findings;
+}
+
+/** Short owner-facing text, capped at five actionable proposals. */
+export function morningReport(sessions: readonly AuditSession[], window?: AuditWindow): string {
+  const findings = prioritizedFindings(sessions, window);
+  if (findings.length === 0) return CLEAR_REVIEW;
   return findings.slice(0, 5).map((f, i) => `${i + 1}. Tried: ${f.attempted}. What happened: ${f.happened}. Suggestion: ${f.proposal} Success: ${f.success}`).join('\n');
 }

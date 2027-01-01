@@ -100,6 +100,7 @@ export function parseReleaseNotes(md: string, now = new Date()): (NewsItem & { r
       const title = item[1]!.trim();
       // First paragraph: following non-empty, non-header lines.
       let j = i + 1;
+      while (j < lines.length && lines[j]!.trim() === '') j++;
       const para: string[] = [];
       while (j < lines.length) {
         const l = lines[j]!.trim();
@@ -578,7 +579,11 @@ export function composeBrief(input: {
       ? `The news source could not be read (${input.news.reason}).`
       : input.news.items.length === 0
         ? 'No fresh product news.'
-        : input.news.items.map((n, i) => `${i + 1}. **${n.title}** — ${n.text.slice(0, 200)}${n.text.length > 200 ? '…' : ''}`).join('\n');
+        : input.news.items.map((n, i) => {
+            const title = `${i + 1}. **${n.title}**`;
+            const text = n.text.trim();
+            return text === '' ? title : `${title} — ${text.slice(0, 200)}${text.length > 200 ? '…' : ''}`;
+          }).join('\n');
 
   return [
     // A paragraph, not a heading: as one it filled a phone's whole screen (2026-12-31).
@@ -743,8 +748,11 @@ export class MorningBrief {
     const auditText = nightlyReport(sessions, now);
 
     // Waiting sessions: not done, last outcome is a stop or has open steps/plan.
+    const seen = new Set<string>();
     const waiting = sessions
       .filter((s) => {
+        if (seen.has(s.id)) return false;
+        seen.add(s.id);
         const last = s.records.filter((r) => r.t === 'outcome').at(-1);
         if (last === undefined) return false;
         return last.status === 'failed' || last.status === 'blocked' || last.status === 'question' || last.status === 'review' || (last.openSteps?.length ?? 0) > 0;

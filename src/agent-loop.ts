@@ -18,7 +18,7 @@ import { ProviderFailure, attachSpent, redact, redactKnown, type Attachment, typ
 import { latinTurn } from './latin.ts';
 import { replyLanguageInstruction, replyLanguageName, type ReplyLang } from './reply-lang.ts';
 import { ANSWER_POINTS, missesTodoPoint, pointsSummary, todoPointMessage } from './turn-summary.ts';
-import { CREATIVE_BACK, CREATIVE_INSTRUCTION, WORK_BACK, reportMode, turnFacts } from './report-mode.ts';
+import { CREATIVE_BACK, CREATIVE_INSTRUCTION, WORK_BACK, ReportFacts, reportMode } from './report-mode.ts';
 import { decide, fingerprint as approvalFingerprint, copilotUnscopedTool, type PolicyContext } from './policy.ts';
 import { learnRunSecrets } from './secret-learn.ts';
 import { releaseParked, settleParked } from './cli-live.ts';
@@ -1811,7 +1811,8 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     },
   ];
   seen.messages = messages;
-  const runFrom = messages.length - 1;
+  // A fold can discard the commit before done. Keep only the facts of this run.
+  const reportFacts = new ReportFacts();
 
   // Redrawn at once under THIS worker: the panel then shows the list as the
   // one being worked, and a reload replays it as this worker's (daemon.ts
@@ -2698,6 +2699,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
     }
 
 
+    reportFacts.observe(turn.toolCalls);
     // `native` rides along so the next request hands Claude its own thinking
     // blocks back -- required in a tool loop (see NativeTurn).
     messages.push({
@@ -3992,7 +3994,7 @@ async function loopRun(opts: LoopOptions, seen: LoopSeen): Promise<LoopOutcome> 
         const said = String((call.input as { report?: unknown } | null)?.report ?? '');
         const dl = await opts.ctx.downloads?.dir().catch(() => undefined);
         const planned = opts.ctx.planOnly === true || donePlan(call.input).plan !== undefined;
-        const facts = turnFacts(messages.slice(runFrom), dl === undefined ? [] : await filesSince(dl, runStartedMs - 2_000), dl, planned);
+        const facts = reportFacts.summary(dl === undefined ? [] : await filesSince(dl, runStartedMs - 2_000), dl, planned);
         const points = pointsSummary(said) !== null;
         const back = reportMode(facts) === 'creative' ? (points ? CREATIVE_BACK : null) : facts.madeMedia > 0 && facts.changedCode && !planned && !points ? WORK_BACK : null;
         if (back !== null) {

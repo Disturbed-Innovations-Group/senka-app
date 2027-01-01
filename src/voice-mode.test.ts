@@ -258,6 +258,27 @@ test('each character in the icon menu is one the page knows, with all its pictur
   }
 });
 
+test('the icon comes in four sizes, the one it always had is the default, and the page zooms her to the window (owner, 2026-12-31)', async () => {
+  const main = await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8');
+  const cut = (start: string, end: string): string => {
+    const at = main.indexOf(start);
+    assert.notEqual(at, -1, start);
+    return main.slice(at, main.indexOf(end, at) + end.length);
+  };
+  // The shipped table and functions, over what corner.json holds.
+  const source = [cut('const CORNER_SIZES = ', '\n'), cut('const size = ', '\n'), cut('function cornerSize() {', '\n}')].join('');
+  const windowFor = (saved: unknown): { width: number; height: number } => new Function('cornerPrefs', `${source}\nreturn cornerSize();`)(() => ({ size: saved }));
+  assert.deepEqual(windowFor(undefined), { width: 340, height: 180 }, 'nothing picked: the window it always had');
+  assert.deepEqual(windowFor('toString'), { width: 340, height: 180 }, 'a size nobody offers is the default, not a crash');
+  assert.deepEqual(['small', 'normal', 'large', 'xlarge'].map((id) => windowFor(id)), [{ width: 304, height: 144 }, { width: 340, height: 180 }, { width: 394, height: 234 }, { width: 448, height: 288 }]);
+  // Every place that sizes the window asks cornerSize, and a pick from the menu is saved and applied at once.
+  assert.doesNotMatch(main, /CORNER_WIDTH|CORNER_HEIGHT/);
+  assert.match(main, /label: 'Size',[\s\S]*?click: \(\) => \(saveCorner\(\{ size: id \}\), placeFigure\(\)\)/);
+  // The page follows the window: she is drawn at 180 px and zoomed to its height.
+  assert.match(await readFile(join(WEB, 'figure.js'), 'utf8'), /corner\.style\.zoom = window\.innerHeight \/ 180;\r?\n\};\r?\naddEventListener\('resize', fit\);\r?\nfit\(\);/);
+  assert.match(await readFile(join(WEB, 'figure.html'), 'utf8'), /#corner \{ position: absolute; right: 0; bottom: 0; width: 180px; height: 180px;/);
+});
+
 test('the icon hidden from its own menu comes back from the one beside the clock', async () => {
   const main = await readFile(join(WEB, '..', 'app', 'main.js'), 'utf8');
   assert.match(main, /label: 'Show the icon', click: showFigure/);

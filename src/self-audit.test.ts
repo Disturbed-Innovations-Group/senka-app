@@ -68,9 +68,11 @@ test('the five highest-priority findings are stable and reflect the completed da
   ];
   const report = nightlyReport(sessions, now);
   assert.equal(report, nightlyReport([...sessions].reverse(), now));
-  assert.deepEqual(report.split('\n').map(line => line.match(/Tried: (.*?)\. What happened:/)?.[1]), [
-    'Zastoj A', 'Zastoj B', 'Zahtev pre početka prozora', 'Čeka odgovor', 'Otvoreni koraci',
+  assert.deepEqual(report.split('\n').map(line => line.match(/^- \*\*(.*?)\*\* — /)?.[1]), [
+    'Zastoj A', 'Zastoj B', 'Naslov', 'Čeka odgovor', 'Otvoreni koraci',
   ]);
+  assert.equal(nightlyReport([...sessions, first, first], now), report);
+  assert.doesNotMatch(report, /Zahtev pre početka prozora|Tried:|Suggestion:/);
 });
 
 test('03:00 Belgrade report includes after-midnight work and excludes activity outside yesterday-to-today', () => {

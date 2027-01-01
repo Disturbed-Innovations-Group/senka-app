@@ -164,6 +164,29 @@ test('composeBrief builds markdown sections', () => {
   assert.match(md, /Published 2026-12-05/);
 });
 
+test('product news skips blank lines under a title but never borrows the next item', () => {
+  const items = parseReleaseNotes(`## December
+
+### Ramp limits
+
+Sudden sharp increases in usage can return a 429.
+
+Another paragraph.
+### Title only
+
+### Next item
+Separate text.`, new Date('2026-12-31T08:00:00'));
+  const md = composeBrief({
+    day: '2026-12-31',
+    audit: '',
+    waiting: [],
+    room: { count: 0, rows: [] },
+    news: { ok: true, items, source: NEWS_URL },
+    summary: '',
+  });
+  assert.ok(md.includes('1. **Ramp limits** — Sudden sharp increases in usage can return a 429.\n2. **Title only**\n3. **Next item** — Separate text.'));
+});
+
 test('composeBrief shows a news-source failure plainly', () => {
   const md = composeBrief({
     day: '2026-12-05',
@@ -217,7 +240,11 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
         { t: 'outcome', at: '2026-12-04T02:00:00Z', status: 'failed', report: 'Pao korak iz prethodnog dana' },
         { t: 'user', at: '2026-12-04T02:01:00Z', text: 'Nepovezana nova poruka' },
       ],
-    }] satisfies AuditSession[],
+    }, ...Array.from({ length: 2 }, () => ({
+      id: 'duplicate', title: 'Demo videi', records: [
+        { t: 'outcome' as const, at: '2026-12-04T04:00:00Z', status: 'question', report: 'Izbor kadra?' },
+      ],
+    }))] satisfies AuditSession[],
     cloud: {
       teamOrNull: () => 'team-1',
       teams: async () => [{ id: 'team-1', role: 'owner' }],
@@ -255,7 +282,15 @@ test('MorningBrief sends once and suppresses duplicates', async () => {
   assert.deepEqual([sent.pushes[0]!.title, /[čćžšđ]|sesija|vesti/i.test(sent.pushes[0]!.body)], ['Morning brief', false], 'the phone reads English, whatever the reply language');
   assert.equal(sent.pushes[0]!.url, '/?page=morning-brief', 'the tap opens Senka on the brief; "/page/<id>" is served by nothing (404, measured 2026-12-31)');
   assert.equal(sent.reports.length, 1);
-  assert.match(sent.reports[0]!.report, /Zahtev pre preseka.*Pao korak iz prethodnog dana/);
+  const report = sent.reports[0]!.report;
+  const audit = report.split('### What needs me\n')[1]!.split('\n### Waiting sessions')[0]!.trim().split('\n');
+  assert.deepEqual(audit, [
+    '- **Naslov sesije** — Work stopped: Pao korak iz prethodnog dana',
+    '- **Demo videi** — Decision or next step pending: Izbor kadra?',
+  ]);
+  const waiting = report.split('### Waiting sessions\n')[1]!.split('\n###')[0]!;
+  assert.equal(waiting.match(/Demo videi/g)?.length, 1);
+  assert.doesNotMatch(report, /Zahtev pre preseka/);
   assert.doesNotMatch(sent.reports[0]!.report, /Nepovezana nova poruka/);
 
   const second = await mb.tick(true);

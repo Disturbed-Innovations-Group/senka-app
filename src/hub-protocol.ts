@@ -58,7 +58,7 @@ export interface HubRunSpec {
   readonly tools?: readonly HubTool[];
   /** The CLI's own wait on one tool call (MCP_TOOL_TIMEOUT), live only. */
   readonly toolTimeoutMs?: number;
-  /** Chat (cli-live.ts liveText): send the answer's text pieces while Claude writes them. An older hub ignores it. */
+  /** Chat (cli-live.ts liveText): send the answer's text pieces while the model writes them. An older hub ignores it. */
   readonly stream?: boolean;
 }
 
@@ -205,7 +205,8 @@ export function readSpec(x: unknown): HubRunSpec | string {
       images.push({ mime: r['mime'] as string, base64: r['base64'] as string });
     }
   }
-  if (mode !== 'plain' && (tools === undefined || tools.length === 0)) return `${mode} mode needs the tool list`;
+  const codexChat = cli === 'codex' && mode === 'live' && o['stream'] === true;
+  if (mode !== 'plain' && !codexChat && (tools === undefined || tools.length === 0)) return `${mode} mode needs the tool list`;
   const tt = o['toolTimeoutMs'];
   if (tt !== undefined && (typeof tt !== 'number' || !Number.isInteger(tt) || tt < 1_000 || tt > 3_600_000)) return 'toolTimeoutMs must be whole milliseconds between 1 s and 1 h';
   return {

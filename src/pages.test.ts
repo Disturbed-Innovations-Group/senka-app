@@ -408,6 +408,17 @@ describe('the agent loop', () => {
 // ---------------------------------------------------------------------- http
 
 describe('serving pages', () => {
+  it('redirects old morning notifications to the panel without forwarding query parameters', async () => {
+    const { base } = await boot();
+    const url = `${base}/page/morning-brief`;
+    for (const suffix of ['', '?other=1']) {
+      const response = await fetch(url + suffix, { redirect: 'manual' });
+      assert.equal(response.status, 302);
+      assert.equal(response.headers.get('location'), '/?page=morning-brief');
+    }
+    assert.equal((await fetch(url + '/data', { redirect: 'manual' })).status, 404);
+  });
+
   it('serves the latest and a named version with EXACTLY the sandbox headers', async () => {
     const { base, store } = await boot();
     const { meta } = await store.publish({ title: 'Report', markdown: '# First' }, owner);

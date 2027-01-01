@@ -40,25 +40,38 @@ function inside(dir: string, p: string): boolean {
  * saved for the person (`saved`, paths in the downloads folder).
  */
 export function turnFacts(calls: readonly Message[], saved: readonly string[], downloads: string | undefined, plan: boolean): TurnFacts {
-  let changedCode = false;
-  let renders = 0;
-  // A screenshot kept as proof shows a screen; it is not something the turn made.
-  const shots: string[] = [];
-  for (const m of calls) {
-    for (const c of m.toolCalls ?? []) {
+  const facts = new ReportFacts();
+  for (const m of calls) facts.observe(m.toolCalls ?? []);
+  return facts.summary(saved, downloads, plan);
+}
+
+// Independent of the model's sliding history. Never retain tool payloads.
+export class ReportFacts {
+  private changedCode = false;
+  private renders = 0;
+  private readonly writes: string[] = [];
+  private readonly shots: string[] = [];
+
+  observe(calls: NonNullable<Message['toolCalls']>): void {
+    for (const c of calls) {
       const input = (c.input ?? {}) as Record<string, unknown>;
       const name = c.name.replace(/^mcp__senka__/, '');
-      if (name === 'edit' || name === 'remove' || name === 'adopt' || name === 'submit_merge') changedCode = true;
+      if (name === 'edit' || name === 'remove' || name === 'adopt' || name === 'submit_merge') this.changedCode = true;
       else if (name === 'write') {
         const p = typeof input['path'] === 'string' ? input['path'] : '';
-        if (downloads === undefined || !inside(downloads, p)) changedCode = true;
-      } else if ((name === 'bash' || name === 'shell') && GIT_CHANGE.test(typeof input['command'] === 'string' ? input['command'] : '')) changedCode = true;
-      else if (/run_in_copilot$/.test(name) && input['renders'] === true) renders++;
-      else if (name === 'browser_screenshot' && typeof input['save'] === 'string') shots.push(basename(input['save']).toLowerCase());
+        this.writes.push(p);
+      } else if ((name === 'bash' || name === 'shell') && GIT_CHANGE.test(typeof input['command'] === 'string' ? input['command'] : '')) this.changedCode = true;
+      else if (/run_in_copilot$/.test(name) && input['renders'] === true) this.renders++;
+      else if (name === 'browser_screenshot' && typeof input['save'] === 'string') this.shots.push(basename(input['save']).toLowerCase());
     }
   }
-  const made = saved.filter((f) => MEDIA_FILE.test(f) && !shots.some((x) => basename(f).toLowerCase().startsWith(x.replace(/\.png$/, ''))));
-  return { madeMedia: made.length + renders, changedCode, plan };
+
+  summary(saved: readonly string[], downloads: string | undefined, plan: boolean): TurnFacts {
+    const changedCode = this.changedCode || this.writes.some((p) => downloads === undefined || !inside(downloads, p));
+    // A screenshot kept as proof shows a screen, not something the turn made.
+    const made = saved.filter((f) => MEDIA_FILE.test(f) && !this.shots.some((x) => basename(f).toLowerCase().startsWith(x.replace(/\.png$/, ''))));
+    return { madeMedia: made.length + this.renders, changedCode, plan };
+  }
 }
 
 export const CREATIVE_INSTRUCTION =

@@ -228,6 +228,10 @@ const appUsage = (u: Record<string, unknown>): LiveUsage =>
 
 /** The `codex app-server` stream (JSON-RPC notifications, 0.170.0). */
 export const codexAppStream: LiveStream = {
+  delta(line) {
+    const m = appMessage(line);
+    return m?.method === 'item/agentMessage/delta' && typeof m.params?.delta === 'string' ? m.params.delta : undefined;
+  },
   assistant(line, offered) {
     const m = appMessage(line);
     const item = m?.params?.item;
@@ -341,13 +345,13 @@ function settleCodex(
 
 /**
  * Drive one app-server turn over its stdin (JSON-RPC): initialize, a read-only
- * ephemeral thread, the task as its first turn. Passes each answer delta to
- * `onDelta`; closes stdin once the turn completes, so the server exits on its
+ * ephemeral thread, the task as its first turn. LiveRun reads the answer deltas.
+ * Closes stdin once the turn completes, so the server exits on its
  * own. A refused request ends the process: the answer's parse reads the error
  * off stdout (parseCodexApp). Codex asks Senka nothing it may grant: any
  * request from it is answered with a refusal.
  */
-export function appTurn(child: ChildProcessWithoutNullStreams, o: { model: string; cwd: string; task: string; images: readonly string[]; onDelta: (text: string) => void }): void {
+export function appTurn(child: ChildProcessWithoutNullStreams, o: { model: string; cwd: string; task: string; images: readonly string[] }): void {
   const send = (m: object): void => {
     if (!child.stdin.destroyed) child.stdin.write(`${JSON.stringify(m)}\n`);
   };
@@ -367,8 +371,7 @@ export function appTurn(child: ChildProcessWithoutNullStreams, o: { model: strin
       } else if (m.id === 1) {
         const input = [{ type: 'text', text: o.task, text_elements: [] }, ...o.images.map((path) => ({ type: 'localImage', path }))];
         send({ id: 2, method: 'turn/start', params: { threadId: m.result?.thread?.id, input } });
-      } else if (m.method === 'item/agentMessage/delta' && typeof m.params?.delta === 'string') o.onDelta(m.params.delta);
-      else if (m.method === 'turn/completed') child.stdin.end();
+      } else if (m.method === 'turn/completed') child.stdin.end();
     }
   });
   send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'senka', version: '1' } } });
@@ -395,8 +398,7 @@ export async function codexLiveStep(
     ? `${system}\n\n${conversation}`
     : dshTask(`${withPonytail(system)}\n\n${CODEX_LIVE_SANDBOX_NOTE}`, conversation);
   const images = promptImages(messages);
-  // Chat on this computer: app-server, which streams the answer to the panel as it is written.
-  const toChat = hub === null ? liveText.getStore() : undefined;
+  const toChat = liveText.getStore();
   const deps: LiveDeps = {
     offered: new Set(tools.map((t) => t.name)),
     prefix: SENKA_MCP_PREFIX,
@@ -428,7 +430,7 @@ export async function codexLiveStep(
         // The hub builds the command line itself; it gets the tools and the pictures, and its tool calls come back to `url` -- this run's server.
         try {
           await writeFile(callsFile, '', 'utf8');
-          const remote = await startHubRun(hub, { cli: 'codex', mode: 'live', model, ...(effort !== undefined ? { effort } : {}), system: '', images, tools: mcpTools(tools), toolTimeoutMs }, { url, token }, callsFile);
+          const remote = await startHubRun(hub, { cli: 'codex', mode: 'live', model, ...(effort !== undefined ? { effort } : {}), system: '', images, tools: mcpTools(tools), toolTimeoutMs, ...(toChat !== undefined ? { stream: true } : {}) }, { url, token }, callsFile);
           return { child: asChild(remote), callsFile, cleanup };
         } catch (e) {
           await cleanup();
@@ -461,7 +463,7 @@ export async function codexLiveStep(
         throw new ProviderFailure({ kind: 'fatal', message: msg }, msg);
       }
       child.stdin.on('error', () => undefined);
-      if (toChat !== undefined) appTurn(child, { model, cwd: scratch, task, images: imageFiles, onDelta: toChat });
+      if (toChat !== undefined) appTurn(child, { model, cwd: scratch, task, images: imageFiles });
       return { child, callsFile, cleanup };
     },
   };
@@ -515,6 +517,7 @@ export async function codexLiveStep(
     await releaseParked(messages);
   }
   const run = new LiveRun(deps);
+  run.onDelta = toChat;
   run.system = system;
   try {
     await run.open();
@@ -524,7 +527,7 @@ export async function codexLiveStep(
     throw new ProviderFailure({ kind: 'transient', status: 500 }, `codex CLI: the live tool channel could not start: ${String(e)}`);
   }
   // app-server got the task over its own protocol (appTurn) and needs stdin open until the turn ends.
-  if (toChat === undefined && !run.feed(task)) {
+  if ((hub !== null || toChat === undefined) && !run.feed(task)) {
     const why = run.exitNote();
     await run.dispose();
     throw new ProviderFailure({ kind: 'transient', status: 500 }, `codex CLI ended before it started (${why})`);
@@ -536,7 +539,7 @@ export async function codexLiveStep(
 
 /**
  * Codex's provider: a step WITH tools, or a Chat answer, runs live on this computer's Codex;
- * judges, namers, a step on the hub and SENKA_CODEX_LIVE=0 stay the one-process-
+ * judges, namers and SENKA_CODEX_LIVE=0 stay the one-process-
  * per-step call they were, through `step`.
  */
 export function withCodexLive(step: Provider, rebuild: (t: Tuning) => Provider, model: string, effort: Effort | undefined, availability: AvailabilityService = cliAvailability): Provider {
@@ -545,8 +548,7 @@ export function withCodexLive(step: Provider, rebuild: (t: Tuning) => Provider, 
     at: rebuild,
     async send(messages, tools, system, signal): Promise<Turn> {
       // A small model is refused in step.send (the no-small-models rule); it never reaches the live path.
-      // Local Chat streams through app-server even without search. The hub needs a nonempty tool list.
-      const chat = liveText.getStore() !== undefined && !codexRunsOnHub(availability);
+      const chat = liveText.getStore() !== undefined;
       if ((tools.length === 0 && !chat) || !codexLiveEnabled() || isSmallModel(model)) return step.send(messages, tools, system, signal);
       return codexLiveStep(model, effort, system, messages, tools, signal, CLI_STEP_TIMEOUT_MS, availability);
     },

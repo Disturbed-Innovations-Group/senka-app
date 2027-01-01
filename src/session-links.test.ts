@@ -99,7 +99,9 @@ test('card: what changed since a session last read, a restore, and a history tha
   assert.equal(new Set(next.lines.map((l) => l.id)).size, next.lines.length);
 });
 
-test('store and tool: a linked session reads the whole card, then only what changed; its change to another line waits', async () => {
+test('store and tool: a linked session reads the whole card, then only what changed; its change to another line waits', async (t) => {
+  // Card updates use the clock, independently of the conversation's date (AT).
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T10:00:00Z') });
   const stateRoot = await mkdtemp(join(tmpdir(), 'senka-card-'));
   const cards = new CardStore(stateRoot);
   const records: Record_[] = [{ t: 'user', at: AT, text: 'Visina plafona u kupatilu je 2,45 m' }];
@@ -113,7 +115,8 @@ test('store and tool: a linked session reads the whole card, then only what chan
 
   const first = await call('unreal', { op: 'read' });
   assert.match(first.text, /whole card/);
-  assert.match(first.text, /\[1\] Krevet 247 x 196 cm \(2026-..-.., "S-main"\)/);
+  // The line carries the date of the clock set above, so the real year does not matter.
+  assert.match(first.text, /\[1\] Krevet 247 x 196 cm \(2027-01-01, "S-main"\)/);
   assert.match((await call('unreal', { op: 'read' })).text, /nothing changed/);
 
   await call('main', { op: 'update', set: [{ id: '1', text: 'Krevet 200 x 180 cm' }] });
