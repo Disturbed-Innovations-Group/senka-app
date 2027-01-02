@@ -663,6 +663,7 @@ function livePreview(root, host) {
     try { return normal(JSON.parse(localStorage.getItem(storageKey) ?? 'null')); } catch { return { ...defaults }; }
   };
   let state = read();
+  let transferring = false;
   let bookmarks = [];
   let surface = null;
   const loadBookmarks = async () => {
@@ -19672,6 +19673,13 @@ export function mount(root, host) {
     // the conversation runs somewhere else is the failure worth avoiding here.
     // The open session's own folder, read from its snapshot when it was opened
     // rather than from the polled rail, which lags a tick behind.
+    if (transferring === true) {
+      repoName().textContent = 'Transferring…';
+      repoMenu().dataset['locked'] = 'yes';
+      $('[data-repo-face]').title = 'Copying this session into another repository — wait for the transfer to finish.';
+      renderPlaybooks();
+      return;
+    }
     const open = state.sessionId ? state.openRepo : null;
     const shown = open ?? nextRepo();
 
@@ -19747,14 +19755,16 @@ export function mount(root, host) {
       // in that folder (chooseRepo); the open one is never retargeted.
       const p = document.createElement('p');
       p.className = 'fo-repo-note';
-      p.textContent = 'Picking a folder below starts a new session there, unless you tick the box: then THIS session moves there with its commits.';
+      p.textContent = state.transferTick === true
+        ? 'Click a folder below to move THIS session there — its files go in one commit, then the old worktree is removed.'
+        : 'Picking a folder below starts a new session there, unless you tick the box: then THIS session moves there with its commits.';
       list.append(p);
       const lab = document.createElement('label');
       lab.className = 'fo-repo-note';
       const tick = document.createElement('input');
       tick.type = 'checkbox';
       tick.checked = state.transferTick === true;
-      tick.onchange = () => { state.transferTick = tick.checked; };
+      tick.onchange = () => { state.transferTick = tick.checked; renderRepoList(); };
       lab.append(tick, ' Transfer this session (its files move there in one commit; the old worktree is removed after)');
       list.append(lab);
     }
@@ -19825,21 +19835,29 @@ export function mount(root, host) {
     // the pick looks ignored. newSession() redraws the face and the list.
     if (state.sessionId !== null && state.sessionId !== undefined && state.transferTick === true) {
       state.transferTick = false;
+      transferring = true;
+      renderRepoFace();
+      turn('trace', '', `transferring this session to ${p === '.' ? state.repoCwd || '.' : p} — copying its files, wait for it to finish…`);
       host.api(`/api/session/${state.sessionId}/transfer`, { method: 'POST', body: JSON.stringify({ repo: p }) })
         .then((r) => {
+          transferring = false;
           if (r.ok) {
             // The face names the new repository at once, not after the next reopen.
             if (typeof r.repo === 'string') state.openRepo = r.repo;
             if (typeof r.branch === 'string') { state.branch = r.branch; renderWhere(); }
-            renderRepoFace();
-            renderRepoList();
           }
+          renderRepoFace();
+          renderRepoList();
           turn('trace', '', r.ok
             ? `session moved to ${r.dir}: ${r.files} file(s) in one commit${Array.isArray(r.renamed) && r.renamed.length > 0 ? `; kept both for ${r.renamed.map((x) => `${x.from} -> ${x.to}`).join(', ')}` : ''}. ${r.leftover ? `${r.leftover}. ` : r.oldRemoved ? 'Old worktree and branch removed. ' : ''}${r.deps || ''}`
             : `transfer refused, nothing changed: ${r.error}`);
         })
-        .catch((e) => turn('trace', '', `transfer failed: ${String(e)}`));
-      renderRepoList();
+        .catch((e) => {
+          transferring = false;
+          renderRepoFace();
+          renderRepoList();
+          turn('trace', '', `transfer failed: ${String(e)}`, 'fo-err');
+        });
       return;
     }
     if (state.sessionId !== null && state.sessionId !== undefined) {
