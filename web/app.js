@@ -663,7 +663,6 @@ function livePreview(root, host) {
     try { return normal(JSON.parse(localStorage.getItem(storageKey) ?? 'null')); } catch { return { ...defaults }; }
   };
   let state = read();
-  let transferring = false;
   let bookmarks = [];
   let surface = null;
   const loadBookmarks = async () => {
@@ -1261,6 +1260,9 @@ function answerText(form, answers) {
 }
 
 export function mount(root, host) {
+  // True while a session transfer is copying. Declared first in mount(): its
+  // reader renderRepoFace() runs at start, from calls placed above its own block.
+  let transferring = false;
   host = boundHost(host);
   const previewHost = livePreview(root, host);
   if (previewHost.detachedRoute) {

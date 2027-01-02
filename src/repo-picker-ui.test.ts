@@ -144,6 +144,19 @@ describe('the repository picker', () => {
     }
   });
 
+  it('declares `transferring` in mount(), where renderRepoFace reads it', async () => {
+    // MEASURED 2027-01-02: it was declared in livePreview() and read in mount().
+    // renderRepoFace threw `transferring is not defined` at start, so the panel
+    // showed no sessions and no models while the daemon served both.
+    const src = await app();
+    const mount = src.indexOf('export function mount(');
+    const decl = src.indexOf('let transferring = false;');
+    assert.notEqual(decl, -1, 'the flag is declared');
+    assert.equal(src.indexOf('let transferring', decl + 1), -1, 'and only once');
+    assert.ok(decl > mount, 'inside mount(), not in a function above it');
+    assert.ok(decl < src.indexOf('  function renderRepoFace('), 'before its reader, which is called early');
+  });
+
   it('survives being CALLED before its own block has run', async () => {
     /**
      * The same hazard, executed rather than described.
